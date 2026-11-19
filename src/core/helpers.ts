@@ -1,3 +1,4 @@
+import type { JudgeAnswer, Judgment } from '@orkestrel/agent'
 import type { Calibration, Digest, HeadWeights, TokenizerInterface } from '@orkestrel/learn'
 import type {
 	AdamState,
@@ -7,14 +8,22 @@ import type {
 	FitSetup,
 	FitterContext,
 	FoldSplit,
+	JudgmentRowOptions,
+	JudgmentRowResult,
 	TrainerCut,
 	TrainerOptions,
 	TrainerRow,
 	TrainerSelection,
 	TrainerSettings,
 } from './types.js'
-import { collectQuestionKeys, isJudgeQuestion } from '@orkestrel/agent'
-import { holds, isRecord, isString, seededRandom } from '@orkestrel/contract'
+import {
+	collectQuestionKeys,
+	isJudgeQuestion,
+	matchesJSON,
+	measureAnswer,
+	scanJudgmentTies,
+} from '@orkestrel/agent'
+import { describeFaults, holds, isRecord, isString, seededRandom } from '@orkestrel/contract'
 import {
 	checkSignal,
 	digestBytes,
@@ -1548,4 +1557,98 @@ export async function readTrainerRows(
 			context: { record: index + 1 },
 		})
 	})
+}
+
+/**
+ * Infers the training label a judge answer reads: the one candidate that holds the greatest
+ * probability, as the `measureAnswer` function of `@orkestrel/agent` names its winner.
+ *
+ * @remarks
+ * A choice reads its option name, a score its level index as text, and a noul `'true'` or `'false'`,
+ * the candidate keys `collectQuestionKeys` lists. When more than one candidate holds the greatest
+ * probability, such as a noul of exactly 0.5, or no candidate holds it, as with a `NaN`, it returns
+ * `undefined` rather than the first candidate, because a stored choice keeps the key order its store
+ * returned. Thrown as a `JudgeError` with the `PROTOCOL` code, by `measureAnswer`, when a choice or
+ * score holds fewer than 2 candidates.
+ *
+ * @param answer - The answer whose distribution is read
+ * @returns The label, or undefined when no single candidate holds the greatest probability
+ *
+ * @example
+ * ```ts
+ * inferAnswerLabel({ form: 'choice', probabilities: { refund: 0.7, chatter: 0.2, fact: 0.1 } }) // 'refund'
+ * inferAnswerLabel({ form: 'score', probabilities: [0.1, 0.6, 0.3] }) // '1'
+ * inferAnswerLabel({ form: 'noul', noul: 0.5 }) // undefined
+ * ```
+ */
+export function inferAnswerLabel(answer: JudgeAnswer): string | undefined {
+	const candidates =
+		answer.form === 'noul' ? [answer.noul, 1 - answer.noul] : Object.values(answer.probabilities)
+	const peak = Math.max(...candidates)
+	if (candidates.filter((value) => value === peak).length !== 1) return undefined
+	return measureAnswer(answer).winner
+}
+
+/**
+ * Collects training rows from recorded judgments of one question, so a head trains on what a
+ * conversation's judge recorded and on the corrections recorded beside it.
+ *
+ * @remarks
+ * Keeps each record whose question equals `options.question` as a JSON value, through the
+ * `matchesJSON` function of `@orkestrel/agent`, and that `options.filter` keeps. A kept record with
+ * an answer becomes the row `{ state, label }`: its rendered `state`, the text the judge read, and
+ * the label `inferAnswerLabel` reads. A kept record with no answer is counted in `refusals`, and one whose
+ * answer names no single candidate in `ties`; neither becomes a row. Pass a snapshot's
+ * `judgments ?? []`, or the `judgments()` list of a conversation's store. Thrown with the `ARGUMENT`
+ * code when the question fails `isJudgeQuestion` or the filter is given and is not a function, and,
+ * naming the record's index and id, when a kept answer fails `scanJudgmentTies` against the question,
+ * such as an answer of another form.
+ *
+ * @param judgments - The recorded judgments, in the order the rows take
+ * @param options - The question and the filter
+ * @returns The rows, the refusal count, and the tie count
+ *
+ * @example
+ * ```ts
+ * const { rows, refusals } = collectJudgmentRows(conversation.judgments.judgments(), { question: refund })
+ * rows[0] // { state: 'user: refund me', label: 'true' }
+ * ```
+ */
+export function collectJudgmentRows(
+	judgments: readonly Judgment[],
+	options: JudgmentRowOptions,
+): JudgmentRowResult {
+	const { question, filter } = options
+	if (!isJudgeQuestion(question)) {
+		throw new LearnError(
+			'The judgment question is not a judge question: pass the choice, score, or noul the records answer, as @orkestrel/agent defines them.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	if (filter !== undefined && typeof filter !== 'function') {
+		throw new LearnError(
+			"The judgment filter is a function that keeps a record when it returns true, such as (judgment) => judgment.model === 'reviewer'.",
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const kept = judgments.flatMap((judgment, index) =>
+		matchesJSON(judgment.question, question) && (filter === undefined || filter(judgment) === true)
+			? [{ index, id: judgment.id, answer: judgment.answer, state: judgment.state }]
+			: [],
+	)
+	const readings = kept.flatMap(({ index, id, answer, state }) => {
+		if (answer === undefined) return []
+		const faults = scanJudgmentTies(question, answer)
+		if (faults.length > 0) {
+			throw new LearnError(
+				`The judgment at index ${index}, ${renderQuoted(id)}, holds an answer that does not fit its ${question.form} question (${describeFaults(faults)}); an answer holds the question's form, a probability in [0, 1] for each candidate, a choice's criteria keys, and a score's levels.`,
+				{ code: 'ARGUMENT', context: { judgment: index, faults } },
+			)
+		}
+		return [{ state, label: inferAnswerLabel(answer) }]
+	})
+	const rows = readings.flatMap(({ state, label }) =>
+		label === undefined ? [] : [{ state, label }],
+	)
+	return { rows, refusals: kept.length - readings.length, ties: readings.length - rows.length }
 }

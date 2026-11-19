@@ -1,4 +1,4 @@
-import type { JudgeQuestion } from '@orkestrel/agent'
+import type { JudgeQuestion, Judgment } from '@orkestrel/agent'
 import type {
 	BackboneInterface,
 	HeadRecord,
@@ -25,6 +25,53 @@ export interface TrainerRow {
 	readonly state: string
 	/** Holds the row's category. */
 	readonly label: string
+}
+
+/**
+ * Configures which recorded judgments become training rows: the question they answer and the
+ * records to keep.
+ *
+ * @remarks
+ * `question` keeps the records whose question equals it as a JSON value, whatever their key order,
+ * as `@orkestrel/agent` compares a recorded question. `filter` keeps a matching record when it
+ * returns `true`, such as the records a reviewer wrote under their own `model`; without it, every
+ * matching record is kept.
+ *
+ * @example
+ * ```ts
+ * const options: JudgmentRowOptions = {
+ * 	question: { form: 'noul', instructions: 'Does the customer ask for money back?' },
+ * 	filter: (judgment) => judgment.model === 'reviewer',
+ * }
+ * ```
+ */
+export interface JudgmentRowOptions {
+	/** Holds the question whose records become rows. */
+	readonly question: JudgeQuestion
+	/** Keeps a matching record when it returns `true`. */
+	readonly filter?: (judgment: Judgment) => boolean
+}
+
+/**
+ * Carries the training rows read from recorded judgments, and the kept records no row carries.
+ *
+ * @remarks
+ * `rows` holds one row per kept record with an answer whose greatest probability one candidate
+ * holds, in record order. `refusals` counts the kept records with no answer, and `ties` the kept
+ * records whose greatest probability more than one candidate shares.
+ *
+ * @example
+ * ```ts
+ * const result: JudgmentRowResult = { rows: [{ state: 'user: refund me', label: 'true' }], refusals: 1, ties: 0 }
+ * ```
+ */
+export interface JudgmentRowResult {
+	/** Holds the rows, in record order. */
+	readonly rows: readonly TrainerRow[]
+	/** Holds the number of kept records with no answer. */
+	readonly refusals: number
+	/** Holds the number of kept records whose answer names no single candidate. */
+	readonly ties: number
 }
 
 /**

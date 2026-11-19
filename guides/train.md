@@ -30,6 +30,9 @@ The package keeps each clause of that law:
   head file, whose digest differs, so the judge's `model` identity changes with the file.
 - **Thresholds in code.** A trainer picks no cutoff. It reports an operating table, and you keep
   the cutoff you choose from it in code beside the question.
+- **Corrections as judgments.** The `collectJudgmentRows` function reads the judgments a
+  conversation recorded, a reviewer's corrections among them, as training rows, so the corrections
+  reach a head only through another training run.
 - **Offline, as a batch.** The `execute` method takes every row in one call and returns one head. A
   trainer keeps no state between calls and reads no answer a judge gives.
 - **Rows collected for that purpose.** The head file records the SHA-256 digest of its rows, in
@@ -213,6 +216,78 @@ const line = '{"state":"user: hello","label":"chatter","id":7}\n'
 const refused = await readTrainerRows([line]).catch((error: unknown) => error)
 isLearnError(refused) && refused.code // 'FORMAT'
 ```
+
+### Read rows from recorded judgments
+
+The `collectJudgmentRows` function turns the judgments an `@orkestrel/agent` conversation recorded
+for one question into training rows, so a head trains on what a judge answered and on the
+corrections recorded beside those answers. It takes the records and a `JudgmentRowOptions` value,
+and returns a `JudgmentRowResult` value:
+
+- **Which records.** It keeps each record whose question equals the `question` option as a JSON
+  value, through the `matchesJSON` function of `@orkestrel/agent`, the comparison agent's
+  `resolve` method reuses a record by. A question whose keys a store returned in another order
+  matches, and a question that differs in one criterion doesn't.
+- **The label.** The `inferAnswerLabel` function reads the one candidate that holds the answer's
+  greatest probability, as the `measureAnswer` function of `@orkestrel/agent` names its winner: a
+  choice's option, a score's level index as text, and a noul's `true` or `false`. These are the
+  question's candidate keys, so the rows train without a `target`.
+- **What no row carries.** A record with no answer counts in `refusals`, and a record whose
+  greatest probability more than one candidate shares, such as a noul of exactly 0.5, counts in
+  `ties`. Neither becomes a row: a tied choice's first candidate depends on the key order its store
+  returned. To leave out answers near a tie, keep the records whose `measureAnswer` confidence
+  reaches the margin you choose, through the `filter` option.
+- **Corrections.** `@orkestrel/agent` keys a conversation's judgments by question id, last write
+  wins, so a reviewer who adds a record under the judge's key replaces the judge's answer, and the
+  record names the reviewer's `model`. The `filter` option keeps the records it returns `true` for,
+  such as `(judgment) => judgment.model === 'reviewer'`; without it, every matching record is a row.
+- **Refusals.** A kept answer that doesn't fit the question, such as an answer of another form,
+  which a record stored before agent checked those ties can hold, throws a `LearnError` with the
+  `ARGUMENT` code naming the record's index and key.
+
+Read the records from a conversation's `judgments.judgments()` list, from a snapshot's `judgments`
+member, or from the snapshots a conversation store holds. The following fence continues inside the
+`try` block of the section on training a head. It records a reviewer's judgment on each of that
+section's states, keeps the reviewer's records, and trains a head on them:
+
+```ts
+import { createConversation } from '@orkestrel/agent'
+import { collectJudgmentRows } from '@orkestrel/train'
+
+const snapshots = Object.entries(texts).flatMap(([label, states]) =>
+	states.map((text) => {
+		const conversation = createConversation()
+		const message = conversation.add({ role: 'user', content: text })
+		conversation.judgments.add({
+			id: 'refund',
+			question: refund,
+			answer: { form: 'noul', noul: label === 'refund' ? 0.9 : 0.2 },
+			model: 'reviewer',
+			sources: [message.id],
+			state: `user: ${text}`,
+		})
+		return conversation.snapshot()
+	}),
+)
+const judgments = snapshots.flatMap((snapshot) => snapshot.judgments ?? [])
+const reviewed = collectJudgmentRows(judgments, {
+	question: refund,
+	filter: (judgment) => judgment.model === 'reviewer',
+})
+reviewed.rows[0] // { state: 'user: refund me', label: 'true' }
+reviewed.refusals // 0
+
+const retrainer = new Trainer({ backbone, depth: 2, question: refund, folds: 3 })
+const retrained = await retrainer.execute(reviewed.rows)
+retrained.labels.map((reading) => reading.rows) // [6, 10]
+const reviewedHead = await createHead(new MemorySource(retrained.bytes), backbone)
+const reviewer = createLearnJudge({ backbone, heads: [reviewedHead] })
+const checked = await reviewer.ask({ state, questions: { refund } }, AbortSignal.timeout(10_000))
+checked.answers.refund?.form // 'noul'
+```
+
+A server that keeps conversations in a `DatabaseConversationStore` reads each snapshot through the
+store's `get` method and passes its `judgments` member, as the fence passes each snapshot's.
 
 ### Train on Node
 
@@ -501,6 +576,18 @@ The functions that admit options and rows and digest a dataset, from
 | `checkLabels`            | function | `(labels: readonly number[], settings: TrainerSettings) => void`                                                  | Refuses rows that do not cover a question's labels or that hold a label with fewer rows than folds.                  |
 | `computeDatasetDigest`   | function | `(rows: readonly TrainerRow[]) => Promise<Digest>`                                                                | Computes the digest of a list of rows: the SHA-256 of one JSON line per row, `[state, label]`, joined by line feeds. |
 
+### Rows from judgments
+
+The options, the result, and the functions that read training rows from recorded judgments, from
+[`types.ts`](../src/core/types.ts) and [`helpers.ts`](../src/core/helpers.ts):
+
+| Name                  | Kind      | Signature                                                                            | Summary                                                                                                                                                                        |
+| --------------------- | --------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `JudgmentRowOptions`  | interface | `{ question, filter? }`                                                              | Configures which recorded judgments become training rows: the question they answer and the records to keep.                                                                    |
+| `JudgmentRowResult`   | interface | `{ rows, refusals, ties }`                                                           | Carries the training rows read from recorded judgments, and the kept records no row carries.                                                                                   |
+| `collectJudgmentRows` | function  | `(judgments: readonly Judgment[], options: JudgmentRowOptions) => JudgmentRowResult` | Collects training rows from recorded judgments of one question, so a head trains on what a conversation's judge recorded and on the corrections recorded beside it.            |
+| `inferAnswerLabel`    | function  | `(answer: JudgeAnswer) => string \| undefined`                                       | Infers the training label a judge answer reads: the one candidate that holds the greatest probability, as the `measureAnswer` function of `@orkestrel/agent` names its winner. |
+
 ### Folds
 
 The stratified folds and their splits, from [`helpers.ts`](../src/core/helpers.ts):
@@ -654,7 +741,11 @@ The proofs behind this guide, by subject:
   cancel, and the round trip through learn's judge.
 - [`tests/src/core/helpers.test.ts`](../tests/src/core/helpers.test.ts): the settings, the folds,
   the class weights, the gradients against their definitions, the AUC, the operating table, the
-  calibration, the digests, and the NDJSON row reader.
+  calibration, the digests, the NDJSON row reader, and the rows and the labels read from recorded
+  judgments, with their ties, refusals, filter, and refused answers.
+- [`tests/src/core/integration.test.ts`](../tests/src/core/integration.test.ts): judgments that
+  stored conversations recorded, a reviewer's corrections included, read as rows that train a head
+  learn's judge answers with.
 - [`tests/src/core/fitters/SerialFitter.test.ts`](../tests/src/core/fitters/SerialFitter.test.ts):
   the serial fits against the one-sum baseline, the owned copy of the rows, and the refusals.
 - [`tests/src/core/fitters/ThreadFitter.test.ts`](../tests/src/core/fitters/ThreadFitter.test.ts):

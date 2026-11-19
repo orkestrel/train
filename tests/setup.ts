@@ -1,4 +1,4 @@
-import type { JudgeQuestion } from '@orkestrel/agent'
+import type { JudgeAnswer, JudgeQuestion, Judgment, ScoreQuestion } from '@orkestrel/agent'
 import type {
 	Architecture,
 	BackboneInterface,
@@ -10,6 +10,7 @@ import type {
 	ThreadSetup,
 } from '@orkestrel/learn'
 import type { AdamState, FeatureMatrix, FitJob, FitterContext, TrainerRow } from '@src/core'
+import { collectQuestionKeys } from '@orkestrel/agent'
 import { seededRandom } from '@orkestrel/contract'
 import {
 	buildByteTable,
@@ -243,6 +244,147 @@ export const NOUL_QUESTION: JudgeQuestion = Object.freeze({
 	form: 'noul',
 	instructions: 'Does this message correct something said earlier?',
 })
+
+/** Holds a three-level score over how severe a reported issue is. */
+export const SEVERITY_QUESTION: JudgeQuestion = Object.freeze<ScoreQuestion>({
+	form: 'score',
+	instructions: 'How severe is the reported issue?',
+	criteria: ['Cosmetic; no impact', 'Degraded, workaround exists', 'Blocking; no workaround'],
+})
+
+/** Holds the model a fixture judgment records when its case names none. */
+export const JUDGE_MODEL = 'tev1:0.8b'
+
+/** Describes one fixture judgment: its key, its question, its rendered state, and its answer. */
+export interface JudgmentCase {
+	/** Holds the caller's question key. */
+	readonly id: string
+	/** Holds the question the record answers. */
+	readonly question: JudgeQuestion
+	/** Holds the rendered state the judge read. */
+	readonly state: string
+	/** Holds the answer, or undefined for a refused question. */
+	readonly answer?: JudgeAnswer
+	/** Holds the recording model. Default: `JUDGE_MODEL`. */
+	readonly model?: string
+}
+
+/**
+ * Lists the recorded judgments the row collector reads, by question:
+ *
+ * - the refund noul: a `true` answer, a `false` answer under the question with its keys reordered, a
+ *   refusal, a tie at 0.5, an answer under the question with its `true` criterion changed, and a
+ *   reviewer's `true` answer;
+ * - the topic choice: a `refund` answer, a `fact` answer under the question with its keys and its
+ *   criteria reordered, and a tie between `refund` and `chatter`;
+ * - the severity score: a level 2 answer, a level 0 answer, a tie between levels 1 and 2, and a
+ *   refusal.
+ */
+export const JUDGMENT_CASES: readonly JudgmentCase[] = Object.freeze([
+	{
+		id: 'refund',
+		question: REFUND_QUESTION,
+		state: 'user: refund me',
+		answer: { form: 'noul', noul: 0.9 },
+	},
+	{
+		id: 'refund',
+		question: {
+			criteria: { false: 'No refund is asked for.', true: 'A refund is asked for.' },
+			instructions: 'Does the customer ask for money back?',
+			form: 'noul',
+		},
+		state: 'user: hello',
+		answer: { form: 'noul', noul: 0.2 },
+	},
+	{ id: 'refund', question: REFUND_QUESTION, state: 'user: nice day' },
+	{
+		id: 'refund',
+		question: REFUND_QUESTION,
+		state: 'user: thanks',
+		answer: { form: 'noul', noul: 0.5 },
+	},
+	{
+		id: 'refund',
+		question: {
+			form: 'noul',
+			instructions: 'Does the customer ask for money back?',
+			criteria: { true: 'A refund or a credit is asked for.', false: 'No refund is asked for.' },
+		},
+		state: 'user: money back',
+		answer: { form: 'noul', noul: 0.9 },
+	},
+	{
+		id: 'refund',
+		question: REFUND_QUESTION,
+		state: 'user: return it',
+		answer: { form: 'noul', noul: 0.95 },
+		model: 'reviewer',
+	},
+	{
+		id: 'topic',
+		question: TOPIC_QUESTION,
+		state: 'user: money back',
+		answer: { form: 'choice', probabilities: { refund: 0.8, chatter: 0.1, fact: 0.1 } },
+	},
+	{
+		id: 'topic',
+		question: {
+			criteria: { fact: 'A fact about the order.', refund: 'Money back.', chatter: 'Small talk.' },
+			form: 'choice',
+			instructions: 'What does the customer write about?',
+		},
+		state: 'user: it is blue',
+		answer: { form: 'choice', probabilities: { fact: 0.7, refund: 0.2, chatter: 0.1 } },
+	},
+	{
+		id: 'topic',
+		question: TOPIC_QUESTION,
+		state: 'user: hello',
+		answer: { form: 'choice', probabilities: { refund: 0.4, chatter: 0.4, fact: 0.2 } },
+	},
+	{
+		id: 'severity',
+		question: SEVERITY_QUESTION,
+		state: 'user: the site is down',
+		answer: { form: 'score', probabilities: [0.1, 0.2, 0.7] },
+	},
+	{
+		id: 'severity',
+		question: SEVERITY_QUESTION,
+		state: 'user: a typo on the page',
+		answer: { form: 'score', probabilities: [0.6, 0.3, 0.1] },
+	},
+	{
+		id: 'severity',
+		question: SEVERITY_QUESTION,
+		state: 'user: slow at times',
+		answer: { form: 'score', probabilities: [0.1, 0.45, 0.45] },
+	},
+	{ id: 'severity', question: SEVERITY_QUESTION, state: 'user: cannot log in' },
+])
+
+/**
+ * Builds a recorded judgment from a case, as a conversation's store holds one: the case's answer, or
+ * a refusal listing every candidate key when the case has none, one source, and a storage time of 0.
+ *
+ * @param judgmentCase - The key, the question, the state, the answer, and the model
+ * @returns The record
+ */
+export function buildJudgment(judgmentCase: JudgmentCase): Judgment {
+	const { id, question, state, answer } = judgmentCase
+	const base = {
+		id,
+		question,
+		model: judgmentCase.model ?? JUDGE_MODEL,
+		sources: ['message-1'],
+		state,
+		time: 0,
+	}
+	return answer === undefined
+		? { ...base, refusal: { missing: collectQuestionKeys(question) } }
+		: { ...base, answer }
+}
 
 /**
  * Creates a backbone over a table of features keyed by state, as an inert boundary stub of learn's

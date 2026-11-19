@@ -1,5 +1,7 @@
+import type { JudgeAnswer, JudgeQuestion } from '@orkestrel/agent'
 import type { ThreadHostInterface } from '@orkestrel/learn'
 import type { AdamState, TrainerSettings } from '@src/core'
+import { isJudgeError } from '@orkestrel/agent'
 import {
 	buildHeadGGUF,
 	createHead,
@@ -23,6 +25,7 @@ import {
 	checkFitterContext,
 	checkFolds,
 	checkLabels,
+	collectJudgmentRows,
 	collectRows,
 	computeAccuracy,
 	computeAUC,
@@ -46,6 +49,7 @@ import {
 	FIT_SLOTS,
 	FIT_STEPS,
 	fitCalibration,
+	inferAnswerLabel,
 	inferRowLabels,
 	inferStrata,
 	poolOutcomes,
@@ -60,6 +64,7 @@ import {
 import { describe, expect, it } from 'vitest'
 import {
 	buildFitFixture,
+	buildJudgment,
 	buildSeededGradients,
 	CHOICE_QUESTION,
 	computeBaselineGradient,
@@ -71,11 +76,15 @@ import {
 	FIT_CASES,
 	FIT_CONTROL_CASE,
 	iterateChunks,
+	JUDGMENT_CASES,
 	NOUL_QUESTION,
+	REFUND_QUESTION,
 	reverseFitColumns,
 	reverseFitRows,
+	SEVERITY_QUESTION,
 	stepBaselineAdam,
 	TABLE_DIGEST,
+	TOPIC_QUESTION,
 	viewBytes,
 	viewWeightBytes,
 } from '../../setup.js'
@@ -906,5 +915,168 @@ describe('readTrainerRows', () => {
 			(caught: unknown) => caught,
 		)
 		expect(isLearnError(late) && late.code).toBe('ABORT')
+	})
+})
+
+describe('inferAnswerLabel', () => {
+	it('reads the option, the level index, or the noul side that holds the greatest probability', () => {
+		const choice: JudgeAnswer = {
+			form: 'choice',
+			probabilities: { refund: 0.2, chatter: 0.1, fact: 0.7 },
+		}
+		const sorted: JudgeAnswer = {
+			form: 'choice',
+			probabilities: { chatter: 0.1, fact: 0.7, refund: 0.2 },
+		}
+		expect(inferAnswerLabel(choice)).toBe('fact')
+		expect(inferAnswerLabel(sorted)).toBe('fact')
+		expect(inferAnswerLabel({ form: 'score', probabilities: [0.1, 0.6, 0.3] })).toBe('1')
+		expect(inferAnswerLabel({ form: 'score', probabilities: [0, 0, 1] })).toBe('2')
+		expect(inferAnswerLabel({ form: 'noul', noul: 0.9 })).toBe('true')
+		expect(inferAnswerLabel({ form: 'noul', noul: 0.5000001 })).toBe('true')
+		expect(inferAnswerLabel({ form: 'noul', noul: 0.4999999 })).toBe('false')
+		expect(inferAnswerLabel({ form: 'noul', noul: 0 })).toBe('false')
+	})
+
+	it('reads no label when candidates share the greatest probability or none holds it', () => {
+		const tie: JudgeAnswer = {
+			form: 'choice',
+			probabilities: { refund: 0.4, chatter: 0.4, fact: 0.2 },
+		}
+		expect(inferAnswerLabel(tie)).toBeUndefined()
+		expect(inferAnswerLabel({ form: 'score', probabilities: [0.1, 0.45, 0.45] })).toBeUndefined()
+		expect(inferAnswerLabel({ form: 'noul', noul: 0.5 })).toBeUndefined()
+		expect(inferAnswerLabel({ form: 'noul', noul: Number.NaN })).toBeUndefined()
+		expect(inferAnswerLabel({ form: 'score', probabilities: [Number.NaN, 0.5] })).toBeUndefined()
+	})
+
+	it("throws agent's PROTOCOL error for a choice of one candidate", () => {
+		const single: JudgeAnswer = { form: 'choice', probabilities: { only: 1 } }
+		const error = captureError(() => inferAnswerLabel(single))
+		expect(isJudgeError(error) && error.code).toBe('PROTOCOL')
+	})
+})
+
+describe('collectJudgmentRows', () => {
+	const judgments = JUDGMENT_CASES.map((judgmentCase) => buildJudgment(judgmentCase))
+
+	it('reads a noul question its key order aside, counting its refusal and its tie', () => {
+		expect(collectJudgmentRows(judgments, { question: REFUND_QUESTION })).toStrictEqual({
+			rows: [
+				{ state: 'user: refund me', label: 'true' },
+				{ state: 'user: hello', label: 'false' },
+				{ state: 'user: return it', label: 'true' },
+			],
+			refusals: 1,
+			ties: 1,
+		})
+	})
+
+	it('reads a choice question its key and criteria order aside, counting its tie', () => {
+		expect(collectJudgmentRows(judgments, { question: TOPIC_QUESTION })).toStrictEqual({
+			rows: [
+				{ state: 'user: money back', label: 'refund' },
+				{ state: 'user: it is blue', label: 'fact' },
+			],
+			refusals: 0,
+			ties: 1,
+		})
+	})
+
+	it('reads a score question as level indexes, counting its refusal and its tie', () => {
+		expect(collectJudgmentRows(judgments, { question: SEVERITY_QUESTION })).toStrictEqual({
+			rows: [
+				{ state: 'user: the site is down', label: '2' },
+				{ state: 'user: a typo on the page', label: '0' },
+			],
+			refusals: 1,
+			ties: 1,
+		})
+	})
+
+	it('excludes a record whose question differs in one criterion, and reads that question alone', () => {
+		const changed = JUDGMENT_CASES[4]?.question ?? REFUND_QUESTION
+		const rows = collectJudgmentRows(judgments, { question: REFUND_QUESTION }).rows
+		expect(rows.map((row) => row.state)).not.toContain('user: money back')
+		expect(collectJudgmentRows(judgments, { question: changed })).toStrictEqual({
+			rows: [{ state: 'user: money back', label: 'true' }],
+			refusals: 0,
+			ties: 0,
+		})
+		expect(collectJudgmentRows(judgments, { question: CHOICE_QUESTION })).toStrictEqual({
+			rows: [],
+			refusals: 0,
+			ties: 0,
+		})
+	})
+
+	it('keeps only the records the filter keeps, before it counts', () => {
+		const recorder = createRecorder<readonly [string]>()
+		const reviewed = collectJudgmentRows(judgments, {
+			question: REFUND_QUESTION,
+			filter: (judgment) => {
+				recorder.handler(judgment.state)
+				return judgment.model === 'reviewer'
+			},
+		})
+		expect(reviewed).toStrictEqual({
+			rows: [{ state: 'user: return it', label: 'true' }],
+			refusals: 0,
+			ties: 0,
+		})
+		expect(recorder.calls.map(([state]) => state)).toStrictEqual([
+			'user: refund me',
+			'user: hello',
+			'user: nice day',
+			'user: thanks',
+			'user: return it',
+		])
+	})
+
+	it('refuses an answer of another form, or a choice key the criteria lack, naming the record', () => {
+		const choice = buildJudgment({
+			id: 'refund',
+			question: REFUND_QUESTION,
+			state: 'user: refund me',
+			answer: { form: 'choice', probabilities: { true: 0.9, false: 0.1 } },
+		})
+		const stray = buildJudgment({
+			id: 'topic',
+			question: TOPIC_QUESTION,
+			state: 'user: money back',
+			answer: { form: 'choice', probabilities: { refund: 0.8, chatter: 0.1, price: 0.1 } },
+		})
+		const form = captureError(() =>
+			collectJudgmentRows([...judgments, choice], { question: REFUND_QUESTION }),
+		)
+		const key = captureError(() => collectJudgmentRows([stray], { question: TOPIC_QUESTION }))
+		expect(isLearnError(form) && form.code).toBe('ARGUMENT')
+		expect(isLearnError(form) && form.context?.['judgment']).toBe(judgments.length)
+		expect(isLearnError(form) && form.message).toMatch(/^The judgment at index 13, "refund", /)
+		expect(isLearnError(key) && key.code).toBe('ARGUMENT')
+		expect(isLearnError(key) && key.message).toMatch(/does not fit its choice question/)
+		expect(collectJudgmentRows([choice], { question: TOPIC_QUESTION }).rows).toStrictEqual([])
+	})
+
+	it('refuses a value that is not a judge question and a filter that is not a function', () => {
+		const narrow: JudgeQuestion = { form: 'choice', criteria: { only: null } }
+		const question = captureError(() => collectJudgmentRows(judgments, { question: narrow }))
+		const options = { question: REFUND_QUESTION, filter: 'reviewer' }
+		const filter = captureError(() => Reflect.apply(collectJudgmentRows, undefined, [[], options]))
+		expect(isLearnError(question) && question.code).toBe('ARGUMENT')
+		expect(isLearnError(question) && question.message).toMatch(/is not a judge question/)
+		expect(isLearnError(filter) && filter.code).toBe('ARGUMENT')
+		expect(isLearnError(filter) && filter.message).toMatch(/filter is a function/)
+	})
+
+	it('reads an empty list as no rows, and leaves the records unchanged', () => {
+		const before = JSON.stringify(judgments)
+		collectJudgmentRows(judgments, { question: REFUND_QUESTION })
+		expect(collectJudgmentRows([], { question: REFUND_QUESTION })).toStrictEqual({
+			rows: [],
+			refusals: 0,
+			ties: 0,
+		})
+		expect(JSON.stringify(judgments)).toBe(before)
 	})
 })

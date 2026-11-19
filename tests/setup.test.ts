@@ -1,3 +1,4 @@
+import { isJudgment, scanJudgmentTies } from '@orkestrel/agent'
 import {
 	createBackbone,
 	createSerialExecutor,
@@ -16,6 +17,7 @@ import {
 	buildFitFixture,
 	buildFlatRows,
 	buildFoldJobs,
+	buildJudgment,
 	buildSeededGradients,
 	buildTinyBase,
 	buildUnitMatrix,
@@ -30,10 +32,14 @@ import {
 	FIT_CASES,
 	fitBaselineHead,
 	iterateChunks,
+	JUDGE_MODEL,
+	JUDGMENT_CASES,
 	listTableEntries,
 	readSharedBuffer,
+	REFUND_QUESTION,
 	reverseFitColumns,
 	reverseFitRows,
+	SEVERITY_QUESTION,
 	stepBaselineAdam,
 	TABLE_DIGEST,
 	TINY_ARCHITECTURE,
@@ -319,6 +325,45 @@ describe('TOPIC_ROWS', () => {
 		)
 		expect(counts).toStrictEqual([6, 5, 5])
 		expect(TOPIC_ROWS[0]).toStrictEqual({ state: 'user: refund me', label: 'refund' })
+	})
+})
+
+describe('buildJudgment', () => {
+	it('records an answer, or a refusal of every candidate, under the default or the named model', () => {
+		const answered = buildJudgment({
+			id: 'refund',
+			question: REFUND_QUESTION,
+			state: 'user: refund me',
+			answer: { form: 'noul', noul: 0.9 },
+		})
+		const refused = buildJudgment({
+			id: 'severity',
+			question: SEVERITY_QUESTION,
+			state: 'user: cannot log in',
+			model: 'reviewer',
+		})
+		expect(answered).toStrictEqual({
+			id: 'refund',
+			question: REFUND_QUESTION,
+			answer: { form: 'noul', noul: 0.9 },
+			model: JUDGE_MODEL,
+			sources: ['message-1'],
+			state: 'user: refund me',
+			time: 0,
+		})
+		expect(refused.refusal).toStrictEqual({ missing: ['0', '1', '2'] })
+		expect(refused.answer).toBeUndefined()
+		expect(refused.model).toBe('reviewer')
+	})
+
+	it("builds every case into a record agent's guard admits, each answer tied to its question", () => {
+		const records = JUDGMENT_CASES.map((judgmentCase) => buildJudgment(judgmentCase))
+		const answers = records.flatMap((record) =>
+			record.answer === undefined ? [] : [scanJudgmentTies(record.question, record.answer)],
+		)
+		expect(records.every((record) => isJudgment(record))).toBe(true)
+		expect(answers.every((faults) => faults.length === 0)).toBe(true)
+		expect(records.filter((record) => record.refusal !== undefined)).toHaveLength(2)
 	})
 })
 

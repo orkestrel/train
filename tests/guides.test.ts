@@ -56,6 +56,10 @@ const FENCE_LINES: readonly string[] = Object.freeze([
 	"isLearnError(refusal) && refusal.context // { label: 'true', rows: 6, folds: 7 }",
 	"rows // [{ state: 'user: refund me', label: 'refund' }]",
 	"isLearnError(refused) && refused.code // 'FORMAT'",
+	"reviewed.rows[0] // { state: 'user: refund me', label: 'true' }",
+	'reviewed.refusals // 0',
+	'retrained.labels.map((reading) => reading.rows) // [6, 10]',
+	"checked.answers.refund?.form // 'noul'",
 	'basename(path) === `',
 	'file.name === `',
 	'parallel.bytes.join() === result.bytes.join() // true',
@@ -86,8 +90,15 @@ await new GuideCommand({
 		MemorySource,
 	} = await import('@orkestrel/learn')
 	const { createFileSource, createNodeThreadHost } = await import('@orkestrel/learn/server')
-	const { readTrainerRows, selectPenalty, SerialFitter, ThreadFitter, Trainer } =
-		await import('@src/core')
+	const { createConversation } = await import('@orkestrel/agent')
+	const {
+		collectJudgmentRows,
+		readTrainerRows,
+		selectPenalty,
+		SerialFitter,
+		ThreadFitter,
+		Trainer,
+	} = await import('@src/core')
 	const { readRowFile, writeHeadFile } = await import('@src/server')
 	const { buildHeadFile, readRowStream } = await import('@src/browser')
 	const { buildTinyBase, createTableBackbone } = await import('./setup.js')
@@ -267,6 +278,43 @@ await new GuideCommand({
 					rows: 6,
 					folds: 7,
 				})
+
+				const snapshots = Object.entries(texts).flatMap(([label, states]) =>
+					states.map((text) => {
+						const conversation = createConversation()
+						const message = conversation.add({ role: 'user', content: text })
+						conversation.judgments.add({
+							id: 'refund',
+							question: refund,
+							answer: { form: 'noul', noul: label === 'refund' ? 0.9 : 0.2 },
+							model: 'reviewer',
+							sources: [message.id],
+							state: `user: ${text}`,
+						})
+						return conversation.snapshot()
+					}),
+				)
+				const judgments = snapshots.flatMap((snapshot) => snapshot.judgments ?? [])
+				const reviewed = collectJudgmentRows(judgments, {
+					question: refund,
+					filter: (judgment) => judgment.model === 'reviewer',
+				})
+				expect(reviewed.rows[0]).toStrictEqual({ state: 'user: refund me', label: 'true' })
+				expect(reviewed.refusals).toBe(0)
+				expect(reviewed.ties).toBe(0)
+				expect(reviewed.rows.map((row) => row.state)).toStrictEqual(rows.map((row) => row.state))
+
+				const retrainer = new Trainer({ backbone, depth: 2, question: refund, folds: 3 })
+				const retrained = await retrainer.execute(reviewed.rows)
+				expect(retrained.labels.map((reading) => reading.rows)).toStrictEqual([6, 10])
+				const reviewedHead = await createHead(new MemorySource(retrained.bytes), backbone)
+				const reviewer = createLearnJudge({ backbone, heads: [reviewedHead] })
+				const checked = await reviewer.ask(
+					{ state, questions: { refund } },
+					AbortSignal.timeout(10_000),
+				)
+				expect(checked.answers.refund?.form).toBe('noul')
+				expect(checked.model).toBe(`learn:${backbone.digest}+${reviewedHead.digest}`)
 			} finally {
 				await backbone.destroy()
 			}

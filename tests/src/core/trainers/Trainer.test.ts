@@ -26,6 +26,7 @@ import {
 	buildTinyBase,
 	CHOICE_QUESTION,
 	computeColumnMeans,
+	createInertHost,
 	createTableBackbone,
 	fitBaselineHead,
 	listTableEntries,
@@ -302,6 +303,28 @@ describe('Trainer', () => {
 				.execute(mixedRows, controller.signal)
 				.catch((caught: unknown) => caught)
 			expect(isLearnError(after) && after.code).toBe('ABORT')
+		})
+
+		it('creates one thread host per execute before any forward, and destroys it when the fit refuses', async () => {
+			const events = createRecorder<readonly [string]>()
+			const backbone = createTableBackbone(listTableEntries(mixed), {
+				record: () => events.handler('embed'),
+			})
+			const trainer = new Trainer({
+				backbone,
+				...binary,
+				penalties: [0.1],
+				threads: () => {
+					events.handler('threads')
+					return createInertHost(2, (call) => events.handler(call))
+				},
+			})
+			const first: unknown = await trainer.execute(mixedRows).catch((caught: unknown) => caught)
+			const second: unknown = await trainer.execute(mixedRows).catch((caught: unknown) => caught)
+			const codes = [first, second].map((outcome) => isLearnError(outcome) && outcome.code)
+			expect(codes).toStrictEqual(['THREAD', 'THREAD'])
+			const run = ['threads', ...mixedRows.map(() => 'embed'), 'start', 'destroy']
+			expect(events.calls.map(([name]) => name)).toStrictEqual([...run, ...run])
 		})
 
 		it('writes a head file learn loads against the same backbone, and the judge answers with it', async () => {

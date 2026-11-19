@@ -58,6 +58,8 @@ const FENCE_LINES: readonly string[] = Object.freeze([
 	"isLearnError(refused) && refused.code // 'FORMAT'",
 	'basename(path) === `',
 	'file.name === `',
+	'parallel.bytes.join() === result.bytes.join() // true',
+	'heads[1]?.matrix.join() === expected[1]?.matrix.join() // true',
 ])
 
 await new GuideCommand({
@@ -84,7 +86,8 @@ await new GuideCommand({
 		MemorySource,
 	} = await import('@orkestrel/learn')
 	const { createFileSource, createNodeThreadHost } = await import('@orkestrel/learn/server')
-	const { readTrainerRows, selectPenalty, Trainer } = await import('@src/core')
+	const { readTrainerRows, selectPenalty, SerialFitter, ThreadFitter, Trainer } =
+		await import('@src/core')
 	const { readRowFile, writeHeadFile } = await import('@src/server')
 	const { buildHeadFile, readRowStream } = await import('@src/browser')
 	const { buildTinyBase, createTableBackbone } = await import('./setup.js')
@@ -340,6 +343,67 @@ await new GuideCommand({
 				}
 			} finally {
 				scratch.destroy()
+			}
+		})
+
+		it('fits the flagship head across Node workers, byte-identical to the serial fit', async () => {
+			const backbone = await createBackbone(new MemorySource(BASE_BYTES), createSerialExecutor(), {
+				strict: true,
+			})
+			try {
+				const refund = REFUND
+				const rows = ROWS
+				const trainer = new Trainer({
+					backbone,
+					depth: 2,
+					question: refund,
+					target: 'refund',
+					folds: 3,
+				})
+				const result = await trainer.execute(rows)
+				const threaded = new Trainer({
+					backbone,
+					depth: 2,
+					question: refund,
+					target: 'refund',
+					folds: 3,
+					threads: () => createNodeThreadHost({ size: 4 }),
+				})
+				const parallel = await threaded.execute(rows)
+				expect(parallel.bytes.join() === result.bytes.join()).toBe(true)
+				expect(parallel.bytes).toStrictEqual(result.bytes)
+			} finally {
+				await backbone.destroy()
+			}
+		})
+
+		it('fits two jobs in turn and across Node workers, head for head', async () => {
+			const FEATURES = [
+				Float32Array.of(0.5, 1),
+				Float32Array.of(-1, 2),
+				Float32Array.of(0.25, -0.5),
+				Float32Array.of(-2, 1.5),
+				Float32Array.of(1, 0),
+				Float32Array.of(-0.75, -1),
+			]
+			const context = { features: FEATURES, labels: [0, 1, 0, 1, 0, 1], classes: 2 }
+			const jobs = [
+				{ rows: [0, 1, 2, 3], penalty: 0.1 },
+				{ rows: [2, 3, 4, 5], penalty: 0.1 },
+			]
+			const serial = new SerialFitter()
+			await serial.start(context)
+			const expected = await serial.fit(jobs)
+			await serial.destroy()
+
+			const fitter = new ThreadFitter(createNodeThreadHost({ size: 2 }))
+			try {
+				await fitter.start(context)
+				const heads = await fitter.fit(jobs)
+				expect(heads[1]?.matrix.join() === expected[1]?.matrix.join()).toBe(true)
+				expect(heads[0]?.matrix.join()).not.toBe(heads[1]?.matrix.join())
+			} finally {
+				await fitter.destroy()
 			}
 		})
 

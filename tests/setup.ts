@@ -6,8 +6,10 @@ import type {
 	Digest,
 	GGUFValue,
 	HeadWeights,
+	ThreadHostInterface,
+	ThreadSetup,
 } from '@orkestrel/learn'
-import type { AdamState, FeatureMatrix, TrainerRow } from '@src/core'
+import type { AdamState, FeatureMatrix, FitJob, FitterContext, TrainerRow } from '@src/core'
 import { seededRandom } from '@orkestrel/contract'
 import {
 	buildByteTable,
@@ -16,6 +18,7 @@ import {
 	computeLlamaDimensions,
 	GGUF_ALIGNMENT,
 	GGUF_KEYS,
+	isLearnError,
 	LearnError,
 } from '@orkestrel/learn'
 import {
@@ -50,6 +53,23 @@ export interface TableBackboneOptions {
 	/** Receives each embedded state, before its feature returns. */
 	readonly record?: (state: string) => void
 }
+
+/** Sizes and seeds one fitter context. */
+export interface FitterCase {
+	/** Holds the row count. */
+	readonly rows: number
+	/** Holds the feature width. */
+	readonly columns: number
+	/** Holds the label count. */
+	readonly classes: number
+	/** Holds the fold count its jobs leave out, coprime to the label count. */
+	readonly folds: number
+	/** Holds the seed of the features. */
+	readonly seed: number
+}
+
+/** Receives each call an inert host takes: its name and, for a start, the setup it was handed. */
+export type InertHostHandler = (call: string, setup: ThreadSetup | undefined) => void
 
 /** Sizes and seeds one fit fixture. */
 export interface FitCase {
@@ -103,6 +123,75 @@ export const FIT_CONTROL_CASE: FitCase = Object.freeze({
 	outputs: 1,
 	seed: 1210,
 })
+
+/**
+ * Lists the fitter contexts the threaded fit is held byte-equal on: a logistic fit, a softmax over 7
+ * labels, and a softmax over 3, with rows and columns that leave a remainder past each block of 4.
+ */
+export const FITTER_CASES: readonly FitterCase[] = Object.freeze([
+	{ rows: 23, columns: 9, classes: 2, folds: 3, seed: 1301 },
+	{ rows: 30, columns: 6, classes: 7, folds: 3, seed: 1302 },
+	{ rows: 17, columns: 4, classes: 3, folds: 4, seed: 1303 },
+])
+
+/**
+ * Holds the context the completion-order control fits: tall enough that a job over every row runs far
+ * longer than a job over a dozen.
+ */
+export const LONG_FITTER_CASE: FitterCase = Object.freeze({
+	rows: 1200,
+	columns: 48,
+	classes: 2,
+	folds: 3,
+	seed: 1310,
+})
+
+/**
+ * Holds the context the mid-batch abort proof fits: one job over every row takes 300 steps of about
+ * 21.5 million multiply-adds, seconds on one worker, so an abort a few slices in lands while the job
+ * runs.
+ */
+export const ABORT_FITTER_CASE: FitterCase = Object.freeze({
+	rows: 2000,
+	columns: 768,
+	classes: 7,
+	folds: 3,
+	seed: 1320,
+})
+
+/** Lists the worker counts the threaded fit runs at: one, two, three, and seven workers. */
+export const THREAD_SIZES: readonly number[] = Object.freeze([1, 2, 3, 7])
+
+/** Lists the L2 strengths the fitter jobs run under: none, a weak one, and a strong one. */
+export const FITTER_PENALTIES: readonly number[] = Object.freeze([0, 1e-4, 1])
+
+/** Holds the noul over refunds the integration proofs fit a head for, as the guide's flagship does. */
+export const REFUND_QUESTION: JudgeQuestion = Object.freeze({
+	form: 'noul',
+	instructions: 'Does the customer ask for money back?',
+	criteria: { true: 'A refund is asked for.', false: 'No refund is asked for.' },
+})
+
+/** Holds the three-way choice over the guide's row categories. */
+export const TOPIC_QUESTION: JudgeQuestion = Object.freeze({
+	form: 'choice',
+	instructions: 'What does the customer write about?',
+	criteria: { refund: 'Money back.', chatter: 'Small talk.', fact: 'A fact about the order.' },
+})
+
+/** Holds the texts of the guide's flagship rows by category. */
+export const TOPIC_TEXTS = Object.freeze({
+	refund: ['refund me', 'money back', 'return it', 'pay me back', 'my refund', 'refund now'],
+	chatter: ['hello', 'nice day', 'thanks', 'how are you', 'good night'],
+	fact: ['it is blue', 'it is big', 'ships today', 'costs ten', 'size m'],
+})
+
+/** Holds the guide's flagship rows: 6 refunds, 5 chatter, and 5 facts, as `user:` states. */
+export const TOPIC_ROWS: readonly TrainerRow[] = Object.freeze(
+	Object.entries(TOPIC_TEXTS).flatMap(([label, states]) =>
+		states.map((text) => ({ state: `user: ${text}`, label })),
+	),
+)
 
 /** Holds the base digest a table backbone reports. */
 export const TABLE_DIGEST: Digest = 'ab'.repeat(32)
@@ -512,6 +601,108 @@ export function viewHeadBytes(
 	const fitted = Float64Array.of(calibration.temperature, ...calibration.bias)
 	return [weights.matrix, weights.bias, weights.mean, weights.scale, fitted].map((values) =>
 		viewBytes(values),
+	)
+}
+
+/**
+ * Views the bytes of a head's matrix, bias, mean, and scale, so two heads compare bit for bit.
+ *
+ * @param weights - The head's weights
+ * @returns The four byte views, in that order
+ */
+export function viewWeightBytes(weights: HeadWeights): readonly Uint8Array[] {
+	return [weights.matrix, weights.bias, weights.mean, weights.scale].map((values) =>
+		viewBytes(values),
+	)
+}
+
+/**
+ * Creates a thread host that starts no worker, as an inert boundary stub of learn's
+ * `ThreadHostInterface`: `start` resolves at once, `wait` returns at once, and every call reaches the
+ * handler.
+ *
+ * @param size - The worker count the host reports
+ * @param record - Receives each call's name, and the setup a start was handed
+ * @returns The host
+ */
+export function createInertHost(size: number, record: InertHostHandler): ThreadHostInterface {
+	return {
+		size,
+		async start(_program, setup): Promise<void> {
+			record('start', setup)
+		},
+		wait(): void {
+			record('wait', undefined)
+		},
+		async destroy(): Promise<void> {
+			record('destroy', undefined)
+		},
+	}
+}
+
+/**
+ * Extracts the code of the `LearnError` a settled outcome was rejected with.
+ *
+ * @param outcome - The settled outcome
+ * @returns The code, or undefined when the outcome fulfilled or rejected with another value
+ */
+export function extractCode(outcome: Readonly<PromiseSettledResult<unknown>>): string | undefined {
+	return outcome.status === 'rejected' && isLearnError(outcome.reason)
+		? outcome.reason.code
+		: undefined
+}
+
+/**
+ * Reads the shared buffer a record holds under a key, such as a thread setup's features.
+ *
+ * @param record - The record
+ * @param key - The member to read
+ * @returns The buffer
+ */
+export function readSharedBuffer(record: unknown, key: string): SharedArrayBuffer {
+	const value: unknown = Reflect.get(Object(record), key)
+	if (value instanceof SharedArrayBuffer) return value
+	throw new Error(`The record holds no SharedArrayBuffer under ${JSON.stringify(key)}.`)
+}
+
+/**
+ * Builds a fitter context from a seeded mulberry32 source: features from -2 to 2, drawn row by row,
+ * and row `r` labelled `r` modulo the classes.
+ *
+ * @param fitterCase - The context's size and seed
+ * @returns The context
+ */
+export function buildFitContext(fitterCase: FitterCase): FitterContext {
+	const random = seededRandom(fitterCase.seed)
+	return {
+		features: Array.from({ length: fitterCase.rows }, () =>
+			Float32Array.from({ length: fitterCase.columns }, () => 4 * random() - 2),
+		),
+		labels: Array.from({ length: fitterCase.rows }, (_, row) => row % fitterCase.classes),
+		classes: fitterCase.classes,
+	}
+}
+
+/**
+ * Builds one fit job per penalty and fold: fold `f` of `folds` leaves out the rows whose index
+ * modulo `folds` is `f`, so a fold count coprime to the label count leaves every label in each job.
+ *
+ * @param rows - The row count
+ * @param folds - The fold count
+ * @param penalties - The L2 strengths, in job order
+ * @returns The jobs, penalty by penalty and fold by fold
+ */
+export function buildFoldJobs(
+	rows: number,
+	folds: number,
+	penalties: readonly number[],
+): readonly FitJob[] {
+	const indexes = Array.from({ length: rows }, (_, row) => row)
+	return penalties.flatMap((penalty) =>
+		Array.from({ length: folds }, (_, fold) => ({
+			rows: indexes.filter((row) => row % folds !== fold),
+			penalty,
+		})),
 	)
 }
 

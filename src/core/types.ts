@@ -1,5 +1,11 @@
 import type { JudgeQuestion } from '@orkestrel/agent'
-import type { BackboneInterface, HeadRecord, HeadWeights } from '@orkestrel/learn'
+import type {
+	BackboneInterface,
+	HeadRecord,
+	HeadWeights,
+	ThreadHostInterface,
+	ThreadSetup,
+} from '@orkestrel/learn'
 
 /**
  * Carries one labelled training row: the state text a backbone reads and the label it carries.
@@ -34,7 +40,10 @@ export interface TrainerRow {
  * `repeats` is the number of fold assignments the cross-validated readings average. Default: 1.
  * `seed` seeds repeat `r`'s assignment with `seed + r`. Default: 0. `penalties` is the L2 grid; with
  * more than one, the trainer chooses by cross-validation inside the rows the head fits on. Default:
- * `TRAINER_PENALTIES`.
+ * `TRAINER_PENALTIES`. `threads` creates the thread host the fits run across; the trainer calls it
+ * once per `execute`, runs every fold fit and every penalty's inner fit on the host's workers through
+ * a `ThreadFitter`, and destroys the host before `execute` settles. A head is byte-identical at any
+ * worker count. Without it, the fits run in turn on the calling thread through a `SerialFitter`.
  *
  * @example
  * ```ts
@@ -63,6 +72,8 @@ export interface TrainerOptions {
 	readonly seed?: number
 	/** Holds the L2 strengths to choose from. */
 	readonly penalties?: readonly number[]
+	/** Creates the thread host one `execute` fits across, which the trainer then owns. */
+	readonly threads?: () => ThreadHostInterface
 }
 
 /**
@@ -307,4 +318,124 @@ export interface FoldOutcome {
 	readonly weights: HeadWeights
 	/** Holds each scored row's logits, row by row. */
 	readonly logits: Float64Array
+}
+
+/**
+ * Carries one fit a fitter runs: the rows it fits on and its L2 strength.
+ *
+ * @remarks
+ * `rows` lists indexes into the fitter context's rows, strictly ascending, and they hold at least one
+ * row of every label, so each class weight is defined. The fit standardizes on those rows, weights
+ * each class inversely to its frequency among them, and takes `FIT_STEPS` full-batch Adam steps at
+ * `FIT_RATE` from zero.
+ *
+ * @example
+ * ```ts
+ * const job: FitJob = { rows: split.train, penalty: 0.1 }
+ * ```
+ */
+export interface FitJob {
+	/** Holds the indexes of the rows the fit reads, ascending. */
+	readonly rows: readonly number[]
+	/** Holds the L2 strength on every weight but the biases. */
+	readonly penalty: number
+}
+
+/**
+ * Carries the rows a fitter fits its jobs over: each row's feature and head label, and the label
+ * count.
+ *
+ * @remarks
+ * Every feature has one width, and each label is an integer from 0 to `classes - 1`. `classes` is at
+ * least 2; a two-label fit is logistic, as `computeOutputs` states.
+ *
+ * @example
+ * ```ts
+ * const context: FitterContext = { features, labels: [0, 1, 1, 0], classes: 2 }
+ * ```
+ */
+export interface FitterContext {
+	/** Holds each row's feature. */
+	readonly features: readonly Float32Array[]
+	/** Holds each row's head label index. */
+	readonly labels: readonly number[]
+	/** Holds the number of head labels. */
+	readonly classes: number
+}
+
+/**
+ * Fits one head per job over the rows of one context, and returns the heads in job order.
+ *
+ * @remarks
+ * `SerialFitter` runs the jobs in turn on the calling thread, and `ThreadFitter` runs them across a
+ * thread host's workers. Both run one arithmetic, so a job's head is byte-identical whichever runs it.
+ *
+ * @example
+ * ```ts
+ * await fitter.start({ features, labels, classes: 2 })
+ * const [head] = await fitter.fit([{ rows: [0, 1, 2, 3], penalty: 0.1 }])
+ * await fitter.destroy()
+ * ```
+ */
+export interface FitterInterface {
+	/**
+	 * Takes the rows every later fit reads.
+	 *
+	 * @param context - The features, the labels, and the label count
+	 * @param signal - Cancels the start; it then rejects with the `ABORT` code
+	 */
+	start(context: FitterContext, signal?: AbortSignal): Promise<void>
+	/**
+	 * Fits one head per job and returns the heads in job order.
+	 *
+	 * @param jobs - The fits to run
+	 * @param signal - Cancels the fits; they then reject with the `ABORT` code
+	 * @returns Each job's head weights, in job order
+	 */
+	fit(jobs: readonly FitJob[], signal?: AbortSignal): Promise<readonly HeadWeights[]>
+	/** Releases what the fitter holds; a second call does nothing. */
+	destroy(): Promise<void>
+}
+
+/**
+ * Carries what a thread fitter sends each worker of `FIT_PROGRAM`: the control slots, the shared
+ * rows and regions, and their shape.
+ *
+ * @remarks
+ * `features` holds the rows' features as single-precision values, row by row, and `labels` each row's
+ * label as a 32-bit integer. `members` holds one byte per row for each of `capacity` jobs, 1 where the
+ * job fits on the row. `penalties` holds each job's L2 strength in double precision. `results` holds
+ * `stride` doubles per job: the fit's column means, its column scales, then its model, per output the
+ * column weights then the bias. `message` holds the first fault's text as UTF-16 code units, ended by a
+ * 0. The control slots are the ones `FIT_SLOTS` names.
+ *
+ * @example
+ * ```ts
+ * const setup = buildFitSetup({ features, labels, classes: 2 }, 64)
+ * await host.start(FIT_PROGRAM, setup)
+ * ```
+ */
+export interface FitSetup extends ThreadSetup {
+	/** Holds the rows' features, row by row. */
+	readonly features: SharedArrayBuffer
+	/** Holds each row's head label index. */
+	readonly labels: SharedArrayBuffer
+	/** Holds each job's row membership, one byte per row. */
+	readonly members: SharedArrayBuffer
+	/** Holds each job's L2 strength. */
+	readonly penalties: SharedArrayBuffer
+	/** Holds each job's fitted means, scales, and model. */
+	readonly results: SharedArrayBuffer
+	/** Holds the first fault's text. */
+	readonly message: SharedArrayBuffer
+	/** Holds the number of rows. */
+	readonly rows: number
+	/** Holds the feature width. */
+	readonly columns: number
+	/** Holds the number of head labels. */
+	readonly classes: number
+	/** Holds the most jobs the regions hold at once. */
+	readonly capacity: number
+	/** Holds the number of doubles one job's result takes. */
+	readonly stride: number
 }

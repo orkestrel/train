@@ -1,3 +1,4 @@
+import type { ThreadHostInterface } from '@orkestrel/learn'
 import type { AdamState, TrainerSettings } from '@src/core'
 import {
 	buildHeadGGUF,
@@ -8,15 +9,18 @@ import {
 	UTF8_ENCODER,
 } from '@orkestrel/learn'
 import { isNDJSONError } from '@orkestrel/ndjson'
-import { captureError } from '@orkestrel/test'
+import { captureError, createRecorder } from '@orkestrel/test'
 import {
 	admitRows,
 	assignFolds,
 	buildFeatureMatrix,
+	buildFitSetup,
 	buildHeadWeights,
 	buildOperatingTable,
 	buildSplits,
 	CALIBRATION_PRIOR,
+	checkFitJobs,
+	checkFitterContext,
 	checkFolds,
 	checkLabels,
 	collectRows,
@@ -37,12 +41,15 @@ import {
 	computeStandard,
 	encodeStates,
 	extractScores,
+	FIT_MESSAGE,
 	FIT_RATE,
+	FIT_SLOTS,
 	FIT_STEPS,
 	fitCalibration,
 	inferRowLabels,
 	inferStrata,
 	poolOutcomes,
+	readFitWeights,
 	readTrainerRows,
 	renderRowRefusal,
 	resolveTrainerSettings,
@@ -59,6 +66,7 @@ import {
 	computeBaselineProbabilities,
 	computeCalibrationLoss,
 	computeWeightedLoss,
+	createInertHost,
 	createTableBackbone,
 	FIT_CASES,
 	FIT_CONTROL_CASE,
@@ -69,6 +77,7 @@ import {
 	stepBaselineAdam,
 	TABLE_DIGEST,
 	viewBytes,
+	viewWeightBytes,
 } from '../../setup.js'
 
 const backbone = createTableBackbone([['a', Float32Array.of(1, 2)]], { layers: 4, limit: 3 })
@@ -142,6 +151,19 @@ describe('resolveTrainerSettings', () => {
 		const args = [{ backbone, depth: 2, question: broken }]
 		const wrong = captureError(() => Reflect.apply(resolveTrainerSettings, undefined, args))
 		expect(isLearnError(wrong) && wrong.message).toMatch(/not a judge question/)
+	})
+
+	it('admits a threads function and refuses a threads value that is not one', () => {
+		const options = { backbone, depth: 2, question: CHOICE_QUESTION }
+		const resolved = resolveTrainerSettings({
+			...options,
+			threads: (): ThreadHostInterface => createInertHost(2, createRecorder().handler),
+		})
+		expect(resolved.folds).toBe(5)
+		const args = [{ ...options, threads: 15 }]
+		const error = captureError(() => Reflect.apply(resolveTrainerSettings, undefined, args))
+		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+		expect(isLearnError(error) && error.message).toMatch(/threads option is a function/)
 	})
 })
 
@@ -519,6 +541,131 @@ describe('buildHeadWeights', () => {
 		const weights = buildHeadWeights(Float64Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9), standard, 3)
 		expect(Array.from(weights.matrix)).toStrictEqual([1, 2, 4, 5, 7, 8])
 		expect(Array.from(weights.bias)).toStrictEqual([3, 6, 9])
+	})
+})
+
+describe('checkFitterContext', () => {
+	const features = [Float32Array.of(1, 2), Float32Array.of(3, 4), Float32Array.of(5, 6)]
+
+	it('passes rows of one width with one label per row inside the classes', () => {
+		expect(() => checkFitterContext({ features, labels: [0, 1, 2], classes: 3 })).not.toThrow()
+	})
+
+	it.each([
+		['1 class', { features, labels: [0, 0, 0], classes: 1 }, { classes: 1 }],
+		['a fractional class count', { features, labels: [0, 1, 0], classes: 2.5 }, { classes: 2.5 }],
+		['no row', { features: [], labels: [], classes: 2 }, { features: 0, labels: 0 }],
+		['a missing label', { features, labels: [0, 1], classes: 2 }, { features: 3, labels: 2 }],
+		[
+			'a narrower feature',
+			{ features: [...features, Float32Array.of(7)], labels: [0, 1, 0, 1], classes: 2 },
+			{ row: 3, width: 2 },
+		],
+		['a label past the classes', { features, labels: [0, 2, 1], classes: 2 }, { row: 1 }],
+		['a negative label', { features, labels: [0, -1, 1], classes: 2 }, { row: 1 }],
+		['a fractional label', { features, labels: [0, 1, 0.5], classes: 2 }, { row: 2 }],
+	])('refuses %s with the ARGUMENT code, naming the fault', (_, context, facts) => {
+		const error = captureError(() => checkFitterContext(context))
+		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+		expect(isLearnError(error) && error.context).toStrictEqual(facts)
+	})
+})
+
+describe('checkFitJobs', () => {
+	const labels = [0, 1, 2, 0, 1, 2]
+
+	it('passes ascending jobs that hold every label, and an empty list', () => {
+		expect(() =>
+			checkFitJobs(
+				[
+					{ rows: [0, 1, 2], penalty: 0 },
+					{ rows: [1, 3, 4, 5], penalty: 1 },
+				],
+				labels,
+				3,
+			),
+		).not.toThrow()
+		expect(() => checkFitJobs([], labels, 3)).not.toThrow()
+	})
+
+	it.each([
+		['a negative penalty', { rows: [0, 1, 2], penalty: -1 }, { job: 1 }],
+		['an infinite penalty', { rows: [0, 1, 2], penalty: Number.POSITIVE_INFINITY }, { job: 1 }],
+		['a NaN penalty', { rows: [0, 1, 2], penalty: Number.NaN }, { job: 1 }],
+		['a descending row', { rows: [0, 2, 1], penalty: 0 }, { job: 1, place: 2 }],
+		['a repeated row', { rows: [0, 1, 1, 2], penalty: 0 }, { job: 1, place: 2 }],
+		['a row past the end', { rows: [0, 1, 2, 6], penalty: 0 }, { job: 1, place: 3 }],
+		['a negative row', { rows: [-1, 0, 1, 2], penalty: 0 }, { job: 1, place: 0 }],
+		['a fractional row', { rows: [0, 0.5, 1, 2], penalty: 0 }, { job: 1, place: 1 }],
+		['no row of a label', { rows: [0, 1, 3, 4], penalty: 0 }, { job: 1, label: 2 }],
+		['no row at all', { rows: [], penalty: 0 }, { job: 1, label: 0 }],
+	])('refuses a job with %s, naming the job', (_, job, facts) => {
+		const error = captureError(() =>
+			checkFitJobs([{ rows: [0, 1, 2], penalty: 0 }, job], labels, 3),
+		)
+		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+		expect(isLearnError(error) && error.context).toStrictEqual(facts)
+	})
+
+	it('reads the labels from a typed array as from a list', () => {
+		const error = captureError(() =>
+			checkFitJobs([{ rows: [0, 1], penalty: 0 }], Int32Array.from(labels), 3),
+		)
+		expect(isLearnError(error) && error.context).toStrictEqual({ job: 0, label: 2 })
+	})
+})
+
+describe('buildFitSetup', () => {
+	const features = [Float32Array.of(1.5, -2), Float32Array.of(0.25, 8), Float32Array.of(3, 4)]
+
+	it('copies the rows into shared memory and sizes every region for the capacity', () => {
+		const setup = buildFitSetup({ features, labels: [0, 1, 1], classes: 2 }, 4)
+		expect(Array.from(new Float32Array(setup.features))).toStrictEqual([1.5, -2, 0.25, 8, 3, 4])
+		expect(Array.from(new Int32Array(setup.labels))).toStrictEqual([0, 1, 1])
+		expect(new Int32Array(setup.control).length).toBe(Object.keys(FIT_SLOTS).length)
+		expect(Array.from(new Int32Array(setup.control)).every((slot) => slot === 0)).toBe(true)
+		expect([setup.rows, setup.columns, setup.classes, setup.capacity]).toStrictEqual([3, 2, 2, 4])
+		expect(setup.stride).toBe(2 + 2 + 1 * 3)
+		expect(new Uint8Array(setup.members).length).toBe(4 * 3)
+		expect(new Float64Array(setup.penalties).length).toBe(4)
+		expect(new Float64Array(setup.results).length).toBe(4 * 7)
+		expect(new Uint16Array(setup.message).length).toBe(FIT_MESSAGE)
+	})
+
+	it('sizes a softmax result by one model row per label', () => {
+		const setup = buildFitSetup({ features, labels: [0, 1, 2], classes: 3 }, 1)
+		expect(setup.stride).toBe(2 + 2 + 3 * 3)
+	})
+
+	it('keeps no reference to the caller rows', () => {
+		const row = Float32Array.of(1, 2)
+		const setup = buildFitSetup(
+			{ features: [row, Float32Array.of(3, 4)], labels: [0, 1], classes: 2 },
+			1,
+		)
+		row[0] = 9
+		expect(new Float32Array(setup.features)[0]).toBe(1)
+	})
+})
+
+describe('readFitWeights', () => {
+	it('reads a job slot as the means, the scales, then the model, as buildHeadWeights builds it', () => {
+		const features = [Float32Array.of(0, 0), Float32Array.of(0, 0)]
+		const setup = buildFitSetup({ features, labels: [0, 1], classes: 3 }, 2)
+		const results = new Float64Array(setup.results)
+		const slot = Float64Array.from({ length: setup.stride }, (_, index) => index + 0.5)
+		results.set(slot, setup.stride)
+		const weights = readFitWeights(results, 1, setup)
+		const expected = buildHeadWeights(
+			slot.subarray(4),
+			{ mean: slot.subarray(0, 2), scale: slot.subarray(2, 4) },
+			3,
+		)
+		expect(viewWeightBytes(weights)).toStrictEqual(viewWeightBytes(expected))
+		expect(Array.from(weights.mean)).toStrictEqual([0.5, 1.5])
+		expect(Array.from(weights.bias)).toStrictEqual([6.5, 9.5, 12.5])
+		results.fill(0)
+		expect(Array.from(weights.mean)).toStrictEqual([0.5, 1.5])
 	})
 })
 

@@ -148,7 +148,8 @@ rows before it embeds any. The constructor throws with the `ARGUMENT` code, as t
 - a depth that is not an integer from 1 to the backbone's layers;
 - a `target` beside a question that is not a noul;
 - repeats that are not a positive integer, a seed that is not a safe integer, and penalties that
-  are empty or hold a value that is not finite and non-negative.
+  are empty or hold a value that is not finite and non-negative;
+- a `threads` option that is not a function.
 
 The `execute` method rejects with the `ARGUMENT` code, before the first forward, for each of these
 inputs:
@@ -161,9 +162,10 @@ inputs:
 - a state that encodes to no token, or to more than `backbone.limit` tokens.
 
 A signal passed to `execute` cancels the run with the `ABORT` code. The trainer checks it before it
-reads the rows and before each optimizer step of a head fit, where it also yields the thread, and
-the backbone checks it before each forward. The following fence continues inside the same `try`
-block and asks for more folds than the `true` label has rows:
+reads the rows, before the fits start, and before each optimizer step of a head fit, where it also
+yields the thread; a threaded fit checks it between the slices it waits in. The backbone checks it
+before each forward. The following fence continues inside the same `try` block and asks for more
+folds than the `true` label has rows:
 
 ```ts
 import { isLearnError } from '@orkestrel/learn'
@@ -263,6 +265,80 @@ file.name === `${await digestBytes(fitted.bytes)}.gguf` // true
 The file's type is `HEAD_FILE_TYPE`, opaque bytes, because GGUF has no registered media type. A
 page stores the file, or offers it for download through `URL.createObjectURL`.
 
+## Fit across threads
+
+Each fold fit of a repeat and each inner fit of a penalty is an independent job: it reads only its
+rows, their labels, and its penalty. Pass the `threads` option a function that creates a thread
+host of `@orkestrel/learn`, and the trainer runs every job of the penalty choice as one batch, and
+every fold fit of every repeat as another, across the host's workers. The trainer calls the
+function once per `execute`, before the first forward, and owns the host it returns: it destroys
+the host before `execute` settles, on every path. It never holds a host it did not create, so it
+destroys none. The following fence continues inside the `try` block of the section on training a
+head, and fits the same head across 4 Node workers:
+
+```ts
+import { createNodeThreadHost } from '@orkestrel/learn/server'
+
+const threaded = new Trainer({
+	backbone,
+	depth: 2,
+	question: refund,
+	target: 'refund',
+	folds: 3,
+	threads: () => createNodeThreadHost({ size: 4 }),
+})
+const parallel = await threaded.execute(rows)
+parallel.bytes.join() === result.bytes.join() // true
+```
+
+The head file is byte-identical at any worker count, and so is every reading. A `ThreadFitter`
+copies the features and labels into shared memory once. Each worker claims job indexes through
+`Atomics.add`, fits each claimed job whole through the arithmetic of the `SerialFitter`, and writes
+the job's model into that job's own result slot, so the heads are read by job index and no
+completion order moves them. The calling thread waits in the host's `wait` for slices of
+`FIT_SLICE` milliseconds and reads the signal between them; an abort stops every worker at its next
+Adam step and rejects with the `ABORT` code. The workers run `FIT_PROGRAM`, a hand-written copy of
+the fit arithmetic, because a function's own text is the text the running build holds, and both
+Vite's module runner and a consumer's minifier rewrite the names in it. The tests hold every head
+the program fits byte-equal to the `SerialFitter`'s at 1, 2, 3, and 7 workers.
+
+On a page, pass the `createWebThreadHost` factory of `@orkestrel/learn/browser`, whose workers
+share memory only on a cross-origin isolated page. On a host without `SharedArrayBuffer`, `execute`
+rejects with the `HOST` code before the first forward; a host whose own `start` refuses, such as a
+page that holds `SharedArrayBuffer` but is not isolated, rejects with that code after the forwards.
+
+Both fitters run alone, over any rows and jobs a caller holds. The following fence fits two jobs
+over six labelled rows, in turn and then across 2 Node workers, where `FEATURES` stands for six
+feature rows of one width:
+
+```ts
+import { createNodeThreadHost } from '@orkestrel/learn/server'
+import { SerialFitter, ThreadFitter } from '@orkestrel/train'
+
+const context = { features: FEATURES, labels: [0, 1, 0, 1, 0, 1], classes: 2 }
+const jobs = [
+	{ rows: [0, 1, 2, 3], penalty: 0.1 },
+	{ rows: [2, 3, 4, 5], penalty: 0.1 },
+]
+const serial = new SerialFitter()
+await serial.start(context)
+const expected = await serial.fit(jobs)
+await serial.destroy()
+
+const fitter = new ThreadFitter(createNodeThreadHost({ size: 2 }))
+try {
+	await fitter.start(context)
+	const heads = await fitter.fit(jobs)
+	heads[1]?.matrix.join() === expected[1]?.matrix.join() // true
+} finally {
+	await fitter.destroy()
+}
+```
+
+A job lists its rows strictly ascending and holds a row of every label, as the `checkFitJobs`
+function states. A thread fitter holds `FIT_BATCH` jobs at once, or as many as its host has workers
+if more, and runs a longer list in batches.
+
 ## The method
 
 The `execute` method runs these steps in order:
@@ -342,7 +418,8 @@ holds 576 values, from depth 18 of SmolLM2-135M. The probe runs 5 folds and 5 re
   measured as the run's time less its forwards.
 - **The 7-way fit:** 108.7 s on one thread, over the features the binary run embedded.
 
-The fit runs on the calling thread, outside the backbone's workers.
+Without the `threads` option, the fit runs on the calling thread, outside the backbone's workers.
+These fit readings are that serial fit's.
 
 ## Surface
 
@@ -354,17 +431,17 @@ projection of the declaration.
 The trainer class and the types its options and result take, from
 [`Trainer.ts`](../src/core/trainers/Trainer.ts) and [`types.ts`](../src/core/types.ts):
 
-| Name               | Kind      | Signature                                                                     | Summary                                                                                                                                   |
-| ------------------ | --------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `Trainer`          | class     | `new (options: TrainerOptions) => TrainerInterface`                           | Fits and calibrates a frozen-feature decision head over a learn backbone's features, and writes the head file learn's `createHead` loads. |
-| `TrainerInterface` | interface | `{ execute() }`                                                               | Fits and calibrates a frozen-feature decision head over a learn backbone's features.                                                      |
-| `TrainerOptions`   | interface | `{ backbone, depth, question, target?, folds?, repeats?, seed?, penalties? }` | Configures a trainer: the backbone it reads features through, the depth, the question the head answers, and the cross-validation it runs. |
-| `TrainerSettings`  | interface | `{ depth, labels, target, folds, repeats, seed, penalties }`                  | Carries a trainer's options with every default applied and every value checked.                                                           |
-| `TrainerRow`       | interface | `{ state, label }`                                                            | Carries one labelled training row: the state text a backbone reads and the label it carries.                                              |
-| `TrainerResult`    | interface | `{ bytes, record, weights, labels, selection, held }`                         | Carries a trained head: its file, its record and weights, and the readings of its fit.                                                    |
-| `TrainerLabel`     | interface | `{ label, rows, auc, table }`                                                 | Carries one head label's readings: its row count, its cross-validated AUC, and its operating table.                                       |
-| `TrainerCut`       | interface | `{ cutoff, caught, mistaken }`                                                | Carries one point of an operating table: a cutoff on a label's calibrated probability and the rows it flags.                              |
-| `TrainerSelection` | interface | `{ penalty, auc }`                                                            | Carries one L2 strength's reading in the trainer's choice.                                                                                |
+| Name               | Kind      | Signature                                                                               | Summary                                                                                                                                   |
+| ------------------ | --------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `Trainer`          | class     | `new (options: TrainerOptions) => TrainerInterface`                                     | Fits and calibrates a frozen-feature decision head over a learn backbone's features, and writes the head file learn's `createHead` loads. |
+| `TrainerInterface` | interface | `{ execute() }`                                                                         | Fits and calibrates a frozen-feature decision head over a learn backbone's features.                                                      |
+| `TrainerOptions`   | interface | `{ backbone, depth, question, target?, folds?, repeats?, seed?, penalties?, threads? }` | Configures a trainer: the backbone it reads features through, the depth, the question the head answers, and the cross-validation it runs. |
+| `TrainerSettings`  | interface | `{ depth, labels, target, folds, repeats, seed, penalties }`                            | Carries a trainer's options with every default applied and every value checked.                                                           |
+| `TrainerRow`       | interface | `{ state, label }`                                                                      | Carries one labelled training row: the state text a backbone reads and the label it carries.                                              |
+| `TrainerResult`    | interface | `{ bytes, record, weights, labels, selection, held }`                                   | Carries a trained head: its file, its record and weights, and the readings of its fit.                                                    |
+| `TrainerLabel`     | interface | `{ label, rows, auc, table }`                                                           | Carries one head label's readings: its row count, its cross-validated AUC, and its operating table.                                       |
+| `TrainerCut`       | interface | `{ cutoff, caught, mistaken }`                                                          | Carries one point of an operating table: a cutoff on a label's calibrated probability and the rows it flags.                              |
+| `TrainerSelection` | interface | `{ penalty, auc }`                                                                      | Carries one L2 strength's reading in the trainer's choice.                                                                                |
 
 ### Fit types
 
@@ -450,6 +527,40 @@ The class weights, the standardization, and the optimizer, from
 | `stepAdam`             | function | `(state: AdamState, gradient: Float64Array, step: number, rate: number) => AdamState`                                  | Takes one Adam step, returning the next parameters and moment estimates.                                    |
 | `buildHeadWeights`     | function | `(model: Float64Array, standard: FeatureStandard, classes: number) => HeadWeights`                                     | Builds a head's weights from a fitted model and its standardization, in single precision.                   |
 
+### Fitters
+
+The fitters the trainer runs its jobs through, the jobs and rows they take, and the checks that
+refuse them, from [`SerialFitter.ts`](../src/core/fitters/SerialFitter.ts),
+[`ThreadFitter.ts`](../src/core/fitters/ThreadFitter.ts), [`types.ts`](../src/core/types.ts), and
+[`helpers.ts`](../src/core/helpers.ts):
+
+| Name                 | Kind      | Signature                                                                       | Summary                                                                                               |
+| -------------------- | --------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `FitterInterface`    | interface | `{ start(), fit(), destroy() }`                                                 | Fits one head per job over the rows of one context, and returns the heads in job order.               |
+| `SerialFitter`       | class     | `new () => FitterInterface`                                                     | Fits one head per job in turn on the calling thread.                                                  |
+| `ThreadFitter`       | class     | `new (host: ThreadHostInterface) => FitterInterface`                            | Fits one head per job across the worker threads of a host, over one shared copy of the rows.          |
+| `FitJob`             | interface | `{ rows, penalty }`                                                             | Carries one fit a fitter runs: the rows it fits on and its L2 strength.                               |
+| `FitterContext`      | interface | `{ features, labels, classes }`                                                 | Carries the rows a fitter fits its jobs over: each row's feature and head label, and the label count. |
+| `checkFitterContext` | function  | `(context: FitterContext) => void`                                              | Refuses a fitter context whose rows a fit cannot read.                                                |
+| `checkFitJobs`       | function  | `(jobs: readonly FitJob[], labels: ArrayLike<number>, classes: number) => void` | Refuses a fit job list that a fitter over rows with these labels cannot run.                          |
+
+### The thread protocol
+
+The shared memory and the program a thread fitter's workers run, from
+[`types.ts`](../src/core/types.ts), [`constants.ts`](../src/core/constants.ts), and
+[`helpers.ts`](../src/core/helpers.ts):
+
+| Name             | Kind      | Signature                                                                                              | Summary                                                                                                                           |
+| ---------------- | --------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `FitSetup`       | interface | `{ features, labels, members, penalties, results, message, rows, columns, classes, capacity, stride }` | Carries what a thread fitter sends each worker of `FIT_PROGRAM`: the control slots, the shared rows and regions, and their shape. |
+| `buildFitSetup`  | function  | `(context: FitterContext, capacity: number) => FitSetup`                                               | Builds the shared memory a thread fitter hands every worker of `FIT_PROGRAM`, with the context's features and labels copied in.   |
+| `readFitWeights` | function  | `(results: Float64Array, job: number, setup: FitSetup) => HeadWeights`                                 | Reads one job's head weights from a thread fitter's result region.                                                                |
+| `FIT_PROGRAM`    | const     | `ThreadProgram`                                                                                        | Holds the program a thread fitter runs on every worker: the fit arithmetic and the job loop.                                      |
+| `FIT_SLOTS`      | const     | `Readonly<{ generation: 0; count: 1; next: 2; idle: 3; halt: 4; fault: 5; ready: 6; }>`                | Maps each control slot of a thread fitter's shared protocol to its index in the control buffer.                                   |
+| `FIT_SLICE`      | const     | `25`                                                                                                   | Holds the longest time, in milliseconds, a thread fitter blocks in its host's `wait` before it reads the signal.                  |
+| `FIT_BATCH`      | const     | `64`                                                                                                   | Holds the fewest jobs a thread fitter's shared regions hold at once.                                                              |
+| `FIT_MESSAGE`    | const     | `256`                                                                                                  | Holds the most UTF-16 code units of a worker fault's text a thread fitter reports, its ending 0 included.                         |
+
 ### Scoring and calibration
 
 The logits, the readings, the penalty choice, the calibration, and the head file's name, from
@@ -494,13 +605,38 @@ The browser adapters, published through `@orkestrel/train/browser`, from
 ## Methods
 
 The public methods of each behavioral interface, one table per type. The `Trainer` class implements
-`TrainerInterface` and exposes exactly its method.
+`TrainerInterface` and exposes exactly its method. The `SerialFitter` and `ThreadFitter` classes
+implement `FitterInterface`, expose exactly its methods, and each carries its own table.
 
 #### `TrainerInterface`
 
 | Method    | Returns                  | Summary                                                                              |
 | --------- | ------------------------ | ------------------------------------------------------------------------------------ |
 | `execute` | `Promise<TrainerResult>` | Embeds the rows, cross-validates, fits, and calibrates a head, and returns its file. |
+
+#### `FitterInterface`
+
+| Method    | Returns                           | Summary                                                     |
+| --------- | --------------------------------- | ----------------------------------------------------------- |
+| `start`   | `Promise<void>`                   | Takes the rows every later fit reads.                       |
+| `fit`     | `Promise<readonly HeadWeights[]>` | Fits one head per job and returns the heads in job order.   |
+| `destroy` | `Promise<void>`                   | Releases what the fitter holds; a second call does nothing. |
+
+#### `SerialFitter`
+
+| Method    | Returns                           | Summary                                                   |
+| --------- | --------------------------------- | --------------------------------------------------------- |
+| `start`   | `Promise<void>`                   | Takes the rows every later fit reads.                     |
+| `fit`     | `Promise<readonly HeadWeights[]>` | Fits one head per job and returns the heads in job order. |
+| `destroy` | `Promise<void>`                   | Releases the rows; a second call does nothing.            |
+
+#### `ThreadFitter`
+
+| Method    | Returns                           | Summary                                                                      |
+| --------- | --------------------------------- | ---------------------------------------------------------------------------- |
+| `start`   | `Promise<void>`                   | Copies the rows into shared memory and starts the host's workers on them.    |
+| `fit`     | `Promise<readonly HeadWeights[]>` | Fits one head per job across the workers and returns the heads in job order. |
+| `destroy` | `Promise<void>`                   | Halts the workers and destroys the host; a second call does nothing.         |
 
 ## Tests
 
@@ -514,6 +650,15 @@ The proofs behind this guide, by subject:
 - [`tests/src/core/helpers.test.ts`](../tests/src/core/helpers.test.ts): the settings, the folds,
   the class weights, the gradients against their definitions, the AUC, the operating table, the
   calibration, the digests, and the NDJSON row reader.
+- [`tests/src/core/fitters/SerialFitter.test.ts`](../tests/src/core/fitters/SerialFitter.test.ts):
+  the serial fits against the one-sum baseline, the owned copy of the rows, and the refusals.
+- [`tests/src/core/fitters/ThreadFitter.test.ts`](../tests/src/core/fitters/ThreadFitter.test.ts):
+  the shared setup a host receives, and the refusals before and after the host starts.
+- [`tests/src/server/integration.test.ts`](../tests/src/server/integration.test.ts): the threaded
+  fits and the threaded trainer byte-identical to the serial ones at 1, 2, 3, and 7 Node workers,
+  the completion-order control, the abort mid-batch, and a refused host start.
+- [`tests/src/browser/integration.test.ts`](../tests/src/browser/integration.test.ts): the `HOST`
+  refusal on a page that is not cross-origin isolated.
 - [`tests/src/core/validators.test.ts`](../tests/src/core/validators.test.ts): the row guard.
 - [`tests/src/server/helpers.test.ts`](../tests/src/server/helpers.test.ts): NDJSON files and
   head-file writes.

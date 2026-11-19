@@ -1,8 +1,12 @@
 import type { JudgeQuestion } from '@orkestrel/agent'
-import type { BackboneInterface, Calibration, HeadRecord, HeadWeights } from '@orkestrel/learn'
 import type {
-	AdamState,
-	FitTask,
+	BackboneInterface,
+	Calibration,
+	HeadRecord,
+	ThreadHostInterface,
+} from '@orkestrel/learn'
+import type {
+	FitterInterface,
 	FoldOutcome,
 	FoldSplit,
 	TrainerInterface,
@@ -12,35 +16,22 @@ import type {
 	TrainerSelection,
 	TrainerSettings,
 } from '../types.js'
-import {
-	buildHeadGGUF,
-	checkSignal,
-	computeSignature,
-	LearnError,
-	yieldTurn,
-} from '@orkestrel/learn'
-import { FIT_RATE, FIT_STEPS } from '../constants.js'
+import { buildHeadGGUF, checkSignal, computeSignature, LearnError } from '@orkestrel/learn'
+import { SerialFitter } from '../fitters/SerialFitter.js'
+import { ThreadFitter } from '../fitters/ThreadFitter.js'
 import {
 	admitRows,
 	assignFolds,
-	buildFeatureMatrix,
-	buildHeadWeights,
 	buildOperatingTable,
 	buildSplits,
 	checkFolds,
 	checkLabels,
 	collectRows,
 	computeAccuracy,
-	computeClassWeights,
 	computeDatasetDigest,
 	computeDistributions,
-	computeErrors,
-	computeGradient,
 	computeHeadLogits,
 	computeLabelAUCs,
-	computeOutputs,
-	computeProbabilities,
-	computeStandard,
 	encodeStates,
 	extractScores,
 	fitCalibration,
@@ -49,7 +40,6 @@ import {
 	poolOutcomes,
 	resolveTrainerSettings,
 	selectPenalty,
-	stepAdam,
 } from '../helpers.js'
 
 /**
@@ -75,10 +65,19 @@ import {
  * - **Reports an operating table** per label from the first repeat's out-of-fold logits under the
  *   head's calibration; the caller picks the cutoff.
  *
+ * Every penalty's inner fits run as one batch of independent jobs, and every repeat's fold fits as
+ * another. Without the `threads` option, a `SerialFitter` runs them in turn on the calling thread.
+ * With it, the trainer calls `threads` once per `execute`, before the first forward, and runs the
+ * batches through a `ThreadFitter` over the host it returns; the result is byte-identical. The
+ * trainer owns that host: it destroys it before `execute` settles, on every path. It never holds a
+ * host it did not create, so it destroys none.
+ *
  * Every refusal rejects with a `LearnError`: the `ARGUMENT` code for rows `admitRows`,
- * `inferRowLabels`, `checkLabels`, `checkFolds`, or `encodeStates` refuses, and the `ABORT` code when
- * the signal aborts, checked before the rows are read, before each forward, and before each
- * optimizer step of a head fit, which yields the thread. The constructor throws as
+ * `inferRowLabels`, `checkLabels`, `checkFolds`, or `encodeStates` refuses; the `HOST` code, before
+ * any forward, when `threads` is given on a host without `SharedArrayBuffer`; the codes the host's
+ * own `start` rejects with, after the forwards; and the `ABORT` code when the signal aborts, checked
+ * before the rows are read, before each forward, before the fits start, and before each optimizer
+ * step of a head fit, or between the slices a threaded fit waits in. The constructor throws as
  * `resolveTrainerSettings` states.
  *
  * @example
@@ -92,16 +91,19 @@ export class Trainer implements TrainerInterface {
 	readonly #backbone: BackboneInterface
 	readonly #question: JudgeQuestion
 	readonly #settings: TrainerSettings
+	readonly #threads: (() => ThreadHostInterface) | undefined
 
 	/**
 	 * Creates a trainer over a backbone and a question.
 	 *
-	 * @param options - The backbone, the depth, the question, and the cross-validation settings
+	 * @param options - The backbone, the depth, the question, the cross-validation settings, and the
+	 * thread host factory
 	 */
 	constructor(options: TrainerOptions) {
 		this.#settings = resolveTrainerSettings(options)
 		this.#backbone = options.backbone
 		this.#question = options.question
+		this.#threads = options.threads
 	}
 
 	/**
@@ -114,7 +116,6 @@ export class Trainer implements TrainerInterface {
 	async execute(rows: readonly TrainerRow[], signal?: AbortSignal): Promise<TrainerResult> {
 		checkSignal(signal, 'The training')
 		const settings = this.#settings
-		const backbone = this.#backbone
 		const admitted = admitRows(rows)
 		const labels = inferRowLabels(admitted, settings)
 		checkLabels(labels, settings)
@@ -123,24 +124,74 @@ export class Trainer implements TrainerInterface {
 			assignFolds(strata, settings.folds, settings.seed + repeat),
 		)
 		for (const assignment of assignments) checkFolds(assignment, labels, settings)
-		const tokens = encodeStates(admitted, backbone.tokenizer, backbone.limit)
-		const features = await this.#extract(tokens, signal)
+		const tokens = encodeStates(admitted, this.#backbone.tokenizer, this.#backbone.limit)
+		const fitter = await this.#createFitter()
+		try {
+			const features = await this.#extract(tokens, signal)
+			await fitter.start({ features, labels, classes: settings.labels.length }, signal)
+			return await this.#train(admitted, labels, assignments, features, fitter, signal)
+		} finally {
+			await fitter.destroy()
+		}
+	}
+
+	// Creates the fitter one execute runs its fits through, destroying the host it created when the
+	// thread fitter refuses that host.
+	async #createFitter(): Promise<FitterInterface> {
+		const threads = this.#threads
+		if (threads === undefined) return new SerialFitter()
+		const host = threads()
+		try {
+			return new ThreadFitter(host)
+		} catch (error) {
+			await host.destroy()
+			throw error
+		}
+	}
+
+	// Embeds each row's tokens in turn at the settings' depth.
+	async #extract(
+		tokens: ReadonlyArray<readonly number[]>,
+		signal: AbortSignal | undefined,
+	): Promise<readonly Float32Array[]> {
+		const features: Float32Array[] = []
+		for (const state of tokens) {
+			features.push(await this.#backbone.embed(state, this.#settings.depth, signal))
+		}
+		return features
+	}
+
+	// Chooses the penalty, cross-validates every repeat, calibrates the held head, and writes its file.
+	async #train(
+		admitted: readonly TrainerRow[],
+		labels: readonly number[],
+		assignments: ReadonlyArray<readonly number[]>,
+		features: readonly Float32Array[],
+		fitter: FitterInterface,
+		signal: AbortSignal | undefined,
+	): Promise<TrainerResult> {
+		const settings = this.#settings
+		const backbone = this.#backbone
 		const [primary = []] = assignments
 		const selection =
-			settings.penalties.length > 1 ? await this.#select(features, labels, primary, signal) : []
+			settings.penalties.length > 1
+				? await this.#select(fitter, features, labels, primary, signal)
+				: []
 		const penalty = selection.length > 0 ? selectPenalty(selection) : (settings.penalties[0] ?? 0)
-		const repeats: Array<readonly FoldOutcome[]> = []
-		for (const assignment of assignments) {
-			const splits = buildSplits(assignment, settings.folds, undefined)
-			repeats.push(await this.#validate(features, labels, splits, penalty, signal))
-		}
+		const splits = assignments.map((assignment) =>
+			buildSplits(assignment, settings.folds, undefined),
+		)
+		const [fitted = []] = await this.#validate(fitter, features, splits.flat(), [penalty], signal)
+		const repeats = splits.map((_, repeat) =>
+			fitted.slice(repeat * settings.folds, (repeat + 1) * settings.folds),
+		)
 		const all = admitted.map((_, row) => row)
 		const classes = settings.labels.length
 		const identity: Calibration = { temperature: 1, bias: settings.labels.map(() => 0) }
-		const pooled = assignments.map((assignment, repeat) =>
+		const pooled = splits.map((repeat, index) =>
 			poolOutcomes(
-				buildSplits(assignment, settings.folds, undefined),
-				(repeats[repeat] ?? []).map((outcome) => outcome.logits),
+				repeat,
+				(repeats[index] ?? []).map((outcome) => outcome.logits),
 				all,
 				classes,
 			),
@@ -204,21 +255,10 @@ export class Trainer implements TrainerInterface {
 		}
 	}
 
-	// Embeds each row's tokens in turn at the settings' depth.
-	async #extract(
-		tokens: ReadonlyArray<readonly number[]>,
-		signal: AbortSignal | undefined,
-	): Promise<readonly Float32Array[]> {
-		const features: Float32Array[] = []
-		for (const state of tokens) {
-			features.push(await this.#backbone.embed(state, this.#settings.depth, signal))
-		}
-		return features
-	}
-
 	// Reads each penalty's mean label AUC over the first repeat's folds but the held one, inside the
 	// rows the head fits on.
 	async #select(
+		fitter: FitterInterface,
 		features: readonly Float32Array[],
 		labels: readonly number[],
 		assignment: readonly number[],
@@ -229,13 +269,12 @@ export class Trainer implements TrainerInterface {
 		const splits = buildSplits(assignment, settings.folds, 0)
 		const fitted = assignment.flatMap((fold, row) => (fold === 0 ? [] : [row]))
 		const identity: Calibration = { temperature: 1, bias: settings.labels.map(() => 0) }
-		const selection: TrainerSelection[] = []
-		for (const penalty of settings.penalties) {
-			const outcomes = await this.#validate(features, labels, splits, penalty, signal)
+		const groups = await this.#validate(fitter, features, splits, settings.penalties, signal)
+		return settings.penalties.map((penalty, index) => {
 			const distributions = computeDistributions(
 				poolOutcomes(
 					splits,
-					outcomes.map((outcome) => outcome.logits),
+					(groups[index] ?? []).map((outcome) => outcome.logits),
 					fitted,
 					classes,
 				),
@@ -244,77 +283,34 @@ export class Trainer implements TrainerInterface {
 				this.#backbone.strict,
 			)
 			const aucs = computeLabelAUCs(distributions, collectRows(labels, fitted), classes)
-			selection.push({ penalty, auc: aucs.reduce((sum, auc) => sum + auc, 0) / aucs.length })
-		}
-		return selection
+			return { penalty, auc: aucs.reduce((sum, auc) => sum + auc, 0) / aucs.length }
+		})
 	}
 
-	// Fits one head per split and scores the split's rows through it.
+	// Fits one head per penalty and split as one batch, penalty by penalty, and scores each split's rows
+	// through its head; returns each penalty's outcomes in split order.
 	async #validate(
+		fitter: FitterInterface,
 		features: readonly Float32Array[],
-		labels: readonly number[],
 		splits: readonly FoldSplit[],
-		penalty: number,
+		penalties: readonly number[],
 		signal: AbortSignal | undefined,
-	): Promise<readonly FoldOutcome[]> {
-		const outcomes: FoldOutcome[] = []
-		for (const split of splits) {
-			const weights = await this.#fit(
-				collectRows(features, split.train),
-				collectRows(labels, split.train),
-				penalty,
-				signal,
-			)
-			outcomes.push({
-				weights,
-				logits: computeHeadLogits(weights, collectRows(features, split.test)),
-			})
-		}
-		return outcomes
-	}
-
-	// Fits one head on feature rows, standardized on them, with inverse-frequency class weights.
-	async #fit(
-		rows: readonly Float32Array[],
-		labels: readonly number[],
-		penalty: number,
-		signal: AbortSignal | undefined,
-	): Promise<HeadWeights> {
-		const classes = this.#settings.labels.length
-		const standard = computeStandard(rows)
-		const matrix = buildFeatureMatrix(rows, standard)
-		const outputs = computeOutputs(classes)
-		const size = outputs * (matrix.columns + 1)
-		const task: FitTask = {
-			matrix,
-			labels,
-			weights: computeClassWeights(labels, classes),
-			outputs,
-			penalty,
-		}
-		const state: AdamState = {
-			model: new Float64Array(size),
-			first: new Float64Array(size),
-			second: new Float64Array(size),
-		}
-		const fitted = await this.#descend(task, state, 1, signal)
-		return buildHeadWeights(fitted.model, standard, classes)
-	}
-
-	// Takes the Adam steps from `step` to FIT_STEPS, yielding the thread and checking the signal before
-	// each one.
-	async #descend(
-		task: FitTask,
-		state: AdamState,
-		step: number,
-		signal: AbortSignal | undefined,
-	): Promise<AdamState> {
-		if (step > FIT_STEPS) return state
-		checkSignal(signal, 'The training')
-		await yieldTurn()
-		const probabilities = computeProbabilities(state.model, task.matrix, task.outputs)
-		const errors = computeErrors(probabilities, task.labels, task.weights, task.outputs)
-		const gradient = computeGradient(errors, task.matrix, task.outputs, state.model, task.penalty)
-		return this.#descend(task, stepAdam(state, gradient, step, FIT_RATE), step + 1, signal)
+	): Promise<ReadonlyArray<readonly FoldOutcome[]>> {
+		const jobs = penalties.flatMap((penalty) =>
+			splits.map((split) => ({ rows: split.train, penalty })),
+		)
+		const heads = await fitter.fit(jobs, signal)
+		return penalties.map((_, group) =>
+			splits.map((split, index) => {
+				const weights = heads[group * splits.length + index]
+				if (weights === undefined) {
+					throw new LearnError(
+						`The fitter returned ${heads.length} heads for ${jobs.length} jobs.`,
+						{ code: 'ARGUMENT' },
+					)
+				}
+				return { weights, logits: computeHeadLogits(weights, collectRows(features, split.test)) }
+			}),
+		)
 	}
 }

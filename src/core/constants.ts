@@ -1,3 +1,5 @@
+import type { ThreadProgram } from '@orkestrel/learn'
+
 /**
  * Holds the stratified fold count a trainer runs when its options name none.
  *
@@ -114,6 +116,337 @@ export const ADAM_SECOND = Object.freeze({ decay: 0.999, gain: 0.001 })
  * ```
  */
 export const ADAM_EPSILON = 1e-8
+
+/**
+ * Maps each control slot of a thread fitter's shared protocol to its index in the control buffer.
+ *
+ * @remarks
+ * `generation` counts the batches the calling thread has posted, `count` holds the posted batch's job
+ * count, `next` hands out job indexes through `Atomics.add`, `idle` counts the workers that have
+ * claimed past the last job, `halt` is 1 once an abort or a fault stops the workers, `fault` holds one
+ * more than the index of the first job that threw, or 0, and `ready` counts the workers that started.
+ *
+ * @example
+ * ```ts
+ * FIT_SLOTS.next // 2
+ * ```
+ */
+export const FIT_SLOTS = Object.freeze({
+	generation: 0,
+	count: 1,
+	next: 2,
+	idle: 3,
+	halt: 4,
+	fault: 5,
+	ready: 6,
+})
+
+/**
+ * Holds the longest time, in milliseconds, a thread fitter blocks in its host's `wait` before it
+ * reads the signal.
+ *
+ * @remarks
+ * The fitter blocks the calling thread in slices of this length and yields a turn between them, so a
+ * timer or another task can abort the signal. A fit job runs for seconds on a full-size problem, so
+ * the fitter bounds no job by time: it stops the workers when the signal aborts between two slices.
+ *
+ * @example
+ * ```ts
+ * FIT_SLICE // 25
+ * ```
+ */
+export const FIT_SLICE = 25
+
+/**
+ * Holds the fewest jobs a thread fitter's shared regions hold at once.
+ *
+ * @remarks
+ * A fitter's regions hold this many jobs or its host's size, whichever is more, and a longer job list
+ * runs in batches of that many. A trainer's largest batch under the defaults is 25 jobs: 5 repeats of
+ * 5 folds.
+ *
+ * @example
+ * ```ts
+ * FIT_BATCH // 64
+ * ```
+ */
+export const FIT_BATCH = 64
+
+/**
+ * Holds the most UTF-16 code units of a worker fault's text a thread fitter reports, its ending 0
+ * included.
+ *
+ * @example
+ * ```ts
+ * FIT_MESSAGE // 256
+ * ```
+ */
+export const FIT_MESSAGE = 256
+
+/**
+ * Holds the program a thread fitter runs on every worker: the fit arithmetic and the job loop.
+ *
+ * @remarks
+ * A worker starts from text, because the package ships one bundle per face. The program is written by
+ * hand rather than built from the fit helpers' own text, because a function's text is the text the
+ * running build holds: Vite's module runner, which runs the tests, rewrites an imported binding such
+ * as `ADAM_FIRST` to a property of a generated import record, and a consumer's minifier renames every
+ * binding. The arithmetic follows `computeStandard`, `buildFeatureMatrix`, `computeClassWeights`,
+ * `computeProbabilities`, `computeErrors`, `computeGradient`, and `stepAdam` operation for operation,
+ * and the tests hold every head it fits byte-equal to `SerialFitter`'s. The program reads the
+ * generation, counts itself into the `ready` slot, reports ready, and waits for a batch. For each batch, it
+ * claims job indexes through `Atomics.add` until they run out, fits each claimed job whole, writes the
+ * job's means, scales, and model into the job's own result slot, then counts itself idle. It checks
+ * the `halt` slot before each claim and each Adam step. A job that throws records its index and text
+ * once and halts every worker.
+ *
+ * @example
+ * ```ts
+ * FIT_PROGRAM.source.startsWith('function serveThread(setup, post) {') // true
+ * ```
+ */
+export const FIT_PROGRAM: ThreadProgram = Object.freeze({
+	source: `function serveThread(setup, post) {
+	const control = new Int32Array(setup.control)
+	const features = new Float32Array(setup.features)
+	const labels = new Int32Array(setup.labels)
+	const members = new Uint8Array(setup.members)
+	const penalties = new Float64Array(setup.penalties)
+	const results = new Float64Array(setup.results)
+	const message = new Uint16Array(setup.message)
+	let seen = Atomics.load(control, ${FIT_SLOTS.generation})
+	Atomics.add(control, ${FIT_SLOTS.ready}, 1)
+	post({ ready: true })
+	for (;;) {
+		Atomics.wait(control, ${FIT_SLOTS.generation}, seen)
+		seen = Atomics.load(control, ${FIT_SLOTS.generation})
+		const count = Atomics.load(control, ${FIT_SLOTS.count})
+		for (;;) {
+			if (Atomics.load(control, ${FIT_SLOTS.halt}) !== 0) break
+			const job = Atomics.add(control, ${FIT_SLOTS.next}, 1)
+			if (job >= count) break
+			try {
+				fitJob(
+					setup,
+					control,
+					features,
+					labels,
+					members.subarray(job * setup.rows, (job + 1) * setup.rows),
+					penalties[job],
+					results.subarray(job * setup.stride, (job + 1) * setup.stride),
+				)
+			} catch (error) {
+				if (Atomics.compareExchange(control, ${FIT_SLOTS.fault}, 0, job + 1) === 0) {
+					const text = error instanceof Error ? error.message : String(error)
+					const length = Math.min(text.length, message.length - 1)
+					for (let unit = 0; unit < length; unit += 1) message[unit] = text.charCodeAt(unit)
+					message[length] = 0
+				}
+				Atomics.store(control, ${FIT_SLOTS.halt}, 1)
+			}
+		}
+		Atomics.add(control, ${FIT_SLOTS.idle}, 1)
+		Atomics.notify(control, ${FIT_SLOTS.idle})
+	}
+}
+
+function fitJob(setup, control, features, labels, member, penalty, result) {
+	const columns = setup.columns
+	const classes = setup.classes
+	const picked = []
+	for (let row = 0; row < setup.rows; row += 1) if (member[row] === 1) picked.push(row)
+	const count = picked.length
+	const mean = new Float64Array(columns)
+	for (let column = 0; column < columns; column += 1) {
+		let sum = 0
+		for (let place = 0; place < count; place += 1) sum += features[picked[place] * columns + column] / count
+		mean[column] = sum
+	}
+	const variance = new Float64Array(columns)
+	for (let column = 0; column < columns; column += 1) {
+		let sum = 0
+		for (let place = 0; place < count; place += 1) {
+			const gap = features[picked[place] * columns + column] - mean[column]
+			sum += (gap * gap) / count
+		}
+		variance[column] = sum
+	}
+	const scale = new Float64Array(columns)
+	for (let column = 0; column < columns; column += 1) {
+		const deviation = Math.sqrt(variance[column])
+		scale[column] = deviation > 0 ? deviation : 1
+	}
+	const values = new Float64Array(count * columns)
+	for (let place = 0; place < count; place += 1) {
+		for (let column = 0; column < columns; column += 1) {
+			values[place * columns + column] = (features[picked[place] * columns + column] - mean[column]) / scale[column]
+		}
+	}
+	const transpose = new Float64Array(count * columns)
+	for (let column = 0; column < columns; column += 1) {
+		for (let place = 0; place < count; place += 1) transpose[column * count + place] = values[place * columns + column]
+	}
+	const matrix = { rows: count, columns, values, transpose }
+	const targets = picked.map((row) => labels[row])
+	const counts = new Array(classes).fill(0)
+	for (const label of targets) counts[label] += 1
+	const weights = Float64Array.from(targets, (label) => count / (classes * counts[label]))
+	const outputs = classes === 2 ? 1 : classes
+	const size = outputs * (columns + 1)
+	let state = { model: new Float64Array(size), first: new Float64Array(size), second: new Float64Array(size) }
+	for (let step = 1; step <= ${FIT_STEPS}; step += 1) {
+		if (Atomics.load(control, ${FIT_SLOTS.halt}) !== 0) return
+		const probabilities = computeProbabilities(state.model, matrix, outputs)
+		const errors = computeErrors(probabilities, targets, weights, outputs)
+		const gradient = computeGradient(errors, matrix, outputs, state.model, penalty)
+		state = stepAdam(state, gradient, step, ${FIT_RATE})
+	}
+	result.set(mean, 0)
+	result.set(scale, columns)
+	result.set(state.model, 2 * columns)
+}
+
+function computeSigmoid(value) {
+	if (value >= 0) return 1 / (1 + Math.exp(-value))
+	const exponent = Math.exp(value)
+	return exponent / (1 + exponent)
+}
+
+function computeProbabilities(model, matrix, outputs) {
+	const { rows, columns, values } = matrix
+	const stride = columns + 1
+	const blocked = rows - (rows % 4)
+	const logits = new Float64Array(rows * outputs)
+	for (let row = 0; row < blocked; row += 4) {
+		for (let output = 0; output < outputs; output += 1) {
+			const weight = output * stride
+			const bias = model[weight + columns]
+			const one = row * columns
+			const two = one + columns
+			const three = two + columns
+			const four = three + columns
+			let first = bias
+			let second = bias
+			let third = bias
+			let fourth = bias
+			for (let column = 0; column < columns; column += 1) {
+				const coefficient = model[weight + column]
+				first += coefficient * values[one + column]
+				second += coefficient * values[two + column]
+				third += coefficient * values[three + column]
+				fourth += coefficient * values[four + column]
+			}
+			logits[row * outputs + output] = first
+			logits[(row + 1) * outputs + output] = second
+			logits[(row + 2) * outputs + output] = third
+			logits[(row + 3) * outputs + output] = fourth
+		}
+	}
+	for (let row = blocked; row < rows; row += 1) {
+		for (let output = 0; output < outputs; output += 1) {
+			let sum = model[output * stride + columns]
+			for (let column = 0; column < columns; column += 1) {
+				sum += model[output * stride + column] * values[row * columns + column]
+			}
+			logits[row * outputs + output] = sum
+		}
+	}
+	const probabilities = new Float64Array(rows * outputs)
+	if (outputs === 1) {
+		for (let row = 0; row < rows; row += 1) probabilities[row] = computeSigmoid(logits[row])
+		return probabilities
+	}
+	for (let row = 0; row < rows; row += 1) {
+		let peak = Number.NEGATIVE_INFINITY
+		for (let output = 0; output < outputs; output += 1) {
+			peak = Math.max(peak, logits[row * outputs + output])
+		}
+		let mass = 0
+		for (let output = 0; output < outputs; output += 1) {
+			mass += Math.exp(logits[row * outputs + output] - peak)
+		}
+		for (let output = 0; output < outputs; output += 1) {
+			probabilities[row * outputs + output] = Math.exp(logits[row * outputs + output] - peak) / mass
+		}
+	}
+	return probabilities
+}
+
+function computeErrors(probabilities, labels, weights, outputs) {
+	const rows = labels.length
+	const errors = new Float64Array(outputs * rows)
+	for (let output = 0; output < outputs; output += 1) {
+		for (let row = 0; row < rows; row += 1) {
+			const target = labels[row] === output ? 1 : 0
+			errors[output * rows + row] = ((probabilities[row * outputs + output] - target) * weights[row]) / rows
+		}
+	}
+	return errors
+}
+
+function computeGradient(errors, matrix, outputs, model, penalty) {
+	const { rows, columns, transpose } = matrix
+	const stride = columns + 1
+	const blocked = columns - (columns % 4)
+	const gradient = new Float64Array(outputs * stride)
+	for (let output = 0; output < outputs; output += 1) {
+		const error = output * rows
+		const weight = output * stride
+		for (let column = 0; column < blocked; column += 4) {
+			const one = column * rows
+			const two = one + rows
+			const three = two + rows
+			const four = three + rows
+			let first = 0
+			let second = 0
+			let third = 0
+			let fourth = 0
+			for (let row = 0; row < rows; row += 1) {
+				const term = errors[error + row]
+				first += term * transpose[one + row]
+				second += term * transpose[two + row]
+				third += term * transpose[three + row]
+				fourth += term * transpose[four + row]
+			}
+			gradient[weight + column] = first + penalty * model[weight + column]
+			gradient[weight + column + 1] = second + penalty * model[weight + column + 1]
+			gradient[weight + column + 2] = third + penalty * model[weight + column + 2]
+			gradient[weight + column + 3] = fourth + penalty * model[weight + column + 3]
+		}
+		for (let column = blocked; column < columns; column += 1) {
+			let sum = 0
+			for (let row = 0; row < rows; row += 1) {
+				sum += errors[output * rows + row] * transpose[column * rows + row]
+			}
+			gradient[output * stride + column] = sum + penalty * model[output * stride + column]
+		}
+		let bias = 0
+		for (let row = 0; row < rows; row += 1) bias += errors[output * rows + row]
+		gradient[output * stride + columns] = bias
+	}
+	return gradient
+}
+
+function stepAdam(state, gradient, step, rate) {
+	const firstScale = 1 - Math.pow(${ADAM_FIRST.decay}, step)
+	const secondScale = 1 - Math.pow(${ADAM_SECOND.decay}, step)
+	const first = new Float64Array(gradient.length)
+	const second = new Float64Array(gradient.length)
+	const model = new Float64Array(state.model.length)
+	for (let index = 0; index < first.length; index += 1) {
+		const value = gradient[index]
+		first[index] = ${ADAM_FIRST.decay} * state.first[index] + ${ADAM_FIRST.gain} * value
+		second[index] = ${ADAM_SECOND.decay} * state.second[index] + ${ADAM_SECOND.gain} * value * value
+	}
+	for (let index = 0; index < model.length; index += 1) {
+		model[index] =
+			state.model[index] -
+			(rate * (first[index] / firstScale)) / (Math.sqrt(second[index] / secondScale) + ${ADAM_EPSILON})
+	}
+	return { model, first, second }
+}
+`,
+})
 
 /**
  * Holds the number of Adam steps a calibration fit runs.

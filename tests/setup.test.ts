@@ -2,17 +2,20 @@ import {
 	createBackbone,
 	createSerialExecutor,
 	isLearnError,
+	LearnError,
 	MemorySource,
 	readArchitecture,
 	readGGUFHeader,
 } from '@orkestrel/learn'
-import { createRecorder } from '@orkestrel/test'
+import { captureProduction, createRecorder } from '@orkestrel/test'
 import { buildFeatureMatrix, FIT_RATE } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
 	buildClusterRows,
+	buildFitContext,
 	buildFitFixture,
 	buildFlatRows,
+	buildFoldJobs,
 	buildSeededGradients,
 	buildTinyBase,
 	buildUnitMatrix,
@@ -21,18 +24,23 @@ import {
 	computeCalibrationLoss,
 	computeColumnMeans,
 	computeWeightedLoss,
+	createInertHost,
 	createTableBackbone,
+	extractCode,
 	FIT_CASES,
 	fitBaselineHead,
 	iterateChunks,
 	listTableEntries,
+	readSharedBuffer,
 	reverseFitColumns,
 	reverseFitRows,
 	stepBaselineAdam,
 	TABLE_DIGEST,
 	TINY_ARCHITECTURE,
+	TOPIC_ROWS,
 	viewBytes,
 	viewHeadBytes,
+	viewWeightBytes,
 } from './setup.js'
 
 describe('createTableBackbone', () => {
@@ -222,6 +230,95 @@ describe('viewHeadBytes', () => {
 		expect(views[4]).toStrictEqual(viewBytes(Float64Array.of(2, 0, 1)))
 		expect(moved.slice(0, 4)).toStrictEqual(views.slice(0, 4))
 		expect(moved[4]).not.toStrictEqual(views[4])
+	})
+})
+
+describe('viewWeightBytes', () => {
+	it('views the four weight arrays and nothing else', () => {
+		const weights = {
+			matrix: Float32Array.of(1, 2),
+			bias: Float32Array.of(3),
+			mean: Float32Array.of(4, 5),
+			scale: Float32Array.of(6, 7),
+		}
+		const views = viewWeightBytes(weights)
+		const moved = viewWeightBytes({ ...weights, scale: Float32Array.of(6, 8) })
+		expect(views).toStrictEqual(viewHeadBytes(weights, { temperature: 1, bias: [0] }).slice(0, 4))
+		expect(moved.slice(0, 3)).toStrictEqual(views.slice(0, 3))
+		expect(moved[3]).not.toStrictEqual(views[3])
+	})
+})
+
+describe('createInertHost', () => {
+	it('reports its size and records each call, a start with its setup', async () => {
+		const recorder = createRecorder<readonly [string, unknown]>()
+		const host = createInertHost(3, recorder.handler)
+		const setup = { control: new SharedArrayBuffer(4) }
+		await host.start({ source: 'function serveThread() {}' }, setup)
+		host.wait(new Int32Array(setup.control), 0, 0, 1)
+		await host.destroy()
+		expect(host.size).toBe(3)
+		expect(recorder.calls).toStrictEqual([
+			['start', setup],
+			['wait', undefined],
+			['destroy', undefined],
+		])
+	})
+})
+
+describe('extractCode', () => {
+	it('reads the code of a learn refusal, and nothing from any other outcome', async () => {
+		const refusal = new LearnError('Refused.', { code: 'THREAD' })
+		const refused = await captureProduction(() => Promise.reject(refusal))
+		const plain = await captureProduction(() => Promise.reject(new Error('plain')))
+		const kept = await captureProduction(() => Promise.resolve(7))
+		const codes = [refused, plain, kept].map((outcome) => extractCode(outcome))
+		expect(codes).toStrictEqual(['THREAD', undefined, undefined])
+	})
+})
+
+describe('readSharedBuffer', () => {
+	it('reads a shared buffer member and throws on any other value', () => {
+		const control = new SharedArrayBuffer(8)
+		expect(readSharedBuffer({ control }, 'control')).toBe(control)
+		expect(() => readSharedBuffer({ control: new ArrayBuffer(8) }, 'control')).toThrow(/control/)
+		expect(() => readSharedBuffer(undefined, 'control')).toThrow(/SharedArrayBuffer/)
+	})
+})
+
+describe('buildFitContext', () => {
+	it('draws seeded features of the case width and labels each row by its index', () => {
+		const fitterCase = { rows: 5, columns: 3, classes: 2, folds: 3, seed: 41 }
+		const context = buildFitContext(fitterCase)
+		const values = context.features.flatMap((feature) => Array.from(feature))
+		expect(context.features.map((feature) => feature.length)).toStrictEqual([3, 3, 3, 3, 3])
+		expect(context.labels).toStrictEqual([0, 1, 0, 1, 0])
+		expect(context.classes).toBe(2)
+		expect(values.every((value) => Math.abs(value) <= 2)).toBe(true)
+		const reseeded = buildFitContext({ ...fitterCase, seed: 42 })
+		expect(buildFitContext(fitterCase)).toStrictEqual(context)
+		expect(reseeded.features).not.toStrictEqual(context.features)
+	})
+})
+
+describe('buildFoldJobs', () => {
+	it('leaves out one residue class of rows per fold, penalty by penalty', () => {
+		expect(buildFoldJobs(5, 2, [0, 1])).toStrictEqual([
+			{ rows: [1, 3], penalty: 0 },
+			{ rows: [0, 2, 4], penalty: 0 },
+			{ rows: [1, 3], penalty: 1 },
+			{ rows: [0, 2, 4], penalty: 1 },
+		])
+	})
+})
+
+describe('TOPIC_ROWS', () => {
+	it("holds the guide's rows by category", () => {
+		const counts = ['refund', 'chatter', 'fact'].map(
+			(label) => TOPIC_ROWS.filter((row) => row.label === label).length,
+		)
+		expect(counts).toStrictEqual([6, 5, 5])
+		expect(TOPIC_ROWS[0]).toStrictEqual({ state: 'user: refund me', label: 'refund' })
 	})
 })
 

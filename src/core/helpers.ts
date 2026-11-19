@@ -3,6 +3,9 @@ import type {
 	AdamState,
 	FeatureMatrix,
 	FeatureStandard,
+	FitJob,
+	FitSetup,
+	FitterContext,
 	FoldSplit,
 	TrainerCut,
 	TrainerOptions,
@@ -29,6 +32,8 @@ import {
 	CALIBRATION_PRIOR,
 	CALIBRATION_RATE,
 	CALIBRATION_STEPS,
+	FIT_MESSAGE,
+	FIT_SLOTS,
 	HEAD_FILE_EXTENSION,
 	ROW_KEYS,
 	TRAINER_FOLD_FLOOR,
@@ -47,8 +52,9 @@ import { isTrainerRow } from './validators.js'
  * Thrown with the `ARGUMENT` code when the question fails `isJudgeQuestion`, which admits at least
  * two candidate keys, or offers an empty candidate key, the depth is not an integer from 1 to the backbone's layers, a target
  * accompanies a question that is not a noul, the folds are not an integer of at least
- * `TRAINER_FOLD_FLOOR`, the repeats are not a positive integer, the seed is not a safe integer, or
- * the penalties are empty or hold a value that is not finite and non-negative.
+ * `TRAINER_FOLD_FLOOR`, the repeats are not a positive integer, the seed is not a safe integer, the
+ * penalties are empty or hold a value that is not finite and non-negative, or `threads` is given and
+ * is not a function.
  *
  * @param options - The trainer's options
  * @returns The settings
@@ -115,6 +121,12 @@ export function resolveTrainerSettings(options: TrainerOptions): TrainerSettings
 		throw new LearnError(
 			'The trainer penalties are one or more finite, non-negative L2 strengths.',
 			{ code: 'ARGUMENT', context: { penalties: penalties.length } },
+		)
+	}
+	if (options.threads !== undefined && typeof options.threads !== 'function') {
+		throw new LearnError(
+			'The trainer threads option is a function that creates a thread host, such as () => createNodeThreadHost({ size: 15 }).',
+			{ code: 'ARGUMENT' },
 		)
 	}
 	return { depth, labels: [...labels], target, folds, repeats, seed, penalties: [...penalties] }
@@ -855,6 +867,180 @@ export function buildHeadWeights(
 		mean: Float32Array.from(standard.mean),
 		scale: Float32Array.from(standard.scale),
 	}
+}
+
+/**
+ * Refuses a fitter context whose rows a fit cannot read.
+ *
+ * @remarks
+ * Thrown with the `ARGUMENT` code when `classes` is not an integer of at least 2, the context holds no
+ * row, the labels do not number one per row, a feature's width differs from the first one's, or a
+ * label is not an integer from 0 to `classes - 1`; the message names the row.
+ *
+ * @param context - The features, the labels, and the label count
+ *
+ * @example
+ * ```ts
+ * checkFitterContext({ features: [Float32Array.of(1)], labels: [0, 1], classes: 2 }) // throws: 1 feature, 2 labels
+ * ```
+ */
+export function checkFitterContext(context: FitterContext): void {
+	const { features, labels, classes } = context
+	if (!matchesCount(classes, 2)) {
+		throw new LearnError(
+			`The fitter context holds ${classes} classes; a head fits an integer of at least 2 labels.`,
+			{ code: 'ARGUMENT', context: { classes } },
+		)
+	}
+	if (features.length === 0 || labels.length !== features.length) {
+		throw new LearnError(
+			`The fitter context holds ${features.length} features and ${labels.length} labels; pass at least one row and one label per row.`,
+			{ code: 'ARGUMENT', context: { features: features.length, labels: labels.length } },
+		)
+	}
+	const width = features[0]?.length ?? 0
+	const uneven = features.findIndex((feature) => feature.length !== width)
+	if (uneven >= 0) {
+		throw new LearnError(
+			`The feature at index ${uneven} holds ${features[uneven]?.length ?? 0} values and the first holds ${width}; every feature has one width.`,
+			{ code: 'ARGUMENT', context: { row: uneven, width } },
+		)
+	}
+	const stray = labels.findIndex((label) => !matchesCount(label, 0) || label >= classes)
+	if (stray >= 0) {
+		throw new LearnError(
+			`The label at index ${stray} is ${labels[stray] ?? Number.NaN}; each label is an integer from 0 to ${classes - 1}.`,
+			{ code: 'ARGUMENT', context: { row: stray } },
+		)
+	}
+}
+
+/**
+ * Refuses a fit job list that a fitter over rows with these labels cannot run.
+ *
+ * @remarks
+ * Thrown with the `ARGUMENT` code, naming the job's index, when a job's penalty is not finite and
+ * non-negative, its rows are not strictly ascending indexes of the labelled rows, or its rows hold no
+ * row of some label, so that label's class weight is undefined.
+ *
+ * @param jobs - The jobs
+ * @param labels - Each row's head label index
+ * @param classes - The number of head labels
+ *
+ * @example
+ * ```ts
+ * checkFitJobs([{ rows: [2, 1], penalty: 0.1 }], [0, 1, 0], 2) // throws: the rows are not ascending
+ * ```
+ */
+export function checkFitJobs(
+	jobs: readonly FitJob[],
+	labels: ArrayLike<number>,
+	classes: number,
+): void {
+	for (const [index, job] of jobs.entries()) {
+		const { rows, penalty } = job
+		if (!Number.isFinite(penalty) || penalty < 0) {
+			throw new LearnError(
+				`Fit job ${index} has the penalty ${penalty}; a penalty is a finite, non-negative L2 strength.`,
+				{ code: 'ARGUMENT', context: { job: index } },
+			)
+		}
+		const disorder = rows.findIndex(
+			(row, place) =>
+				!matchesCount(row, 0) || row >= labels.length || row <= (rows[place - 1] ?? -1),
+		)
+		if (disorder >= 0) {
+			throw new LearnError(
+				`Fit job ${index} lists ${rows[disorder] ?? Number.NaN} at place ${disorder}; a job lists row indexes from 0 to ${labels.length - 1}, strictly ascending.`,
+				{ code: 'ARGUMENT', context: { job: index, place: disorder } },
+			)
+		}
+		const missing = Array.from({ length: classes }, (_, label) => label).find(
+			(label) => !rows.some((row) => labels[row] === label),
+		)
+		if (missing !== undefined) {
+			throw new LearnError(
+				`Fit job ${index} fits on no row of label ${missing}; a job holds at least one row of every label, so each class weight is defined.`,
+				{ code: 'ARGUMENT', context: { job: index, label: missing } },
+			)
+		}
+	}
+}
+
+/**
+ * Builds the shared memory a thread fitter hands every worker of `FIT_PROGRAM`, with the context's
+ * features and labels copied in.
+ *
+ * @remarks
+ * The control buffer holds one 32-bit slot per `FIT_SLOTS` entry, all 0. The job regions hold
+ * `capacity` jobs, and the message region `FIT_MESSAGE` code units. A result takes the fit's column
+ * means, its column scales, and its `computeOutputs(classes) * (columns + 1)` parameters. Requires
+ * `SharedArrayBuffer`, which a page holds only when `crossOriginIsolated`.
+ *
+ * @param context - The features, the labels, and the label count
+ * @param capacity - The most jobs the regions hold at once
+ * @returns The setup record
+ *
+ * @example
+ * ```ts
+ * buildFitSetup({ features: [Float32Array.of(1, 2)], labels: [0], classes: 2 }, 64).stride // 7
+ * ```
+ */
+export function buildFitSetup(context: FitterContext, capacity: number): FitSetup {
+	const rows = context.features.length
+	const columns = context.features[0]?.length ?? 0
+	const { classes } = context
+	const stride = 2 * columns + computeOutputs(classes) * (columns + 1)
+	const features = new SharedArrayBuffer(rows * columns * Float32Array.BYTES_PER_ELEMENT)
+	const values = new Float32Array(features)
+	for (const [row, feature] of context.features.entries()) values.set(feature, row * columns)
+	const labels = new SharedArrayBuffer(rows * Int32Array.BYTES_PER_ELEMENT)
+	new Int32Array(labels).set(context.labels)
+	return {
+		control: new SharedArrayBuffer(Object.keys(FIT_SLOTS).length * Int32Array.BYTES_PER_ELEMENT),
+		features,
+		labels,
+		members: new SharedArrayBuffer(capacity * rows),
+		penalties: new SharedArrayBuffer(capacity * Float64Array.BYTES_PER_ELEMENT),
+		results: new SharedArrayBuffer(capacity * stride * Float64Array.BYTES_PER_ELEMENT),
+		message: new SharedArrayBuffer(FIT_MESSAGE * Uint16Array.BYTES_PER_ELEMENT),
+		rows,
+		columns,
+		classes,
+		capacity,
+		stride,
+	}
+}
+
+/**
+ * Reads one job's head weights from a thread fitter's result region.
+ *
+ * @remarks
+ * The job's slot holds `setup.stride` doubles: the column means, the column scales, then the model.
+ * The weights are built as `buildHeadWeights` builds them, so they copy every value out of the
+ * region.
+ *
+ * @param results - The result region, as doubles
+ * @param job - The job's index within its batch
+ * @param setup - The setup whose shape the region follows
+ * @returns The job's head weights
+ *
+ * @example
+ * ```ts
+ * readFitWeights(new Float64Array(setup.results), 0, setup).mean.length === setup.columns // true
+ * ```
+ */
+export function readFitWeights(results: Float64Array, job: number, setup: FitSetup): HeadWeights {
+	const { columns, stride } = setup
+	const start = job * stride
+	return buildHeadWeights(
+		results.subarray(start + 2 * columns, start + stride),
+		{
+			mean: results.subarray(start, start + columns),
+			scale: results.subarray(start + columns, start + 2 * columns),
+		},
+		setup.classes,
+	)
 }
 
 /**

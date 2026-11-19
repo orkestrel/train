@@ -1,0 +1,224 @@
+import type { ThreadHostInterface } from '@orkestrel/learn'
+import { createBackbone, createSerialExecutor, MemorySource } from '@orkestrel/learn'
+import { createNodeThreadHost } from '@orkestrel/learn/server'
+import { captureProduction, createRecorder, requireValue } from '@orkestrel/test'
+import { FIT_BATCH, FIT_PROGRAM, SerialFitter, ThreadFitter, Trainer } from '@src/core'
+import { describe, expect, it } from 'vitest'
+import {
+	ABORT_FITTER_CASE,
+	buildClusterRows,
+	buildFitContext,
+	buildFoldJobs,
+	buildTinyBase,
+	createTableBackbone,
+	extractCode,
+	FITTER_CASES,
+	FITTER_PENALTIES,
+	listTableEntries,
+	LONG_FITTER_CASE,
+	NOUL_QUESTION,
+	REFUND_QUESTION,
+	THREAD_SIZES,
+	TOPIC_QUESTION,
+	TOPIC_ROWS,
+	viewHeadBytes,
+	viewWeightBytes,
+} from '../../setup.js'
+
+const BASE = buildTinyBase()
+const CASES = FITTER_CASES.map((fitterCase) => [fitterCase.classes, fitterCase] as const)
+
+describe('ThreadFitter on Node workers', () => {
+	it.each(CASES)('fits every %i-label head as SerialFitter does', async (_, fitterCase) => {
+		const context = buildFitContext(fitterCase)
+		const jobs = buildFoldJobs(fitterCase.rows, fitterCase.folds, FITTER_PENALTIES)
+		const serial = new SerialFitter()
+		await serial.start(context)
+		const expected = (await serial.fit(jobs)).map((head) => viewWeightBytes(head))
+		const readings: Array<ReadonlyArray<readonly Uint8Array[]>> = []
+		for (const size of THREAD_SIZES) {
+			const fitter = new ThreadFitter(createNodeThreadHost({ size }))
+			try {
+				await fitter.start(context)
+				readings.push((await fitter.fit(jobs)).map((head) => viewWeightBytes(head)))
+			} finally {
+				await fitter.destroy()
+			}
+		}
+		expect(readings).toStrictEqual(THREAD_SIZES.map(() => expected))
+	})
+
+	it('runs a list longer than its regions hold in batches, as SerialFitter does', async () => {
+		const fitterCase = requireValue(FITTER_CASES[0])
+		const context = buildFitContext(fitterCase)
+		const penalties = Array.from({ length: 10 }, (_, index) => index / 10)
+		const jobs = buildFoldJobs(fitterCase.rows, 7, penalties)
+		const serial = new SerialFitter()
+		await serial.start(context)
+		const expected = (await serial.fit(jobs)).map((head) => viewWeightBytes(head))
+		const fitter = new ThreadFitter(createNodeThreadHost({ size: 3 }))
+		try {
+			await fitter.start(context)
+			const heads = (await fitter.fit(jobs)).map((head) => viewWeightBytes(head))
+			expect(jobs.length).toBeGreaterThan(FIT_BATCH)
+			expect(heads).toStrictEqual(expected)
+		} finally {
+			await fitter.destroy()
+		}
+	})
+
+	it('reads each head by job index: the order jobs finish in breaks the equality', async () => {
+		const context = buildFitContext(LONG_FITTER_CASE)
+		const all = Array.from({ length: LONG_FITTER_CASE.rows }, (_, row) => row)
+		const quick = Array.from({ length: 6 }, (_, index) => ({
+			rows: all.slice(index + 1, index + 13),
+			penalty: (index + 1) / 100,
+		}))
+		const jobs = [{ rows: all, penalty: 0.1 }, ...quick]
+		const serial = new SerialFitter()
+		await serial.start(context)
+		const expected = (await serial.fit(jobs)).map((head) => viewWeightBytes(head))
+		const fitter = new ThreadFitter(createNodeThreadHost({ size: 2 }))
+		try {
+			await fitter.start(context)
+			const heads = (await fitter.fit(jobs)).map((head) => viewWeightBytes(head))
+			// Job 0 fits every row on one worker while the other worker fits the six quick jobs, so the
+			// quick jobs finish first and job 0 finishes last.
+			const finished = [...heads.slice(1), ...heads.slice(0, 1)]
+			expect(heads).toStrictEqual(expected)
+			expect(finished).not.toStrictEqual(expected)
+		} finally {
+			await fitter.destroy()
+		}
+	})
+
+	it('halts the workers and rejects with ABORT when the signal aborts mid-batch', async () => {
+		const context = buildFitContext(ABORT_FITTER_CASE)
+		const all = Array.from({ length: ABORT_FITTER_CASE.rows }, (_, row) => row)
+		const jobs = [{ rows: all, penalty: 0.1 }]
+		const fitter = new ThreadFitter(createNodeThreadHost({ size: 1 }))
+		try {
+			await fitter.start(context)
+			const controller = new AbortController()
+			const started = performance.now()
+			const pending = captureProduction(() => fitter.fit(jobs, controller.signal))
+			setTimeout(() => controller.abort(), 0)
+			const outcome = await pending
+			const elapsed = performance.now() - started
+			const halted = await captureProduction(() => fitter.fit(jobs))
+			expect([extractCode(outcome), extractCode(halted)]).toStrictEqual(['ABORT', 'THREAD'])
+			expect(elapsed).toBeLessThan(1000)
+		} finally {
+			await fitter.destroy()
+		}
+	})
+})
+
+describe('Trainer with threads on Node workers', () => {
+	it.each([
+		['a binary refund head', { question: REFUND_QUESTION, target: 'refund' }],
+		['a three-way topic head', { question: TOPIC_QUESTION }],
+	])('writes %s byte-identical to the serial trainer at each size', async (_, change) => {
+		const backbone = await createBackbone(new MemorySource(BASE), createSerialExecutor(), {
+			strict: true,
+		})
+		try {
+			const options = { backbone, depth: 2, folds: 3, repeats: 2, ...change }
+			const serial = await new Trainer(options).execute(TOPIC_ROWS)
+			const hosts = createRecorder<readonly [ThreadHostInterface]>()
+			for (const size of THREAD_SIZES) {
+				const trainer = new Trainer({
+					...options,
+					threads: () => {
+						const host = createNodeThreadHost({ size })
+						hosts.handler(host)
+						return host
+					},
+				})
+				const threaded = await trainer.execute(TOPIC_ROWS)
+				const facts = [threaded.record, threaded.labels, threaded.selection, threaded.held]
+				expect(threaded.bytes).toStrictEqual(serial.bytes)
+				expect(viewHeadBytes(threaded.weights, threaded.record.calibration)).toStrictEqual(
+					viewHeadBytes(serial.weights, serial.record.calibration),
+				)
+				expect(facts).toStrictEqual([serial.record, serial.labels, serial.selection, serial.held])
+			}
+			const setup = { control: new SharedArrayBuffer(4) }
+			const restarts = await Promise.all(
+				hosts.calls.map(([host]) => captureProduction(() => host.start(FIT_PROGRAM, setup))),
+			)
+			const codes = restarts.map((outcome) => extractCode(outcome))
+			expect(serial.selection.length).toBe(5)
+			expect(hosts.count).toBe(THREAD_SIZES.length)
+			expect(codes).toStrictEqual(THREAD_SIZES.map(() => 'DESTROYED'))
+		} finally {
+			await backbone.destroy()
+		}
+	})
+
+	it('rejects with ABORT in the threaded phase, and destroys its host', async () => {
+		const rows = buildClusterRows(
+			[
+				['fact', 10],
+				['correction', 6],
+				['chatter', 10],
+			],
+			3,
+			0.3,
+		)
+		const controller = new AbortController()
+		const last = rows.at(-1)?.row.state
+		const backbone = createTableBackbone(listTableEntries(rows), {
+			record: (state) => {
+				if (state === last) setTimeout(() => controller.abort(), 0)
+			},
+		})
+		const hosts = createRecorder<readonly [ThreadHostInterface]>()
+		const trainer = new Trainer({
+			backbone,
+			depth: 2,
+			question: NOUL_QUESTION,
+			target: 'correction',
+			folds: 3,
+			threads: () => {
+				const host = createNodeThreadHost({ size: 2 })
+				hosts.handler(host)
+				return host
+			},
+		})
+		const states = rows.map((entry) => entry.row)
+		const outcome = await captureProduction(() => trainer.execute(states, controller.signal))
+		const [host] = requireValue(hosts.calls[0])
+		const setup = { control: new SharedArrayBuffer(4) }
+		const restart = await captureProduction(() => host.start(FIT_PROGRAM, setup))
+		expect([extractCode(outcome), extractCode(restart)]).toStrictEqual(['ABORT', 'DESTROYED'])
+	})
+
+	it('surfaces a refused host start with its code, and destroys the host', async () => {
+		const backbone = await createBackbone(new MemorySource(BASE), createSerialExecutor(), {
+			strict: true,
+		})
+		try {
+			const hosts = createRecorder<readonly [ThreadHostInterface]>()
+			const trainer = new Trainer({
+				backbone,
+				depth: 2,
+				question: REFUND_QUESTION,
+				target: 'refund',
+				folds: 3,
+				threads: () => {
+					const host = createNodeThreadHost({ size: 1, timeout: 1 })
+					hosts.handler(host)
+					return host
+				},
+			})
+			const outcome = await captureProduction(() => trainer.execute(TOPIC_ROWS))
+			const [host] = requireValue(hosts.calls[0])
+			const setup = { control: new SharedArrayBuffer(4) }
+			const restart = await captureProduction(() => host.start(FIT_PROGRAM, setup))
+			expect([extractCode(outcome), extractCode(restart)]).toStrictEqual(['THREAD', 'DESTROYED'])
+		} finally {
+			await backbone.destroy()
+		}
+	})
+})

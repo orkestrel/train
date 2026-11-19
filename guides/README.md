@@ -1,30 +1,33 @@
 # Guides
 
+A dual-axis index into this repository's guides, by concept and by directory.
+
 ## By concept
 
-- Package
-  - Spec: Not created. Create this file when the workspace has a public surface:
-    `guides/train.md`
-  - Source:
-    - [`src/core`](../src/core)
-    - [`src/browser`](../src/browser)
-    - [`src/server`](../src/server)
-  - Tests:
-    - [`tests/src/core`](../tests/src/core)
-    - [`tests/src/browser`](../tests/src/browser)
-    - [`tests/src/server`](../tests/src/server)
+| Concept | Spec                   | Source                                                                                        | Tests                       |
+| ------- | ---------------------- | --------------------------------------------------------------------------------------------- | --------------------------- |
+| Train   | [`train.md`](train.md) | [`src/core`](../src/core)<br>[`src/server`](../src/server)<br>[`src/browser`](../src/browser) | [`tests/src`](../tests/src) |
 
 ## By directory
 
-- [`src/core`](../src/core)
-  - Guide: Not created. Create this file when the workspace has a public surface:
-    `guides/train.md`
-  - Tests: [`tests/src/core`](../tests/src/core)
-- [`src/browser`](../src/browser)
-  - Guide: Not created. Create this file when the workspace has a public surface:
-    `guides/train.md`
-  - Tests: [`tests/src/browser`](../tests/src/browser)
-- [`src/server`](../src/server)
-  - Guide: Not created. Create this file when the workspace has a public surface:
-    `guides/train.md`
-  - Tests: [`tests/src/server`](../tests/src/server)
+| Directory     | Guide                  |
+| ------------- | ---------------------- |
+| `src/core`    | [`train.md`](train.md) |
+| `src/server`  | [`train.md`](train.md) |
+| `src/browser` | [`train.md`](train.md) |
+
+## Mirrored dependency guides
+
+[`train.md`](train.md) is the only guide sourced here. Every other file in this directory is a
+byte-identical mirror of a dependency's own guide, documenting that package's surface rather than
+anything sourced in this repository, and kept here so a reader can follow a boundary this package
+crosses without leaving the guide set.
+
+The development dependencies carry the mirrors: [`guide.md`](guide.md) for `@orkestrel/guide`,
+which powers this repository's guides-parity suite (`tests/guides.test.ts`), and
+[`scaffold.md`](scaffold.md) for `@orkestrel/scaffold`, which supplies the shared file set,
+configuration, and audit verbs. No runtime dependency's guide is mirrored here; the
+[`train.md`](train.md) guide links each one in its own repository.
+
+Refresh a mirror from its own repository rather than editing it here: a rewritten copy is a
+translation, and no comparison against the fetched bytes can check it.

@@ -77,8 +77,9 @@ import {
  *
  * Every refusal rejects with a `LearnError`: the `ARGUMENT` code for rows `admitRows`,
  * `inferRowLabels`, `checkLabels`, `checkFolds`, or `encodeStates` refuses, and the `ABORT` code when
- * the signal aborts, checked before each forward and each optimizer step, which yields the thread.
- * The constructor throws as `resolveTrainerSettings` states.
+ * the signal aborts, checked before the rows are read, before each forward, and before each
+ * optimizer step of a head fit, which yields the thread. The constructor throws as
+ * `resolveTrainerSettings` states.
  *
  * @example
  * ```ts

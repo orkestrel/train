@@ -1,0 +1,533 @@
+# Train
+
+> A host-agnostic TypeScript trainer that fits and calibrates frozen-feature decision heads over
+> the features of an `@orkestrel/learn` backbone, offline and in batch, and writes the GGUF head
+> files its judge loads.
+
+`@orkestrel/train` fits the linear heads that `@orkestrel/learn` answers typed questions with. You
+pass a backbone, a feature depth, the `JudgeQuestion` the head answers, and labelled rows. The
+`Trainer` class embeds each row through the backbone, cross-validates over stratified folds, fits a
+weighted linear head, calibrates it on a held fold, and returns the head file with the readings of
+its fit: each label's cross-validated AUC (the area under the receiver operating characteristic
+curve) and an operating table of caught against mistaken rows. The package publishes `src/core`
+through `@orkestrel/train`, the Node face `src/server` through `@orkestrel/train/server`, and the
+browser face `src/browser` through `@orkestrel/train/browser`. It imports `@orkestrel/learn`,
+`@orkestrel/agent`, `@orkestrel/contract`, and `@orkestrel/ndjson`. Source:
+[`src/core`](../src/core), [`src/server`](../src/server), and [`src/browser`](../src/browser).
+
+## The training law
+
+The package follows the law the `@orkestrel/agent` guide sets for every judge (see
+[the judgments section of the `@orkestrel/agent` guide](https://github.com/orkestrel/agent/blob/main/guides/agent.md#judgments-on-the-conversation)):
+
+> Treat a judge as frozen at inference: change thresholds and criteria in code, record corrections
+> as judgments, and train another model only offline, as a batch on rows collected for that
+> purpose, refitting temperature on rows the training run didn't use.
+
+The package keeps each clause of that law:
+
+- **Frozen at inference.** A trainer never changes a head a judge has loaded. It writes another
+  head file, whose digest differs, so the judge's `model` identity changes with the file.
+- **Thresholds in code.** A trainer picks no cutoff. It reports an operating table, and you keep
+  the cutoff you choose from it in code beside the question.
+- **Offline, as a batch.** The `execute` method takes every row in one call and returns one head. A
+  trainer keeps no state between calls and reads no answer a judge gives.
+- **Rows collected for that purpose.** The head file records the SHA-256 digest of its rows, in
+  their order, as its `orkestrel.dataset` key, so a head names the batch it was fitted on.
+- **Temperature on unused rows.** The head the file carries never read the held fold, and the
+  temperature and the per-label biases are fitted on that fold's rows alone.
+
+## Train a head and ask with it
+
+Fit a binary head for one category of rows, load the head file through `@orkestrel/learn`, and ask
+its judge with it. The following fence runs from `src/core` alone, on one thread, where
+`BASE_BYTES` stands for a base file's bytes. The package's tests run it on the two-block base they
+build, so the head reads depth 2; on a full base, pass the depth the question reads best at, such
+as depth 18 on SmolLM2-135M, as the section on costs reads it:
+
+```ts
+import type { JudgeQuestion } from '@orkestrel/agent'
+import {
+	createBackbone,
+	createHead,
+	createLearnJudge,
+	createSerialExecutor,
+	MemorySource,
+} from '@orkestrel/learn'
+import { Trainer } from '@orkestrel/train'
+
+const refund: JudgeQuestion = {
+	form: 'noul',
+	instructions: 'Does the customer ask for money back?',
+	criteria: { true: 'A refund is asked for.', false: 'No refund is asked for.' },
+}
+const texts = {
+	refund: ['refund me', 'money back', 'return it', 'pay me back', 'my refund', 'refund now'],
+	chatter: ['hello', 'nice day', 'thanks', 'how are you', 'good night'],
+	fact: ['it is blue', 'it is big', 'ships today', 'costs ten', 'size m'],
+}
+const rows = Object.entries(texts).flatMap(([label, states]) =>
+	states.map((text) => ({ state: `user: ${text}`, label })),
+)
+
+const backbone = await createBackbone(new MemorySource(BASE_BYTES), createSerialExecutor(), {
+	strict: true,
+})
+try {
+	const trainer = new Trainer({ backbone, depth: 2, question: refund, target: 'refund', folds: 3 })
+	const result = await trainer.execute(rows)
+	result.record.labels // ['true', 'false']
+	result.labels.map((reading) => reading.rows) // [6, 10]
+
+	const head = await createHead(new MemorySource(result.bytes), backbone)
+	const judge = createLearnJudge({ backbone, heads: [head] })
+	const state = 'user: refund me'
+	const answer = await judge.ask({ state, questions: { refund } }, AbortSignal.timeout(10_000))
+	answer.answers.refund?.form // 'noul'
+	answer.model === `learn:${backbone.digest}+${head.digest}` // true
+} finally {
+	await backbone.destroy()
+}
+```
+
+The `target` option makes the noul's `true` read the rows labelled `refund`, and every other row
+reads `false`, so rows of many categories fit a binary head for one of them. The judge binds the
+head to the question by the question's signature, and its answer carries the head's calibrated
+probability of `true`. The backbone owns its executor, so `backbone.destroy()` releases it.
+
+### Pick a cutoff from the operating table
+
+Each label's reading in `result.labels` carries its row count, its cross-validated AUC, and its
+operating table. A point of the table holds a cutoff on the label's calibrated probability, the
+label's rows that reach it as `caught`, and the other rows that reach it as `mistaken`. The points
+run from the highest cutoff down, one per distinct probability of a row of the label, so the last
+point catches every row of the label. The trainer picks no cutoff: choose the point whose counts
+your costs favor, and keep its cutoff in code beside the question. The following fence continues
+inside the preceding `try` block, and picks the lowest cutoff that flags no other row:
+
+```ts
+const [refunds] = result.labels
+refunds?.table.at(-1)?.caught === refunds?.rows // true
+const cutoff = refunds?.table.findLast((point) => point.mistaken === 0)?.cutoff
+```
+
+The `cutoff` constant reads `undefined` when even the highest point flags another row. The
+record's `metrics` member carries the mean AUC over the labels, the accuracy, the chosen penalty,
+the row count, the held count, the folds, and the repeats.
+
+### Fit a head for every label
+
+Without a `target`, each row carries one of the question's candidate keys, and a question of more
+than two keys fits one softmax output per label. The following fence continues inside the same
+`try` block with a choice over the `refund`, `chatter`, and `fact` categories of the rows. Neither
+fence passes the `penalties` option, so each trainer chooses its L2 strength from the
+`TRAINER_PENALTIES` grid and reports the reading of each strength in `selection`:
+
+```ts
+const topic: JudgeQuestion = {
+	form: 'choice',
+	instructions: 'What does the customer write about?',
+	criteria: { refund: 'Money back.', chatter: 'Small talk.', fact: 'A fact about the order.' },
+}
+const sorter = new Trainer({ backbone, depth: 2, question: topic, folds: 3 })
+const sorted = await sorter.execute(rows)
+sorted.record.labels // ['refund', 'chatter', 'fact']
+sorted.selection.map((reading) => reading.penalty) // [0.0001, 0.001, 0.01, 0.1, 1]
+```
+
+### Read the refusals
+
+A trainer refuses what it can't fit with a `LearnError` from `@orkestrel/learn`, and refuses the
+rows before it embeds any. The constructor throws with the `ARGUMENT` code, as the
+`resolveTrainerSettings` function states, for each of these options:
+
+- fewer folds than `TRAINER_FOLD_FLOOR`, which is 3, because the held fold leaves the other folds
+  for the cross-validation that chooses the L2 strength, and that cross-validation needs two;
+- a question the `isJudgeQuestion` guard of `@orkestrel/agent` refuses, or one that offers an
+  empty candidate key;
+- a depth that is not an integer from 1 to the backbone's layers;
+- a `target` beside a question that is not a noul;
+- repeats that are not a positive integer, a seed that is not a safe integer, and penalties that
+  are empty or hold a value that is not finite and non-negative.
+
+The `execute` method rejects with the `ARGUMENT` code, before the first forward, for each of these
+inputs:
+
+- an empty list, and a row that fails the `isTrainerRow` guard;
+- a row whose head label the question doesn't offer, and a question label no row reads;
+- a label with fewer rows than folds, so some fold could not hold one;
+- a label missing from a fold, which a label whose rows span several categories can be even with
+  as many rows as folds, because the folds stratify over the rows' own categories;
+- a state that encodes to no token, or to more than `backbone.limit` tokens.
+
+A signal passed to `execute` cancels the run with the `ABORT` code. The trainer checks it before it
+reads the rows and before each optimizer step of a head fit, where it also yields the thread, and
+the backbone checks it before each forward. The following fence continues inside the same `try`
+block and asks for more folds than the `true` label has rows:
+
+```ts
+import { isLearnError } from '@orkestrel/learn'
+
+const many = new Trainer({ backbone, depth: 2, question: refund, target: 'refund', folds: 7 })
+const refusal = await many.execute(rows).catch((error: unknown) => error)
+isLearnError(refusal) && refusal.context // { label: 'true', rows: 6, folds: 7 }
+```
+
+## Rows and the faces
+
+A training row is a JSON object of exactly a string `state` and a string `label`, and the
+`isTrainerRow` guard checks one. The state is the text the judge reads for the same state, such as
+`user: Refund my order`. Without a `target`, the label is one of the question's candidate keys;
+with one, it names any category. Each face reads rows from where its host keeps them:
+
+- **`src/core`** takes rows in memory through `execute`, and NDJSON text in chunks through the
+  `readTrainerRows` function, which reassembles a line split across chunks, skips blank lines, and
+  reads a last line that has no line feed.
+- **`src/server`** reads an NDJSON file through the `readRowFile` function. Its `writeHeadFile`
+  function writes a head file under its digest name through a temporary file renamed over that
+  name, so a reader never sees a partial head, and writing one head twice leaves one file.
+- **`src/browser`** reads a `Blob`, such as a `File` from an input, or a `ReadableStream`, such as
+  a fetch body, through the `readRowStream` function, and hands the head back as a `File` named by
+  its digest through the `buildHeadFile` function.
+
+The forwards run on the executor the backbone loaded onto, not on these faces, so a Node trainer
+loads its backbone over the
+`createNodeThreadHost` factory of `@orkestrel/learn/server`, and a cross-origin isolated page over
+the `createWebThreadHost` factory of `@orkestrel/learn/browser`.
+
+A record that fails the `isTrainerRow` guard refuses with the `FORMAT` code, naming its place among
+the records and its faults, and a line that is not a JSON object refuses with the `NDJSONError`
+class of `@orkestrel/ndjson`. The following fence reads a row split across two chunks, and refuses
+a record that carries another member:
+
+```ts
+import { isLearnError } from '@orkestrel/learn'
+import { readTrainerRows } from '@orkestrel/train'
+
+const rows = await readTrainerRows(['{"state":"user: refund me","lab', 'el":"refund"}\n'])
+rows // [{ state: 'user: refund me', label: 'refund' }]
+
+const line = '{"state":"user: hello","label":"chatter","id":7}\n'
+const refused = await readTrainerRows([line]).catch((error: unknown) => error)
+isLearnError(refused) && refused.code // 'FORMAT'
+```
+
+### Train on Node
+
+The following fence trains across Node worker threads, reads the rows from a file, and writes the
+head file into a directory, where `BASE_PATH` names a base file, `ROWS_PATH` an NDJSON file of
+rows, and `HEAD_DIRECTORY` an existing directory. The `refund` question is the one the section on
+training a head declares:
+
+```ts
+import { basename } from 'node:path'
+import { createBackbone, createHead, createThreadExecutor } from '@orkestrel/learn'
+import { createFileSource, createNodeThreadHost } from '@orkestrel/learn/server'
+import { Trainer } from '@orkestrel/train'
+import { readRowFile, writeHeadFile } from '@orkestrel/train/server'
+
+const backbone = await createBackbone(
+	await createFileSource(BASE_PATH),
+	createThreadExecutor(createNodeThreadHost()),
+	{ strict: true },
+)
+try {
+	const trainer = new Trainer({ backbone, depth: 2, question: refund, target: 'refund', folds: 3 })
+	const result = await trainer.execute(await readRowFile(ROWS_PATH))
+	const path = await writeHeadFile(HEAD_DIRECTORY, result.bytes)
+	const head = await createHead(await createFileSource(path), backbone)
+	basename(path) === `${head.digest}.gguf` // true
+} finally {
+	await backbone.destroy()
+}
+```
+
+The file's name is the digest `HeadInterface.digest` reports, followed by `HEAD_FILE_EXTENSION`.
+
+### Train in a page
+
+The following fence continues the fence of the section on training a head, inside its `try`
+block, on a page, where `ROWS_FILE` stands for a `File` an input holds. A fetch body reads the same
+way, through the `readRowStream` function over the response's body stream:
+
+```ts
+import { digestBytes } from '@orkestrel/learn'
+import { buildHeadFile, readRowStream } from '@orkestrel/train/browser'
+
+const uploaded = await readRowStream(ROWS_FILE)
+const fitted = await trainer.execute(uploaded)
+const file = await buildHeadFile(fitted.bytes)
+file.name === `${await digestBytes(fitted.bytes)}.gguf` // true
+```
+
+The file's type is `HEAD_FILE_TYPE`, opaque bytes, because GGUF has no registered media type. A
+page stores the file, or offers it for download through `URL.createObjectURL`.
+
+## The method
+
+The `execute` method runs these steps in order:
+
+- **Admit and label.** The `admitRows` function copies the rows, the `inferRowLabels` function maps
+  each to a head label, and the `checkLabels` function checks that every label has at least as
+  many rows as folds.
+- **Fold.** The `inferStrata` function gives each row a stratum from its own label, in the order
+  the labels first appear. The `assignFolds` function shuffles each stratum's rows by a
+  `seededRandom` stream of `@orkestrel/contract` and deals them across the folds, so each
+  category's rows split across the folds with counts that differ by at most one. Repeat `r` seeds
+  its assignment with `seed + r`, and the `checkFolds` function refuses an assignment that leaves
+  a head label out of a fold.
+- **Embed.** The `encodeStates` function encodes each state with the backbone's tokenizer. The
+  backbone embeds each row at `depth`: the mean, over the state's tokens, of the final-normalized
+  hidden state after that many decoder blocks, which the head file records as its `mean` pooling.
+- **Weight.** Each fit weights a row by `rows / (classes * count)` over the rows it fits on, where
+  `count` is the row count of the row's label, through the `computeClassWeights` function, so every
+  label carries the same total weight.
+- **Fit.** Each fit standardizes the features by the mean and the population deviation of each
+  column over its own rows, through the `computeStandard` function. It then runs `FIT_STEPS`
+  full-batch steps of the Adam (adaptive moment estimation) optimizer at `FIT_RATE` from zero, on
+  the weighted cross-entropy plus an L2 penalty on every weight but the biases. A two-label head
+  fits one logistic output, the first label's log-odds, and the file carries it as that label's
+  row, with the other label's row and bias at zero, so the head's softmax gives the logistic
+  probability. Any other label count fits one softmax output per label.
+- **Choose the L2 strength.** With more than one penalty, the trainer cross-validates each one over
+  the first repeat's folds other than the held fold, inside the rows the head fits on, and keeps
+  the highest mean label-against-rest AUC. A tie goes to the stronger penalty. With one penalty,
+  the trainer skips the choice and `selection` is empty.
+- **Cross-validate.** Each repeat fits one head per fold on the other folds' rows, and scores the
+  fold's rows through the `computeHeadLogits` function, which computes the logits from the
+  single-precision head weights in double precision, as learn's head does. Each label's AUC reads
+  the uncalibrated out-of-fold probabilities, and the AUCs and the accuracy average the repeats.
+- **Hold and calibrate.** Fold 0 of the first repeat is the held fold, and `result.held` lists its
+  rows. The head fitted with that fold left out is the head the file carries, so its fit never
+  read a held row. The `fitCalibration` function then fits a temperature and per-label biases on
+  the held rows' logits alone, by `CALIBRATION_STEPS` Adam steps at `CALIBRATION_RATE` from a
+  temperature of 1, under a unit Gaussian prior of weight `CALIBRATION_PRIOR` on the log
+  temperature and on each bias. The first label's bias stays 0, because the softmax ignores a shift
+  every label shares.
+- **Read.** Each label's operating table reads the first repeat's out-of-fold logits under the
+  head's calibration.
+- **Write.** The `buildHeadGGUF` function of `@orkestrel/learn` writes the head file. Its record
+  binds the head to its base by `backbone.digest`, to its question by the `computeSignature` digest
+  of the question, and to its rows by the `computeDatasetDigest` digest, which covers the row order
+  because the order fixes the folds. The record also carries the depth, the labels, the
+  calibration, the seed, and the metrics.
+
+### No Python anywhere
+
+The package holds no Python and needs none at any step. The fit, the calibration, and the readings
+run as TypeScript arithmetic in double precision, the features come from the TypeScript and
+WebAssembly forward of `@orkestrel/learn`, and the rows are NDJSON. A head file is a GGUF file, and
+the `@orkestrel/learn` guide documents the head format field by field (see
+[the head-file section of the `@orkestrel/learn` guide](https://github.com/orkestrel/learn/blob/main/guides/learn.md#head-files)),
+so a trainer in any language writes a head that loads beside the heads this package writes.
+
+## Costs and claim 5
+
+Claim 5 of the `@orkestrel/learn` campaign states that this trainer reproduces the cross-validated
+correction AUC of P1, the campaign's first probe, within 0.01 on the same rows. It holds exactly.
+Every figure here is a reading of the on-demand `tmp/probes/claim5` probe, run on 2026-11-19
+against the trainer of train `0546179` on a 16-processor host under Node 24.22.3, as the campaign
+plan records it. The probe reads 2,770 labelled conversation rows in 7 categories, 17 of them
+corrections, from the E1 evaluation set in an `@orkestrel/agent` checkout. Each row's feature
+holds 576 values, from depth 18 of SmolLM2-135M. The probe runs 5 folds and 5 repeats under seeds
+1101 to 1105, with L2 fixed at 0.1, and reads these figures:
+
+- **The binary head:** a `correction` AUC of 0.9301767, equal to P1's reference, a difference of 0.
+- **The 7-way head**, with inverse-frequency class weights: a `correction` AUC of 0.9202581, equal
+  to P1's reference.
+- **The control:** the binary head on labels permuted by a seeded shuffle reads 0.574, inside P1's
+  band of 0.35 to 0.65.
+- **Forwards:** 86.4 s to embed the 2,770 rows on 15 Node workers.
+- **The binary fit:** 32.9 s on one thread for its 25 fold fits, its calibration, and its readings,
+  measured as the run's time less its forwards.
+- **The 7-way fit:** 234.7 s on one thread, over the features the binary run embedded.
+
+The fit runs on the calling thread, outside the backbone's workers.
+
+## Surface
+
+Every table uses `Name | Kind | Signature | Summary`, and each `Signature` cell is the compiler's
+projection of the declaration.
+
+### The trainer and its contracts
+
+The trainer class and the types its options and result take, from
+[`Trainer.ts`](../src/core/trainers/Trainer.ts) and [`types.ts`](../src/core/types.ts):
+
+| Name               | Kind      | Signature                                                                     | Summary                                                                                                                                   |
+| ------------------ | --------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `Trainer`          | class     | `new (options: TrainerOptions) => TrainerInterface`                           | Fits and calibrates a frozen-feature decision head over a learn backbone's features, and writes the head file learn's `createHead` loads. |
+| `TrainerInterface` | interface | `{ execute() }`                                                               | Fits and calibrates a frozen-feature decision head over a learn backbone's features.                                                      |
+| `TrainerOptions`   | interface | `{ backbone, depth, question, target?, folds?, repeats?, seed?, penalties? }` | Configures a trainer: the backbone it reads features through, the depth, the question the head answers, and the cross-validation it runs. |
+| `TrainerSettings`  | interface | `{ depth, labels, target, folds, repeats, seed, penalties }`                  | Carries a trainer's options with every default applied and every value checked.                                                           |
+| `TrainerRow`       | interface | `{ state, label }`                                                            | Carries one labelled training row: the state text a backbone reads and the label it carries.                                              |
+| `TrainerResult`    | interface | `{ bytes, record, weights, labels, selection, held }`                         | Carries a trained head: its file, its record and weights, and the readings of its fit.                                                    |
+| `TrainerLabel`     | interface | `{ label, rows, auc, table }`                                                 | Carries one head label's readings: its row count, its cross-validated AUC, and its operating table.                                       |
+| `TrainerCut`       | interface | `{ cutoff, caught, mistaken }`                                                | Carries one point of an operating table: a cutoff on a label's calibrated probability and the rows it flags.                              |
+| `TrainerSelection` | interface | `{ penalty, auc }`                                                            | Carries one L2 strength's reading in the trainer's choice.                                                                                |
+
+### Fit types
+
+The shapes one fit passes between its steps, from [`types.ts`](../src/core/types.ts):
+
+| Name              | Kind      | Signature                                       | Summary                                                                                               |
+| ----------------- | --------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `FeatureStandard` | interface | `{ mean, scale }`                               | Carries the per-column mean and scale a fit standardizes its features with.                           |
+| `FeatureMatrix`   | interface | `{ rows, columns, values, transpose }`          | Carries standardized features in both layouts a fit reads.                                            |
+| `FitTask`         | interface | `{ matrix, labels, weights, outputs, penalty }` | Carries one fit's problem: its standardized rows, their head labels and weights, and its L2 strength. |
+| `AdamState`       | interface | `{ model, first, second }`                      | Carries Adam's parameters and moment estimates between steps.                                         |
+| `FoldSplit`       | interface | `{ train, test }`                               | Carries the rows one fold fits on and the rows it scores.                                             |
+| `FoldOutcome`     | interface | `{ weights, logits }`                           | Carries one fold's fitted head and its logits over the fold's scored rows.                            |
+
+### Constants
+
+The trainer's defaults, the optimizer's settings, and the row and file names, from
+[`constants.ts`](../src/core/constants.ts):
+
+| Name                  | Kind  | Signature                                  | Summary                                                                                          |
+| --------------------- | ----- | ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `TRAINER_FOLDS`       | const | `5`                                        | Holds the stratified fold count a trainer runs when its options name none.                       |
+| `TRAINER_FOLD_FLOOR`  | const | `3`                                        | Holds the fewest stratified folds a trainer runs.                                                |
+| `TRAINER_REPEATS`     | const | `1`                                        | Holds the fold assignment count a trainer runs when its options name none.                       |
+| `TRAINER_SEED`        | const | `0`                                        | Holds the seed of the first fold assignment when a trainer's options name none.                  |
+| `TRAINER_PENALTIES`   | const | `readonly number[]`                        | Holds the L2 grid a trainer chooses from when its options name none.                             |
+| `FIT_STEPS`           | const | `300`                                      | Holds the number of full-batch Adam steps one head fit runs.                                     |
+| `FIT_RATE`            | const | `0.01`                                     | Holds the Adam learning rate of a head fit.                                                      |
+| `ADAM_FIRST`          | const | `Readonly<{ decay: 0.9; gain: 0.1; }>`     | Holds Adam's first moment decay and the gain of each new gradient.                               |
+| `ADAM_SECOND`         | const | `Readonly<{ decay: 0.999; gain: 0.001; }>` | Holds Adam's second moment decay and the gain of each new squared gradient.                      |
+| `ADAM_EPSILON`        | const | `1e-8`                                     | Holds the term Adam adds to each step's denominator.                                             |
+| `CALIBRATION_STEPS`   | const | `2000`                                     | Holds the number of Adam steps a calibration fit runs.                                           |
+| `CALIBRATION_RATE`    | const | `0.01`                                     | Holds the Adam learning rate of a calibration fit.                                               |
+| `CALIBRATION_PRIOR`   | const | `1`                                        | Holds the weight of the unit Gaussian prior on the log temperature and on each calibration bias. |
+| `ROW_KEYS`            | const | `readonly string[]`                        | Lists the members of a training row, in the order a refusal names them.                          |
+| `HEAD_FILE_EXTENSION` | const | `".gguf"`                                  | Holds the extension of a head file's name.                                                       |
+
+### Rows, settings, and digests
+
+The functions that admit options and rows and digest a dataset, from
+[`helpers.ts`](../src/core/helpers.ts) and [`validators.ts`](../src/core/validators.ts):
+
+| Name                     | Kind     | Signature                                                                                                         | Summary                                                                                                              |
+| ------------------------ | -------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `resolveTrainerSettings` | function | `(options: TrainerOptions) => TrainerSettings`                                                                    | Resolves a trainer's options into its settings, applying each default and refusing each value it cannot run.         |
+| `isTrainerRow`           | function | `(value: unknown) => value is TrainerRow`                                                                         | Checks whether a value is a training row: a plain record of exactly a string `state` and a string `label`.           |
+| `admitRows`              | function | `(rows: readonly unknown[]) => readonly TrainerRow[]`                                                             | Admits a list of training rows, copying each one.                                                                    |
+| `renderRowRefusal`       | function | `(value: unknown, subject: string) => string`                                                                     | Renders the refusal of a value that is not a training row, naming each fault.                                        |
+| `readTrainerRows`        | function | `(chunks: AsyncIterable<string> \| Iterable<string>, signal?: AbortSignal) => Promise<readonly TrainerRow[]>`     | Reads training rows from NDJSON text chunks, each line one row.                                                      |
+| `encodeStates`           | function | `(rows: readonly TrainerRow[], tokenizer: TokenizerInterface, limit: number) => ReadonlyArray<readonly number[]>` | Encodes each row's state with a backbone's tokenizer, refusing a state the backbone cannot embed.                    |
+| `inferRowLabels`         | function | `(rows: readonly TrainerRow[], settings: TrainerSettings) => readonly number[]`                                   | Infers each row's head label index from its label and the trainer's settings.                                        |
+| `checkLabels`            | function | `(labels: readonly number[], settings: TrainerSettings) => void`                                                  | Refuses rows that do not cover a question's labels or that hold a label with fewer rows than folds.                  |
+| `computeDatasetDigest`   | function | `(rows: readonly TrainerRow[]) => Promise<Digest>`                                                                | Computes the digest of a list of rows: the SHA-256 of one JSON line per row, `[state, label]`, joined by line feeds. |
+
+### Folds
+
+The stratified folds and their splits, from [`helpers.ts`](../src/core/helpers.ts):
+
+| Name           | Kind     | Signature                                                                                                                   | Summary                                                                                               |
+| -------------- | -------- | --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `inferStrata`  | function | `(rows: readonly TrainerRow[]) => readonly number[]`                                                                        | Infers each row's stratum: the position of its label among the labels in the order they first appear. |
+| `assignFolds`  | function | `(strata: readonly number[], folds: number, seed: number) => readonly number[]`                                             | Assigns each row a stratified fold under a seed.                                                      |
+| `checkFolds`   | function | `(assignment: readonly number[], labels: readonly number[], settings: TrainerSettings) => void`                             | Refuses a fold assignment that leaves a head label out of some fold.                                  |
+| `buildSplits`  | function | `(assignment: readonly number[], folds: number, skip: number \| undefined) => readonly FoldSplit[]`                         | Builds the fold splits of an assignment: each fold's rows to score and the other rows to fit.         |
+| `collectRows`  | function | `<T>(values: readonly T[], indexes: readonly number[]) => readonly T[]`                                                     | Collects the entries of a list at the given indexes, in index order.                                  |
+| `poolOutcomes` | function | `(splits: readonly FoldSplit[], outcomes: readonly Float64Array[], rows: readonly number[], width: number) => Float64Array` | Pools the folds' per-row values over a list of rows, each read from the split that scored it.         |
+
+### Fitting
+
+The class weights, the standardization, and the optimizer, from
+[`helpers.ts`](../src/core/helpers.ts):
+
+| Name                   | Kind     | Signature                                                                                                              | Summary                                                                                                     |
+| ---------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `computeClassWeights`  | function | `(labels: readonly number[], classes: number) => Float64Array`                                                         | Computes per-row class weights inverse to each class's frequency, with a mean of 1 over the rows.           |
+| `computeOutputs`       | function | `(classes: number) => number`                                                                                          | Computes the number of model outputs a head over a label count fits.                                        |
+| `computeStandard`      | function | `(rows: readonly Float32Array[]) => FeatureStandard`                                                                   | Computes each column's mean and population deviation over feature rows, with a constant column scaled by 1. |
+| `buildFeatureMatrix`   | function | `(rows: readonly Float32Array[], standard: FeatureStandard) => FeatureMatrix`                                          | Builds the standardized matrix of feature rows, row by row and column by column.                            |
+| `computeSigmoid`       | function | `(value: number) => number`                                                                                            | Computes the logistic function without overflow on either side.                                             |
+| `computeProbabilities` | function | `(model: Float64Array, matrix: FeatureMatrix, outputs: number) => Float64Array`                                        | Computes a model's probabilities over standardized rows.                                                    |
+| `computeErrors`        | function | `(probabilities: Float64Array, labels: readonly number[], weights: Float64Array, outputs: number) => Float64Array`     | Computes each output's weighted error over the rows, output by output.                                      |
+| `computeGradient`      | function | `(errors: Float64Array, matrix: FeatureMatrix, outputs: number, model: Float64Array, penalty: number) => Float64Array` | Computes the gradient of the mean weighted cross-entropy plus an L2 penalty on every weight but the biases. |
+| `stepAdam`             | function | `(state: AdamState, gradient: Float64Array, step: number, rate: number) => AdamState`                                  | Takes one Adam step, returning the next parameters and moment estimates.                                    |
+| `buildHeadWeights`     | function | `(model: Float64Array, standard: FeatureStandard, classes: number) => HeadWeights`                                     | Builds a head's weights from a fitted model and its standardization, in single precision.                   |
+
+### Scoring and calibration
+
+The logits, the readings, the penalty choice, the calibration, and the head file's name, from
+[`helpers.ts`](../src/core/helpers.ts):
+
+| Name                         | Kind     | Signature                                                                                                      | Summary                                                                                                                              |
+| ---------------------------- | -------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `computeHeadLogits`          | function | `(weights: HeadWeights, rows: readonly Float32Array[]) => Float64Array`                                        | Computes a head's logits over feature rows, before calibration, as learn's head computes them.                                       |
+| `computeDistributions`       | function | `(logits: Float64Array, classes: number, calibration: Calibration, strict: boolean) => Float64Array`           | Computes the calibrated distribution of each row's logits, as learn's head computes it.                                              |
+| `extractScores`              | function | `(values: Float64Array, width: number, column: number) => readonly number[]`                                   | Extracts one column of row-by-row values.                                                                                            |
+| `computeAUC`                 | function | `(scores: readonly number[], positive: readonly boolean[]) => number`                                          | Computes the ROC AUC of scores against positive marks: the chance a positive row outranks a negative one, ties counted half.         |
+| `computeLabelAUCs`           | function | `(distributions: Float64Array, labels: readonly number[], classes: number) => readonly number[]`               | Computes each label's label-against-rest AUC of row-by-row distributions.                                                            |
+| `computeAccuracy`            | function | `(distributions: Float64Array, labels: readonly number[], classes: number) => number`                          | Computes the share of rows whose most probable label is their own, the first label on a tie.                                         |
+| `selectPenalty`              | function | `(selection: readonly TrainerSelection[]) => number`                                                           | Selects the L2 strength with the highest AUC, the stronger penalty on a tie.                                                         |
+| `buildOperatingTable`        | function | `(scores: readonly number[], positive: readonly boolean[]) => readonly TrainerCut[]`                           | Builds an operating table: at each distinct score of a positive row, falling, the positive rows and the negative rows that reach it. |
+| `computeCalibrationGradient` | function | `(parameters: Float64Array, logits: Float64Array, labels: readonly number[], classes: number) => Float64Array` | Computes the gradient of the calibration objective at its parameters.                                                                |
+| `fitCalibration`             | function | `(logits: Float64Array, labels: readonly number[], classes: number) => Calibration`                            | Fits a temperature and per-label biases to rows' logits and labels.                                                                  |
+| `computeHeadName`            | function | `(bytes: Uint8Array<ArrayBuffer>) => Promise<string>`                                                          | Computes a head file's name: its SHA-256 digest, which learn's `HeadInterface.digest` reports, followed by `HEAD_FILE_EXTENSION`.    |
+
+### Node face
+
+The Node adapters, published through `@orkestrel/train/server`, from
+[`helpers.ts`](../src/server/helpers.ts):
+
+| Name            | Kind     | Signature                                                                       | Summary                                                                           |
+| --------------- | -------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `readRowFile`   | function | `(path: string \| URL, signal?: AbortSignal) => Promise<readonly TrainerRow[]>` | Reads training rows from an NDJSON file, one row per line.                        |
+| `writeHeadFile` | function | `(directory: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string>`        | Writes a head file into a directory under its content name, and returns its path. |
+
+### Browser face
+
+The browser adapters, published through `@orkestrel/train/browser`, from
+[`helpers.ts`](../src/browser/helpers.ts) and [`constants.ts`](../src/browser/constants.ts):
+
+| Name             | Kind     | Signature                                                                                              | Summary                                                                                                                               |
+| ---------------- | -------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `readRowStream`  | function | `(source: Blob \| ReadableStream<Uint8Array>, signal?: AbortSignal) => Promise<readonly TrainerRow[]>` | Reads training rows from NDJSON bytes a page holds: a `Blob`, such as a `File` from an input, or a byte stream, such as a fetch body. |
+| `readStreamText` | function | `(stream: ReadableStream<Uint8Array>, signal?: AbortSignal) => Promise<string>`                        | Reads a byte stream to the end as UTF-8 text.                                                                                         |
+| `buildHeadFile`  | function | `(bytes: Uint8Array<ArrayBuffer>) => Promise<File>`                                                    | Builds the `File` a page hands back for a head file, named by its content.                                                            |
+| `HEAD_FILE_TYPE` | const    | `"application/octet-stream"`                                                                           | Holds the media type of a head file a page receives.                                                                                  |
+
+## Methods
+
+The public methods of each behavioral interface, one table per type. The `Trainer` class implements
+`TrainerInterface` and exposes exactly its method.
+
+#### `TrainerInterface`
+
+| Method    | Returns                  | Summary                                                                              |
+| --------- | ------------------------ | ------------------------------------------------------------------------------------ |
+| `execute` | `Promise<TrainerResult>` | Embeds the rows, cross-validates, fits, and calibrates a head, and returns its file. |
+
+## Tests
+
+The proofs behind this guide, by subject:
+
+- [`tests/guides.test.ts`](../tests/guides.test.ts): the parity of this guide with the source, and
+  the executed flagship fences.
+- [`tests/src/core/trainers/Trainer.test.ts`](../tests/src/core/trainers/Trainer.test.ts): the
+  fits, the held fold, the calibration on held rows alone, the penalty choice, the refusals, the
+  cancel, and the round trip through learn's judge.
+- [`tests/src/core/helpers.test.ts`](../tests/src/core/helpers.test.ts): the settings, the folds,
+  the class weights, the gradients against their definitions, the AUC, the operating table, the
+  calibration, the digests, and the NDJSON row reader.
+- [`tests/src/core/validators.test.ts`](../tests/src/core/validators.test.ts): the row guard.
+- [`tests/src/server/helpers.test.ts`](../tests/src/server/helpers.test.ts): NDJSON files and
+  head-file writes.
+- [`tests/src/browser/helpers.test.ts`](../tests/src/browser/helpers.test.ts): Blobs, byte
+  streams, and the head `File`.
+
+## See also
+
+The guides of the packages this one builds on, in their repositories: see
+[the `@orkestrel/learn` guide](https://github.com/orkestrel/learn/blob/main/guides/learn.md) for
+the backbone, the head file, and the judge,
+[the `@orkestrel/agent` guide](https://github.com/orkestrel/agent/blob/main/guides/agent.md) for
+`JudgeQuestion` and the judge contract,
+[the `@orkestrel/contract` guide](https://github.com/orkestrel/contract/blob/main/guides/contract.md)
+for `seededRandom` and the guards, and
+[the `@orkestrel/ndjson` guide](https://github.com/orkestrel/ndjson/blob/main/guides/ndjson.md) for
+the row parser.

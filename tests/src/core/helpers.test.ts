@@ -1,4 +1,4 @@
-import type { TrainerSettings } from '@src/core'
+import type { AdamState, TrainerSettings } from '@src/core'
 import {
 	buildHeadGGUF,
 	createHead,
@@ -37,6 +37,8 @@ import {
 	computeStandard,
 	encodeStates,
 	extractScores,
+	FIT_RATE,
+	FIT_STEPS,
 	fitCalibration,
 	inferRowLabels,
 	inferStrata,
@@ -50,13 +52,23 @@ import {
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
+	buildFitFixture,
+	buildSeededGradients,
 	CHOICE_QUESTION,
+	computeBaselineGradient,
+	computeBaselineProbabilities,
 	computeCalibrationLoss,
 	computeWeightedLoss,
 	createTableBackbone,
+	FIT_CASES,
+	FIT_CONTROL_CASE,
 	iterateChunks,
 	NOUL_QUESTION,
+	reverseFitColumns,
+	reverseFitRows,
+	stepBaselineAdam,
 	TABLE_DIGEST,
+	viewBytes,
 } from '../../setup.js'
 
 const backbone = createTableBackbone([['a', Float32Array.of(1, 2)]], { layers: 4, limit: 3 })
@@ -352,6 +364,29 @@ describe('computeProbabilities', () => {
 		expect(probabilities[2]).toBeCloseTo(1 / total, 12)
 		expect(probabilities.subarray(3).reduce((sum, value) => sum + value, 0)).toBeCloseTo(1, 12)
 	})
+
+	it.each(FIT_CASES)(
+		'matches the one-sum baseline byte for byte over $rows rows, $columns columns, and $outputs outputs',
+		(fitCase) => {
+			const fixture = buildFitFixture(fitCase)
+			const { model, outputs } = fixture
+			const probabilities = computeProbabilities(model, fixture.matrix, outputs)
+			const baseline = computeBaselineProbabilities(model, fixture.matrix, outputs)
+			expect(probabilities.length).toBe(fitCase.rows * fitCase.outputs)
+			expect(viewBytes(probabilities)).toStrictEqual(viewBytes(baseline))
+		},
+	)
+
+	it('moves a last bit when the columns add in reverse, the control on the byte comparison', () => {
+		const fixture = buildFitFixture(FIT_CONTROL_CASE)
+		const reversed = reverseFitColumns(fixture)
+		const forward = computeProbabilities(fixture.model, fixture.matrix, fixture.outputs)
+		const backward = computeProbabilities(reversed.model, reversed.matrix, reversed.outputs)
+		const gaps = Array.from(forward, (value, row) => Math.abs(value - (backward[row] ?? 0)))
+		expect(forward.length).toBe(FIT_CONTROL_CASE.rows)
+		expect(Math.max(...gaps)).toBeLessThan(1e-12)
+		expect(viewBytes(backward)).not.toStrictEqual(viewBytes(forward))
+	})
 })
 
 describe('computeErrors and computeGradient', () => {
@@ -391,6 +426,29 @@ describe('computeErrors and computeGradient', () => {
 		const gaps = numeric.map((value, index) => Math.abs(value - (gradient[index] ?? 0)))
 		expect(Math.max(...gaps)).toBeLessThan(1e-7)
 	})
+
+	it.each(FIT_CASES)(
+		'compute a gradient byte-equal to the one-sum baseline over $rows rows, $columns columns, and $outputs outputs',
+		(fitCase) => {
+			const { matrix, model, errors, outputs } = buildFitFixture(fitCase)
+			const gradient = computeGradient(errors, matrix, outputs, model, 0.1)
+			const baseline = computeBaselineGradient(errors, matrix, outputs, model, 0.1)
+			expect(gradient.length).toBe(fitCase.outputs * (fitCase.columns + 1))
+			expect(viewBytes(gradient)).toStrictEqual(viewBytes(baseline))
+		},
+	)
+
+	it('compute a gradient whose last bits move when the rows add in reverse, the control on the byte comparison', () => {
+		const fixture = buildFitFixture(FIT_CONTROL_CASE)
+		const reversed = reverseFitRows(fixture)
+		const { errors, matrix, model, outputs } = fixture
+		const forward = computeGradient(errors, matrix, outputs, model, 0)
+		const backward = computeGradient(reversed.errors, reversed.matrix, outputs, model, 0)
+		const gaps = Array.from(forward, (value, index) => Math.abs(value - (backward[index] ?? 0)))
+		expect(forward.length).toBe(FIT_CONTROL_CASE.columns + 1)
+		expect(Math.max(...gaps)).toBeLessThan(1e-12)
+		expect(viewBytes(backward)).not.toStrictEqual(viewBytes(forward))
+	})
 })
 
 describe('stepAdam', () => {
@@ -402,6 +460,47 @@ describe('stepAdam', () => {
 		expect(next.model[1]).toBeCloseTo(0.01, 8)
 		expect(Array.from(next.first)).toStrictEqual([0.1 * 2, 0.1 * -3])
 		expect(Array.from(state.model)).toStrictEqual([0, 0])
+	})
+
+	it('keeps the parameters and moments byte-equal to the mapper baseline over every step of a fit', () => {
+		const size = 7 * 577
+		const gradients = buildSeededGradients(size, FIT_STEPS, 1301)
+		const start: AdamState = {
+			model: new Float64Array(size),
+			first: new Float64Array(size),
+			second: new Float64Array(size),
+		}
+		const stepped = gradients.reduce(
+			(state, gradient, index) => stepAdam(state, gradient, index + 1, FIT_RATE),
+			start,
+		)
+		const baseline = gradients.reduce(
+			(state, gradient, index) => stepBaselineAdam(state, gradient, index + 1, FIT_RATE),
+			start,
+		)
+		expect(gradients).toHaveLength(FIT_STEPS)
+		expect(viewBytes(stepped.model)).toStrictEqual(viewBytes(baseline.model))
+		expect(viewBytes(stepped.first)).toStrictEqual(viewBytes(baseline.first))
+		expect(viewBytes(stepped.second)).toStrictEqual(viewBytes(baseline.second))
+		expect(stepped.model.some((value) => value !== 0)).toBe(true)
+	})
+
+	it.each([
+		['shorter', 3],
+		['longer', 7],
+	])('matches the mapper baseline with a gradient %s than the state', (_title, length) => {
+		const state = {
+			model: Float64Array.of(0.5, -0.25, 1, 2, -3),
+			first: Float64Array.of(0.1, 0.2, 0.3, 0.4, 0.5),
+			second: Float64Array.of(0.01, 0.02, 0.03, 0.04, 0.05),
+		}
+		const [gradient = new Float64Array(0)] = buildSeededGradients(length, 1, 1302)
+		const stepped = stepAdam(state, gradient, 4, FIT_RATE)
+		const baseline = stepBaselineAdam(state, gradient, 4, FIT_RATE)
+		expect([stepped.model.length, stepped.first.length]).toStrictEqual([5, length])
+		expect(viewBytes(stepped.model)).toStrictEqual(viewBytes(baseline.model))
+		expect(viewBytes(stepped.first)).toStrictEqual(viewBytes(baseline.first))
+		expect(viewBytes(stepped.second)).toStrictEqual(viewBytes(baseline.second))
 	})
 })
 

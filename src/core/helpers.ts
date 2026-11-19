@@ -612,8 +612,35 @@ export function computeProbabilities(
 ): Float64Array {
 	const { rows, columns, values } = matrix
 	const stride = columns + 1
+	const blocked = rows - (rows % 4)
 	const logits = new Float64Array(rows * outputs)
-	for (let row = 0; row < rows; row += 1) {
+	// Four rows share each weight read, and each row keeps its own sum in column order.
+	for (let row = 0; row < blocked; row += 4) {
+		for (let output = 0; output < outputs; output += 1) {
+			const weight = output * stride
+			const bias = model[weight + columns] ?? 0
+			const one = row * columns
+			const two = one + columns
+			const three = two + columns
+			const four = three + columns
+			let first = bias
+			let second = bias
+			let third = bias
+			let fourth = bias
+			for (let column = 0; column < columns; column += 1) {
+				const coefficient = model[weight + column] ?? 0
+				first += coefficient * (values[one + column] ?? 0)
+				second += coefficient * (values[two + column] ?? 0)
+				third += coefficient * (values[three + column] ?? 0)
+				fourth += coefficient * (values[four + column] ?? 0)
+			}
+			logits[row * outputs + output] = first
+			logits[(row + 1) * outputs + output] = second
+			logits[(row + 2) * outputs + output] = third
+			logits[(row + 3) * outputs + output] = fourth
+		}
+	}
+	for (let row = blocked; row < rows; row += 1) {
 		for (let output = 0; output < outputs; output += 1) {
 			let sum = model[output * stride + columns] ?? 0
 			for (let column = 0; column < columns; column += 1) {
@@ -622,8 +649,11 @@ export function computeProbabilities(
 			logits[row * outputs + output] = sum
 		}
 	}
-	if (outputs === 1) return Float64Array.from(logits, (logit) => computeSigmoid(logit))
 	const probabilities = new Float64Array(rows * outputs)
+	if (outputs === 1) {
+		for (let row = 0; row < rows; row += 1) probabilities[row] = computeSigmoid(logits[row] ?? 0)
+		return probabilities
+	}
 	for (let row = 0; row < rows; row += 1) {
 		let peak = Number.NEGATIVE_INFINITY
 		for (let output = 0; output < outputs; output += 1) {
@@ -707,9 +737,34 @@ export function computeGradient(
 ): Float64Array {
 	const { rows, columns, transpose } = matrix
 	const stride = columns + 1
+	const blocked = columns - (columns % 4)
 	const gradient = new Float64Array(outputs * stride)
 	for (let output = 0; output < outputs; output += 1) {
-		for (let column = 0; column < columns; column += 1) {
+		const error = output * rows
+		const weight = output * stride
+		// Four columns share each error read, and each column keeps its own sum in row order.
+		for (let column = 0; column < blocked; column += 4) {
+			const one = column * rows
+			const two = one + rows
+			const three = two + rows
+			const four = three + rows
+			let first = 0
+			let second = 0
+			let third = 0
+			let fourth = 0
+			for (let row = 0; row < rows; row += 1) {
+				const term = errors[error + row] ?? 0
+				first += term * (transpose[one + row] ?? 0)
+				second += term * (transpose[two + row] ?? 0)
+				third += term * (transpose[three + row] ?? 0)
+				fourth += term * (transpose[four + row] ?? 0)
+			}
+			gradient[weight + column] = first + penalty * (model[weight + column] ?? 0)
+			gradient[weight + column + 1] = second + penalty * (model[weight + column + 1] ?? 0)
+			gradient[weight + column + 2] = third + penalty * (model[weight + column + 2] ?? 0)
+			gradient[weight + column + 3] = fourth + penalty * (model[weight + column + 3] ?? 0)
+		}
+		for (let column = blocked; column < columns; column += 1) {
 			let sum = 0
 			for (let row = 0; row < rows; row += 1) {
 				sum += (errors[output * rows + row] ?? 0) * (transpose[column * rows + row] ?? 0)
@@ -745,22 +800,21 @@ export function stepAdam(
 ): AdamState {
 	const firstScale = 1 - Math.pow(ADAM_FIRST.decay, step)
 	const secondScale = 1 - Math.pow(ADAM_SECOND.decay, step)
-	const first = Float64Array.from(
-		gradient,
-		(value, index) => ADAM_FIRST.decay * (state.first[index] ?? 0) + ADAM_FIRST.gain * value,
-	)
-	const second = Float64Array.from(
-		gradient,
-		(value, index) =>
-			ADAM_SECOND.decay * (state.second[index] ?? 0) + ADAM_SECOND.gain * value * value,
-	)
-	const model = Float64Array.from(
-		state.model,
-		(value, index) =>
-			value -
+	const first = new Float64Array(gradient.length)
+	const second = new Float64Array(gradient.length)
+	const model = new Float64Array(state.model.length)
+	for (let index = 0; index < first.length; index += 1) {
+		const value = gradient[index] ?? 0
+		first[index] = ADAM_FIRST.decay * (state.first[index] ?? 0) + ADAM_FIRST.gain * value
+		second[index] =
+			ADAM_SECOND.decay * (state.second[index] ?? 0) + ADAM_SECOND.gain * value * value
+	}
+	for (let index = 0; index < model.length; index += 1) {
+		model[index] =
+			(state.model[index] ?? 0) -
 			(rate * ((first[index] ?? 0) / firstScale)) /
-				(Math.sqrt((second[index] ?? 0) / secondScale) + ADAM_EPSILON),
-	)
+				(Math.sqrt((second[index] ?? 0) / secondScale) + ADAM_EPSILON)
+	}
 	return { model, first, second }
 }
 

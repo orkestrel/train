@@ -7,20 +7,32 @@ import {
 	readGGUFHeader,
 } from '@orkestrel/learn'
 import { createRecorder } from '@orkestrel/test'
-import { buildFeatureMatrix } from '@src/core'
+import { buildFeatureMatrix, FIT_RATE } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
 	buildClusterRows,
+	buildFitFixture,
 	buildFlatRows,
+	buildSeededGradients,
 	buildTinyBase,
+	buildUnitMatrix,
+	computeBaselineGradient,
+	computeBaselineProbabilities,
 	computeCalibrationLoss,
 	computeColumnMeans,
 	computeWeightedLoss,
 	createTableBackbone,
+	FIT_CASES,
+	fitBaselineHead,
 	iterateChunks,
 	listTableEntries,
+	reverseFitColumns,
+	reverseFitRows,
+	stepBaselineAdam,
 	TABLE_DIGEST,
 	TINY_ARCHITECTURE,
+	viewBytes,
+	viewHeadBytes,
 } from './setup.js'
 
 describe('createTableBackbone', () => {
@@ -132,6 +144,169 @@ describe('computeCalibrationLoss', () => {
 		const spread = Math.log(1 + Math.exp(2))
 		expect(flat).toBeCloseTo(Math.log(2), 12)
 		expect(shifted).toBeCloseTo((spread + spread - 2) / 2 + (1 / 4) * 4, 12)
+	})
+})
+
+describe('viewBytes', () => {
+	it('views only the array own bytes and tells signed zeros apart', () => {
+		const tail = Float32Array.of(1, 2).subarray(1)
+		expect(viewBytes(tail)).toStrictEqual(viewBytes(Float32Array.of(2)))
+		expect(viewBytes(Float64Array.of(0))).toHaveLength(8)
+		expect(viewBytes(Float64Array.of(-0))).not.toStrictEqual(viewBytes(Float64Array.of(0)))
+	})
+})
+
+describe('buildUnitMatrix', () => {
+	it('keeps the features as the values and the width of an empty list', () => {
+		const matrix = buildUnitMatrix([Float32Array.of(0.5, -3), Float32Array.of(2, 4)], 2)
+		expect(Array.from(matrix.values)).toStrictEqual([0.5, -3, 2, 4])
+		expect(Array.from(matrix.transpose)).toStrictEqual([0.5, 2, -3, 4])
+		expect([buildUnitMatrix([], 3).rows, buildUnitMatrix([], 3).columns]).toStrictEqual([0, 3])
+	})
+})
+
+describe('buildFitFixture', () => {
+	it('sizes each array from the case and draws the same values under the same seed', () => {
+		const fitCase = { rows: 5, columns: 3, outputs: 2, seed: 7 }
+		const fixture = buildFitFixture(fitCase)
+		const again = buildFitFixture(fitCase)
+		const other = buildFitFixture({ ...fitCase, seed: 8 })
+		expect(fixture.features).toHaveLength(5)
+		expect([fixture.matrix.rows, fixture.matrix.columns]).toStrictEqual([5, 3])
+		expect([fixture.model.length, fixture.errors.length]).toStrictEqual([8, 10])
+		expect(fixture.outputs).toBe(2)
+		expect(Array.from(fixture.matrix.values)).toStrictEqual(
+			fixture.features.flatMap((row) => Array.from(row)),
+		)
+		expect(fixture.features.every((row) => row.every((value) => value >= -2 && value <= 2))).toBe(
+			true,
+		)
+		expect(fixture.model.every((value) => value >= -0.5 && value < 0.5)).toBe(true)
+		expect(fixture.errors.every((value) => Math.abs(value) <= 0.1)).toBe(true)
+		expect(viewBytes(again.model)).toStrictEqual(viewBytes(fixture.model))
+		expect(viewBytes(other.model)).not.toStrictEqual(viewBytes(fixture.model))
+	})
+
+	it('builds every listed case, the empty ones included', () => {
+		const fixtures = FIT_CASES.map((fitCase) => buildFitFixture(fitCase))
+		expect(fixtures.map((fixture) => fixture.matrix.values.length)).toStrictEqual(
+			FIT_CASES.map((fitCase) => fitCase.rows * fitCase.columns),
+		)
+	})
+})
+
+describe('buildSeededGradients', () => {
+	it('builds one gradient per step from -1 to 1, the same under the same seed', () => {
+		const gradients = buildSeededGradients(4, 3, 11)
+		expect(gradients.map((gradient) => gradient.length)).toStrictEqual([4, 4, 4])
+		expect(gradients.every((gradient) => gradient.every((value) => Math.abs(value) <= 1))).toBe(
+			true,
+		)
+		const [first = new Float64Array(0), second = new Float64Array(0)] = gradients
+		expect(buildSeededGradients(4, 3, 11)).toStrictEqual(gradients)
+		expect(viewBytes(second)).not.toStrictEqual(viewBytes(first))
+	})
+})
+
+describe('viewHeadBytes', () => {
+	it('views the four weight arrays and then the calibration in double precision', () => {
+		const weights = {
+			matrix: Float32Array.of(1, 2),
+			bias: Float32Array.of(3),
+			mean: Float32Array.of(4, 5),
+			scale: Float32Array.of(6, 7),
+		}
+		const views = viewHeadBytes(weights, { temperature: 2, bias: [0, 1] })
+		const moved = viewHeadBytes(weights, { temperature: 2, bias: [0, -1] })
+		expect(views.map((view) => view.length)).toStrictEqual([8, 4, 8, 8, 24])
+		expect(views[4]).toStrictEqual(viewBytes(Float64Array.of(2, 0, 1)))
+		expect(moved.slice(0, 4)).toStrictEqual(views.slice(0, 4))
+		expect(moved[4]).not.toStrictEqual(views[4])
+	})
+})
+
+describe('reverseFitColumns', () => {
+	it('reverses each row and each output weights, keeping each bias last', () => {
+		const features = [Float32Array.of(1, 2, 3)]
+		const fixture = {
+			features,
+			matrix: buildUnitMatrix(features, 3),
+			model: Float64Array.of(1, 2, 3, 9, 4, 5, 6, 8),
+			errors: Float64Array.of(0.5, -0.5),
+			outputs: 2,
+		}
+		const reversed = reverseFitColumns(fixture)
+		expect(Array.from(reversed.matrix.values)).toStrictEqual([3, 2, 1])
+		expect(Array.from(reversed.model)).toStrictEqual([3, 2, 1, 9, 6, 5, 4, 8])
+		expect(reversed.errors).toBe(fixture.errors)
+		expect(Array.from(reverseFitColumns(reversed).model)).toStrictEqual(Array.from(fixture.model))
+	})
+})
+
+describe('reverseFitRows', () => {
+	it('reverses the rows and each output run of errors, keeping the model', () => {
+		const features = [Float32Array.of(1), Float32Array.of(2), Float32Array.of(3)]
+		const fixture = {
+			features,
+			matrix: buildUnitMatrix(features, 1),
+			model: Float64Array.of(1, 0, 2, 0),
+			errors: Float64Array.of(1, 2, 3, 4, 5, 6),
+			outputs: 2,
+		}
+		const reversed = reverseFitRows(fixture)
+		expect(Array.from(reversed.matrix.values)).toStrictEqual([3, 2, 1])
+		expect(Array.from(reversed.errors)).toStrictEqual([3, 2, 1, 6, 5, 4])
+		expect(reversed.model).toBe(fixture.model)
+	})
+})
+
+describe('computeBaselineProbabilities', () => {
+	const matrix = buildUnitMatrix([Float32Array.of(1), Float32Array.of(-2)], 1)
+
+	it('reads a logistic output per row and a softmax per row', () => {
+		const logistic = computeBaselineProbabilities(Float64Array.of(1, 0.5), matrix, 1)
+		const softmax = computeBaselineProbabilities(Float64Array.of(1, 0, -1, 0, 0, 0), matrix, 3)
+		const total = Math.exp(1) + Math.exp(-1) + 1
+		expect(logistic[0]).toBeCloseTo(1 / (1 + Math.exp(-1.5)), 12)
+		expect(logistic[1]).toBeCloseTo(1 / (1 + Math.exp(1.5)), 12)
+		expect(softmax[0]).toBeCloseTo(Math.exp(1) / total, 12)
+		expect(softmax[2]).toBeCloseTo(1 / total, 12)
+	})
+})
+
+describe('computeBaselineGradient', () => {
+	it('reads a hand-computed gradient that leaves the bias unpenalized', () => {
+		const matrix = buildUnitMatrix([Float32Array.of(1), Float32Array.of(3)], 1)
+		const errors = Float64Array.of(-0.25, 0.25)
+		const gradient = computeBaselineGradient(errors, matrix, 1, Float64Array.of(2, 5), 0.1)
+		expect(gradient[0]).toBeCloseTo(0.7, 12)
+		expect(gradient[1]).toBe(0)
+	})
+})
+
+describe('stepBaselineAdam', () => {
+	it('moves each parameter by the rate against its gradient on the first step', () => {
+		const state = {
+			model: new Float64Array(2),
+			first: new Float64Array(2),
+			second: new Float64Array(2),
+		}
+		const next = stepBaselineAdam(state, Float64Array.of(2, -3), 1, FIT_RATE)
+		expect(next.model[0]).toBeCloseTo(-0.01, 8)
+		expect(next.model[1]).toBeCloseTo(0.01, 8)
+		expect(Array.from(next.first)).toStrictEqual([0.1 * 2, 0.1 * -3])
+		expect(next.second[1]).toBeCloseTo(0.001 * 9, 15)
+	})
+})
+
+describe('fitBaselineHead', () => {
+	it('fits a logistic head that ranks the first label above the second, with the other row zero', () => {
+		const rows = [2, 1.8, 0, 0.2].map((value) => Float32Array.of(value))
+		const head = fitBaselineHead(rows, [0, 0, 1, 1], 2, 0.1)
+		expect(head.matrix[0]).toBeGreaterThan(0)
+		expect([head.matrix[1], head.bias[1]]).toStrictEqual([0, 0])
+		expect(head.mean[0]).toBeCloseTo(1, 6)
+		expect(head.scale[0]).toBeCloseTo(Math.sqrt((1 + 0.64 + 1 + 0.64) / 4), 6)
 	})
 })
 

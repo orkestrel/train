@@ -1,6 +1,14 @@
 import type { JudgeQuestion } from '@orkestrel/agent'
-import type { Architecture, BackboneInterface, Digest, GGUFValue } from '@orkestrel/learn'
-import type { FeatureMatrix, TrainerRow } from '@src/core'
+import type {
+	Architecture,
+	BackboneInterface,
+	Calibration,
+	Digest,
+	GGUFValue,
+	HeadWeights,
+} from '@orkestrel/learn'
+import type { AdamState, FeatureMatrix, TrainerRow } from '@src/core'
+import { seededRandom } from '@orkestrel/contract'
 import {
 	buildByteTable,
 	buildGGUF,
@@ -10,6 +18,20 @@ import {
 	GGUF_KEYS,
 	LearnError,
 } from '@orkestrel/learn'
+import {
+	ADAM_EPSILON,
+	ADAM_FIRST,
+	ADAM_SECOND,
+	buildFeatureMatrix,
+	buildHeadWeights,
+	computeClassWeights,
+	computeErrors,
+	computeOutputs,
+	computeSigmoid,
+	computeStandard,
+	FIT_RATE,
+	FIT_STEPS,
+} from '@src/core'
 
 /** Pairs a training row with the feature a table backbone returns for its state. */
 export interface FeatureRow {
@@ -28,6 +50,59 @@ export interface TableBackboneOptions {
 	/** Receives each embedded state, before its feature returns. */
 	readonly record?: (state: string) => void
 }
+
+/** Sizes and seeds one fit fixture. */
+export interface FitCase {
+	/** Holds the row count. */
+	readonly rows: number
+	/** Holds the column count. */
+	readonly columns: number
+	/** Holds the output count. */
+	readonly outputs: number
+	/** Holds the seed of the fixture's values. */
+	readonly seed: number
+}
+
+/** Holds the seeded inputs of the fit arithmetic. */
+export interface FitFixture {
+	/** Holds the feature rows the matrix holds unstandardized. */
+	readonly features: readonly Float32Array[]
+	/** Holds the feature rows under a mean of 0 and a scale of 1. */
+	readonly matrix: FeatureMatrix
+	/** Holds the parameters, per output the column weights then the bias. */
+	readonly model: Float64Array
+	/** Holds the errors, `outputs` runs of one value per row. */
+	readonly errors: Float64Array
+	/** Holds the output count. */
+	readonly outputs: number
+}
+
+/**
+ * Lists the fit fixtures the rewritten arithmetic is held byte-equal on: no row, no column, one row,
+ * one column, one output, exact blocks of 4, and rows and columns that leave a remainder.
+ */
+export const FIT_CASES: readonly FitCase[] = Object.freeze([
+	{ rows: 1, columns: 1, outputs: 1, seed: 1201 },
+	{ rows: 1, columns: 6, outputs: 7, seed: 1202 },
+	{ rows: 3, columns: 3, outputs: 1, seed: 1203 },
+	{ rows: 4, columns: 8, outputs: 1, seed: 1204 },
+	{ rows: 7, columns: 9, outputs: 3, seed: 1205 },
+	{ rows: 13, columns: 6, outputs: 7, seed: 1206 },
+	{ rows: 22, columns: 11, outputs: 1, seed: 1207 },
+	{ rows: 0, columns: 5, outputs: 3, seed: 1208 },
+	{ rows: 5, columns: 0, outputs: 3, seed: 1209 },
+])
+
+/**
+ * Holds the fixture the reordering controls read: wide and tall enough that reversing the order of
+ * a sum's terms moves the last bit of some sum.
+ */
+export const FIT_CONTROL_CASE: FitCase = Object.freeze({
+	rows: 64,
+	columns: 96,
+	outputs: 1,
+	seed: 1210,
+})
 
 /** Holds the base digest a table backbone reports. */
 export const TABLE_DIGEST: Digest = 'ab'.repeat(32)
@@ -345,4 +420,293 @@ export function buildTinyBase(): Uint8Array<ArrayBuffer> {
 		})),
 		new Uint8Array(values.buffer),
 	)
+}
+
+/**
+ * Views the bytes of a float array, so two arrays compare bit for bit, signed zeros and NaN payloads
+ * included.
+ *
+ * @param values - The array
+ * @returns A view over the array's own bytes
+ */
+export function viewBytes(values: Float32Array | Float64Array): Uint8Array {
+	return new Uint8Array(values.buffer, values.byteOffset, values.byteLength)
+}
+
+/**
+ * Builds the matrix of feature rows under a mean of 0 and a scale of 1, so its values are the
+ * features widened.
+ *
+ * @param features - The feature rows
+ * @param columns - The feature width, which an empty list cannot carry
+ * @returns The matrix
+ */
+export function buildUnitMatrix(features: readonly Float32Array[], columns: number): FeatureMatrix {
+	return buildFeatureMatrix(features, {
+		mean: new Float64Array(columns),
+		scale: Float64Array.from({ length: columns }, () => 1),
+	})
+}
+
+/**
+ * Builds a fit fixture from a seeded mulberry32 source: features from -2 to 2, parameters from -0.5
+ * to 0.5, and errors from -0.5 to 0.5 divided by the row count, drawn in that order.
+ *
+ * @param fitCase - The fixture's size and seed
+ * @returns The fixture
+ */
+export function buildFitFixture(fitCase: FitCase): FitFixture {
+	const random = seededRandom(fitCase.seed)
+	const features = Array.from({ length: fitCase.rows }, () =>
+		Float32Array.from({ length: fitCase.columns }, () => 4 * random() - 2),
+	)
+	const model = Float64Array.from(
+		{ length: fitCase.outputs * (fitCase.columns + 1) },
+		() => random() - 0.5,
+	)
+	const errors = Float64Array.from(
+		{ length: fitCase.outputs * fitCase.rows },
+		() => (random() - 0.5) / Math.max(fitCase.rows, 1),
+	)
+	return {
+		features,
+		matrix: buildUnitMatrix(features, fitCase.columns),
+		model,
+		errors,
+		outputs: fitCase.outputs,
+	}
+}
+
+/**
+ * Builds one gradient per step from a seeded mulberry32 source, each value from -1 to 1, drawn step
+ * by step.
+ *
+ * @param size - Each gradient's length
+ * @param steps - The number of gradients
+ * @param seed - The seed of the values
+ * @returns The gradients, in step order
+ */
+export function buildSeededGradients(
+	size: number,
+	steps: number,
+	seed: number,
+): readonly Float64Array[] {
+	const random = seededRandom(seed)
+	return Array.from({ length: steps }, () =>
+		Float64Array.from({ length: size }, () => 2 * random() - 1),
+	)
+}
+
+/**
+ * Views the bytes of a head's matrix, bias, mean, and scale, then of its calibration's temperature
+ * and biases in double precision, so two fits compare bit for bit.
+ *
+ * @param weights - The head's weights
+ * @param calibration - The head's calibration
+ * @returns The five byte views, in that order
+ */
+export function viewHeadBytes(
+	weights: HeadWeights,
+	calibration: Calibration,
+): readonly Uint8Array[] {
+	const fitted = Float64Array.of(calibration.temperature, ...calibration.bias)
+	return [weights.matrix, weights.bias, weights.mean, weights.scale, fitted].map((values) =>
+		viewBytes(values),
+	)
+}
+
+/**
+ * Reverses the column order of a fit fixture's features and of each output's weights, leaving each
+ * bias last, so every row's logit adds the same terms in the opposite order.
+ *
+ * @param fixture - The fixture
+ * @returns The reversed fixture
+ */
+export function reverseFitColumns(fixture: FitFixture): FitFixture {
+	const columns = fixture.matrix.columns
+	const stride = columns + 1
+	const features = fixture.features.map((row) =>
+		Float32Array.from(row, (_, column) => row[columns - 1 - column] ?? 0),
+	)
+	const model = Float64Array.from(fixture.model, (value, index) => {
+		const column = index % stride
+		return column === columns ? value : (fixture.model[index - column + columns - 1 - column] ?? 0)
+	})
+	return { ...fixture, features, matrix: buildUnitMatrix(features, columns), model }
+}
+
+/**
+ * Reverses the row order of a fit fixture's features and of each output's errors, so every column's
+ * gradient term adds the same products in the opposite order.
+ *
+ * @param fixture - The fixture
+ * @returns The reversed fixture
+ */
+export function reverseFitRows(fixture: FitFixture): FitFixture {
+	const rows = fixture.matrix.rows
+	const features = fixture.features.map(
+		(_, row) => fixture.features[rows - 1 - row] ?? new Float32Array(0),
+	)
+	const errors = Float64Array.from(fixture.errors, (_, index) => {
+		const row = index % rows
+		return fixture.errors[index - row + rows - 1 - row] ?? 0
+	})
+	return { ...fixture, features, matrix: buildUnitMatrix(features, fixture.matrix.columns), errors }
+}
+
+/**
+ * Computes a model's probabilities over standardized rows with one running sum per row and output,
+ * the arithmetic train `c49ff16` shipped, kept as the baseline `computeProbabilities` is byte-equal
+ * to.
+ *
+ * @param model - The parameters, `outputs * (columns + 1)` values
+ * @param matrix - The standardized rows
+ * @param outputs - The number of outputs
+ * @returns The probabilities, row by row
+ */
+export function computeBaselineProbabilities(
+	model: Float64Array,
+	matrix: FeatureMatrix,
+	outputs: number,
+): Float64Array {
+	const { rows, columns, values } = matrix
+	const stride = columns + 1
+	const logits = new Float64Array(rows * outputs)
+	for (let row = 0; row < rows; row += 1) {
+		for (let output = 0; output < outputs; output += 1) {
+			let sum = model[output * stride + columns] ?? 0
+			for (let column = 0; column < columns; column += 1) {
+				sum += (model[output * stride + column] ?? 0) * (values[row * columns + column] ?? 0)
+			}
+			logits[row * outputs + output] = sum
+		}
+	}
+	if (outputs === 1) return Float64Array.from(logits, (logit) => computeSigmoid(logit))
+	const probabilities = new Float64Array(rows * outputs)
+	for (let row = 0; row < rows; row += 1) {
+		let peak = Number.NEGATIVE_INFINITY
+		for (let output = 0; output < outputs; output += 1) {
+			peak = Math.max(peak, logits[row * outputs + output] ?? 0)
+		}
+		let mass = 0
+		for (let output = 0; output < outputs; output += 1) {
+			mass += Math.exp((logits[row * outputs + output] ?? 0) - peak)
+		}
+		for (let output = 0; output < outputs; output += 1) {
+			probabilities[row * outputs + output] =
+				Math.exp((logits[row * outputs + output] ?? 0) - peak) / mass
+		}
+	}
+	return probabilities
+}
+
+/**
+ * Computes the gradient of the mean weighted cross-entropy plus an L2 penalty with one running sum
+ * per output and column, the arithmetic train `c49ff16` shipped, kept as the baseline
+ * `computeGradient` is byte-equal to.
+ *
+ * @param errors - The errors, output by output
+ * @param matrix - The standardized rows
+ * @param outputs - The number of outputs
+ * @param model - The parameters the penalty reads
+ * @param penalty - The L2 strength
+ * @returns The gradient, laid out as the model
+ */
+export function computeBaselineGradient(
+	errors: Float64Array,
+	matrix: FeatureMatrix,
+	outputs: number,
+	model: Float64Array,
+	penalty: number,
+): Float64Array {
+	const { rows, columns, transpose } = matrix
+	const stride = columns + 1
+	const gradient = new Float64Array(outputs * stride)
+	for (let output = 0; output < outputs; output += 1) {
+		for (let column = 0; column < columns; column += 1) {
+			let sum = 0
+			for (let row = 0; row < rows; row += 1) {
+				sum += (errors[output * rows + row] ?? 0) * (transpose[column * rows + row] ?? 0)
+			}
+			gradient[output * stride + column] = sum + penalty * (model[output * stride + column] ?? 0)
+		}
+		let bias = 0
+		for (let row = 0; row < rows; row += 1) bias += errors[output * rows + row] ?? 0
+		gradient[output * stride + columns] = bias
+	}
+	return gradient
+}
+
+/**
+ * Takes one Adam step through `Float64Array.from` and its mapper, the arithmetic train `c49ff16`
+ * shipped, kept as the baseline `stepAdam` is byte-equal to.
+ *
+ * @param state - The parameters and moments before the step
+ * @param gradient - The gradient at the parameters
+ * @param step - The step's number, from 1
+ * @param rate - The learning rate
+ * @returns The state after the step
+ */
+export function stepBaselineAdam(
+	state: AdamState,
+	gradient: Float64Array,
+	step: number,
+	rate: number,
+): AdamState {
+	const firstScale = 1 - Math.pow(ADAM_FIRST.decay, step)
+	const secondScale = 1 - Math.pow(ADAM_SECOND.decay, step)
+	const first = Float64Array.from(
+		gradient,
+		(value, index) => ADAM_FIRST.decay * (state.first[index] ?? 0) + ADAM_FIRST.gain * value,
+	)
+	const second = Float64Array.from(
+		gradient,
+		(value, index) =>
+			ADAM_SECOND.decay * (state.second[index] ?? 0) + ADAM_SECOND.gain * value * value,
+	)
+	const model = Float64Array.from(
+		state.model,
+		(value, index) =>
+			value -
+			(rate * ((first[index] ?? 0) / firstScale)) /
+				(Math.sqrt((second[index] ?? 0) / secondScale) + ADAM_EPSILON),
+	)
+	return { model, first, second }
+}
+
+/**
+ * Fits one head as the trainer's fit does, through the baseline arithmetic: standardized on the
+ * rows, with inverse-frequency class weights, by `FIT_STEPS` full-batch Adam steps at `FIT_RATE`
+ * from zero.
+ *
+ * @param rows - The feature rows the head fits on
+ * @param labels - Each row's label index
+ * @param classes - The number of labels
+ * @param penalty - The L2 strength
+ * @returns The head weights
+ */
+export function fitBaselineHead(
+	rows: readonly Float32Array[],
+	labels: readonly number[],
+	classes: number,
+	penalty: number,
+): HeadWeights {
+	const standard = computeStandard(rows)
+	const matrix = buildFeatureMatrix(rows, standard)
+	const outputs = computeOutputs(classes)
+	const weights = computeClassWeights(labels, classes)
+	const size = outputs * (matrix.columns + 1)
+	const start: AdamState = {
+		model: new Float64Array(size),
+		first: new Float64Array(size),
+		second: new Float64Array(size),
+	}
+	const steps = Array.from({ length: FIT_STEPS }, (_, index) => index + 1)
+	const fitted = steps.reduce((state, step) => {
+		const probabilities = computeBaselineProbabilities(state.model, matrix, outputs)
+		const errors = computeErrors(probabilities, labels, weights, outputs)
+		const gradient = computeBaselineGradient(errors, matrix, outputs, state.model, penalty)
+		return stepBaselineAdam(state, gradient, step, FIT_RATE)
+	}, start)
+	return buildHeadWeights(fitted.model, standard, classes)
 }

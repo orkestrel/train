@@ -27,10 +27,12 @@ import {
 	CHOICE_QUESTION,
 	computeColumnMeans,
 	createTableBackbone,
+	fitBaselineHead,
 	listTableEntries,
 	NOUL_QUESTION,
 	PAIR_QUESTION,
 	TABLE_DIGEST,
+	viewHeadBytes,
 } from '../../../setup.js'
 
 const clusters = buildClusterRows(
@@ -164,6 +166,57 @@ describe('Trainer', () => {
 			expect(pairs.every(([before, after]) => (before?.cutoff ?? 0) > after.cutoff)).toBe(true)
 			expect(pairs.every(([before, after]) => (before?.caught ?? 0) < after.caught)).toBe(true)
 			expect(table.every((cut) => cut.cutoff > 0 && cut.cutoff < 1)).toBe(true)
+		})
+
+		it('keeps a binary head and its calibration byte-equal to the one-sum baseline arithmetic', async () => {
+			const backbone = createTableBackbone(listTableEntries(mixed))
+			const result = await new Trainer({ backbone, ...binary, penalties: [0.1] }).execute(mixedRows)
+			const fitted = mixedRows.flatMap((_, row) => (result.held.includes(row) ? [] : [row]))
+			const baseline = fitBaselineHead(
+				collectRows(mixedFeatures, fitted),
+				collectRows(mixedLabels, fitted),
+				2,
+				0.1,
+			)
+			const calibration = fitCalibration(
+				computeHeadLogits(baseline, collectRows(mixedFeatures, result.held)),
+				collectRows(mixedLabels, result.held),
+				2,
+			)
+			expect(fitted.length).toBeGreaterThan(4)
+			expect(viewHeadBytes(result.weights, result.record.calibration)).toStrictEqual(
+				viewHeadBytes(baseline, calibration),
+			)
+		})
+
+		it('keeps a three-way head and its calibration byte-equal to the one-sum baseline arithmetic', async () => {
+			const backbone = createTableBackbone(listTableEntries(clusters))
+			const trainer = new Trainer({
+				backbone,
+				depth: 2,
+				question: CHOICE_QUESTION,
+				folds: 4,
+				penalties: [0.1],
+			})
+			const result = await trainer.execute(clusters.map((entry) => entry.row))
+			const features = clusters.map((entry) => entry.feature)
+			const labels = clusters.map((entry) => result.record.labels.indexOf(entry.row.label))
+			const fitted = labels.flatMap((_, row) => (result.held.includes(row) ? [] : [row]))
+			const baseline = fitBaselineHead(
+				collectRows(features, fitted),
+				collectRows(labels, fitted),
+				3,
+				0.1,
+			)
+			const calibration = fitCalibration(
+				computeHeadLogits(baseline, collectRows(features, result.held)),
+				collectRows(labels, result.held),
+				3,
+			)
+			expect(labels.every((label) => label >= 0)).toBe(true)
+			expect(viewHeadBytes(result.weights, result.record.calibration)).toStrictEqual(
+				viewHeadBytes(baseline, calibration),
+			)
 		})
 
 		it('chooses the stronger of two penalties that rank the fitted rows alike', async () => {

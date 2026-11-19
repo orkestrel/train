@@ -421,6 +421,11 @@ holds 576 values, from depth 18 of SmolLM2-135M. The probe runs 5 folds and 5 re
 Without the `threads` option, the fit runs on the calling thread, outside the backbone's workers.
 These fit readings are that serial fit's.
 
+**Across threads.** The same probe at train `5a1b5a0`, with learn `4d2d4c0`, was run with the `threads` option at 1, 4, 8, and 15 Node workers. Every worker count read the same AUCs and the same head-file digest as the serial fit.
+
+- **The binary fit:** 19.0 s serial; 7.1 s on 4 workers, 7.1 s on 8, and 6.1 s on 15.
+- **The 7-way fit:** 108.9 s serial; 36.8 s on 4 workers, 28.1 s on 8, and 24.9 s on 15.
+
 ## Surface
 
 Every table uses `Name | Kind | Signature | Summary`, and each `Signature` cell is the compiler's

@@ -1,0 +1,664 @@
+import type { TrainerSettings } from '@src/core'
+import {
+	buildHeadGGUF,
+	createHead,
+	digestBytes,
+	isLearnError,
+	MemorySource,
+	UTF8_ENCODER,
+} from '@orkestrel/learn'
+import { isNDJSONError } from '@orkestrel/ndjson'
+import { captureError } from '@orkestrel/test'
+import {
+	admitRows,
+	assignFolds,
+	buildFeatureMatrix,
+	buildHeadWeights,
+	buildOperatingTable,
+	buildSplits,
+	CALIBRATION_PRIOR,
+	checkFolds,
+	checkLabels,
+	collectRows,
+	computeAccuracy,
+	computeAUC,
+	computeCalibrationGradient,
+	computeClassWeights,
+	computeDatasetDigest,
+	computeDistributions,
+	computeErrors,
+	computeGradient,
+	computeHeadLogits,
+	computeHeadName,
+	computeLabelAUCs,
+	computeOutputs,
+	computeProbabilities,
+	computeSigmoid,
+	computeStandard,
+	encodeStates,
+	extractScores,
+	fitCalibration,
+	inferRowLabels,
+	inferStrata,
+	poolOutcomes,
+	readTrainerRows,
+	renderRowRefusal,
+	resolveTrainerSettings,
+	selectPenalty,
+	stepAdam,
+	TRAINER_PENALTIES,
+} from '@src/core'
+import { describe, expect, it } from 'vitest'
+import {
+	CHOICE_QUESTION,
+	computeCalibrationLoss,
+	computeWeightedLoss,
+	createTableBackbone,
+	iterateChunks,
+	NOUL_QUESTION,
+	TABLE_DIGEST,
+} from '../../setup.js'
+
+const backbone = createTableBackbone([['a', Float32Array.of(1, 2)]], { layers: 4, limit: 3 })
+const settings: TrainerSettings = resolveTrainerSettings({
+	backbone,
+	depth: 2,
+	question: CHOICE_QUESTION,
+	folds: 3,
+})
+const unit = { mean: Float64Array.of(0), scale: Float64Array.of(1) }
+
+describe('resolveTrainerSettings', () => {
+	it('applies each default and reads the labels from the question', () => {
+		const resolved = resolveTrainerSettings({ backbone, depth: 4, question: NOUL_QUESTION })
+		expect(resolved).toStrictEqual({
+			depth: 4,
+			labels: ['true', 'false'],
+			target: undefined,
+			folds: 5,
+			repeats: 1,
+			seed: 0,
+			penalties: [...TRAINER_PENALTIES],
+		})
+	})
+
+	it('keeps the options it receives', () => {
+		const resolved = resolveTrainerSettings({
+			backbone,
+			depth: 1,
+			question: NOUL_QUESTION,
+			target: 'correction',
+			folds: 3,
+			repeats: 2,
+			seed: 1101,
+			penalties: [0.1],
+		})
+		expect(resolved.target).toBe('correction')
+		expect([resolved.folds, resolved.repeats, resolved.seed]).toStrictEqual([3, 2, 1101])
+		expect(resolved.penalties).toStrictEqual([0.1])
+	})
+
+	it.each([
+		['depth 0', { depth: 0 }],
+		['a depth past the layers', { depth: 5 }],
+		['a fractional depth', { depth: 1.5 }],
+		['2 folds', { folds: 2 }],
+		['0 repeats', { repeats: 0 }],
+		['a fractional seed', { seed: 0.5 }],
+		['no penalties', { penalties: [] }],
+		['a negative penalty', { penalties: [-1] }],
+		['a NaN penalty', { penalties: [Number.NaN] }],
+		['a target on a choice', { target: 'alpha' }],
+	])('refuses %s with the ARGUMENT code', (_, change) => {
+		const options = { backbone, depth: 2, question: CHOICE_QUESTION, ...change }
+		const error = captureError(() => resolveTrainerSettings(options))
+		expect(isLearnError(error) && error.code === 'ARGUMENT').toBe(true)
+	})
+
+	it('refuses a question with an empty candidate key, and a value that is not a judge question', () => {
+		const blank = { form: 'choice' as const, criteria: { '': null, other: null } }
+		const options = { backbone, depth: 2, question: blank }
+		const empty = captureError(() => resolveTrainerSettings(options))
+		expect(isLearnError(empty) && empty.code === 'ARGUMENT').toBe(true)
+		expect(isLearnError(empty) && empty.message).toMatch(/empty candidate key/)
+		const single = { form: 'choice' as const, criteria: { alone: null } }
+		const lone = captureError(() =>
+			resolveTrainerSettings({ backbone, depth: 2, question: single }),
+		)
+		expect(isLearnError(lone) && lone.message).toMatch(/not a judge question/)
+		const broken: unknown = JSON.parse('{"form":"choice"}')
+		const args = [{ backbone, depth: 2, question: broken }]
+		const wrong = captureError(() => Reflect.apply(resolveTrainerSettings, undefined, args))
+		expect(isLearnError(wrong) && wrong.message).toMatch(/not a judge question/)
+	})
+})
+
+describe('admitRows', () => {
+	it('copies each row', () => {
+		const row = { state: 'user: hi', label: 'chatter' }
+		const [admitted] = admitRows([row])
+		expect(admitted).toStrictEqual(row)
+		expect(admitted).not.toBe(row)
+	})
+
+	it('refuses an empty list and an entry that is not a row, naming its index', () => {
+		expect(() => admitRows([])).toThrow(/no rows/)
+		const rows = [
+			{ state: 's', label: 'l' },
+			{ state: 's', label: 'l', id: 2 },
+		]
+		expect(() => admitRows(rows)).toThrow(/The row at index 1 carries "id"/)
+	})
+})
+
+describe('renderRowRefusal', () => {
+	const shape = 'a training row is a JSON object of exactly a string "state" and a string "label".'
+
+	it('names a missing member', () => {
+		const message = renderRowRefusal({ state: 'user: hi' }, 'Record 3')
+		expect(message).toBe(`Record 3 lacks "label"; ${shape}`)
+	})
+
+	it('names an extra member and a mistyped one, and refuses a value that is not an object', () => {
+		const message = renderRowRefusal({ state: 1, label: 'l', id: 'x' }, 'Record 1')
+		const faults = 'carries "id", holds "state" as a value that is not a string'
+		expect(message).toBe(`Record 1 ${faults}; ${shape}`)
+		expect(renderRowRefusal([1], 'Record 2')).toBe(`Record 2 is not a JSON object; ${shape}`)
+	})
+
+	it('caps the extra members it names', () => {
+		const value = { state: 's', label: 'l', a: 1, b: 1, c: 1, d: 1, e: 1, f: 1, g: 1 }
+		expect(renderRowRefusal(value, 'Record 1')).toContain('"e" and 2 more')
+	})
+})
+
+describe('encodeStates', () => {
+	it('encodes each state and refuses an empty state or one over the limit', () => {
+		const { tokenizer } = backbone
+		expect(encodeStates([{ state: 'ab', label: 'x' }], tokenizer, 3)).toStrictEqual([[97, 98]])
+		expect(() => encodeStates([{ state: '', label: 'x' }], tokenizer, 3)).toThrow(/0 tokens/)
+		const long = [
+			{ state: 'ok', label: 'x' },
+			{ state: 'abcd', label: 'x' },
+		]
+		expect(() => encodeStates(long, tokenizer, 3)).toThrow(/index 1 encodes to 4 tokens/)
+	})
+})
+
+describe('inferRowLabels', () => {
+	const rows = [
+		{ state: 'a', label: 'gamma' },
+		{ state: 'b', label: 'alpha' },
+	]
+
+	it('maps each row to its head label, or the target to true and the rest to false', () => {
+		expect(inferRowLabels(rows, settings)).toStrictEqual([2, 0])
+		const question = NOUL_QUESTION
+		const noul = resolveTrainerSettings({ backbone, depth: 2, question, target: 'gamma' })
+		expect(inferRowLabels(rows, noul)).toStrictEqual([0, 1])
+	})
+
+	it('refuses a label the question does not offer', () => {
+		const other = [{ state: 'a', label: 'delta' }]
+		expect(() => inferRowLabels(other, settings)).toThrow(/"delta", which the question does not/)
+	})
+})
+
+describe('checkLabels', () => {
+	it('passes rows that give each label at least as many rows as folds', () => {
+		expect(() => checkLabels([0, 0, 0, 1, 1, 1, 2, 2, 2], settings)).not.toThrow()
+	})
+
+	it('refuses a label no row reads', () => {
+		const error = captureError(() => checkLabels([0, 0, 0, 1, 1, 1], settings))
+		expect(isLearnError(error) && error.context).toStrictEqual({ label: 'gamma' })
+	})
+
+	it('refuses a label with fewer rows than folds', () => {
+		const error = captureError(() => checkLabels([0, 0, 0, 1, 1, 2, 2, 2], settings))
+		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+		expect(isLearnError(error) && error.context).toStrictEqual({ label: 'beta', rows: 2, folds: 3 })
+	})
+})
+
+describe('inferStrata', () => {
+	it('numbers the labels in the order they first appear', () => {
+		const rows = ['b', 'a', 'b', 'c', 'a'].map((label) => ({ state: 's', label }))
+		expect(inferStrata(rows)).toStrictEqual([0, 1, 0, 2, 1])
+	})
+})
+
+describe('assignFolds', () => {
+	it('lays the strata end to end, so place p takes fold p modulo the folds', () => {
+		const assignment = assignFolds([0, 0, 0, 1, 1], 5, 7)
+		expect(assignment.slice(0, 3).toSorted()).toStrictEqual([0, 1, 2])
+		expect(assignment.slice(3).toSorted()).toStrictEqual([3, 4])
+	})
+
+	it('spreads each stratum across the folds within one row', () => {
+		const sizes = [17, 10, 53]
+		const strata = sizes.flatMap((size, stratum) => Array.from({ length: size }, () => stratum))
+		const assignment = assignFolds(strata, 5, 1101)
+		const spreads = sizes.map((_, stratum) =>
+			[0, 1, 2, 3, 4].map(
+				(fold) =>
+					assignment.filter((value, row) => value === fold && strata[row] === stratum).length,
+			),
+		)
+		const totals = spreads.map((counts) => counts.reduce((sum, count) => sum + count, 0))
+		expect(spreads.every((counts) => Math.max(...counts) - Math.min(...counts) <= 1)).toBe(true)
+		expect(totals).toStrictEqual(sizes)
+	})
+
+	it('repeats under one seed and moves under another', () => {
+		const strata = Array.from({ length: 40 }, () => 0)
+		expect(assignFolds(strata, 5, 3)).toStrictEqual(assignFolds(strata, 5, 3))
+		expect(assignFolds(strata, 5, 3)).not.toStrictEqual(assignFolds(strata, 5, 4))
+	})
+})
+
+describe('checkFolds', () => {
+	it('refuses an assignment that leaves a label out of a fold', () => {
+		const labels = [0, 0, 0, 1, 1, 1, 2, 2, 2]
+		expect(() => checkFolds([0, 1, 2, 0, 1, 2, 0, 1, 2], labels, settings)).not.toThrow()
+		const error = captureError(() => checkFolds([0, 1, 2, 0, 1, 1, 0, 1, 2], labels, settings))
+		expect(isLearnError(error) && error.context).toStrictEqual({ label: 'beta', fold: 2 })
+	})
+})
+
+describe('buildSplits', () => {
+	it('scores each fold on the other folds, and leaves a skipped fold out of every split', () => {
+		expect(buildSplits([0, 1, 2, 1], 3, 0)).toStrictEqual([
+			{ train: [2], test: [1, 3] },
+			{ train: [1, 3], test: [2] },
+		])
+		expect(buildSplits([0, 1, 0], 2, undefined)).toStrictEqual([
+			{ train: [1], test: [0, 2] },
+			{ train: [0, 2], test: [1] },
+		])
+	})
+})
+
+describe('collectRows', () => {
+	it('collects the entries at the indexes and refuses an index past the end', () => {
+		expect(collectRows(['a', 'b', 'c'], [2, 0])).toStrictEqual(['c', 'a'])
+		expect(() => collectRows(['a'], [1])).toThrow(/No row sits at index 1/)
+	})
+})
+
+describe('computeClassWeights', () => {
+	it('weights each row inversely to its class count, with a mean of 1', () => {
+		const binary = computeClassWeights([0, 0, 0, 1], 2)
+		expect(Array.from(binary)).toStrictEqual([4 / 6, 4 / 6, 4 / 6, 2])
+		const multi = Array.from(computeClassWeights([0, 1, 1, 2, 2, 2], 3))
+		expect(multi).toStrictEqual([2, 1, 1, 6 / 9, 6 / 9, 6 / 9])
+		expect(multi.reduce((sum, weight) => sum + weight, 0) / multi.length).toBeCloseTo(1, 12)
+	})
+
+	it('refuses a class with no row', () => {
+		expect(() => computeClassWeights([0, 0], 2)).toThrow(/Class 1 has no row/)
+	})
+})
+
+describe('computeOutputs', () => {
+	it('fits one logistic output for two labels and one output per label otherwise', () => {
+		expect([2, 3, 7].map((classes) => computeOutputs(classes))).toStrictEqual([1, 3, 7])
+	})
+})
+
+describe('computeStandard', () => {
+	it('reads each column mean and population deviation, scaling a constant column by 1', () => {
+		const standard = computeStandard([Float32Array.of(1, 5, 0), Float32Array.of(3, 5, 2)])
+		expect(Array.from(standard.mean)).toStrictEqual([2, 5, 1])
+		expect(Array.from(standard.scale)).toStrictEqual([1, 1, 1])
+		const spread = computeStandard([Float32Array.of(0), Float32Array.of(2), Float32Array.of(4)])
+		expect(spread.scale[0]).toBeCloseTo(Math.sqrt(8 / 3), 12)
+	})
+})
+
+describe('buildFeatureMatrix', () => {
+	it('standardizes the rows into a row-major and a column-major layout', () => {
+		const standard = { mean: Float64Array.of(1, 0), scale: Float64Array.of(2, 1) }
+		const matrix = buildFeatureMatrix([Float32Array.of(3, 2), Float32Array.of(7, 4)], standard)
+		expect(Array.from(matrix.values)).toStrictEqual([1, 2, 3, 4])
+		expect(Array.from(matrix.transpose)).toStrictEqual([1, 3, 2, 4])
+		expect([matrix.rows, matrix.columns]).toStrictEqual([2, 2])
+	})
+})
+
+describe('computeSigmoid', () => {
+	it('reads 0.5 at 0, stays finite at the extremes, and mirrors around 0', () => {
+		expect(computeSigmoid(0)).toBe(0.5)
+		expect(computeSigmoid(-1000)).toBe(0)
+		expect(computeSigmoid(1000)).toBe(1)
+		expect(computeSigmoid(2) + computeSigmoid(-2)).toBeCloseTo(1, 12)
+	})
+})
+
+describe('computeProbabilities', () => {
+	const matrix = buildFeatureMatrix([Float32Array.of(1), Float32Array.of(-2)], unit)
+
+	it('reads a logistic output per row', () => {
+		const probabilities = computeProbabilities(Float64Array.of(1, 0.5), matrix, 1)
+		expect(probabilities[0]).toBeCloseTo(1 / (1 + Math.exp(-1.5)), 12)
+		expect(probabilities[1]).toBeCloseTo(1 / (1 + Math.exp(1.5)), 12)
+	})
+
+	it('reads a softmax per row', () => {
+		const probabilities = computeProbabilities(Float64Array.of(1, 0, -1, 0, 0, 0), matrix, 3)
+		const total = Math.exp(1) + Math.exp(-1) + 1
+		expect(probabilities[0]).toBeCloseTo(Math.exp(1) / total, 12)
+		expect(probabilities[1]).toBeCloseTo(Math.exp(-1) / total, 12)
+		expect(probabilities[2]).toBeCloseTo(1 / total, 12)
+		expect(probabilities.subarray(3).reduce((sum, value) => sum + value, 0)).toBeCloseTo(1, 12)
+	})
+})
+
+describe('computeErrors and computeGradient', () => {
+	it('read hand-computed errors and a gradient that leaves the bias unpenalized', () => {
+		const errors = computeErrors(Float64Array.of(0.5, 0.5), [0, 1], Float64Array.of(1, 1), 1)
+		expect(Array.from(errors)).toStrictEqual([-0.25, 0.25])
+		const matrix = buildFeatureMatrix([Float32Array.of(1), Float32Array.of(3)], unit)
+		const gradient = computeGradient(errors, matrix, 1, Float64Array.of(2, 5), 0.1)
+		expect(gradient[0]).toBeCloseTo(0.7, 12)
+		expect(gradient[1]).toBe(0)
+	})
+
+	it.each([
+		['a logistic', 1, [0, 1, 1, 0, 1]],
+		['a softmax', 3, [0, 2, 1, 1, 2]],
+	])('match the finite differences of the loss for %s model', (_title, outputs, labels) => {
+		const rows = [
+			Float32Array.of(0.4, -1.2),
+			Float32Array.of(1.1, 0.3),
+			Float32Array.of(-0.7, 0.9),
+			Float32Array.of(0.2, 0.2),
+			Float32Array.of(-1.5, -0.4),
+		]
+		const matrix = buildFeatureMatrix(rows, computeStandard(rows))
+		const weights = computeClassWeights(labels, outputs === 1 ? 2 : outputs)
+		const model = Float64Array.from({ length: outputs * 3 }, (_, index) => Math.sin(index + 1))
+		const probabilities = computeProbabilities(model, matrix, outputs)
+		const errors = computeErrors(probabilities, labels, weights, outputs)
+		const gradient = computeGradient(errors, matrix, outputs, model, 0.3)
+		const numeric = Array.from(model, (_, index) => {
+			const up = Float64Array.from(model, (value, at) => (at === index ? value + 1e-6 : value))
+			const down = Float64Array.from(model, (value, at) => (at === index ? value - 1e-6 : value))
+			const rise = computeWeightedLoss(up, matrix, labels, weights, outputs, 0.3)
+			const fall = computeWeightedLoss(down, matrix, labels, weights, outputs, 0.3)
+			return (rise - fall) / 2e-6
+		})
+		const gaps = numeric.map((value, index) => Math.abs(value - (gradient[index] ?? 0)))
+		expect(Math.max(...gaps)).toBeLessThan(1e-7)
+	})
+})
+
+describe('stepAdam', () => {
+	it('moves each parameter by the rate against its gradient on the first step, copying the state', () => {
+		const zero = new Float64Array(2)
+		const state = { model: zero, first: new Float64Array(2), second: new Float64Array(2) }
+		const next = stepAdam(state, Float64Array.of(2, -3), 1, 0.01)
+		expect(next.model[0]).toBeCloseTo(-0.01, 8)
+		expect(next.model[1]).toBeCloseTo(0.01, 8)
+		expect(Array.from(next.first)).toStrictEqual([0.1 * 2, 0.1 * -3])
+		expect(Array.from(state.model)).toStrictEqual([0, 0])
+	})
+})
+
+describe('buildHeadWeights', () => {
+	const standard = { mean: Float64Array.of(0.5, 1), scale: Float64Array.of(2, 4) }
+
+	it('writes a logistic model as the first label row and zeros the other', () => {
+		const weights = buildHeadWeights(Float64Array.of(1, 2, 3), standard, 2)
+		expect(Array.from(weights.matrix)).toStrictEqual([1, 2, 0, 0])
+		expect(Array.from(weights.bias)).toStrictEqual([3, 0])
+		expect(Array.from(weights.mean)).toStrictEqual([0.5, 1])
+		expect(Array.from(weights.scale)).toStrictEqual([2, 4])
+	})
+
+	it('writes a softmax model output by output', () => {
+		const weights = buildHeadWeights(Float64Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9), standard, 3)
+		expect(Array.from(weights.matrix)).toStrictEqual([1, 2, 4, 5, 7, 8])
+		expect(Array.from(weights.bias)).toStrictEqual([3, 6, 9])
+	})
+})
+
+describe('computeHeadLogits and computeDistributions', () => {
+	const weights = {
+		matrix: Float32Array.of(1, 0, 0, 1),
+		bias: Float32Array.of(0.5, 0),
+		mean: Float32Array.of(1, 1),
+		scale: Float32Array.of(2, 2),
+	}
+
+	it('standardize, then add each weighted element to the bias', () => {
+		const logits = computeHeadLogits(weights, [Float32Array.of(3, 5)])
+		expect(Array.from(logits)).toStrictEqual([1.5, 2])
+	})
+
+	it('calibrate and normalize each row', () => {
+		const calibration = { temperature: 2, bias: [0, 0.25] }
+		const values = computeDistributions(Float64Array.of(1, 0), 2, calibration, false)
+		expect(values[0]).toBeCloseTo(1 / (1 + Math.exp(0.25 - 0.5)), 12)
+		expect((values[0] ?? 0) + (values[1] ?? 0)).toBeCloseTo(1, 12)
+	})
+
+	it.each([false, true])('match learn head predictions bit for bit, strict %s', async (strict) => {
+		const table = createTableBackbone([['a', Float32Array.of(0, 0)]], { layers: 4 })
+		const record = {
+			base: TABLE_DIGEST,
+			depth: 2,
+			pooling: 'mean' as const,
+			signature: TABLE_DIGEST,
+			labels: ['true', 'false'],
+			calibration: { temperature: 1.7, bias: [0, -0.4] },
+			dataset: TABLE_DIGEST,
+			seed: 0,
+			metrics: {},
+		}
+		const source = new MemorySource(buildHeadGGUF(record, weights))
+		const head = await createHead(source, { ...table, strict })
+		const features = [Float32Array.of(3, 5), Float32Array.of(-2, 0.25)]
+		const logits = computeHeadLogits(weights, features)
+		const values = computeDistributions(logits, 2, record.calibration, strict)
+		expect(Array.from(values)).toStrictEqual(features.flatMap((feature) => head.predict(feature)))
+	})
+})
+
+describe('poolOutcomes', () => {
+	it('reads each row from the split that scored it, and refuses a row no split scored', () => {
+		const splits = [
+			{ train: [1, 2], test: [0] },
+			{ train: [0], test: [1, 2] },
+		]
+		const outcomes = [Float64Array.of(5, 6), Float64Array.of(7, 8, 9, 10)]
+		const pooled = Array.from(poolOutcomes(splits, outcomes, [0, 1, 2], 2))
+		expect(pooled).toStrictEqual([5, 6, 7, 8, 9, 10])
+		expect(Array.from(poolOutcomes(splits, outcomes, [2], 2))).toStrictEqual([9, 10])
+		expect(() => poolOutcomes(splits, outcomes, [3], 2)).toThrow(/Row 3 sits in no fold/)
+	})
+})
+
+describe('extractScores', () => {
+	it('reads one column of row-by-row values', () => {
+		expect(extractScores(Float64Array.of(1, 2, 3, 4), 2, 1)).toStrictEqual([2, 4])
+	})
+})
+
+describe('computeAUC', () => {
+	it('reads hand-computed areas, ties counted half', () => {
+		expect(computeAUC([0.1, 0.4, 0.35, 0.8], [false, false, true, true])).toBe(0.75)
+		expect(computeAUC([0.5, 0.5, 0.2], [true, false, false])).toBe(0.75)
+		expect(computeAUC([0.1, 0.2, 0.9], [false, false, true])).toBe(1)
+		expect(computeAUC([0.9, 0.2, 0.1], [false, false, true])).toBe(0)
+	})
+
+	it('refuses marks with no positive, a score that is not finite, and unequal lengths', () => {
+		expect(() => computeAUC([0.1, 0.2], [false, false])).toThrow(/0 and 2/)
+		expect(() => computeAUC([Number.NaN, 0.2], [true, false])).toThrow(/finite score/)
+		expect(() => computeAUC([0.1], [true, false])).toThrow(/finite score/)
+	})
+})
+
+describe('computeLabelAUCs', () => {
+	it('reads each label against the rest', () => {
+		const distributions = Float64Array.of(0.9, 0.1, 0.2, 0.8, 0.6, 0.4)
+		expect(computeLabelAUCs(distributions, [0, 1, 1], 2)).toStrictEqual([1, 1])
+	})
+})
+
+describe('computeAccuracy', () => {
+	it('counts the rows whose most probable label is theirs, the first label on a tie', () => {
+		expect(computeAccuracy(Float64Array.of(0.9, 0.1, 0.6, 0.4), [0, 1], 2)).toBe(0.5)
+		expect(computeAccuracy(Float64Array.of(0.5, 0.5, 0.5, 0.5), [0, 1], 2)).toBe(0.5)
+	})
+})
+
+describe('selectPenalty', () => {
+	it('keeps the highest AUC, the stronger penalty on a tie, and refuses no readings', () => {
+		const tied = [
+			{ penalty: 0.01, auc: 0.9 },
+			{ penalty: 0.1, auc: 0.9 },
+			{ penalty: 1, auc: 0.8 },
+		]
+		const better = [
+			{ penalty: 1, auc: 0.5 },
+			{ penalty: 0.001, auc: 0.7 },
+		]
+		expect(selectPenalty(tied)).toBe(0.1)
+		expect(selectPenalty(better)).toBe(0.001)
+		expect(() => selectPenalty([])).toThrow(/at least one strength/)
+	})
+})
+
+describe('buildOperatingTable', () => {
+	it('reads each positive score as a cutoff, falling, with the rows that reach it', () => {
+		const marks = [true, false, true, false, false]
+		expect(buildOperatingTable([0.9, 0.8, 0.7, 0.6, 0.2], marks)).toStrictEqual([
+			{ cutoff: 0.9, caught: 1, mistaken: 0 },
+			{ cutoff: 0.7, caught: 2, mistaken: 1 },
+		])
+	})
+
+	it('merges tied positive scores into one point', () => {
+		const table = buildOperatingTable([0.5, 0.5, 0.5], [true, true, false])
+		expect(table).toStrictEqual([{ cutoff: 0.5, caught: 2, mistaken: 1 }])
+	})
+})
+
+describe('computeCalibrationGradient', () => {
+	it('reads a hand-computed gradient', () => {
+		const parameters = new Float64Array(2)
+		const gradient = computeCalibrationGradient(parameters, Float64Array.of(0, 0), [0], 2)
+		expect(Array.from(gradient)).toStrictEqual([0, 0.5])
+	})
+
+	it('matches the finite differences of the calibration objective', () => {
+		const logits = Float64Array.of(2, -1, 0.5, 0.3, 1.2, -0.7, -2, 0.1, 0.4)
+		const labels = [0, 2, 1]
+		const parameters = Float64Array.of(0.3, -0.2, 0.6)
+		const gradient = computeCalibrationGradient(parameters, logits, labels, 3)
+		const numeric = Array.from(parameters, (_, index) => {
+			const up = Float64Array.from(parameters, (value, at) => (at === index ? value + 1e-6 : value))
+			const down = Float64Array.from(parameters, (value, at) =>
+				at === index ? value - 1e-6 : value,
+			)
+			const rise = computeCalibrationLoss(up, logits, labels, 3, CALIBRATION_PRIOR)
+			const fall = computeCalibrationLoss(down, logits, labels, 3, CALIBRATION_PRIOR)
+			return (rise - fall) / 2e-6
+		})
+		const gaps = numeric.map((value, index) => Math.abs(value - (gradient[index] ?? 0)))
+		expect(Math.max(...gaps)).toBeLessThan(1e-7)
+	})
+})
+
+describe('fitCalibration', () => {
+	it('recovers a temperature of 2 from rows whose labels follow the logistic of half their logit', () => {
+		const grid = [-4, -2, 0, 2, 4]
+		const pairs = grid.flatMap((logit) => {
+			const positives = Math.round(100 / (1 + Math.exp(-logit / 2)))
+			const labels = Array.from({ length: 100 }, (_, index) => (index < positives ? 0 : 1))
+			return labels.map((label) => ({ logit, label }))
+		})
+		const logits = Float64Array.from(pairs.flatMap((pair) => [pair.logit, 0]))
+		const calibration = fitCalibration(
+			logits,
+			pairs.map((pair) => pair.label),
+			2,
+		)
+		expect(Math.abs(calibration.temperature - 2)).toBeLessThan(0.1)
+		expect(calibration.bias[0]).toBe(0)
+		expect(Math.abs(calibration.bias[1] ?? 1)).toBeLessThan(0.05)
+	})
+
+	it('recovers the label frequency from flat logits and keeps a temperature of 1', () => {
+		const labels = Array.from({ length: 1000 }, (_, index) => (index < 300 ? 0 : 1))
+		const calibration = fitCalibration(new Float64Array(2000), labels, 2)
+		const [share = 0] = computeDistributions(Float64Array.of(0, 0), 2, calibration, false)
+		expect(calibration.temperature).toBe(1)
+		expect(Math.abs(share - 0.3)).toBeLessThan(0.005)
+	})
+})
+
+describe('computeDatasetDigest', () => {
+	it('digests one JSON line per row, in row order', async () => {
+		const rows = [
+			{ state: 'a', label: 'b' },
+			{ state: 'c', label: 'd' },
+		]
+		const expected = await digestBytes(UTF8_ENCODER.encode('["a","b"]\n["c","d"]'))
+		expect(await computeDatasetDigest(rows)).toBe(expected)
+		expect(await computeDatasetDigest(rows.toReversed())).not.toBe(expected)
+	})
+})
+
+describe('computeHeadName', () => {
+	it('names a head file by its digest', async () => {
+		const bytes = Uint8Array.of(1, 2, 3)
+		const name = await computeHeadName(bytes)
+		expect(name).toBe(`${await digestBytes(bytes)}.gguf`)
+		expect(name).toMatch(/^[0-9a-f]{64}\.gguf$/)
+	})
+})
+
+describe('readTrainerRows', () => {
+	const first = '{"state":"user: hi","label":"chatter"}'
+	const second = '{"state":"user: no","label":"correction"}'
+	const expected = [
+		{ state: 'user: hi', label: 'chatter' },
+		{ state: 'user: no', label: 'correction' },
+	]
+
+	it('reads rows from one chunk, from split chunks, and from a last line with no line feed', async () => {
+		const split = iterateChunks([first.slice(0, 9), `${first.slice(9)}\n\n`, second])
+		expect(await readTrainerRows([`${first}\n${second}\n`])).toStrictEqual(expected)
+		expect(await readTrainerRows(split)).toStrictEqual(expected)
+		expect(await readTrainerRows([`${first}\r\n${second}`])).toStrictEqual(expected)
+		expect(await readTrainerRows([''])).toStrictEqual([])
+	})
+
+	it('refuses a record that is not a row with the FORMAT code, naming its place', async () => {
+		const text = `${first}\n{"state":"s","label":"l","id":1}\n`
+		const error: unknown = await readTrainerRows([text]).catch((caught: unknown) => caught)
+		expect(isLearnError(error) && error.code).toBe('FORMAT')
+		expect(isLearnError(error) && error.message).toMatch(/^Record 2 carries "id"/)
+	})
+
+	it('rejects a line that is not JSON with the parser error', async () => {
+		const error: unknown = await readTrainerRows(['{"state":\n']).catch((caught: unknown) => caught)
+		expect(isNDJSONError(error) && error.code).toBe('SYNTAX')
+	})
+
+	it('rejects with the ABORT code when the signal aborts before the read or between chunks', async () => {
+		const early: unknown = await readTrainerRows([first], AbortSignal.abort()).catch(
+			(caught: unknown) => caught,
+		)
+		expect(isLearnError(early) && early.code).toBe('ABORT')
+		const controller = new AbortController()
+		const chunks = iterateChunks([`${first}\n`, `${second}\n`], () => controller.abort())
+		const late: unknown = await readTrainerRows(chunks, controller.signal).catch(
+			(caught: unknown) => caught,
+		)
+		expect(isLearnError(late) && late.code).toBe('ABORT')
+	})
+})

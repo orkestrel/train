@@ -62,7 +62,7 @@
 		"check:src:core": "tsc --noEmit -p configs/src/tsconfig.core.json",
 		"check:src:browser": "tsc --noEmit -p configs/src/tsconfig.browser.json",
 		"check:src:server": "tsc --noEmit -p configs/src/tsconfig.server.json",
-		"test": "npm run test:src && npm run test:policy && npm run test:config",
+		"test": "npm run test:src && npm run test:policy && npm run test:config && npm run test:setup",
 		"test:src": "vitest run --config vite.config.ts --no-cache --reporter=dot --project src:core --project src:browser --project src:server",
 		"test:src:core": "vitest run --config vite.config.ts --no-cache --reporter=dot --project src:core",
 		"test:src:browser": "vitest run --config vite.config.ts --no-cache --reporter=dot --project src:browser",
@@ -72,6 +72,7 @@
 		"test:probe": "vitest run --config vite.config.ts --no-cache --reporter=verbose --project probe",
 		"test:bench": "vitest bench --config vite.config.ts --no-cache --project \"probe (bench)\" --project bench:browser --mode benchmark",
 		"test:distribution": "vitest run --config vite.config.ts --no-cache --reporter=dot --project distribution",
+		"test:setup": "vitest run --config vite.config.ts --no-cache --reporter=dot --project setup",
 		"build": "npm run clean && npm run build:src",
 		"build:src": "npm run build:src:core && npm run build:src:browser && npm run build:src:server",
 		"build:src:core": "vite build --config configs/src/vite.core.config.ts && npm run copy dist/src/core/index.d.ts dist/src/core/index.d.cts",
@@ -82,9 +83,11 @@
 	},
 	"dependencies": {
 		"@orkestrel/abort": "^0.0.19",
+		"@orkestrel/agent": "^0.0.47",
 		"@orkestrel/codec": "^0.0.12",
 		"@orkestrel/contract": "^0.0.26",
-		"@orkestrel/learn": "^0.0.1"
+		"@orkestrel/learn": "^0.0.1",
+		"@orkestrel/ndjson": "^0.0.19"
 	},
 	"devDependencies": {
 		"@microsoft/api-extractor": "^7.60.1",

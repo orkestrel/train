@@ -1,0 +1,1311 @@
+import type { Calibration, Digest, HeadWeights, TokenizerInterface } from '@orkestrel/learn'
+import type {
+	AdamState,
+	FeatureMatrix,
+	FeatureStandard,
+	FoldSplit,
+	TrainerCut,
+	TrainerOptions,
+	TrainerRow,
+	TrainerSelection,
+	TrainerSettings,
+} from './types.js'
+import { collectQuestionKeys, isJudgeQuestion } from '@orkestrel/agent'
+import { holds, isRecord, isString, seededRandom } from '@orkestrel/contract'
+import {
+	checkSignal,
+	digestBytes,
+	exponentiate,
+	LearnError,
+	matchesCount,
+	renderQuoted,
+	UTF8_ENCODER,
+} from '@orkestrel/learn'
+import { createNDJSONParser } from '@orkestrel/ndjson'
+import {
+	ADAM_EPSILON,
+	ADAM_FIRST,
+	ADAM_SECOND,
+	CALIBRATION_PRIOR,
+	CALIBRATION_RATE,
+	CALIBRATION_STEPS,
+	HEAD_FILE_EXTENSION,
+	ROW_KEYS,
+	TRAINER_FOLD_FLOOR,
+	TRAINER_FOLDS,
+	TRAINER_PENALTIES,
+	TRAINER_REPEATS,
+	TRAINER_SEED,
+} from './constants.js'
+import { isTrainerRow } from './validators.js'
+
+/**
+ * Resolves a trainer's options into its settings, applying each default and refusing each value it
+ * cannot run.
+ *
+ * @remarks
+ * Thrown with the `ARGUMENT` code when the question fails `isJudgeQuestion`, which admits at least
+ * two candidate keys, or offers an empty candidate key, the depth is not an integer from 1 to the backbone's layers, a target
+ * accompanies a question that is not a noul, the folds are not an integer of at least
+ * `TRAINER_FOLD_FLOOR`, the repeats are not a positive integer, the seed is not a safe integer, or
+ * the penalties are empty or hold a value that is not finite and non-negative.
+ *
+ * @param options - The trainer's options
+ * @returns The settings
+ *
+ * @example
+ * ```ts
+ * resolveTrainerSettings({ backbone, depth: 18, question: { form: 'noul' } }).labels // ['true', 'false']
+ * ```
+ */
+export function resolveTrainerSettings(options: TrainerOptions): TrainerSettings {
+	const { backbone, depth, question, target } = options
+	if (!isJudgeQuestion(question)) {
+		throw new LearnError(
+			'The trainer question is not a judge question: pass a choice, a score, or a noul as @orkestrel/agent defines them.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const labels = collectQuestionKeys(question)
+	if (labels.some((label) => label.length === 0)) {
+		throw new LearnError(
+			'The trainer question offers an empty candidate key; a head names each label by a non-empty key.',
+			{ code: 'ARGUMENT', context: { labels: labels.length } },
+		)
+	}
+	const { layers } = backbone.architecture
+	if (!matchesCount(depth, 1) || depth > layers) {
+		throw new LearnError(
+			`The trainer depth is ${depth}; the backbone embeds at an integer depth from 1 to ${layers}.`,
+			{ code: 'ARGUMENT', context: { depth, layers } },
+		)
+	}
+	if (target !== undefined && question.form !== 'noul') {
+		throw new LearnError(
+			`The target ${renderQuoted(target)} names the rows a noul's "true" reads, and the question is a ${question.form}; drop the target and label each row with one of the question's candidate keys.`,
+			{ code: 'ARGUMENT', context: { form: question.form } },
+		)
+	}
+	const folds = options.folds ?? TRAINER_FOLDS
+	if (!matchesCount(folds, TRAINER_FOLD_FLOOR)) {
+		throw new LearnError(
+			`The trainer runs ${folds} folds; it runs an integer of at least ${TRAINER_FOLD_FLOOR}, one of which holds the calibration rows.`,
+			{ code: 'ARGUMENT', context: { folds } },
+		)
+	}
+	const repeats = options.repeats ?? TRAINER_REPEATS
+	if (!matchesCount(repeats, 1)) {
+		throw new LearnError(`The trainer runs ${repeats} repeats; it runs a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { repeats },
+		})
+	}
+	const seed = options.seed ?? TRAINER_SEED
+	if (!Number.isSafeInteger(seed)) {
+		throw new LearnError(`The trainer seed is ${seed}; it is a safe integer.`, {
+			code: 'ARGUMENT',
+			context: { seed },
+		})
+	}
+	const penalties = options.penalties ?? TRAINER_PENALTIES
+	if (
+		penalties.length === 0 ||
+		!penalties.every((penalty) => Number.isFinite(penalty) && penalty >= 0)
+	) {
+		throw new LearnError(
+			'The trainer penalties are one or more finite, non-negative L2 strengths.',
+			{ code: 'ARGUMENT', context: { penalties: penalties.length } },
+		)
+	}
+	return { depth, labels: [...labels], target, folds, repeats, seed, penalties: [...penalties] }
+}
+
+/**
+ * Admits a list of training rows, copying each one.
+ *
+ * @remarks
+ * Thrown with the `ARGUMENT` code when the list is empty or an entry fails `isTrainerRow`; the
+ * message names the entry's index and its faults.
+ *
+ * @param rows - The rows to admit
+ * @returns Owned copies of the rows
+ *
+ * @example
+ * ```ts
+ * admitRows([{ state: 'user: hi', label: 'chatter' }]).length // 1
+ * ```
+ */
+export function admitRows(rows: readonly unknown[]): readonly TrainerRow[] {
+	if (rows.length === 0) {
+		throw new LearnError('The trainer received no rows; pass at least one row of each label.', {
+			code: 'ARGUMENT',
+		})
+	}
+	return rows.map((row, index) => {
+		if (isTrainerRow(row)) return { state: row.state, label: row.label }
+		throw new LearnError(renderRowRefusal(row, `The row at index ${index}`), {
+			code: 'ARGUMENT',
+			context: { row: index },
+		})
+	})
+}
+
+/**
+ * Renders the refusal of a value that is not a training row, naming each fault.
+ *
+ * @remarks
+ * Each member name the value carries is JSON-encoded and capped, so a malformed row cannot fake or
+ * balloon the message.
+ *
+ * @param value - The refused value
+ * @param subject - The words that open the message and locate the value
+ * @returns The refusal message
+ *
+ * @example
+ * ```ts
+ * renderRowRefusal({ state: 'user: hi' }, 'Record 3')
+ * // 'Record 3 lacks "label"; a training row is a JSON object of exactly a string "state" and a string "label".'
+ * ```
+ */
+export function renderRowRefusal(value: unknown, subject: string): string {
+	const shape = 'a training row is a JSON object of exactly a string "state" and a string "label".'
+	if (!isRecord(value)) return `${subject} is not a JSON object; ${shape}`
+	const keys = Object.keys(value)
+	const missing = ROW_KEYS.filter((key) => !keys.includes(key)).map((key) => renderQuoted(key))
+	const unexpected = keys.filter((key) => !ROW_KEYS.includes(key)).map((key) => renderQuoted(key))
+	const mistyped = ROW_KEYS.filter((key) => keys.includes(key))
+		.filter((key) => !holds(() => isString(value[key])))
+		.map((key) => renderQuoted(key))
+	const extra = unexpected.length > 5 ? ` and ${unexpected.length - 5} more` : ''
+	const faults = [
+		missing.length > 0 ? `lacks ${missing.join(' and ')}` : '',
+		unexpected.length > 0 ? `carries ${unexpected.slice(0, 5).join(', ')}${extra}` : '',
+		mistyped.length > 0 ? `holds ${mistyped.join(' and ')} as a value that is not a string` : '',
+	].filter((fault) => fault.length > 0)
+	const found = faults.length > 0 ? faults.join(', ') : 'carries a member a row does not declare'
+	return `${subject} ${found}; ${shape}`
+}
+
+/**
+ * Encodes each row's state with a backbone's tokenizer, refusing a state the backbone cannot embed.
+ *
+ * @remarks
+ * Thrown with the `ARGUMENT` code, naming the row's index, when a state encodes to no token or to
+ * more than `limit` tokens.
+ *
+ * @param rows - The rows
+ * @param tokenizer - The backbone's tokenizer
+ * @param limit - The most tokens one embedding admits
+ * @returns Each row's token ids, in row order
+ *
+ * @example
+ * ```ts
+ * encodeStates(rows, backbone.tokenizer, backbone.limit)[0].length // 9
+ * ```
+ */
+export function encodeStates(
+	rows: readonly TrainerRow[],
+	tokenizer: TokenizerInterface,
+	limit: number,
+): ReadonlyArray<readonly number[]> {
+	return rows.map((row, index) => {
+		const tokens = tokenizer.encode(row.state)
+		if (tokens.length === 0 || tokens.length > limit) {
+			throw new LearnError(
+				`The row at index ${index} encodes to ${tokens.length} tokens; the backbone embeds a state of 1 to ${limit} tokens.`,
+				{ code: 'ARGUMENT', context: { row: index, tokens: tokens.length, limit } },
+			)
+		}
+		return tokens
+	})
+}
+
+/**
+ * Infers each row's head label index from its label and the trainer's settings.
+ *
+ * @remarks
+ * Without a target, a row's label is its head label. With one, a row carrying the target reads
+ * `true` and every other row reads `false`. Thrown with the `ARGUMENT` code, naming the row's index,
+ * when a head label is not one of the question's candidate keys.
+ *
+ * @param rows - The rows
+ * @param settings - The trainer's settings
+ * @returns Each row's index into `settings.labels`, in row order
+ *
+ * @example
+ * ```ts
+ * inferRowLabels([{ state: 's', label: 'correction' }], { ...settings, target: 'correction' }) // [0]
+ * ```
+ */
+export function inferRowLabels(
+	rows: readonly TrainerRow[],
+	settings: TrainerSettings,
+): readonly number[] {
+	const { labels, target } = settings
+	return rows.map((row, index) => {
+		const label = target === undefined ? row.label : row.label === target ? 'true' : 'false'
+		const position = labels.indexOf(label)
+		if (position >= 0) return position
+		throw new LearnError(
+			`The row at index ${index} carries the label ${renderQuoted(row.label)}, which the question does not offer; label each row with one of ${labels.map((name) => renderQuoted(name)).join(', ')}.`,
+			{ code: 'ARGUMENT', context: { row: index } },
+		)
+	})
+}
+
+/**
+ * Refuses rows that do not cover a question's labels or that hold a label with fewer rows than
+ * folds.
+ *
+ * @remarks
+ * Thrown with the `ARGUMENT` code, naming the label, when no row reads one of the question's labels,
+ * or a label's rows number fewer than `settings.folds`, so some fold could not hold one.
+ *
+ * @param labels - Each row's head label index
+ * @param settings - The trainer's settings
+ *
+ * @example
+ * ```ts
+ * checkLabels([0, 0, 0, 1, 1], { ...settings, folds: 3 }) // throws: the second label has 2 rows
+ * ```
+ */
+export function checkLabels(labels: readonly number[], settings: TrainerSettings): void {
+	const counts = settings.labels.map(
+		(_, position) => labels.filter((label) => label === position).length,
+	)
+	const empty = settings.labels.findIndex((_, position) => counts[position] === 0)
+	if (empty >= 0) {
+		const label = settings.labels[empty] ?? ''
+		throw new LearnError(
+			`No row reads the question's label ${renderQuoted(label)}${settings.target === undefined || label !== 'true' ? '' : `, which the rows labelled ${renderQuoted(settings.target)} read`}; the rows cover a question only when each of its labels has rows.`,
+			{ code: 'ARGUMENT', context: { label } },
+		)
+	}
+	const short = settings.labels.findIndex((_, position) => (counts[position] ?? 0) < settings.folds)
+	if (short >= 0) {
+		const label = settings.labels[short] ?? ''
+		const rows = counts[short] ?? 0
+		throw new LearnError(
+			`The label ${renderQuoted(label)} has ${rows} rows; ${settings.folds} folds need at least ${settings.folds} rows of each label, so pass more rows of it or run fewer folds.`,
+			{ code: 'ARGUMENT', context: { label, rows, folds: settings.folds } },
+		)
+	}
+}
+
+/**
+ * Infers each row's stratum: the position of its label among the labels in the order they first
+ * appear.
+ *
+ * @param rows - The rows
+ * @returns Each row's stratum, in row order
+ *
+ * @example
+ * ```ts
+ * inferStrata([{ state: 'a', label: 'b' }, { state: 'c', label: 'a' }, { state: 'd', label: 'b' }]) // [0, 1, 0]
+ * ```
+ */
+export function inferStrata(rows: readonly TrainerRow[]): readonly number[] {
+	const order = new Map(
+		[...new Set(rows.map((row) => row.label))].map((label, place) => [label, place]),
+	)
+	return rows.map((row) => order.get(row.label) ?? 0)
+}
+
+/**
+ * Assigns each row a stratified fold under a seed.
+ *
+ * @remarks
+ * Each stratum's rows, in stratum order and then row order, take one draw each from one
+ * `seededRandom(seed)` stream and sort by it; the strata are laid end to end, and the row at place `p`
+ * of that sequence takes fold `p` modulo `folds`. Each stratum's rows then split across the folds with
+ * counts that differ by at most one. This is the assignment of the rare-class and layer probes, whose
+ * strata were the seven E1 categories in their order.
+ *
+ * @param strata - Each row's stratum, from 0
+ * @param folds - The number of folds
+ * @param seed - The seed of the draws
+ * @returns Each row's fold, in row order
+ *
+ * @example
+ * ```ts
+ * assignFolds([0, 0, 0, 1, 1], 5, 7) // the stratum-0 rows take folds 0, 1, 2 and the others 3, 4
+ * ```
+ */
+export function assignFolds(
+	strata: readonly number[],
+	folds: number,
+	seed: number,
+): readonly number[] {
+	const random = seededRandom(seed)
+	const count = strata.reduce((top, stratum) => Math.max(top, stratum + 1), 0)
+	const sequence = Array.from({ length: count }, (_, stratum) => stratum).flatMap((stratum) =>
+		strata
+			.flatMap((value, row) => (value === stratum ? [row] : []))
+			.map((row) => ({ row, key: random() }))
+			.toSorted((one, two) => one.key - two.key)
+			.map((entry) => entry.row),
+	)
+	const places = new Map(sequence.map((row, place) => [row, place % folds]))
+	return strata.map((_, row) => places.get(row) ?? 0)
+}
+
+/**
+ * Refuses a fold assignment that leaves a head label out of some fold.
+ *
+ * @remarks
+ * A label whose rows span several strata can miss a fold even with as many rows as folds. Thrown
+ * with the `ARGUMENT` code naming the label and the fold.
+ *
+ * @param assignment - Each row's fold
+ * @param labels - Each row's head label index
+ * @param settings - The trainer's settings
+ *
+ * @example
+ * ```ts
+ * checkFolds([0, 1, 2, 0, 1, 1], [0, 0, 0, 1, 1, 1], { ...settings, folds: 3 }) // throws: label 1 misses fold 2
+ * ```
+ */
+export function checkFolds(
+	assignment: readonly number[],
+	labels: readonly number[],
+	settings: TrainerSettings,
+): void {
+	const gaps = settings.labels.flatMap((label, position) =>
+		Array.from({ length: settings.folds }, (_, fold) => fold)
+			.filter(
+				(fold) => !labels.some((value, row) => value === position && assignment[row] === fold),
+			)
+			.map((fold) => ({ label, fold })),
+	)
+	const [gap] = gaps
+	if (gap === undefined) return
+	throw new LearnError(
+		`The label ${renderQuoted(gap.label)} has no row in fold ${gap.fold}, because its rows span categories the folds stratify apart; pass more rows of it or run fewer folds.`,
+		{ code: 'ARGUMENT', context: { label: gap.label, fold: gap.fold } },
+	)
+}
+
+/**
+ * Builds the fold splits of an assignment: each fold's rows to score and the other rows to fit.
+ *
+ * @remarks
+ * A `skip` fold takes no part: no split scores it, and no split fits on its rows. The trainer skips
+ * the held fold when it chooses the L2 strength inside the rows the head fits on.
+ *
+ * @param assignment - Each row's fold
+ * @param folds - The number of folds
+ * @param skip - The fold to leave out, or undefined to keep every fold
+ * @returns One split per kept fold, in fold order
+ *
+ * @example
+ * ```ts
+ * buildSplits([0, 1, 2, 1], 3, 0) // [{ train: [2], test: [1, 3] }, { train: [1, 3], test: [2] }]
+ * ```
+ */
+export function buildSplits(
+	assignment: readonly number[],
+	folds: number,
+	skip: number | undefined,
+): readonly FoldSplit[] {
+	return Array.from({ length: folds }, (_, fold) => fold)
+		.filter((fold) => fold !== skip)
+		.map((fold) => ({
+			train: assignment.flatMap((value, row) => (value === fold || value === skip ? [] : [row])),
+			test: assignment.flatMap((value, row) => (value === fold ? [row] : [])),
+		}))
+}
+
+/**
+ * Collects the entries of a list at the given indexes, in index order.
+ *
+ * @remarks
+ * Thrown with the `ARGUMENT` code when an index names no entry.
+ *
+ * @param values - The list
+ * @param indexes - The indexes to collect
+ * @returns The entries
+ *
+ * @example
+ * ```ts
+ * collectRows(['a', 'b', 'c'], [2, 0]) // ['c', 'a']
+ * ```
+ */
+export function collectRows<T>(values: readonly T[], indexes: readonly number[]): readonly T[] {
+	return indexes.map((index) => {
+		const value = values[index]
+		if (value !== undefined) return value
+		throw new LearnError(`No row sits at index ${index} of ${values.length} rows.`, {
+			code: 'ARGUMENT',
+			context: { index, rows: values.length },
+		})
+	})
+}
+
+/**
+ * Computes per-row class weights inverse to each class's frequency, with a mean of 1 over the rows.
+ *
+ * @remarks
+ * A row's weight is `rows / (classes * count of its class)`; with two classes it is the balanced
+ * weighting. Thrown with the `ARGUMENT` code when a class has no row.
+ *
+ * @param labels - Each row's class
+ * @param classes - The number of classes
+ * @returns Each row's weight
+ *
+ * @example
+ * ```ts
+ * computeClassWeights([0, 0, 0, 1], 2) // Float64Array [0.667, 0.667, 0.667, 2]
+ * ```
+ */
+export function computeClassWeights(labels: readonly number[], classes: number): Float64Array {
+	const counts = Array.from(
+		{ length: classes },
+		(_, label) => labels.filter((value) => value === label).length,
+	)
+	const empty = counts.findIndex((count) => count === 0)
+	if (empty >= 0) {
+		throw new LearnError(
+			`Class ${empty} has no row among ${labels.length}; its inverse-frequency weight is undefined.`,
+			{ code: 'ARGUMENT', context: { label: empty } },
+		)
+	}
+	return Float64Array.from(
+		labels,
+		(label) => labels.length / (classes * (counts[label] ?? Number.NaN)),
+	)
+}
+
+/**
+ * Computes the number of model outputs a head over a label count fits.
+ *
+ * @remarks
+ * A two-label head fits one logistic output, the first label's log-odds, as the probes' binary arm
+ * did; any other count fits one softmax output per label.
+ *
+ * @param classes - The number of labels
+ * @returns The number of outputs
+ *
+ * @example
+ * ```ts
+ * computeOutputs(2) // 1
+ * computeOutputs(7) // 7
+ * ```
+ */
+export function computeOutputs(classes: number): number {
+	return classes === 2 ? 1 : classes
+}
+
+/**
+ * Computes each column's mean and population deviation over feature rows, with a constant column
+ * scaled by 1.
+ *
+ * @remarks
+ * Sums each column's terms in row order, dividing each by the row count, as the probes' readout did.
+ *
+ * @param rows - The feature rows, of one width
+ * @returns The standardization
+ *
+ * @example
+ * ```ts
+ * computeStandard([Float32Array.of(1, 5), Float32Array.of(3, 5)]) // mean [2, 5], scale [1, 1]
+ * ```
+ */
+export function computeStandard(rows: readonly Float32Array[]): FeatureStandard {
+	const count = rows.length
+	const columns = rows[0]?.length ?? 0
+	const mean = new Float64Array(columns)
+	for (let column = 0; column < columns; column += 1) {
+		let sum = 0
+		for (let row = 0; row < count; row += 1) sum += (rows[row]?.[column] ?? 0) / count
+		mean[column] = sum
+	}
+	const variance = new Float64Array(columns)
+	for (let column = 0; column < columns; column += 1) {
+		let sum = 0
+		for (let row = 0; row < count; row += 1) {
+			const gap = (rows[row]?.[column] ?? 0) - (mean[column] ?? 0)
+			sum += (gap * gap) / count
+		}
+		variance[column] = sum
+	}
+	const scale = Float64Array.from(variance, (value) => {
+		const deviation = Math.sqrt(value)
+		return deviation > 0 ? deviation : 1
+	})
+	return { mean, scale }
+}
+
+/**
+ * Builds the standardized matrix of feature rows, row by row and column by column.
+ *
+ * @param rows - The feature rows
+ * @param standard - The standardization to apply
+ * @returns The matrix
+ *
+ * @example
+ * ```ts
+ * buildFeatureMatrix([Float32Array.of(1), Float32Array.of(3)], { mean: Float64Array.of(2), scale: Float64Array.of(1) }).values
+ * // Float64Array [-1, 1]
+ * ```
+ */
+export function buildFeatureMatrix(
+	rows: readonly Float32Array[],
+	standard: FeatureStandard,
+): FeatureMatrix {
+	const count = rows.length
+	const columns = standard.mean.length
+	const values = new Float64Array(count * columns)
+	for (let row = 0; row < count; row += 1) {
+		for (let column = 0; column < columns; column += 1) {
+			values[row * columns + column] =
+				((rows[row]?.[column] ?? 0) - (standard.mean[column] ?? 0)) / (standard.scale[column] ?? 1)
+		}
+	}
+	const transpose = new Float64Array(count * columns)
+	for (let column = 0; column < columns; column += 1) {
+		for (let row = 0; row < count; row += 1) {
+			transpose[column * count + row] = values[row * columns + column] ?? 0
+		}
+	}
+	return { rows: count, columns, values, transpose }
+}
+
+/**
+ * Computes the logistic function without overflow on either side.
+ *
+ * @param value - The log-odds
+ * @returns The probability
+ *
+ * @example
+ * ```ts
+ * computeSigmoid(0) // 0.5
+ * ```
+ */
+export function computeSigmoid(value: number): number {
+	if (value >= 0) return 1 / (1 + Math.exp(-value))
+	const exponent = Math.exp(value)
+	return exponent / (1 + exponent)
+}
+
+/**
+ * Computes a model's probabilities over standardized rows.
+ *
+ * @remarks
+ * The model holds, per output, the column weights then the bias. One output is a logistic model, the
+ * first label's probability per row; more is a softmax, `outputs` probabilities per row. Each sum
+ * starts at the bias and adds the columns in order, as the probes' readout did.
+ *
+ * @param model - The parameters, `outputs * (columns + 1)` values
+ * @param matrix - The standardized rows
+ * @param outputs - The number of outputs
+ * @returns The probabilities, row by row
+ *
+ * @example
+ * ```ts
+ * computeProbabilities(new Float64Array(3), matrix, 1) // 0.5 for every row
+ * ```
+ */
+export function computeProbabilities(
+	model: Float64Array,
+	matrix: FeatureMatrix,
+	outputs: number,
+): Float64Array {
+	const { rows, columns, values } = matrix
+	const stride = columns + 1
+	const logits = new Float64Array(rows * outputs)
+	for (let row = 0; row < rows; row += 1) {
+		for (let output = 0; output < outputs; output += 1) {
+			let sum = model[output * stride + columns] ?? 0
+			for (let column = 0; column < columns; column += 1) {
+				sum += (model[output * stride + column] ?? 0) * (values[row * columns + column] ?? 0)
+			}
+			logits[row * outputs + output] = sum
+		}
+	}
+	if (outputs === 1) return Float64Array.from(logits, (logit) => computeSigmoid(logit))
+	const probabilities = new Float64Array(rows * outputs)
+	for (let row = 0; row < rows; row += 1) {
+		let peak = Number.NEGATIVE_INFINITY
+		for (let output = 0; output < outputs; output += 1) {
+			peak = Math.max(peak, logits[row * outputs + output] ?? 0)
+		}
+		let mass = 0
+		for (let output = 0; output < outputs; output += 1) {
+			mass += Math.exp((logits[row * outputs + output] ?? 0) - peak)
+		}
+		for (let output = 0; output < outputs; output += 1) {
+			probabilities[row * outputs + output] =
+				Math.exp((logits[row * outputs + output] ?? 0) - peak) / mass
+		}
+	}
+	return probabilities
+}
+
+/**
+ * Computes each output's weighted error over the rows, output by output.
+ *
+ * @remarks
+ * An error is `(probability - target) * weight / rows`, where the target is 1 when the row's label is
+ * the output's label: the gradient of the mean weighted cross-entropy at each output's logit. With one
+ * output, its label is label 0.
+ *
+ * @param probabilities - The probabilities, row by row
+ * @param labels - Each row's label index
+ * @param weights - Each row's class weight
+ * @param outputs - The number of outputs
+ * @returns The errors, `outputs` runs of one value per row
+ *
+ * @example
+ * ```ts
+ * computeErrors(Float64Array.of(0.5, 0.5), [0, 1], Float64Array.of(1, 1), 1) // Float64Array [-0.25, 0.25]
+ * ```
+ */
+export function computeErrors(
+	probabilities: Float64Array,
+	labels: readonly number[],
+	weights: Float64Array,
+	outputs: number,
+): Float64Array {
+	const rows = labels.length
+	const errors = new Float64Array(outputs * rows)
+	for (let output = 0; output < outputs; output += 1) {
+		for (let row = 0; row < rows; row += 1) {
+			const target = labels[row] === output ? 1 : 0
+			errors[output * rows + row] =
+				(((probabilities[row * outputs + output] ?? 0) - target) * (weights[row] ?? 0)) / rows
+		}
+	}
+	return errors
+}
+
+/**
+ * Computes the gradient of the mean weighted cross-entropy plus an L2 penalty on every weight but the
+ * biases.
+ *
+ * @remarks
+ * Each column's term sums its errors times the column's values in row order, then adds `penalty`
+ * times the weight, as the probes' optimizer did.
+ *
+ * @param errors - The errors, output by output
+ * @param matrix - The standardized rows
+ * @param outputs - The number of outputs
+ * @param model - The parameters the penalty reads
+ * @param penalty - The L2 strength
+ * @returns The gradient, laid out as the model
+ *
+ * @example
+ * ```ts
+ * computeGradient(computeErrors(probabilities, labels, weights, 1), matrix, 1, model, 0.1)
+ * ```
+ */
+export function computeGradient(
+	errors: Float64Array,
+	matrix: FeatureMatrix,
+	outputs: number,
+	model: Float64Array,
+	penalty: number,
+): Float64Array {
+	const { rows, columns, transpose } = matrix
+	const stride = columns + 1
+	const gradient = new Float64Array(outputs * stride)
+	for (let output = 0; output < outputs; output += 1) {
+		for (let column = 0; column < columns; column += 1) {
+			let sum = 0
+			for (let row = 0; row < rows; row += 1) {
+				sum += (errors[output * rows + row] ?? 0) * (transpose[column * rows + row] ?? 0)
+			}
+			gradient[output * stride + column] = sum + penalty * (model[output * stride + column] ?? 0)
+		}
+		let bias = 0
+		for (let row = 0; row < rows; row += 1) bias += errors[output * rows + row] ?? 0
+		gradient[output * stride + columns] = bias
+	}
+	return gradient
+}
+
+/**
+ * Takes one Adam step, returning the next parameters and moment estimates.
+ *
+ * @param state - The parameters and moments before the step
+ * @param gradient - The gradient at the parameters
+ * @param step - The step's number, from 1
+ * @param rate - The learning rate
+ * @returns The state after the step
+ *
+ * @example
+ * ```ts
+ * stepAdam(state, gradient, 1, 0.01).model
+ * ```
+ */
+export function stepAdam(
+	state: AdamState,
+	gradient: Float64Array,
+	step: number,
+	rate: number,
+): AdamState {
+	const firstScale = 1 - Math.pow(ADAM_FIRST.decay, step)
+	const secondScale = 1 - Math.pow(ADAM_SECOND.decay, step)
+	const first = Float64Array.from(
+		gradient,
+		(value, index) => ADAM_FIRST.decay * (state.first[index] ?? 0) + ADAM_FIRST.gain * value,
+	)
+	const second = Float64Array.from(
+		gradient,
+		(value, index) =>
+			ADAM_SECOND.decay * (state.second[index] ?? 0) + ADAM_SECOND.gain * value * value,
+	)
+	const model = Float64Array.from(
+		state.model,
+		(value, index) =>
+			value -
+			(rate * ((first[index] ?? 0) / firstScale)) /
+				(Math.sqrt((second[index] ?? 0) / secondScale) + ADAM_EPSILON),
+	)
+	return { model, first, second }
+}
+
+/**
+ * Builds a head's weights from a fitted model and its standardization, in single precision.
+ *
+ * @remarks
+ * A softmax model's outputs become the label rows. A logistic model's output becomes the first
+ * label's row and bias, and every other label's row and bias are zero, so the head's softmax gives
+ * the first label the logistic probability.
+ *
+ * @param model - The fitted parameters
+ * @param standard - The standardization the fit read
+ * @param classes - The number of labels
+ * @returns The head weights
+ *
+ * @example
+ * ```ts
+ * buildHeadWeights(model, standard, 2).matrix.length === 2 * standard.mean.length // true
+ * ```
+ */
+export function buildHeadWeights(
+	model: Float64Array,
+	standard: FeatureStandard,
+	classes: number,
+): HeadWeights {
+	const columns = standard.mean.length
+	const stride = columns + 1
+	const zero = computeOutputs(classes) === 1
+	return {
+		matrix: Float32Array.from({ length: classes * columns }, (_, index) => {
+			const label = Math.floor(index / columns)
+			return zero && label > 0 ? 0 : (model[label * stride + (index % columns)] ?? 0)
+		}),
+		bias: Float32Array.from({ length: classes }, (_, label) =>
+			zero && label > 0 ? 0 : (model[label * stride + columns] ?? 0),
+		),
+		mean: Float32Array.from(standard.mean),
+		scale: Float32Array.from(standard.scale),
+	}
+}
+
+/**
+ * Computes a head's logits over feature rows, before calibration, as learn's head computes them.
+ *
+ * @remarks
+ * Each feature element is standardized as `(value - mean) / scale` in double precision, and each
+ * label's logit starts at its bias and adds its weights times the standardized elements in order.
+ *
+ * @param weights - The head's weights
+ * @param rows - The feature rows
+ * @returns The logits, row by row
+ *
+ * @example
+ * ```ts
+ * computeHeadLogits(weights, [feature]).length === weights.bias.length // true
+ * ```
+ */
+export function computeHeadLogits(
+	weights: HeadWeights,
+	rows: readonly Float32Array[],
+): Float64Array {
+	const { matrix, bias, mean, scale } = weights
+	const classes = bias.length
+	const width = mean.length
+	const logits = new Float64Array(rows.length * classes)
+	for (let row = 0; row < rows.length; row += 1) {
+		const standard = Array.from(
+			rows[row] ?? [],
+			(value, column) => (value - (mean[column] ?? 0)) / (scale[column] ?? 1),
+		)
+		for (let label = 0; label < classes; label += 1) {
+			let sum = bias[label] ?? 0
+			for (let column = 0; column < width; column += 1) {
+				sum += (matrix[label * width + column] ?? 0) * (standard[column] ?? 0)
+			}
+			logits[row * classes + label] = sum
+		}
+	}
+	return logits
+}
+
+/**
+ * Computes the calibrated distribution of each row's logits, as learn's head computes it.
+ *
+ * @remarks
+ * Each logit is divided by the temperature and shifted by its label's bias, and the softmax
+ * subtracts the row's peak. If `strict` is `true`, it exponentiates through learn's `exponentiate`;
+ * if `false`, through `Math.exp`.
+ *
+ * @param logits - The logits, row by row
+ * @param classes - The number of labels
+ * @param calibration - The temperature and per-label bias
+ * @param strict - If `true`, the arithmetic exponential; if `false`, the host's
+ * @returns The probabilities, row by row
+ *
+ * @example
+ * ```ts
+ * computeDistributions(Float64Array.of(0, 0), 2, { temperature: 1, bias: [0, 0] }, false) // [0.5, 0.5]
+ * ```
+ */
+export function computeDistributions(
+	logits: Float64Array,
+	classes: number,
+	calibration: Calibration,
+	strict: boolean,
+): Float64Array {
+	const rows = Math.floor(logits.length / classes)
+	return Float64Array.from(
+		Array.from({ length: rows }, (_, row) => {
+			const scaled = Array.from(
+				logits.subarray(row * classes, (row + 1) * classes),
+				(logit, label) => logit / calibration.temperature + (calibration.bias[label] ?? 0),
+			)
+			const peak = Math.max(...scaled)
+			const masses = scaled.map((value) =>
+				strict ? exponentiate(value - peak) : Math.exp(value - peak),
+			)
+			const total = masses.reduce((sum, mass) => sum + mass, 0)
+			return masses.map((mass) => mass / total)
+		}).flat(),
+	)
+}
+
+/**
+ * Pools the folds' per-row values over a list of rows, each read from the split that scored it.
+ *
+ * @remarks
+ * Thrown with the `ARGUMENT` code when a listed row sits in no split's scored rows.
+ *
+ * @param splits - The splits, each with its scored rows
+ * @param outcomes - Each split's values, `width` per scored row, in split order
+ * @param rows - The rows to pool, in output order
+ * @param width - The number of values per row
+ * @returns The pooled values, row by row
+ *
+ * @example
+ * ```ts
+ * poolOutcomes([{ train: [1], test: [0] }, { train: [0], test: [1] }], [Float64Array.of(5), Float64Array.of(6)], [0, 1], 1)
+ * // Float64Array [5, 6]
+ * ```
+ */
+export function poolOutcomes(
+	splits: readonly FoldSplit[],
+	outcomes: readonly Float64Array[],
+	rows: readonly number[],
+	width: number,
+): Float64Array {
+	const places = new Map(
+		splits.flatMap((split, index) =>
+			split.test.map((row, place) => [row, { index, place }] as const),
+		),
+	)
+	return Float64Array.from({ length: rows.length * width }, (_, flat) => {
+		const row = rows[Math.floor(flat / width)] ?? -1
+		const entry = places.get(row)
+		if (entry === undefined) {
+			throw new LearnError(`Row ${row} sits in no fold's scored rows.`, {
+				code: 'ARGUMENT',
+				context: { row },
+			})
+		}
+		return outcomes[entry.index]?.[entry.place * width + (flat % width)] ?? Number.NaN
+	})
+}
+
+/**
+ * Extracts one column of row-by-row values.
+ *
+ * @param values - The values, row by row
+ * @param width - The number of values per row
+ * @param column - The column to extract
+ * @returns The column's values, in row order
+ *
+ * @example
+ * ```ts
+ * extractScores(Float64Array.of(1, 2, 3, 4), 2, 1) // [2, 4]
+ * ```
+ */
+export function extractScores(
+	values: Float64Array,
+	width: number,
+	column: number,
+): readonly number[] {
+	return Array.from(
+		{ length: Math.floor(values.length / width) },
+		(_, row) => values[row * width + column] ?? Number.NaN,
+	)
+}
+
+/**
+ * Computes the ROC AUC of scores against positive marks: the chance a positive row outranks a
+ * negative one, ties counted half.
+ *
+ * @remarks
+ * Thrown with the `ARGUMENT` code when a score is not finite, the lists differ in length, or the
+ * marks hold no positive or no negative row.
+ *
+ * @param scores - Each row's score
+ * @param positive - Whether each row is positive
+ * @returns The AUC, from 0 to 1
+ *
+ * @example
+ * ```ts
+ * computeAUC([0.1, 0.4, 0.35, 0.8], [false, false, true, true]) // 0.75
+ * ```
+ */
+export function computeAUC(scores: readonly number[], positive: readonly boolean[]): number {
+	if (scores.length !== positive.length || !scores.every((score) => Number.isFinite(score))) {
+		throw new LearnError('An AUC reads one finite score per marked row.', {
+			code: 'ARGUMENT',
+			context: { scores: scores.length, marks: positive.length },
+		})
+	}
+	const order = scores
+		.map((_, row) => row)
+		.toSorted((one, two) => (scores[one] ?? 0) - (scores[two] ?? 0))
+	const ends = order.flatMap((row, place) => {
+		const next = order[place + 1]
+		return next === undefined || scores[next] !== scores[row] ? [place + 1] : []
+	})
+	const groups = ends.map((end, index) => {
+		const members = order.slice(ends[index - 1] ?? 0, end)
+		const positives = members.filter((row) => positive[row] === true).length
+		return { positives, negatives: members.length - positives }
+	})
+	const positives = groups.reduce((total, group) => total + group.positives, 0)
+	const negatives = groups.reduce((total, group) => total + group.negatives, 0)
+	if (positives === 0 || negatives === 0) {
+		throw new LearnError(
+			`An AUC needs positive and negative rows; these marks hold ${positives} and ${negatives}.`,
+			{ code: 'ARGUMENT', context: { positives, negatives } },
+		)
+	}
+	let below = 0
+	let area = 0
+	for (let index = 0; index < groups.length; index += 1) {
+		const group = groups[index] ?? { positives: 0, negatives: 0 }
+		area += group.positives * (below + group.negatives / 2)
+		below += group.negatives
+	}
+	return area / (positives * negatives)
+}
+
+/**
+ * Computes each label's label-against-rest AUC of row-by-row distributions.
+ *
+ * @param distributions - The probabilities, row by row
+ * @param labels - Each row's label index
+ * @param classes - The number of labels
+ * @returns Each label's AUC, in label order
+ *
+ * @example
+ * ```ts
+ * computeLabelAUCs(Float64Array.of(0.9, 0.1, 0.2, 0.8), [0, 1], 2) // [1, 1]
+ * ```
+ */
+export function computeLabelAUCs(
+	distributions: Float64Array,
+	labels: readonly number[],
+	classes: number,
+): readonly number[] {
+	return Array.from({ length: classes }, (_, label) =>
+		computeAUC(
+			extractScores(distributions, classes, label),
+			labels.map((value) => value === label),
+		),
+	)
+}
+
+/**
+ * Computes the share of rows whose most probable label is their own, the first label on a tie.
+ *
+ * @param distributions - The probabilities, row by row
+ * @param labels - Each row's label index
+ * @param classes - The number of labels
+ * @returns The accuracy, from 0 to 1
+ *
+ * @example
+ * ```ts
+ * computeAccuracy(Float64Array.of(0.9, 0.1, 0.6, 0.4), [0, 1], 2) // 0.5
+ * ```
+ */
+export function computeAccuracy(
+	distributions: Float64Array,
+	labels: readonly number[],
+	classes: number,
+): number {
+	const right = labels.filter((label, row) => {
+		const values = Array.from(distributions.subarray(row * classes, (row + 1) * classes))
+		const choice = values.reduce(
+			(best, value, index) => (value > (values[best] ?? Number.NEGATIVE_INFINITY) ? index : best),
+			0,
+		)
+		return choice === label
+	}).length
+	return right / labels.length
+}
+
+/**
+ * Selects the L2 strength with the highest AUC, the stronger penalty on a tie.
+ *
+ * @remarks
+ * Thrown with the `ARGUMENT` code when the readings are empty.
+ *
+ * @param selection - Each strength's reading
+ * @returns The chosen strength
+ *
+ * @example
+ * ```ts
+ * selectPenalty([{ penalty: 0.01, auc: 0.9 }, { penalty: 0.1, auc: 0.9 }]) // 0.1
+ * ```
+ */
+export function selectPenalty(selection: readonly TrainerSelection[]): number {
+	const [first, ...rest] = selection
+	if (first === undefined) {
+		throw new LearnError('A penalty choice reads at least one strength.', { code: 'ARGUMENT' })
+	}
+	return rest.reduce(
+		(best, entry) =>
+			entry.auc > best.auc || (entry.auc === best.auc && entry.penalty > best.penalty)
+				? entry
+				: best,
+		first,
+	).penalty
+}
+
+/**
+ * Builds an operating table: at each distinct score of a positive row, falling, the positive rows
+ * and the negative rows that reach it.
+ *
+ * @remarks
+ * Each point catches more positives than the one before, so the table lists every cutoff worth
+ * choosing; a caller picks the cutoff its costs favor.
+ *
+ * @param scores - Each row's score
+ * @param positive - Whether each row is positive
+ * @returns The table, by falling cutoff
+ *
+ * @example
+ * ```ts
+ * buildOperatingTable([0.9, 0.8, 0.7, 0.6, 0.2], [true, false, true, false, false])
+ * // [{ cutoff: 0.9, caught: 1, mistaken: 0 }, { cutoff: 0.7, caught: 2, mistaken: 1 }]
+ * ```
+ */
+export function buildOperatingTable(
+	scores: readonly number[],
+	positive: readonly boolean[],
+): readonly TrainerCut[] {
+	const cutoffs = [...new Set(scores.filter((_, row) => positive[row] === true))].toSorted(
+		(one, two) => two - one,
+	)
+	return cutoffs.map((cutoff) => ({
+		cutoff,
+		caught: scores.filter((score, row) => score >= cutoff && positive[row] === true).length,
+		mistaken: scores.filter((score, row) => score >= cutoff && positive[row] !== true).length,
+	}))
+}
+
+/**
+ * Computes the gradient of the calibration objective at its parameters.
+ *
+ * @remarks
+ * Parameter 0 is the log temperature, and parameter `k` from 1 is label `k`'s bias; label 0's bias
+ * stays 0, because the softmax ignores a shift common to every label. The objective is the mean
+ * negative log likelihood of the rows' labels under `softmax(logit / temperature + bias)`, plus
+ * `CALIBRATION_PRIOR / (2 * rows)` times the sum of the squared parameters.
+ *
+ * @param parameters - The log temperature, then each bias after label 0's
+ * @param logits - The rows' logits, row by row
+ * @param labels - Each row's label index
+ * @param classes - The number of labels
+ * @returns The gradient, laid out as the parameters
+ *
+ * @example
+ * ```ts
+ * computeCalibrationGradient(new Float64Array(2), Float64Array.of(0, 0), [0], 2) // Float64Array [0, 0.5]
+ * ```
+ */
+export function computeCalibrationGradient(
+	parameters: Float64Array,
+	logits: Float64Array,
+	labels: readonly number[],
+	classes: number,
+): Float64Array {
+	const rows = labels.length
+	const temperature = Math.exp(parameters[0] ?? 0)
+	const scaled = Float64Array.from(logits, (logit, index) => {
+		const label = index % classes
+		return logit / temperature + (label === 0 ? 0 : (parameters[label] ?? 0))
+	})
+	const residuals = new Float64Array(rows * classes)
+	for (let row = 0; row < rows; row += 1) {
+		let peak = Number.NEGATIVE_INFINITY
+		for (let label = 0; label < classes; label += 1) {
+			peak = Math.max(peak, scaled[row * classes + label] ?? 0)
+		}
+		let mass = 0
+		for (let label = 0; label < classes; label += 1) {
+			mass += Math.exp((scaled[row * classes + label] ?? 0) - peak)
+		}
+		for (let label = 0; label < classes; label += 1) {
+			residuals[row * classes + label] =
+				Math.exp((scaled[row * classes + label] ?? 0) - peak) / mass -
+				(labels[row] === label ? 1 : 0)
+		}
+	}
+	return Float64Array.from({ length: classes }, (_, parameter) => {
+		const prior = (CALIBRATION_PRIOR * (parameters[parameter] ?? 0)) / rows
+		if (parameter === 0) {
+			let slope = 0
+			for (let index = 0; index < residuals.length; index += 1) {
+				slope += (residuals[index] ?? 0) * (-(logits[index] ?? 0) / temperature)
+			}
+			return slope / rows + prior
+		}
+		let sum = 0
+		for (let row = 0; row < rows; row += 1) sum += residuals[row * classes + parameter] ?? 0
+		return sum / rows + prior
+	})
+}
+
+/**
+ * Fits a temperature and per-label biases to rows' logits and labels.
+ *
+ * @remarks
+ * Runs `CALIBRATION_STEPS` Adam steps at `CALIBRATION_RATE` from a temperature of 1 and zero biases
+ * on the objective `computeCalibrationGradient` states. The rows are the held rows a head's fit never
+ * read. Label 0's bias is 0.
+ *
+ * @param logits - The rows' logits, row by row
+ * @param labels - Each row's label index
+ * @param classes - The number of labels
+ * @returns The calibration
+ *
+ * @example
+ * ```ts
+ * fitCalibration(heldLogits, heldLabels, 2).temperature // 1.6
+ * ```
+ */
+export function fitCalibration(
+	logits: Float64Array,
+	labels: readonly number[],
+	classes: number,
+): Calibration {
+	const initial: AdamState = {
+		model: new Float64Array(classes),
+		first: new Float64Array(classes),
+		second: new Float64Array(classes),
+	}
+	const fitted = Array.from({ length: CALIBRATION_STEPS }, (_, index) => index + 1).reduce(
+		(state, step) =>
+			stepAdam(
+				state,
+				computeCalibrationGradient(state.model, logits, labels, classes),
+				step,
+				CALIBRATION_RATE,
+			),
+		initial,
+	)
+	return {
+		temperature: Math.exp(fitted.model[0] ?? 0),
+		bias: Array.from({ length: classes }, (_, label) =>
+			label === 0 ? 0 : (fitted.model[label] ?? 0),
+		),
+	}
+}
+
+/**
+ * Computes the digest of a list of rows: the SHA-256 of one JSON line per row, `[state, label]`,
+ * joined by line feeds.
+ *
+ * @remarks
+ * The order of the rows is part of the digest, because it fixes the folds. Rejects as learn's
+ * `digestBytes` states.
+ *
+ * @param rows - The rows
+ * @returns The digest
+ *
+ * @example
+ * ```ts
+ * await computeDatasetDigest([{ state: 'user: hi', label: 'chatter' }]) // 64 hexadecimal characters
+ * ```
+ */
+export async function computeDatasetDigest(rows: readonly TrainerRow[]): Promise<Digest> {
+	return digestBytes(
+		UTF8_ENCODER.encode(rows.map((row) => JSON.stringify([row.state, row.label])).join('\n')),
+	)
+}
+
+/**
+ * Computes a head file's name: its SHA-256 digest, which learn's `HeadInterface.digest` reports,
+ * followed by `HEAD_FILE_EXTENSION`.
+ *
+ * @remarks
+ * Rejects as learn's `digestBytes` states.
+ *
+ * @param bytes - The head file's bytes
+ * @returns The name
+ *
+ * @example
+ * ```ts
+ * await computeHeadName(result.bytes) // '3f2a…9c.gguf'
+ * ```
+ */
+export async function computeHeadName(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+	return `${await digestBytes(bytes)}${HEAD_FILE_EXTENSION}`
+}
+
+/**
+ * Reads training rows from NDJSON text chunks, each line one row.
+ *
+ * @remarks
+ * Feeds every chunk to a strict `@orkestrel/ndjson` parser, which reassembles a line split across
+ * chunks, skips blank lines, and reads a last line that has no line feed. A line that is not a JSON
+ * object rejects with the parser's `NDJSONError`. A record that fails `isTrainerRow` rejects with
+ * the `FORMAT` code naming its place among the records and its faults. The signal is checked before
+ * each chunk; on abort it rejects with the `ABORT` code.
+ *
+ * @param chunks - The text, in chunks
+ * @param signal - Cancels the read
+ * @returns The rows, in line order
+ *
+ * @example
+ * ```ts
+ * await readTrainerRows(['{"state":"user: hi","label":"chatter"}\n']) // [{ state: 'user: hi', label: 'chatter' }]
+ * ```
+ */
+export async function readTrainerRows(
+	chunks: AsyncIterable<string> | Iterable<string>,
+	signal?: AbortSignal,
+): Promise<readonly TrainerRow[]> {
+	checkSignal(signal, 'The row read')
+	const parser = createNDJSONParser()
+	const batches: Array<ReadonlyArray<Record<string, unknown>>> = []
+	for await (const chunk of chunks) {
+		checkSignal(signal, 'The row read')
+		batches.push(parser.parse(chunk))
+	}
+	const records = [...batches.flat(), ...parser.parse('\n')]
+	return records.map((record, index) => {
+		if (isTrainerRow(record)) return { state: record.state, label: record.label }
+		throw new LearnError(renderRowRefusal(record, `Record ${index + 1}`), {
+			code: 'FORMAT',
+			context: { record: index + 1 },
+		})
+	})
+}

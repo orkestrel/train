@@ -83,7 +83,8 @@
 	"dependencies": {
 		"@orkestrel/abort": "^0.0.19",
 		"@orkestrel/codec": "^0.0.12",
-		"@orkestrel/contract": "^0.0.26"
+		"@orkestrel/contract": "^0.0.26",
+		"@orkestrel/learn": "^0.0.1"
 	},
 	"devDependencies": {
 		"@microsoft/api-extractor": "^7.60.1",

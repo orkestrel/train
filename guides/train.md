@@ -326,8 +326,8 @@ so a trainer in any language writes a head that loads beside the heads this pack
 Claim 5 of the `@orkestrel/learn` campaign states that this trainer reproduces the cross-validated
 correction AUC of P1, the campaign's first probe, within 0.01 on the same rows. It holds exactly.
 Every figure here is a reading of the on-demand `tmp/probes/claim5` probe, run on 2026-11-19
-against the trainer of train `0546179` on a 16-processor host under Node 24.22.3, as the campaign
-plan records it. The probe reads 2,770 labelled conversation rows in 7 categories, 17 of them
+against the trainer of train `cb96126` and learn `c6ed6f2` on a 16-processor host under Node
+22.23.5, as the campaign plan records it. The probe reads 2,770 labelled conversation rows in 7 categories, 17 of them
 corrections, from the E1 evaluation set in an `@orkestrel/agent` checkout. Each row's feature
 holds 576 values, from depth 18 of SmolLM2-135M. The probe runs 5 folds and 5 repeats under seeds
 1101 to 1105, with L2 fixed at 0.1, and reads these figures:
@@ -337,10 +337,10 @@ holds 576 values, from depth 18 of SmolLM2-135M. The probe runs 5 folds and 5 re
   to P1's reference.
 - **The control:** the binary head on labels permuted by a seeded shuffle reads 0.574, inside P1's
   band of 0.35 to 0.65.
-- **Forwards:** 86.4 s to embed the 2,770 rows on 15 Node workers.
-- **The binary fit:** 32.9 s on one thread for its 25 fold fits, its calibration, and its readings,
+- **Forwards:** 71.7 s to embed the 2,770 rows on 15 Node workers.
+- **The binary fit:** 18.4 s on one thread for its 25 fold fits, its calibration, and its readings,
   measured as the run's time less its forwards.
-- **The 7-way fit:** 234.7 s on one thread, over the features the binary run embedded.
+- **The 7-way fit:** 108.7 s on one thread, over the features the binary run embedded.
 
 The fit runs on the calling thread, outside the backbone's workers.
 

@@ -83,26 +83,26 @@
 		"prepublishOnly": "npm run format:check && npm run lint:check && npm run check && npm run build && npm test && npm run test:distribution -- --mode release"
 	},
 	"dependencies": {
-		"@orkestrel/agent": "^0.0.47",
-		"@orkestrel/contract": "^0.0.26",
+		"@orkestrel/agent": "^0.0.48",
+		"@orkestrel/contract": "^0.0.27",
 		"@orkestrel/learn": "^0.0.1",
-		"@orkestrel/ndjson": "^0.0.19"
+		"@orkestrel/ndjson": "^0.0.20"
 	},
 	"devDependencies": {
 		"@microsoft/api-extractor": "^7.60.1",
-		"@orkestrel/browser": "^0.0.35",
-		"@orkestrel/guide": "^0.0.33",
-		"@orkestrel/probe": "^0.0.32",
-		"@orkestrel/scaffold": "^0.0.142",
-		"@orkestrel/test": "^0.0.44",
+		"@orkestrel/browser": "^0.0.36",
+		"@orkestrel/guide": "^0.0.34",
+		"@orkestrel/probe": "^0.0.33",
+		"@orkestrel/scaffold": "^0.0.145",
+		"@orkestrel/test": "^0.0.45",
 		"@types/node": "^24.19.2",
-		"@vitest/browser-playwright": "^5.1.0",
+		"@vitest/browser-playwright": "^5.1.1",
 		"oxfmt": "^0.79.0",
 		"oxlint": "^1.94.0",
-		"playwright": "^1.64.1",
+		"playwright": "^1.65.1",
 		"typescript": "^7.0.2",
 		"vite": "^8.3.8",
-		"vitest": "^5.1.0"
+		"vitest": "^5.1.1"
 	},
 	"devEngines": {
 		"packageManager": {

@@ -119,7 +119,8 @@ describe('Trainer with threads on Node workers', () => {
 		['a binary refund head', { question: REFUND_QUESTION, target: 'refund' }],
 		['a three-way topic head', { question: TOPIC_QUESTION }],
 	])('writes %s byte-identical to the serial trainer at each size', async (_, change) => {
-		const backbone = await createBackbone(new MemorySource(BASE), createSerialExecutor(), {
+		const backbone = await createBackbone(new MemorySource(BASE), {
+			executor: createSerialExecutor(),
 			strict: true,
 		})
 		try {
@@ -195,7 +196,8 @@ describe('Trainer with threads on Node workers', () => {
 	})
 
 	it('surfaces a refused host start with its code, and destroys the host', async () => {
-		const backbone = await createBackbone(new MemorySource(BASE), createSerialExecutor(), {
+		const backbone = await createBackbone(new MemorySource(BASE), {
+			executor: createSerialExecutor(),
 			strict: true,
 		})
 		try {

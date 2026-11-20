@@ -4,6 +4,7 @@ import type {
 	BackboneInterface,
 	Calibration,
 	Digest,
+	GenerationResult,
 	GGUFValue,
 	HeadWeights,
 	ThreadHostInterface,
@@ -197,6 +198,10 @@ export const TOPIC_ROWS: readonly TrainerRow[] = Object.freeze(
 /** Holds the base digest a table backbone reports. */
 export const TABLE_DIGEST: Digest = 'ab'.repeat(32)
 
+/** Holds the text a table backbone refuses a prediction and a generation with. */
+export const TABLE_REFUSAL =
+	'The table backbone holds one feature per state and no output projection, so it predicts no logits and generates no tokens.'
+
 /**
  * Holds the tiny decoder the round-trip proofs load: 8 wide, 2 blocks, 2 query heads of 4 lanes over
  * 1 key-value head, a width of 12, and the 256 byte tokens.
@@ -388,8 +393,10 @@ export function buildJudgment(judgmentCase: JudgmentCase): Judgment {
 
 /**
  * Creates a backbone over a table of features keyed by state, as an inert boundary stub of learn's
- * backbone: its tokenizer maps each character to its code point, and `embed` returns a copy of the
- * feature of the state the tokens spell.
+ * backbone: its tokenizer maps each character to its code point, names no end-of-generation token,
+ * and gives each token its character's UTF-8 bytes, and `embed` returns a copy of the feature of the
+ * state the tokens spell. The table holds no output projection, so `predict` rejects with the
+ * `FORMAT` code and `TABLE_REFUSAL`, and `generate` throws that refusal when called.
  *
  * @param entries - Each state and its feature, all of one width
  * @param options - The layer count, the limit, and the embed recorder
@@ -406,11 +413,15 @@ export function createTableBackbone(
 		digest: TABLE_DIGEST,
 		tokenizer: {
 			span: 4,
+			ends: [],
 			encode(text: string): readonly number[] {
 				return Array.from(text, (character) => character.codePointAt(0) ?? 0)
 			},
 			decode(tokens: readonly number[]): string {
 				return String.fromCodePoint(...tokens)
+			},
+			bytes(token: number): Uint8Array {
+				return new TextEncoder().encode(String.fromCodePoint(token))
 			},
 		},
 		strict: false,
@@ -425,6 +436,12 @@ export function createTableBackbone(
 				})
 			}
 			return Float32Array.from(feature)
+		},
+		async predict(): Promise<Float32Array> {
+			throw new LearnError(TABLE_REFUSAL, { code: 'FORMAT' })
+		},
+		generate(): AsyncGenerator<number, GenerationResult> {
+			throw new LearnError(TABLE_REFUSAL, { code: 'FORMAT' })
 		},
 		async destroy(): Promise<void> {},
 	}

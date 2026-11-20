@@ -84,7 +84,7 @@ import {
  * ```ts
  * const trainer = new Trainer({ backbone, depth: 18, question, target: 'correction' })
  * const result = await trainer.execute(rows, signal)
- * const head = await createHead(new MemorySource(result.bytes), backbone)
+ * const head = await createHead(new MemorySource(result.bytes), { backbone })
  * ```
  */
 export class Trainer implements TrainerInterface {

@@ -73,7 +73,8 @@ const rows = Object.entries(texts).flatMap(([label, states]) =>
 	states.map((text) => ({ state: `user: ${text}`, label })),
 )
 
-const backbone = await createBackbone(new MemorySource(BASE_BYTES), createSerialExecutor(), {
+const backbone = await createBackbone(new MemorySource(BASE_BYTES), {
+	executor: createSerialExecutor(),
 	strict: true,
 })
 try {
@@ -82,7 +83,7 @@ try {
 	result.record.labels // ['true', 'false']
 	result.labels.map((reading) => reading.rows) // [6, 10]
 
-	const head = await createHead(new MemorySource(result.bytes), backbone)
+	const head = await createHead(new MemorySource(result.bytes), { backbone })
 	const judge = createLearnJudge({ backbone, heads: [head] })
 	const state = 'user: refund me'
 	const answer = await judge.ask({ state, questions: { refund } }, AbortSignal.timeout(10_000))
@@ -282,7 +283,7 @@ reviewed.refusals // 0
 const retrainer = new Trainer({ backbone, depth: 2, question: refund, folds: 3 })
 const retrained = await retrainer.execute(reviewed.rows)
 retrained.labels.map((reading) => reading.rows) // [6, 10]
-const reviewedHead = await createHead(new MemorySource(retrained.bytes), backbone)
+const reviewedHead = await createHead(new MemorySource(retrained.bytes), { backbone })
 const reviewer = createLearnJudge({ backbone, heads: [reviewedHead] })
 const checked = await reviewer.ask({ state, questions: { refund } }, AbortSignal.timeout(10_000))
 checked.answers.refund?.form // 'noul'
@@ -305,16 +306,15 @@ import { createFileSource, createNodeThreadHost } from '@orkestrel/learn/server'
 import { Trainer } from '@orkestrel/train'
 import { readRowFile, writeHeadFile } from '@orkestrel/train/server'
 
-const backbone = await createBackbone(
-	await createFileSource(BASE_PATH),
-	createThreadExecutor(createNodeThreadHost()),
-	{ strict: true },
-)
+const backbone = await createBackbone(await createFileSource(BASE_PATH), {
+	executor: createThreadExecutor(createNodeThreadHost()),
+	strict: true,
+})
 try {
 	const trainer = new Trainer({ backbone, depth: 2, question: refund, target: 'refund', folds: 3 })
 	const result = await trainer.execute(await readRowFile(ROWS_PATH))
 	const path = await writeHeadFile(HEAD_DIRECTORY, result.bytes)
-	const head = await createHead(await createFileSource(path), backbone)
+	const head = await createHead(await createFileSource(path), { backbone })
 	basename(path) === `${head.digest}.gguf` // true
 } finally {
 	await backbone.destroy()

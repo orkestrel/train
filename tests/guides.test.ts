@@ -216,7 +216,8 @@ await new GuideCommand({
 			)
 			expect([refund, rows]).toStrictEqual([REFUND, ROWS])
 
-			const backbone = await createBackbone(new MemorySource(BASE_BYTES), createSerialExecutor(), {
+			const backbone = await createBackbone(new MemorySource(BASE_BYTES), {
+				executor: createSerialExecutor(),
 				strict: true,
 			})
 			try {
@@ -231,7 +232,7 @@ await new GuideCommand({
 				expect(result.record.labels).toStrictEqual(['true', 'false'])
 				expect(result.labels.map((reading) => reading.rows)).toStrictEqual([6, 10])
 
-				const head = await createHead(new MemorySource(result.bytes), backbone)
+				const head = await createHead(new MemorySource(result.bytes), { backbone })
 				const judge = createLearnJudge({ backbone, heads: [head] })
 				const state = 'user: refund me'
 				const answer = await judge.ask(
@@ -307,7 +308,7 @@ await new GuideCommand({
 				const retrainer = new Trainer({ backbone, depth: 2, question: refund, folds: 3 })
 				const retrained = await retrainer.execute(reviewed.rows)
 				expect(retrained.labels.map((reading) => reading.rows)).toStrictEqual([6, 10])
-				const reviewedHead = await createHead(new MemorySource(retrained.bytes), backbone)
+				const reviewedHead = await createHead(new MemorySource(retrained.bytes), { backbone })
 				const reviewer = createLearnJudge({ backbone, heads: [reviewedHead] })
 				const checked = await reviewer.ask(
 					{ state, questions: { refund } },
@@ -369,11 +370,10 @@ await new GuideCommand({
 				writeFileSync(BASE_PATH, BASE_BYTES)
 				writeFileSync(ROWS_PATH, ROWS_TEXT)
 				const refund = REFUND
-				const backbone = await createBackbone(
-					await createFileSource(BASE_PATH),
-					createThreadExecutor(createNodeThreadHost()),
-					{ strict: true },
-				)
+				const backbone = await createBackbone(await createFileSource(BASE_PATH), {
+					executor: createThreadExecutor(createNodeThreadHost()),
+					strict: true,
+				})
 				try {
 					const trainer = new Trainer({
 						backbone,
@@ -384,7 +384,7 @@ await new GuideCommand({
 					})
 					const result = await trainer.execute(await readRowFile(ROWS_PATH))
 					const path = await writeHeadFile(HEAD_DIRECTORY, result.bytes)
-					const head = await createHead(await createFileSource(path), backbone)
+					const head = await createHead(await createFileSource(path), { backbone })
 					expect(basename(path)).toBe(`${head.digest}.gguf`)
 				} finally {
 					await backbone.destroy()
@@ -395,7 +395,8 @@ await new GuideCommand({
 		})
 
 		it('fits the flagship head across Node workers, byte-identical to the serial fit', async () => {
-			const backbone = await createBackbone(new MemorySource(BASE_BYTES), createSerialExecutor(), {
+			const backbone = await createBackbone(new MemorySource(BASE_BYTES), {
+				executor: createSerialExecutor(),
 				strict: true,
 			})
 			try {
@@ -457,7 +458,8 @@ await new GuideCommand({
 
 		it('reads rows from a page file and hands the head back as a File', async () => {
 			const ROWS_FILE = new File([ROWS_TEXT], 'rows.ndjson')
-			const backbone = await createBackbone(new MemorySource(BASE_BYTES), createSerialExecutor(), {
+			const backbone = await createBackbone(new MemorySource(BASE_BYTES), {
+				executor: createSerialExecutor(),
 				strict: true,
 			})
 			try {

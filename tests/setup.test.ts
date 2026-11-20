@@ -42,6 +42,7 @@ import {
 	SEVERITY_QUESTION,
 	stepBaselineAdam,
 	TABLE_DIGEST,
+	TABLE_REFUSAL,
 	TINY_ARCHITECTURE,
 	TOPIC_ROWS,
 	viewBytes,
@@ -77,6 +78,32 @@ describe('createTableBackbone', () => {
 		const backbone = createTableBackbone([['a', Float32Array.of(1)]])
 		const error: unknown = await backbone.embed([122], 1).catch((caught: unknown) => caught)
 		expect(isLearnError(error) && error.code === 'ARGUMENT').toBe(true)
+	})
+
+	it('names no end token and gives each token the UTF-8 bytes of its character', () => {
+		const { tokenizer } = createTableBackbone([['a', Float32Array.of(1)]])
+		const tokens = tokenizer.encode('café')
+		expect(tokenizer.ends).toStrictEqual([])
+		expect(tokens.map((token) => Array.from(tokenizer.bytes(token)))).toStrictEqual([
+			[99],
+			[97],
+			[102],
+			[195, 169],
+		])
+	})
+
+	it('refuses a prediction and a generation with the FORMAT code, as a table holds no logits', async () => {
+		const backbone = createTableBackbone([['a', Float32Array.of(1)]])
+		const outcomes = [
+			await captureProduction(() => backbone.predict([97])),
+			await captureProduction(() => backbone.generate([97])),
+		]
+		expect(outcomes.map((outcome) => extractCode(outcome))).toStrictEqual(['FORMAT', 'FORMAT'])
+		const messages = outcomes.map(
+			(outcome) =>
+				outcome.status === 'rejected' && isLearnError(outcome.reason) && outcome.reason.message,
+		)
+		expect(messages).toStrictEqual([TABLE_REFUSAL, TABLE_REFUSAL])
 	})
 })
 
@@ -466,7 +493,9 @@ describe('buildTinyBase', () => {
 	it('builds a base whose metadata reads the tiny architecture and which a backbone loads', async () => {
 		const bytes = buildTinyBase()
 		expect(readArchitecture(readGGUFHeader(bytes).metadata)).toStrictEqual(TINY_ARCHITECTURE)
-		const backbone = await createBackbone(new MemorySource(bytes), createSerialExecutor())
+		const backbone = await createBackbone(new MemorySource(bytes), {
+			executor: createSerialExecutor(),
+		})
 		try {
 			const feature = await backbone.embed(backbone.tokenizer.encode('user: hello'), 2)
 			expect(feature.length).toBe(TINY_ARCHITECTURE.dimension)

@@ -329,7 +329,7 @@ describe('Trainer', () => {
 
 		it('writes a head file learn loads against the same backbone, and the judge answers with it', async () => {
 			const source = new MemorySource(buildTinyBase())
-			const backbone = await createBackbone(source, createSerialExecutor())
+			const backbone = await createBackbone(source, { executor: createSerialExecutor() })
 			try {
 				const states = [
 					['refund', ['refund please', 'money back now', 'return this order']],
@@ -342,7 +342,7 @@ describe('Trainer', () => {
 				)
 				const options = { backbone, depth: 2, question: NOUL_QUESTION, target: 'refund' }
 				const result = await new Trainer({ ...options, folds: 3, penalties: [0.1] }).execute(rows)
-				const head = await createHead(new MemorySource(result.bytes), backbone)
+				const head = await createHead(new MemorySource(result.bytes), { backbone })
 				expect(head.record).toEqual(result.record)
 				expect(head.digest).toBe(await digestBytes(result.bytes))
 				const judge = createLearnJudge({ backbone, heads: [head] })

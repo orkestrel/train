@@ -235,12 +235,11 @@ describe('encodeStates', () => {
 			encodeStates(
 				[{ state: over, label: 'x' }],
 				{
-					span: tokenizer.span,
+					...tokenizer,
 					encode: (text: string): readonly number[] => {
 						encoded.push(text)
 						return tokenizer.encode(text)
 					},
-					decode: (tokens: readonly number[]): string => tokenizer.decode(tokens),
 				},
 				3,
 			),
@@ -257,12 +256,11 @@ describe('encodeStates', () => {
 			encodeStates(
 				[{ state: at, label: 'x' }],
 				{
-					span: tokenizer.span,
+					...tokenizer,
 					encode: (text: string): readonly number[] => {
 						encoded.push(text)
 						return tokenizer.encode(text)
 					},
-					decode: (tokens: readonly number[]): string => tokenizer.decode(tokens),
 				},
 				3,
 			),
@@ -755,7 +753,7 @@ describe('computeHeadLogits and computeDistributions', () => {
 			metrics: {},
 		}
 		const source = new MemorySource(buildHeadGGUF(record, weights))
-		const head = await createHead(source, { ...table, strict })
+		const head = await createHead(source, { backbone: { ...table, strict } })
 		const features = [Float32Array.of(3, 5), Float32Array.of(-2, 0.25)]
 		const logits = computeHeadLogits(weights, features)
 		const values = computeDistributions(logits, 2, record.calibration, strict)

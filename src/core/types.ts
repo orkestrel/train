@@ -157,7 +157,7 @@ export interface TrainerSettings {
  * @example
  * ```ts
  * const result = await trainer.execute(rows, signal)
- * await createHead(new MemorySource(result.bytes), backbone)
+ * await createHead(new MemorySource(result.bytes), { backbone })
  * ```
  */
 export interface TrainerInterface {

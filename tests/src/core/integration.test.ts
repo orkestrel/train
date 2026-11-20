@@ -75,7 +75,7 @@ describe('src core integration', () => {
 		expect(collected.rows[0]).toStrictEqual({ state: 'user: refund me', label: 'true' })
 
 		const source = new MemorySource(buildTinyBase())
-		const backbone = await createBackbone(source, createSerialExecutor())
+		const backbone = await createBackbone(source, { executor: createSerialExecutor() })
 		try {
 			const trainer = new Trainer({
 				backbone,
@@ -88,7 +88,7 @@ describe('src core integration', () => {
 			expect(result.record.labels).toStrictEqual(['true', 'false'])
 			expect(result.labels.map((reading) => reading.rows)).toStrictEqual([6, 10])
 			expect(result.record.dataset).toBe(await computeDatasetDigest(collected.rows))
-			const head = await createHead(new MemorySource(result.bytes), backbone)
+			const head = await createHead(new MemorySource(result.bytes), { backbone })
 			const judge = createLearnJudge({ backbone, heads: [head] })
 			const state = collected.rows[0]?.state ?? ''
 			const request = { state, questions: { refund: REFUND_QUESTION } }

@@ -83,9 +83,7 @@
 		"prepublishOnly": "npm run format:check && npm run lint:check && npm run check && npm run build && npm test && npm run test:distribution -- --mode release"
 	},
 	"dependencies": {
-		"@orkestrel/abort": "^0.0.19",
 		"@orkestrel/agent": "^0.0.47",
-		"@orkestrel/codec": "^0.0.12",
 		"@orkestrel/contract": "^0.0.26",
 		"@orkestrel/learn": "^0.0.1",
 		"@orkestrel/ndjson": "^0.0.19"

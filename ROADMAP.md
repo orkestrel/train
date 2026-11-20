@@ -23,3 +23,10 @@ the threaded fit, and training rows from Agent's judgments are in place. Every i
 
 - **3.** Fine-tune adapters in the browser on WebGPU, over `@orkestrel/learn`'s item 5 kernels. Close
   when a browser run matches item 2's server run on the same rows within the item's stated tolerance.
+
+Items 4 onward open on their trigger, not in sequence.
+
+- **4.** When a dataset arrives as CSV, read training rows from CSV files through `@orkestrel/csv` in
+  train's server and browser faces, beside NDJSON.
+- **5.** At the next unit that edits `computeGradient` in `src/core/helpers.ts`, interchange its loops so
+  each step reads the column-major matrix once, byte-equal on every committed head.

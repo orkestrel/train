@@ -30,6 +30,7 @@ import {
 	exponentiate,
 	LearnError,
 	matchesCount,
+	matchesTokenBound,
 	renderQuoted,
 	UTF8_ENCODER,
 } from '@orkestrel/learn'
@@ -211,8 +212,9 @@ export function renderRowRefusal(value: unknown, subject: string): string {
  * Encodes each row's state with a backbone's tokenizer, refusing a state the backbone cannot embed.
  *
  * @remarks
- * Thrown with the `ARGUMENT` code, naming the row's index, when a state encodes to no token or to
- * more than `limit` tokens.
+ * Thrown with the `ARGUMENT` code, naming the row's index, when a state holds more UTF-8 bytes than
+ * `limit` tokens can cover (`matchesTokenBound`), which is refused before the state is encoded, or
+ * when a state encodes to no token or to more than `limit` tokens.
  *
  * @param rows - The rows
  * @param tokenizer - The backbone's tokenizer
@@ -230,6 +232,12 @@ export function encodeStates(
 	limit: number,
 ): ReadonlyArray<readonly number[]> {
 	return rows.map((row, index) => {
+		if (!matchesTokenBound(tokenizer, row.state, limit)) {
+			throw new LearnError(
+				`The row at index ${index} holds more UTF-8 bytes than ${limit} tokens of at most ${tokenizer.span} bytes can cover; the backbone embeds a state of 1 to ${limit} tokens.`,
+				{ code: 'ARGUMENT', context: { row: index, limit, span: tokenizer.span } },
+			)
+		}
 		const tokens = tokenizer.encode(row.state)
 		if (tokens.length === 0 || tokens.length > limit) {
 			throw new LearnError(

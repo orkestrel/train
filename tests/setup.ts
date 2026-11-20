@@ -405,6 +405,7 @@ export function createTableBackbone(
 		architecture: { ...TINY_ARCHITECTURE, dimension, layers: options.layers ?? 4 },
 		digest: TABLE_DIGEST,
 		tokenizer: {
+			span: 4,
 			encode(text: string): readonly number[] {
 				return Array.from(text, (character) => character.codePointAt(0) ?? 0)
 			},

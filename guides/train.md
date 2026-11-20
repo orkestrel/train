@@ -162,7 +162,9 @@ inputs:
 - a label with fewer rows than folds, so some fold could not hold one;
 - a label missing from a fold, which a label whose rows span several categories can be even with
   as many rows as folds, because the folds stratify over the rows' own categories;
-- a state that encodes to no token, or to more than `backbone.limit` tokens.
+- a state that encodes to no token, or to more than `backbone.limit` tokens. A state holding more
+  UTF-8 bytes than `backbone.limit` tokens can cover, learn's `matchesTokenBound`, is refused
+  before it is encoded, so an oversized row costs no encoding time.
 
 A signal passed to `execute` cancels the run with the `ABORT` code. The trainer checks it before it
 reads the rows, before the fits start, and before each optimizer step of a head fit, where it also

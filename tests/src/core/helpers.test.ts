@@ -226,6 +226,49 @@ describe('encodeStates', () => {
 		]
 		expect(() => encodeStates(long, tokenizer, 3)).toThrow(/index 1 encodes to 4 tokens/)
 	})
+
+	it('refuses a state past limit times span UTF-8 bytes before encoding it, and encodes one at the bound', () => {
+		const { tokenizer } = backbone
+		const encoded: string[] = []
+		const over = 'a'.repeat(3 * tokenizer.span + 1)
+		const error = captureError(() =>
+			encodeStates(
+				[{ state: over, label: 'x' }],
+				{
+					span: tokenizer.span,
+					encode: (text: string): readonly number[] => {
+						encoded.push(text)
+						return tokenizer.encode(text)
+					},
+					decode: (tokens: readonly number[]): string => tokenizer.decode(tokens),
+				},
+				3,
+			),
+		)
+		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+		expect(isLearnError(error) && error.context).toStrictEqual({
+			row: 0,
+			limit: 3,
+			span: tokenizer.span,
+		})
+		expect(encoded).toStrictEqual([])
+		const at = 'a'.repeat(3 * tokenizer.span)
+		expect(() =>
+			encodeStates(
+				[{ state: at, label: 'x' }],
+				{
+					span: tokenizer.span,
+					encode: (text: string): readonly number[] => {
+						encoded.push(text)
+						return tokenizer.encode(text)
+					},
+					decode: (tokens: readonly number[]): string => tokenizer.decode(tokens),
+				},
+				3,
+			),
+		).toThrow(/encodes to [0-9]+ tokens/)
+		expect(encoded).toStrictEqual([at])
+	})
 })
 
 describe('inferRowLabels', () => {

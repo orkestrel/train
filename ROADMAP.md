@@ -30,3 +30,13 @@ Items 4 onward open on their trigger, not in sequence.
   train's server and browser faces, beside NDJSON.
 - **5.** At the next unit that edits `computeGradient` in `src/core/helpers.ts`, interchange its loops so
   each step reads the column-major matrix once, byte-equal on every committed head.
+- **6.** After items 1 to 3 close, on the user's word, take an outside dataset in as training rows, FinQA
+  first (`@orkestrel/learn`'s `.orkestrel/learn/research/subjective.md`): the provenance line beside each
+  row, exact and near-duplicate checks, the overlap check against a sealed set, and folds that keep a
+  row's `group` together. No row a hosted model wrote or labelled enters a fit (`tenets.md`,
+  "Provenance"). Close when a fit on the cleaned rows is read against a fit on the raw rows on one
+  sealed set, with a paired interval and a shuffled control.
+- **7.** After item 6, on the user's word, train the subjective: a head over a person's blind choices
+  between two texts that pass every objective rule, then a preference loss in an adapter file of its
+  own. Close when the sealed objective reading is unchanged and the choices it makes agree with
+  held-out ones past a shuffled control.

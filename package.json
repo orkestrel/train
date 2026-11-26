@@ -85,7 +85,7 @@
 	"dependencies": {
 		"@orkestrel/agent": "^0.0.49",
 		"@orkestrel/contract": "^0.0.27",
-		"@orkestrel/learn": "^0.0.1",
+		"@orkestrel/learn": "file:C:/Users/mikes/WebstormProjects/train/tmp/tarballs/orkestrel-learn-0.0.1-2097a307a3b9.tgz",
 		"@orkestrel/ndjson": "^0.0.20"
 	},
 	"devDependencies": {

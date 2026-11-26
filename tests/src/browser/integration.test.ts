@@ -1,17 +1,91 @@
 import type { ThreadHostInterface } from '@orkestrel/learn'
+import {
+	computeMixers,
+	createBackbone,
+	createHead,
+	createLearnJudge,
+	createSerialExecutor,
+	digestBytes,
+	joinBytes,
+	MemorySource,
+} from '@orkestrel/learn'
 import { createWebThreadHost } from '@orkestrel/learn/browser'
 import { captureProduction, createRecorder, requireValue } from '@orkestrel/test'
-import { FIT_PROGRAM, ThreadFitter, Trainer } from '@src/core'
+import {
+	computeDistributions,
+	computeHeadLogits,
+	FIT_PROGRAM,
+	ThreadFitter,
+	Trainer,
+} from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
 	buildClusterRows,
 	buildFitContext,
+	buildTinyBase,
 	createTableBackbone,
 	extractCode,
 	FITTER_CASES,
 	listTableEntries,
 	NOUL_QUESTION,
+	TINY_HYBRID_ARCHITECTURE,
+	TINY_HYBRID_HEADS,
+	TOPIC_QUESTION,
+	TOPIC_ROWS,
+	viewBytes,
+	viewWeightBytes,
 } from '../../setup.js'
+
+describe('heads on the tiny hybrid base in Chromium', () => {
+	it("reads Node's features and fits Node's head weights at a delta depth and an attention depth, and loads and judges with each head", async () => {
+		const backbone = await createBackbone(
+			new MemorySource(buildTinyBase(TINY_HYBRID_ARCHITECTURE)),
+			{ executor: createSerialExecutor(), strict: true },
+		)
+		try {
+			const mixers = computeMixers(backbone.architecture)
+			expect(TINY_HYBRID_HEADS.map(({ depth }) => mixers[depth - 1])).toStrictEqual([
+				'delta',
+				'attention',
+			])
+			for (const { depth, features, weights } of TINY_HYBRID_HEADS) {
+				const embedded = []
+				for (const row of TOPIC_ROWS) {
+					embedded.push(await backbone.embed(backbone.tokenizer.encode(row.state), depth))
+				}
+				const trainer = new Trainer({
+					backbone,
+					depth,
+					question: TOPIC_QUESTION,
+					folds: 3,
+					repeats: 2,
+					penalties: [0.01, 1],
+				})
+				const result = await trainer.execute(TOPIC_ROWS)
+				const fitted = joinBytes(viewWeightBytes(result.weights))
+				expect(await digestBytes(joinBytes(embedded.map((row) => viewBytes(row))))).toBe(features)
+				expect(await digestBytes(fitted)).toBe(weights)
+				const head = await createHead(new MemorySource(result.bytes), { backbone })
+				expect(head.record).toEqual(result.record)
+				const judge = createLearnJudge({ backbone, heads: [head] })
+				const state = requireValue(TOPIC_ROWS[0]).state
+				const request = { state, questions: { topic: TOPIC_QUESTION } }
+				const answer = await judge.ask(request, new AbortController().signal)
+				const feature = await backbone.embed(backbone.tokenizer.encode(state), depth)
+				const logits = computeHeadLogits(result.weights, [feature])
+				const calibration = result.record.calibration
+				const distribution = computeDistributions(logits, 3, calibration, backbone.strict)
+				const probabilities = Object.fromEntries(
+					result.record.labels.map((label, index) => [label, distribution[index]]),
+				)
+				expect(answer.refusals).toBeUndefined()
+				expect(answer.answers['topic']).toStrictEqual({ form: 'choice', probabilities })
+			}
+		} finally {
+			await backbone.destroy()
+		}
+	})
+})
 
 describe('threaded fits on a page that is not cross-origin isolated', () => {
 	it('runs on a page that is not cross-origin isolated', () => {

@@ -1,6 +1,7 @@
 import type { JudgeAnswer, JudgeQuestion, Judgment, ScoreQuestion } from '@orkestrel/agent'
 import type {
 	Architecture,
+	ARCHITECTURE_KEYS,
 	BackboneInterface,
 	Calibration,
 	Digest,
@@ -14,14 +15,18 @@ import type { AdamState, FeatureMatrix, FitJob, FitterContext, TrainerRow } from
 import { collectQuestionKeys } from '@orkestrel/agent'
 import { seededRandom } from '@orkestrel/contract'
 import {
+	alignOffset,
+	BLOCK_TENSORS,
 	buildByteTable,
 	buildGGUF,
 	computeElements,
-	computeLlamaDimensions,
+	computeMixers,
+	computeTensorDimensions,
 	GGUF_ALIGNMENT,
 	GGUF_KEYS,
 	isLearnError,
 	LearnError,
+	renderArchitectureKey,
 } from '@orkestrel/learn'
 import {
 	ADAM_EPSILON,
@@ -207,27 +212,69 @@ export const TABLE_REFUSAL =
  * 1 key-value head, a width of 12, and the 256 byte tokens.
  */
 export const TINY_ARCHITECTURE: Architecture = Object.freeze({
+	family: 'llama',
 	dimension: 8,
 	layers: 2,
 	queries: 2,
 	groups: 1,
+	head: 4,
+	rotary: 4,
 	width: 12,
 	vocabulary: 256,
 	theta: 10_000,
 	epsilon: Math.fround(1e-5),
 })
 
-/** Lists the GGUF suffixes of one decoder block's tensors, in file order. */
-export const BLOCK_SUFFIXES: readonly string[] = Object.freeze([
-	'attn_norm.weight',
-	'attn_q.weight',
-	'attn_k.weight',
-	'attn_v.weight',
-	'attn_output.weight',
-	'ffn_norm.weight',
-	'ffn_gate.weight',
-	'ffn_up.weight',
-	'ffn_down.weight',
+/**
+ * Holds the tiny hybrid decoder the hybrid proofs load: 16 wide, a delta block of 1 key head and 2
+ * value heads of 8 lanes then an attention block of 2 query heads of 8 lanes over 1 key-value head
+ * with 4 of them rotating, a width of 32, and the 256 byte tokens.
+ */
+export const TINY_HYBRID_ARCHITECTURE: Architecture = Object.freeze({
+	family: 'qwen35',
+	dimension: 16,
+	layers: 2,
+	queries: 2,
+	groups: 1,
+	head: 8,
+	rotary: 4,
+	width: 32,
+	vocabulary: 256,
+	theta: 10_000,
+	epsilon: Math.fround(1e-6),
+	delta: Object.freeze({ interval: 2, keys: 1, values: 2, head: 8, taps: 4 }),
+})
+
+/** Describes one depth a hybrid proof fits a head at, by the SHA-256 digests Node reads there. */
+export interface HybridHead {
+	/** Holds the depth. */
+	readonly depth: number
+	/** Holds the digest of the strict features of `TOPIC_ROWS` at the depth, joined row by row. */
+	readonly features: Digest
+	/** Holds the digest of the head's matrix, bias, mean, and scale, joined in that order. */
+	readonly weights: Digest
+	/** Holds the digest of the head file. */
+	readonly file: Digest
+}
+
+/**
+ * Lists the depths the hybrid proofs fit a head at, one ending on the tiny hybrid base's delta block
+ * and one on its attention block, with what a strict serial trainer reads in Node for
+ * `TOPIC_QUESTION` over `TOPIC_ROWS` in 3 folds, 2 repeats, and the penalties 0.01 and 1.
+ */
+export const TINY_HYBRID_HEADS: readonly HybridHead[] = Object.freeze([
+	{
+		depth: 1,
+		features: '9f29745f31eca72d900f190de534a55cd61ad2e4479a3d7faafdef90c9491ba9',
+		weights: '786d0e3afcbf70122302999dda61738e864fda5ff1ffa53de6479e2dcfe28b7d',
+		file: '7404d10d327fbd36508b462cb23a4aaa990dc3aaa949074bad184953d530cba7',
+	},
+	{
+		depth: 2,
+		features: '031a233d9eb0257dd42a671cb2245782fbda117a5cf98f2cfced9090b1af404e',
+		weights: '5d8fa42e4acc7dd7f330b9642790a61e9a0078e8dc6690d1cb2a2aa0856df9eb',
+		file: '5d55ee3be270b5c5a3c59e96efe0c193ef36bdab4e7bd027f14b6b2e29c5a472',
+	},
 ])
 
 /** Holds a three-way choice over the cluster labels. */
@@ -616,44 +663,100 @@ export async function* iterateChunks(
 }
 
 /**
- * Builds the tiny decoder's GGUF base with learn's `buildGGUF`: F32 tensors of fixed sine values,
- * norm gains near 1, and a byte-level tokenizer with no merges.
+ * Builds a tiny decoder's GGUF base with learn's `buildGGUF`: the embedding, each block's tensors
+ * as learn's `BLOCK_TENSORS` lists them for the block's mixer, and the final norm, all F32 at offsets
+ * aligned to `GGUF_ALIGNMENT`; norm gains near 1, a delta block's `ssm_a` from -0.9 to -0.1 so each
+ * state decays, other values of fixed sines; and a byte-level tokenizer with no merges.
  *
+ * @param architecture - The decoder's shape. Default: `TINY_ARCHITECTURE`
  * @returns The base file's bytes
  */
-export function buildTinyBase(): Uint8Array<ArrayBuffer> {
+export function buildTinyBase(
+	architecture: Architecture = TINY_ARCHITECTURE,
+): Uint8Array<ArrayBuffer> {
+	const { family, delta } = architecture
+	const mixers = computeMixers(architecture)
 	const names: ReadonlyArray<readonly [name: string, suffix: string]> = [
 		['token_embd.weight', 'token_embd.weight'],
-		...Array.from({ length: TINY_ARCHITECTURE.layers }, (_, layer) =>
-			BLOCK_SUFFIXES.map((suffix): readonly [string, string] => [`blk.${layer}.${suffix}`, suffix]),
-		).flat(),
+		...mixers.flatMap((mixer, layer) =>
+			Object.keys(BLOCK_TENSORS[family][mixer]).map((suffix): readonly [string, string] => [
+				`blk.${layer}.${suffix}`,
+				suffix,
+			]),
+		),
 		['output_norm.weight', 'output_norm.weight'],
 	]
-	const tensors = names.map(([name, suffix]) => ({
-		name,
-		suffix,
-		dimensions: computeLlamaDimensions(suffix, TINY_ARCHITECTURE),
-	}))
-	const sizes = tensors.map((tensor) => computeElements(tensor.dimensions))
-	const values = Float32Array.from(
-		tensors.flatMap((tensor, index) =>
-			Array.from({ length: sizes[index] ?? 0 }, (_, element) =>
-				tensor.suffix.endsWith('norm.weight')
-					? 1 + 0.1 * Math.sin(element + index)
+	const tensors = names.map(([name, suffix], index) => {
+		const dimensions = computeTensorDimensions(suffix, architecture)
+		const values = Float32Array.from({ length: computeElements(dimensions) }, (_, element) =>
+			suffix.endsWith('norm.weight')
+				? 1 + 0.1 * Math.sin(element + index)
+				: suffix === 'ssm_a'
+					? -0.5 - 0.4 * Math.sin(element + index)
 					: 0.5 * Math.sin(element * 1.7 + index * 3.1),
-			),
-		),
-	)
+		)
+		return { name, dimensions, values }
+	})
+	const offsets = tensors
+		.slice(0, -1)
+		.reduce<readonly number[]>(
+			(placed, tensor) => [
+				...placed,
+				alignOffset((placed.at(-1) ?? 0) + tensor.values.byteLength, GGUF_ALIGNMENT),
+			],
+			[0],
+		)
+	const ending = tensors.at(-1)
+	const data = new Float32Array(((offsets.at(-1) ?? 0) + (ending?.values.byteLength ?? 0)) / 4)
+	for (const [index, tensor] of tensors.entries())
+		data.set(tensor.values, (offsets[index] ?? 0) / 4)
+	const shape: ReadonlyArray<readonly [name: keyof typeof ARCHITECTURE_KEYS, value: number]> = [
+		['dimension', architecture.dimension],
+		['layers', architecture.layers],
+		['queries', architecture.queries],
+		['groups', architecture.groups],
+		['width', architecture.width],
+	]
+	const blocks: ReadonlyArray<readonly [name: keyof typeof ARCHITECTURE_KEYS, value: number]> =
+		delta === undefined
+			? []
+			: [
+					['head', architecture.head],
+					['value', architecture.head],
+					['rotary', architecture.rotary],
+					['interval', delta.interval],
+					['keys', delta.keys],
+					['values', delta.values],
+					['state', delta.head],
+					['inner', delta.values * delta.head],
+					['taps', delta.taps],
+				]
+	const recurrent: ReadonlyArray<readonly [string, GGUFValue]> =
+		delta === undefined
+			? []
+			: [
+					[
+						renderArchitectureKey(family, 'recurrent'),
+						{ encoding: 'array', element: 'bool', value: mixers.map((mixer) => mixer === 'delta') },
+					],
+				]
 	const metadata = new Map<string, GGUFValue>([
-		[GGUF_KEYS.architecture, { encoding: 'string', value: 'llama' }],
+		[GGUF_KEYS.architecture, { encoding: 'string', value: family }],
 		[GGUF_KEYS.alignment, { encoding: 'uint32', value: GGUF_ALIGNMENT }],
-		[GGUF_KEYS.dimension, { encoding: 'uint32', value: TINY_ARCHITECTURE.dimension }],
-		[GGUF_KEYS.layers, { encoding: 'uint32', value: TINY_ARCHITECTURE.layers }],
-		[GGUF_KEYS.queries, { encoding: 'uint32', value: TINY_ARCHITECTURE.queries }],
-		[GGUF_KEYS.groups, { encoding: 'uint32', value: TINY_ARCHITECTURE.groups }],
-		[GGUF_KEYS.width, { encoding: 'uint32', value: TINY_ARCHITECTURE.width }],
-		[GGUF_KEYS.theta, { encoding: 'float32', value: TINY_ARCHITECTURE.theta }],
-		[GGUF_KEYS.epsilon, { encoding: 'float32', value: TINY_ARCHITECTURE.epsilon }],
+		...shape.map(([name, value]): readonly [string, GGUFValue] => [
+			renderArchitectureKey(family, name),
+			{ encoding: 'uint32', value },
+		]),
+		[renderArchitectureKey(family, 'theta'), { encoding: 'float32', value: architecture.theta }],
+		[
+			renderArchitectureKey(family, 'epsilon'),
+			{ encoding: 'float32', value: architecture.epsilon },
+		],
+		...blocks.map(([name, value]): readonly [string, GGUFValue] => [
+			renderArchitectureKey(family, name),
+			{ encoding: 'uint32', value },
+		]),
+		...recurrent,
 		[GGUF_KEYS.model, { encoding: 'string', value: 'gpt2' }],
 		[GGUF_KEYS.pre, { encoding: 'string', value: 'gpt-2' }],
 		[GGUF_KEYS.tokens, { encoding: 'array', element: 'string', value: buildByteTable() }],
@@ -665,9 +768,9 @@ export function buildTinyBase(): Uint8Array<ArrayBuffer> {
 			name: tensor.name,
 			dimensions: tensor.dimensions,
 			format: 'F32',
-			offset: 4 * sizes.slice(0, index).reduce((sum, size) => sum + size, 0),
+			offset: offsets[index] ?? 0,
 		})),
-		new Uint8Array(values.buffer),
+		new Uint8Array(data.buffer),
 	)
 }
 

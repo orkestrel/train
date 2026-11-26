@@ -1,5 +1,5 @@
 import type { ThreadHostInterface } from '@orkestrel/learn'
-import { createBackbone, createSerialExecutor, MemorySource } from '@orkestrel/learn'
+import { createBackbone, createSerialExecutor, digestBytes, MemorySource } from '@orkestrel/learn'
 import { createNodeThreadHost } from '@orkestrel/learn/server'
 import { captureProduction, createRecorder, requireValue } from '@orkestrel/test'
 import { FIT_BATCH, FIT_PROGRAM, SerialFitter, ThreadFitter, Trainer } from '@src/core'
@@ -19,6 +19,8 @@ import {
 	NOUL_QUESTION,
 	REFUND_QUESTION,
 	THREAD_SIZES,
+	TINY_HYBRID_ARCHITECTURE,
+	TINY_HYBRID_HEADS,
 	TOPIC_QUESTION,
 	TOPIC_ROWS,
 	viewHeadBytes,
@@ -152,6 +154,42 @@ describe('Trainer with threads on Node workers', () => {
 			expect(serial.selection.length).toBe(5)
 			expect(hosts.count).toBe(THREAD_SIZES.length)
 			expect(codes).toStrictEqual(THREAD_SIZES.map(() => 'DESTROYED'))
+		} finally {
+			await backbone.destroy()
+		}
+	})
+
+	it('writes a head on the tiny hybrid base byte-identical to the serial trainer at each size and depth', async () => {
+		const backbone = await createBackbone(
+			new MemorySource(buildTinyBase(TINY_HYBRID_ARCHITECTURE)),
+			{ executor: createSerialExecutor(), strict: true },
+		)
+		try {
+			for (const { depth, file } of TINY_HYBRID_HEADS) {
+				const options = {
+					backbone,
+					depth,
+					question: TOPIC_QUESTION,
+					folds: 3,
+					repeats: 2,
+					penalties: [0.01, 1],
+				}
+				const serial = await new Trainer(options).execute(TOPIC_ROWS)
+				expect(await digestBytes(serial.bytes)).toBe(file)
+				for (const size of THREAD_SIZES) {
+					const trainer = new Trainer({
+						...options,
+						threads: () => createNodeThreadHost({ size }),
+					})
+					const threaded = await trainer.execute(TOPIC_ROWS)
+					expect(threaded.bytes).toStrictEqual(serial.bytes)
+					expect([threaded.record, threaded.selection, threaded.held]).toStrictEqual([
+						serial.record,
+						serial.selection,
+						serial.held,
+					])
+				}
+			}
 		} finally {
 			await backbone.destroy()
 		}

@@ -1,11 +1,15 @@
 import { createConversation, createMemoryConversationStore } from '@orkestrel/agent'
 import {
+	computeMixers,
 	createBackbone,
 	createHead,
 	createLearnJudge,
 	createSerialExecutor,
+	digestBytes,
+	joinBytes,
 	MemorySource,
 } from '@orkestrel/learn'
+import { captureProduction } from '@orkestrel/test'
 import {
 	collectJudgmentRows,
 	computeDatasetDigest,
@@ -14,7 +18,19 @@ import {
 	Trainer,
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
-import { buildTinyBase, JUDGE_MODEL, REFUND_QUESTION, TOPIC_TEXTS } from '../../setup.js'
+import {
+	buildTinyBase,
+	extractCode,
+	JUDGE_MODEL,
+	REFUND_QUESTION,
+	TINY_HYBRID_ARCHITECTURE,
+	TINY_HYBRID_HEADS,
+	TOPIC_QUESTION,
+	TOPIC_ROWS,
+	TOPIC_TEXTS,
+	viewBytes,
+	viewWeightBytes,
+} from '../../setup.js'
 
 describe('src core integration', () => {
 	it('trains a head on the judgments stored conversations recorded, corrections included, and learn answers with it', async () => {
@@ -101,6 +117,76 @@ describe('src core integration', () => {
 			expect(answer.answers['refund']).toStrictEqual({ form: 'noul', noul })
 		} finally {
 			await backbone.destroy()
+		}
+	})
+
+	it('trains, calibrates, writes, loads, binds, and judges with a head on the tiny hybrid base at a delta depth and an attention depth', async () => {
+		const hybrid = await createBackbone(new MemorySource(buildTinyBase(TINY_HYBRID_ARCHITECTURE)), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		const llama = await createBackbone(new MemorySource(buildTinyBase()), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const mixers = computeMixers(hybrid.architecture)
+			expect(TINY_HYBRID_HEADS.map(({ depth }) => mixers[depth - 1])).toStrictEqual([
+				'delta',
+				'attention',
+			])
+			for (const { depth, features, weights, file } of TINY_HYBRID_HEADS) {
+				const embedded = []
+				for (const row of TOPIC_ROWS) {
+					embedded.push(await hybrid.embed(hybrid.tokenizer.encode(row.state), depth))
+				}
+				const trainer = new Trainer({
+					backbone: hybrid,
+					depth,
+					question: TOPIC_QUESTION,
+					folds: 3,
+					repeats: 2,
+					penalties: [0.01, 1],
+				})
+				const result = await trainer.execute(TOPIC_ROWS)
+				const calibration = result.record.calibration
+				const fitted = joinBytes(viewWeightBytes(result.weights))
+				expect(await digestBytes(joinBytes(embedded.map((row) => viewBytes(row))))).toBe(features)
+				expect(await digestBytes(fitted)).toBe(weights)
+				expect(await digestBytes(result.bytes)).toBe(file)
+				expect(result.record.depth).toBe(depth)
+				expect(result.record.base).toBe(hybrid.digest)
+				expect(result.labels.map((reading) => [reading.label, reading.rows])).toStrictEqual([
+					['refund', 6],
+					['chatter', 5],
+					['fact', 5],
+				])
+				expect(result.selection.map((reading) => reading.penalty)).toStrictEqual([0.01, 1])
+				expect(result.held.length).toBeGreaterThan(0)
+				expect([calibration.temperature, ...calibration.bias].every(Number.isFinite)).toBe(true)
+				const head = await createHead(new MemorySource(result.bytes), { backbone: hybrid })
+				expect(head.record).toEqual(result.record)
+				const foreign = await captureProduction(() =>
+					createHead(new MemorySource(result.bytes), { backbone: llama }),
+				)
+				expect(extractCode(foreign)).toBe('BINDING')
+				const judge = createLearnJudge({ backbone: hybrid, heads: [head] })
+				for (const row of TOPIC_ROWS) {
+					const request = { state: row.state, questions: { topic: TOPIC_QUESTION } }
+					const answer = await judge.ask(request, new AbortController().signal)
+					const feature = await hybrid.embed(hybrid.tokenizer.encode(row.state), depth)
+					const logits = computeHeadLogits(result.weights, [feature])
+					const distribution = computeDistributions(logits, 3, calibration, hybrid.strict)
+					const probabilities = Object.fromEntries(
+						result.record.labels.map((label, index) => [label, distribution[index]]),
+					)
+					expect(answer.refusals).toBeUndefined()
+					expect(answer.answers['topic']).toStrictEqual({ form: 'choice', probabilities })
+				}
+			}
+		} finally {
+			await hybrid.destroy()
+			await llama.destroy()
 		}
 	})
 })

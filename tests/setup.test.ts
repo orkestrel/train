@@ -1,5 +1,6 @@
 import { isJudgment, scanJudgmentTies } from '@orkestrel/agent'
 import {
+	computeMixers,
 	createBackbone,
 	createSerialExecutor,
 	isLearnError,
@@ -44,6 +45,7 @@ import {
 	TABLE_DIGEST,
 	TABLE_REFUSAL,
 	TINY_ARCHITECTURE,
+	TINY_HYBRID_ARCHITECTURE,
 	TOPIC_ROWS,
 	viewBytes,
 	viewHeadBytes,
@@ -500,6 +502,29 @@ describe('buildTinyBase', () => {
 			const feature = await backbone.embed(backbone.tokenizer.encode('user: hello'), 2)
 			expect(feature.length).toBe(TINY_ARCHITECTURE.dimension)
 			expect(feature.every((value) => Number.isFinite(value))).toBe(true)
+		} finally {
+			await backbone.destroy()
+		}
+	})
+
+	it('builds a hybrid base of a delta block then an attention block, whose features differ by depth', async () => {
+		const bytes = buildTinyBase(TINY_HYBRID_ARCHITECTURE)
+		const architecture = readArchitecture(readGGUFHeader(bytes).metadata)
+		expect(architecture).toStrictEqual(TINY_HYBRID_ARCHITECTURE)
+		expect(computeMixers(architecture)).toStrictEqual(['delta', 'attention'])
+		const backbone = await createBackbone(new MemorySource(bytes), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const tokens = backbone.tokenizer.encode('user: hello')
+			const features = [await backbone.embed(tokens, 1), await backbone.embed(tokens, 2)]
+			const values = features.flatMap((feature) => Array.from(feature))
+			expect(features.map((feature) => feature.length)).toStrictEqual([16, 16])
+			expect(values.every((value) => Number.isFinite(value))).toBe(true)
+			expect(viewBytes(features[0] ?? new Float32Array(0))).not.toStrictEqual(
+				viewBytes(features[1] ?? new Float32Array(0)),
+			)
 		} finally {
 			await backbone.destroy()
 		}

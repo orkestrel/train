@@ -40,3 +40,8 @@ Items 4 onward open on their trigger, not in sequence.
   between two texts that pass every objective rule, then a preference loss in an adapter file of its
   own. Close when the sealed objective reading is unchanged and the choices it makes agree with
   held-out ones past a shuffled control.
+- **8.** At the next unit that edits `fitCalibration` in `src/core/helpers.ts`, run its exponentials and
+  logarithms through learn's strict arithmetic when the backbone is strict, so a head file is bit-equal
+  in Node and Chromium; `tests/src/browser/integration.test.ts` then asserts `TINY_HYBRID_HEADS`'s
+  `file` digest too. Read on 2026-11-25: the depth-1 hybrid head's last calibration bias differs in its
+  last bits between Node 22.23.5 and Playwright Chromium.

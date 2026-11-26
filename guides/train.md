@@ -44,9 +44,11 @@ The package keeps each clause of that law:
 
 Fit a binary head for one category of rows, load the head file through `@orkestrel/learn`, and ask
 its judge with it. The following fence runs from `src/core` alone, on one thread, where
-`BASE_BYTES` stands for a base file's bytes. The package's tests run it on the two-block base they
-build, so the head reads depth 2; on a full base, pass the depth the question reads best at, such
-as depth 18 on SmolLM2-135M, as the section on costs reads it:
+`BASE_BYTES` stands for a base file's bytes. The base can be any decoder `@orkestrel/learn` loads:
+a Llama-family base such as SmolLM2, or a Qwen3.5 base, whose depth can end on a Gated DeltaNet
+block or on an attention block. The package's tests run it on the two-block Llama base they build,
+so the head reads depth 2; on a full base, pass the depth the question reads best at, such as depth
+18 on SmolLM2-135M, as the section on costs reads it:
 
 ```ts
 import type { JudgeQuestion } from '@orkestrel/agent'
@@ -747,16 +749,22 @@ The proofs behind this guide, by subject:
   judgments, with their ties, refusals, filter, and refused answers.
 - [`tests/src/core/integration.test.ts`](../tests/src/core/integration.test.ts): judgments that
   stored conversations recorded, a reviewer's corrections included, read as rows that train a head
-  learn's judge answers with.
+  learn's judge answers with; and a head on a two-block Qwen3.5 base at a depth ending on its
+  Gated DeltaNet block and one ending on its attention block, trained with folds and calibration,
+  written, loaded, refused by another base, and answering through learn's judge.
 - [`tests/src/core/fitters/SerialFitter.test.ts`](../tests/src/core/fitters/SerialFitter.test.ts):
   the serial fits against the one-sum baseline, the owned copy of the rows, and the refusals.
 - [`tests/src/core/fitters/ThreadFitter.test.ts`](../tests/src/core/fitters/ThreadFitter.test.ts):
   the shared setup a host receives, and the refusals before and after the host starts.
 - [`tests/src/server/integration.test.ts`](../tests/src/server/integration.test.ts): the threaded
   fits and the threaded trainer byte-identical to the serial ones at 1, 2, 3, and 7 Node workers,
-  the completion-order control, the abort mid-batch, and a refused host start.
+  on the Llama base and on the Qwen3.5 base, the completion-order control, the abort mid-batch,
+  and a refused host start.
 - [`tests/src/browser/integration.test.ts`](../tests/src/browser/integration.test.ts): the `HOST`
-  refusal on a page that is not cross-origin isolated.
+  refusal on a page that is not cross-origin isolated, and a head on the Qwen3.5 base in Chromium
+  whose features and fitted weights equal Node's bit for bit, loaded and answering through learn's
+  judge. Its calibration can differ from Node's in the last bits, so the head file's digest can
+  too.
 - [`tests/src/core/validators.test.ts`](../tests/src/core/validators.test.ts): the row guard.
 - [`tests/src/server/helpers.test.ts`](../tests/src/server/helpers.test.ts): NDJSON files and
   head-file writes.

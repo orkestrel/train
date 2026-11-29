@@ -32,6 +32,13 @@ with learn's item 6.
       workers;
     - adapters for decisions and for generation, on the Llama family and Qwen3.5.
 
+  - **Three model-fixing pieces** (the user, 2026-11-29, from learn's
+    `.orkestrel/learn/research/editing.md`):
+    - every sealed read before and after a fit counts its negative flips, the answers right before it
+      and wrong after it;
+    - a decision head's error traces to the input tokens that drove it;
+    - a decision error is fixed by refitting its head on rows that hold it.
+
   Close when a fine-tuned adapter beats the untrained model on a sealed test of generated records,
   loads in learn and Ollama, and round-trips through Hugging Face's layout (the user, 2026-11-28).
 
@@ -60,3 +67,8 @@ Items 4 onward open on their trigger, not in sequence.
   in Node and Chromium; `tests/src/browser/integration.test.ts` then asserts `TINY_HYBRID_HEADS`'s
   `file` digest too. Read on 2026-11-25: the depth-1 hybrid head's last calibration bias differs in its
   last bits between Node 22.23.5 and Playwright Chromium.
+- **9.** When a sealed read isolates a class of error that an adapter fit does not fix, or shows a
+  repeating output loop, edit the weights directly and ship the edit as an adapter file, read before
+  and after on a sealed set with its negative flips (`@orkestrel/learn`'s
+  `.orkestrel/learn/research/editing.md`). Direct edits damage neighbouring answers at scale, so the
+  edit stays an adapter the consumer can drop.

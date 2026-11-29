@@ -38,6 +38,9 @@ with learn's item 6.
       and wrong after it;
     - a decision head's error traces to the input tokens that drove it;
     - a decision error is fixed by refitting its head on rows that hold it.
+  - **Two pieces from learn's `.orkestrel/learn/research/retraining.md`** (the user, 2026-11-29): the
+    strength a fitted adapter is applied at is chosen on a held fold, and the sealed reads count the
+    answers that change between a model's full and compressed files.
 
   Close when a fine-tuned adapter beats the untrained model on a sealed test of generated records,
   loads in learn and Ollama, and round-trips through Hugging Face's layout (the user, 2026-11-28).
@@ -72,3 +75,11 @@ Items 4 onward open on their trigger, not in sequence.
   and after on a sealed set with its negative flips (`@orkestrel/learn`'s
   `.orkestrel/learn/research/editing.md`). Direct edits damage neighbouring answers at scale, so the
   edit stays an adapter the consumer can drop.
+- **11.** When a fit, a merge, or an edit writes weights its sealed read rejects, report what changed
+  between the two weight files, and test whether any weight measure predicts the errors
+  (learn's `.orkestrel/learn/research/retraining.md`).
+- **12.** When one adapter file must serve separate domains, merge adapters, read on a sealed set with
+  its negative flips.
+- **13.** After learn and train are published, with learn's item 21, fine-tune mixture-of-experts
+  models: adapters over the router and the experts, read on a sealed set (learn's
+  `.orkestrel/learn/research/clustering-moe.md`; 3 to 5 hours).

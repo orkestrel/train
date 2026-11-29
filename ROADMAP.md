@@ -41,6 +41,12 @@ with learn's item 6.
   - **Two pieces from learn's `.orkestrel/learn/research/retraining.md`** (the user, 2026-11-29): the
     strength a fitted adapter is applied at is chosen on a held fold, and the sealed reads count the
     answers that change between a model's full and compressed files.
+  - **Section retraining** (the user, 2026-11-29): beside an adapter on top, train retrains the
+    full-rank weights of chosen sections, whole blocks or chosen matrices in them, with the rest
+    frozen. It runs on SmolLM2-135M first, then Qwen3.5-0.8B a block at a time. The tracing pieces
+    choose the sections. Both methods read side by side on one sealed set with their negative flips.
+    The result is a new model file, or a patch of the retrained sections alone, never a change to the
+    base file (learn's `.orkestrel/learn/research/retraining.md`).
 
   Close when a fine-tuned adapter beats the untrained model on a sealed test of generated records,
   loads in learn and Ollama, and round-trips through Hugging Face's layout (the user, 2026-11-28).

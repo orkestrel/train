@@ -306,7 +306,7 @@ function fitJob(setup, control, features, labels, member, penalty, result) {
 	result.set(state.model, 2 * columns)
 }
 
-function computeSigmoid(value) {
+function computeLogistic(value) {
 	if (value >= 0) return 1 / (1 + Math.exp(-value))
 	const exponent = Math.exp(value)
 	return exponent / (1 + exponent)
@@ -353,7 +353,7 @@ function computeProbabilities(model, matrix, outputs) {
 	}
 	const probabilities = new Float64Array(rows * outputs)
 	if (outputs === 1) {
-		for (let row = 0; row < rows; row += 1) probabilities[row] = computeSigmoid(logits[row])
+		for (let row = 0; row < rows; row += 1) probabilities[row] = computeLogistic(logits[row])
 		return probabilities
 	}
 	for (let row = 0; row < rows; row += 1) {

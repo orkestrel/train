@@ -36,8 +36,8 @@ import {
 	buildHeadWeights,
 	computeClassWeights,
 	computeErrors,
+	computeLogistic,
 	computeOutputs,
-	computeSigmoid,
 	computeStandard,
 	FIT_RATE,
 	FIT_STEPS,
@@ -1035,7 +1035,7 @@ export function computeBaselineProbabilities(
 			logits[row * outputs + output] = sum
 		}
 	}
-	if (outputs === 1) return Float64Array.from(logits, (logit) => computeSigmoid(logit))
+	if (outputs === 1) return Float64Array.from(logits, (logit) => computeLogistic(logit))
 	const probabilities = new Float64Array(rows * outputs)
 	for (let row = 0; row < rows; row += 1) {
 		let peak = Number.NEGATIVE_INFINITY

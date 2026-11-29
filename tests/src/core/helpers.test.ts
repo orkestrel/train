@@ -38,9 +38,9 @@ import {
 	computeHeadLogits,
 	computeHeadName,
 	computeLabelAUCs,
+	computeLogistic,
 	computeOutputs,
 	computeProbabilities,
-	computeSigmoid,
 	computeStandard,
 	encodeStates,
 	extractScores,
@@ -410,12 +410,12 @@ describe('buildFeatureMatrix', () => {
 	})
 })
 
-describe('computeSigmoid', () => {
+describe('computeLogistic', () => {
 	it('reads 0.5 at 0, stays finite at the extremes, and mirrors around 0', () => {
-		expect(computeSigmoid(0)).toBe(0.5)
-		expect(computeSigmoid(-1000)).toBe(0)
-		expect(computeSigmoid(1000)).toBe(1)
-		expect(computeSigmoid(2) + computeSigmoid(-2)).toBeCloseTo(1, 12)
+		expect(computeLogistic(0)).toBe(0.5)
+		expect(computeLogistic(-1000)).toBe(0)
+		expect(computeLogistic(1000)).toBe(1)
+		expect(computeLogistic(2) + computeLogistic(-2)).toBeCloseTo(1, 12)
 	})
 })
 

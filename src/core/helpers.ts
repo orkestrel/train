@@ -607,10 +607,10 @@ export function buildFeatureMatrix(
  *
  * @example
  * ```ts
- * computeSigmoid(0) // 0.5
+ * computeLogistic(0) // 0.5
  * ```
  */
-export function computeSigmoid(value: number): number {
+export function computeLogistic(value: number): number {
 	if (value >= 0) return 1 / (1 + Math.exp(-value))
 	const exponent = Math.exp(value)
 	return exponent / (1 + exponent)
@@ -680,7 +680,7 @@ export function computeProbabilities(
 	}
 	const probabilities = new Float64Array(rows * outputs)
 	if (outputs === 1) {
-		for (let row = 0; row < rows; row += 1) probabilities[row] = computeSigmoid(logits[row] ?? 0)
+		for (let row = 0; row < rows; row += 1) probabilities[row] = computeLogistic(logits[row] ?? 0)
 		return probabilities
 	}
 	for (let row = 0; row < rows; row += 1) {

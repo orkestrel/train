@@ -7,22 +7,37 @@ The user ruled this sequence on 2026-11-20 as the training half of a finished pa
 the threaded fit, and training rows from Agent's judgments are in place. Every item holds `@orkestrel/learn`'s
 `.orkestrel/learn/tenets.md`.
 
-- **1.** Follow `@orkestrel/learn` through its items 1 to 5: re-pin at each of its closes, adopt the
-  fleet wave's versions with it, and keep every gate green against each pin.
-- **2.** Fine-tune with LoRA adapters, opening after `@orkestrel/learn`'s item 5:
-  - a backward pass through the transformer in `src/core`, a TypeScript reference first, then the
-    WebAssembly kernels, over the thread seam on server workers;
-  - adapters for decisions and for generation, on the Llama family and Qwen3.5;
-  - checkpoints a run resumes from;
-  - GGUF LoRA adapters that `@orkestrel/learn` and llama.cpp load, plus Hugging Face's PEFT
-    safetensors layout in both directions, and full weights written as safetensors;
-  - training rows from recorded conversations, beside the rows from Agent's judgments.
+On 2026-11-28 the user ordered the rest as five steps (`@orkestrel/learn`'s
+`.orkestrel/learn/plan.md` § Sequence), with every piece before publication. Item 1 closes with
+learn's item 5. Items 2 and 3 run as one preparation step beside learn's item 5, then as one
+training step that runs the same fit on the server, in the browser, or both, through one harness,
+with learn's item 6.
 
-  Close when a fine-tuned adapter measurably improves a task on a sealed test, loads in Ollama, and
-  round-trips through Hugging Face's layout.
+- **1.** Follow `@orkestrel/learn` through its items 1 to 7: re-pin at each of its closes, adopt the
+  fleet wave's versions with it, and keep every gate green against each pin. Close with learn's
+  item 5.
+- **2.** Fine-tune with LoRA adapters.
+  - **The preparation step,** beside `@orkestrel/learn`'s item 5:
+    - the sealed sets of generated records, with the untrained models read on them;
+    - training rows from recorded conversations built from generated records, beside the rows
+      from Agent's judgments, with no row a hosted model wrote or labelled in a fit (learn's
+      `tenets.md`, "Provenance");
+    - checkpoints a run resumes from;
+    - GGUF LoRA adapters that `@orkestrel/learn`, Ollama, and llama.cpp load, plus Hugging Face's
+      PEFT safetensors layout in both directions, and full weights written as safetensors;
+    - chat templates rendered through `@orkestrel/template` (learn's item 16).
+  - **The training step,** after learn's item 5:
+    - a backward pass through the transformer in `src/core`, Qwen3.5's recurrent layers included, a
+      TypeScript reference first, then the WebAssembly kernels, over the thread seam on server
+      workers;
+    - adapters for decisions and for generation, on the Llama family and Qwen3.5.
 
-- **3.** Fine-tune adapters in the browser on WebGPU, over `@orkestrel/learn`'s item 5 kernels. Close
-  when a browser run matches item 2's server run on the same rows within the item's stated tolerance.
+  Close when a fine-tuned adapter beats the untrained model on a sealed test of generated records,
+  loads in learn and Ollama, and round-trips through Hugging Face's layout (the user, 2026-11-28).
+
+- **3.** Fine-tune adapters in the browser on WebGPU, over `@orkestrel/learn`'s item 5 kernels, in
+  item 2's training step and through its harness. Close when a browser run matches item 2's server
+  run on the same rows within the item's stated tolerance.
 
 Items 4 onward open on their trigger, not in sequence.
 

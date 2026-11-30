@@ -31,7 +31,7 @@ import {
 	LearnError,
 	matchesCount,
 	matchesTokenBound,
-	renderQuoted,
+	quoteFaultText,
 	UTF8_ENCODER,
 } from '@orkestrel/learn'
 import { createNDJSONParser } from '@orkestrel/ndjson'
@@ -98,7 +98,7 @@ export function resolveTrainerSettings(options: TrainerOptions): TrainerSettings
 	}
 	if (target !== undefined && question.form !== 'noul') {
 		throw new LearnError(
-			`The target ${renderQuoted(target)} names the rows a noul's "true" reads, and the question is a ${question.form}; drop the target and label each row with one of the question's candidate keys.`,
+			`The target ${quoteFaultText(target)} names the rows a noul's "true" reads, and the question is a ${question.form}; drop the target and label each row with one of the question's candidate keys.`,
 			{ code: 'ARGUMENT', context: { form: question.form } },
 		)
 	}
@@ -193,11 +193,11 @@ export function renderRowRefusal(value: unknown, subject: string): string {
 	const shape = 'a training row is a JSON object of exactly a string "state" and a string "label".'
 	if (!isRecord(value)) return `${subject} is not a JSON object; ${shape}`
 	const keys = Object.keys(value)
-	const missing = ROW_KEYS.filter((key) => !keys.includes(key)).map((key) => renderQuoted(key))
-	const unexpected = keys.filter((key) => !ROW_KEYS.includes(key)).map((key) => renderQuoted(key))
+	const missing = ROW_KEYS.filter((key) => !keys.includes(key)).map((key) => quoteFaultText(key))
+	const unexpected = keys.filter((key) => !ROW_KEYS.includes(key)).map((key) => quoteFaultText(key))
 	const mistyped = ROW_KEYS.filter((key) => keys.includes(key))
 		.filter((key) => !holds(() => isString(value[key])))
-		.map((key) => renderQuoted(key))
+		.map((key) => quoteFaultText(key))
 	const extra = unexpected.length > 5 ? ` and ${unexpected.length - 5} more` : ''
 	const faults = [
 		missing.length > 0 ? `lacks ${missing.join(' and ')}` : '',
@@ -276,7 +276,7 @@ export function inferRowLabels(
 		const position = labels.indexOf(label)
 		if (position >= 0) return position
 		throw new LearnError(
-			`The row at index ${index} carries the label ${renderQuoted(row.label)}, which the question does not offer; label each row with one of ${labels.map((name) => renderQuoted(name)).join(', ')}.`,
+			`The row at index ${index} carries the label ${quoteFaultText(row.label)}, which the question does not offer; label each row with one of ${labels.map((name) => quoteFaultText(name)).join(', ')}.`,
 			{ code: 'ARGUMENT', context: { row: index } },
 		)
 	})
@@ -306,7 +306,7 @@ export function checkLabels(labels: readonly number[], settings: TrainerSettings
 	if (empty >= 0) {
 		const label = settings.labels[empty] ?? ''
 		throw new LearnError(
-			`No row reads the question's label ${renderQuoted(label)}${settings.target === undefined || label !== 'true' ? '' : `, which the rows labelled ${renderQuoted(settings.target)} read`}; the rows cover a question only when each of its labels has rows.`,
+			`No row reads the question's label ${quoteFaultText(label)}${settings.target === undefined || label !== 'true' ? '' : `, which the rows labelled ${quoteFaultText(settings.target)} read`}; the rows cover a question only when each of its labels has rows.`,
 			{ code: 'ARGUMENT', context: { label } },
 		)
 	}
@@ -315,7 +315,7 @@ export function checkLabels(labels: readonly number[], settings: TrainerSettings
 		const label = settings.labels[short] ?? ''
 		const rows = counts[short] ?? 0
 		throw new LearnError(
-			`The label ${renderQuoted(label)} has ${rows} rows; ${settings.folds} folds need at least ${settings.folds} rows of each label, so pass more rows of it or run fewer folds.`,
+			`The label ${quoteFaultText(label)} has ${rows} rows; ${settings.folds} folds need at least ${settings.folds} rows of each label, so pass more rows of it or run fewer folds.`,
 			{ code: 'ARGUMENT', context: { label, rows, folds: settings.folds } },
 		)
 	}
@@ -409,7 +409,7 @@ export function checkFolds(
 	const [gap] = gaps
 	if (gap === undefined) return
 	throw new LearnError(
-		`The label ${renderQuoted(gap.label)} has no row in fold ${gap.fold}, because its rows span categories the folds stratify apart; pass more rows of it or run fewer folds.`,
+		`The label ${quoteFaultText(gap.label)} has no row in fold ${gap.fold}, because its rows span categories the folds stratify apart; pass more rows of it or run fewer folds.`,
 		{ code: 'ARGUMENT', context: { label: gap.label, fold: gap.fold } },
 	)
 }
@@ -1649,7 +1649,7 @@ export function collectJudgmentRows(
 		const faults = scanJudgmentTies(question, answer)
 		if (faults.length > 0) {
 			throw new LearnError(
-				`The judgment at index ${index}, ${renderQuoted(id)}, holds an answer that does not fit its ${question.form} question (${describeFaults(faults)}); an answer holds the question's form, a probability in [0, 1] for each candidate, a choice's criteria keys, and a score's levels.`,
+				`The judgment at index ${index}, ${quoteFaultText(id)}, holds an answer that does not fit its ${question.form} question (${describeFaults(faults)}); an answer holds the question's form, a probability in [0, 1] for each candidate, a choice's criteria keys, and a score's levels.`,
 				{ code: 'ARGUMENT', context: { judgment: index, faults } },
 			)
 		}

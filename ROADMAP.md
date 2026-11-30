@@ -17,9 +17,15 @@ with learn's item 6.
 - **1.** Follow `@orkestrel/learn` through its items 1 to 7: re-pin at each of its closes, adopt the
   fleet wave's versions with it, and keep every gate green against each pin. Close with learn's
   item 5.
-  - **Read on 2026-11-30.** `6a4aa5c` and `2e80cbe` (`@orkestrel/scaffold` `^0.0.148`) are green
-    across all 13 gates and post-pin `distribution` on `learn` `bb24b76` with only Step 2's
-    independent audit remaining.
+  - **Read on 2026-11-30.** `6a4aa5c` and `2e80cbe` (`@orkestrel/scaffold` `^0.0.148`) passed
+    all 13 gates and post-pin `distribution` (12/12) on the working-copy `swap.ts` pin to `learn`
+    `bb24b76`. Per `orkestrel-publish`
+    (`../scaffold/.agents/skills/orkestrel-publish/references/release.md:24-26`), committed
+    `package-lock.json` (`f57ba70`) stays held until `@orkestrel/learn` publishes in step 5 (because
+    committing a `swap.ts` tarball pin is disallowed and `@orkestrel/learn` still answers `404` on
+    npm); lockfile regeneration and `npm ci` proof land in step 5 right after `@orkestrel/learn`
+    publishes, and all 13 gates + `distribution` re-verify against `learn`'s post-`s2-audit-fix`
+    tarball.
 - **2.** Fine-tune with LoRA adapters.
   - **The preparation step,** after `@orkestrel/learn`'s item 5 build (`bb24b76`):
     - the sealed sets of generated records (with optional row `group` for group-preserving
@@ -27,11 +33,15 @@ with learn's item 6.
     - training rows from recorded conversations built from generated records, beside the rows
       from Agent's judgments, with no row a hosted model wrote or labelled in a fit (learn's
       `tenets.md`, "Provenance");
-    - checkpoints a run resumes from;
-    - GGUF LoRA adapters that `@orkestrel/learn`, Ollama, and llama.cpp load (with Ollama loading a
-      hand-made adapter before any training), plus Hugging Face's PEFT safetensors layout in both
-      directions, and merged weights written as safetensors;
-    - chat templates rendered through `@orkestrel/template` (learn's item 16).
+    - resumable GGUF v3 checkpoints (`FileCheckpointStore` and `IndexedDBCheckpointStore` over
+      `@orkestrel/indexeddb`);
+    - GGUF LoRA adapters that `@orkestrel/learn` and bundled `llama.cpp` (`llama-server --lora`)
+      load across both families before any training (because Ollama `0.40.19` removed runtime LoRA
+      `ADAPTER` support), plus Hugging Face's PEFT safetensors layout in both directions, and
+      streaming merged weights written as both safetensors (`mergeSafetensors`) and GGUF
+      (`mergeGGUF`, loaded and served by `ollama.exe` `0.40.19` through `/api/create`);
+    - chat templates rendered through `@orkestrel/template` (learn's item 16, including all 10
+      Qwen3.5 Jinja features verified against C++ `minja`).
     - the first two model-fixing pieces (the user, 2026-11-29, from learn's
       `.orkestrel/learn/research/editing.md`): negative-flip counting on sealed reads (`right`
       before a change and `wrong` after it) and decision-head error tracing to input tokens over
@@ -54,11 +64,17 @@ with learn's item 6.
     base file (learn's `.orkestrel/learn/research/retraining.md`).
 
   Close when a fine-tuned adapter beats the untrained model on a sealed test of generated records,
-  loads in learn and Ollama, and round-trips through Hugging Face's layout (the user, 2026-11-28).
+  loads in learn and bundled `llama.cpp`, loads in Ollama `0.40.19` through `mergeGGUF`, and
+  round-trips through Hugging Face's layout (the user, 2026-11-28 and 2026-11-30).
 
 - **3.** Fine-tune adapters in the browser on WebGPU, over `@orkestrel/learn`'s item 5 kernels, in
   item 2's training step and through its harness. Close when a browser run matches item 2's server
   run on the same rows within the item's stated tolerance.
+  - Step 4's browser training harness targets Chromium WebGPU within the measured 4 GiB WASM32 and
+    2 GiB WebGPU `maxBufferSize` ceilings (recomputing Qwen3.5 DeltaNet activations from ~64-token
+    checkpoints rather than materializing full-sequence states) and evaluates `@orkestrel/worker`
+    (`createWorker` / `createNodeWorker` and a future `./browser` face) for background training and
+    export job queues.
 
 Items 4 onward open on their trigger, not in sequence.
 
@@ -94,3 +110,12 @@ Items 4 onward open on their trigger, not in sequence.
 - **13.** After learn and train are published, with learn's item 21, fine-tune mixture-of-experts
   models: adapters over the router and the experts, read on a sealed set (learn's
   `.orkestrel/learn/research/clustering-moe.md`; 3 to 5 hours).
+- **14.** **Pure-TypeScript re-quantization in `mergeGGUF`** (prioritized right after step 5
+  publication): add `Q8_0` re-quantization first (matching `@orkestrel/learn`'s block math),
+  followed by optional `Q4_K_M`, so browser- and server-merged LoRA and section-retrained GGUF files
+  stay compact instead of widening adapted tensors to `BF16` or `F32`.
+- **15.** **Tiny custom micro-models (<10M parameters) trained from scratch** (after step 5
+  publication): initialize and train bespoke small task-specific micro-models (<10M parameters)
+  from random weights in pure TypeScript over step 4's backward pass, exporting standard GGUF files
+  that `@orkestrel/learn` runs on Node and Chromium WebGPU — keeping general 135M–1B+ LLM
+  pretraining from scratch out of scope.

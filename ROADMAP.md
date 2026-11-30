@@ -12,7 +12,7 @@ On 2026-11-28 the user ordered the rest as five steps (`@orkestrel/learn`'s
 2026-11-30 alongside `@orkestrel/learn`'s item 5 (`learn-step2-closed`, `bb24b76`; independent
 audit closed at `a153502`, `VERDICT: PASS`). Per `orkestrel-publish`
 (`../scaffold/.agents/skills/orkestrel-publish/references/release.md:24-26`), committed
-`package-lock.json` (`f57ba70`) lags `package.json` (`^0.0.148` and `^0.0.1`) while `@orkestrel/learn`
+`package-lock.json` (`f57ba70`) lags `package.json` (`^0.0.149` and `^0.0.1`) while `@orkestrel/learn`
 answers `404` on npm; lockfile regeneration and `npm ci` proof land right after `@orkestrel/learn`
 publishes in step 5. Items 2 and 3 run as one preparation step after `@orkestrel/learn`'s item 5
 (`learn-step2-closed`, `bb24b76`), then as one training step that runs the same fit on the server,

@@ -9,35 +9,40 @@ the threaded fit, and training rows from Agent's judgments are in place. Every i
 
 On 2026-11-28 the user ordered the rest as five steps (`@orkestrel/learn`'s
 `.orkestrel/learn/plan.md` § Sequence), with every piece before publication. Item 1 closes with
-learn's item 5. Items 2 and 3 run as one preparation step beside learn's item 5, then as one
+learn's item 5. Items 2 and 3 run as one preparation step after `@orkestrel/learn`'s item 5 build
+and closing gate (`learn-step2-closed`, `bb24b76`), beside learn's item 5 audit, then as one
 training step that runs the same fit on the server, in the browser, or both, through one harness,
 with learn's item 6.
 
 - **1.** Follow `@orkestrel/learn` through its items 1 to 7: re-pin at each of its closes, adopt the
   fleet wave's versions with it, and keep every gate green against each pin. Close with learn's
   item 5.
+  - **Read on 2026-11-30.** `6a4aa5c` and `2e80cbe` (`@orkestrel/scaffold` `^0.0.148`) are green
+    across all 13 gates and post-pin `distribution` on `learn` `bb24b76` with only Step 2's
+    independent audit remaining.
 - **2.** Fine-tune with LoRA adapters.
-  - **The preparation step,** beside `@orkestrel/learn`'s item 5:
-    - the sealed sets of generated records, with the untrained models read on them;
+  - **The preparation step,** after `@orkestrel/learn`'s item 5 build (`bb24b76`):
+    - the sealed sets of generated records (with optional row `group` for group-preserving
+      stratified folds), with the untrained models read on them as the headroom reading;
     - training rows from recorded conversations built from generated records, beside the rows
       from Agent's judgments, with no row a hosted model wrote or labelled in a fit (learn's
       `tenets.md`, "Provenance");
     - checkpoints a run resumes from;
-    - GGUF LoRA adapters that `@orkestrel/learn`, Ollama, and llama.cpp load, plus Hugging Face's
-      PEFT safetensors layout in both directions, and full weights written as safetensors;
+    - GGUF LoRA adapters that `@orkestrel/learn`, Ollama, and llama.cpp load (with Ollama loading a
+      hand-made adapter before any training), plus Hugging Face's PEFT safetensors layout in both
+      directions, and merged weights written as safetensors;
     - chat templates rendered through `@orkestrel/template` (learn's item 16).
+    - the first two model-fixing pieces (the user, 2026-11-29, from learn's
+      `.orkestrel/learn/research/editing.md`): negative-flip counting on sealed reads (`right`
+      before a change and `wrong` after it) and decision-head error tracing to input tokens over
+      the head's own readout.
   - **The training step,** after learn's item 5:
     - a backward pass through the transformer in `src/core`, Qwen3.5's recurrent layers included, a
       TypeScript reference first, then the WebAssembly kernels, over the thread seam on server
       workers;
-    - adapters for decisions and for generation, on the Llama family and Qwen3.5.
-
-  - **Three model-fixing pieces** (the user, 2026-11-29, from learn's
-    `.orkestrel/learn/research/editing.md`):
-    - every sealed read before and after a fit counts its negative flips, the answers right before it
-      and wrong after it;
-    - a decision head's error traces to the input tokens that drove it;
-    - a decision error is fixed by refitting its head on rows that hold it.
+    - adapters for decisions and for generation, on the Llama family and Qwen3.5;
+    - the third model-fixing piece (the user, 2026-11-29): refitting a decision head on error rows,
+      and reporting negative flips beside every sealed before-and-after read.
   - **Two pieces from learn's `.orkestrel/learn/research/retraining.md`** (the user, 2026-11-29): the
     strength a fitted adapter is applied at is chosen on a held fold, and the sealed reads count the
     answers that change between a model's full and compressed files.

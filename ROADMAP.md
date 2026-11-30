@@ -8,24 +8,16 @@ the threaded fit, and training rows from Agent's judgments are in place. Every i
 `.orkestrel/learn/tenets.md`.
 
 On 2026-11-28 the user ordered the rest as five steps (`@orkestrel/learn`'s
-`.orkestrel/learn/plan.md` § Sequence), with every piece before publication. Item 1 closes with
-learn's item 5. Items 2 and 3 run as one preparation step after `@orkestrel/learn`'s item 5 build
-and closing gate (`learn-step2-closed`, `bb24b76`), beside learn's item 5 audit, then as one
-training step that runs the same fit on the server, in the browser, or both, through one harness,
-with learn's item 6.
+`.orkestrel/learn/plan.md` § Sequence), with every piece before publication. Item 1 closed on
+2026-11-30 alongside `@orkestrel/learn`'s item 5 (`learn-step2-closed`, `bb24b76`; independent
+audit closed at `a153502`, `VERDICT: PASS`). Per `orkestrel-publish`
+(`../scaffold/.agents/skills/orkestrel-publish/references/release.md:24-26`), committed
+`package-lock.json` (`f57ba70`) lags `package.json` (`^0.0.148` and `^0.0.1`) while `@orkestrel/learn`
+answers `404` on npm; lockfile regeneration and `npm ci` proof land right after `@orkestrel/learn`
+publishes in step 5. Items 2 and 3 run as one preparation step after `@orkestrel/learn`'s item 5
+(`learn-step2-closed`, `bb24b76`), then as one training step that runs the same fit on the server,
+in the browser, or both, through one harness, with learn's item 6.
 
-- **1.** Follow `@orkestrel/learn` through its items 1 to 7: re-pin at each of its closes, adopt the
-  fleet wave's versions with it, and keep every gate green against each pin. Close with learn's
-  item 5.
-  - **Read on 2026-11-30.** `6a4aa5c` and `2e80cbe` (`@orkestrel/scaffold` `^0.0.148`) passed
-    all 13 gates and post-pin `distribution` (12/12) on the working-copy `swap.ts` pin to `learn`
-    `bb24b76`. Per `orkestrel-publish`
-    (`../scaffold/.agents/skills/orkestrel-publish/references/release.md:24-26`), committed
-    `package-lock.json` (`f57ba70`) stays held until `@orkestrel/learn` publishes in step 5 (because
-    committing a `swap.ts` tarball pin is disallowed and `@orkestrel/learn` still answers `404` on
-    npm); lockfile regeneration and `npm ci` proof land in step 5 right after `@orkestrel/learn`
-    publishes, and all 13 gates + `distribution` re-verify against `learn`'s post-`s2-audit-fix`
-    tarball.
 - **2.** Fine-tune with LoRA adapters.
   - **The preparation step,** after `@orkestrel/learn`'s item 5 build (`bb24b76`):
     - the sealed sets of generated records (with optional row `group` for group-preserving

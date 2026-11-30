@@ -462,7 +462,7 @@ describe('computeProbabilities', () => {
 })
 
 describe('computeErrors and computeGradient', () => {
-	it('read hand-computed errors and a gradient that leaves the bias unpenalized', () => {
+	it('reads hand-computed errors and a gradient that leaves the bias unpenalized', () => {
 		const errors = computeErrors(Float64Array.of(0.5, 0.5), [0, 1], Float64Array.of(1, 1), 1)
 		expect(Array.from(errors)).toStrictEqual([-0.25, 0.25])
 		const matrix = buildFeatureMatrix([Float32Array.of(1), Float32Array.of(3)], unit)
@@ -474,7 +474,7 @@ describe('computeErrors and computeGradient', () => {
 	it.each([
 		['a logistic', 1, [0, 1, 1, 0, 1]],
 		['a softmax', 3, [0, 2, 1, 1, 2]],
-	])('match the finite differences of the loss for %s model', (_title, outputs, labels) => {
+	])('matches the finite differences of the loss for %s model', (_title, outputs, labels) => {
 		const rows = [
 			Float32Array.of(0.4, -1.2),
 			Float32Array.of(1.1, 0.3),
@@ -500,7 +500,7 @@ describe('computeErrors and computeGradient', () => {
 	})
 
 	it.each(FIT_CASES)(
-		'compute a gradient byte-equal to the one-sum baseline over $rows rows, $columns columns, and $outputs outputs',
+		'computes a gradient byte-equal to the one-sum baseline over $rows rows, $columns columns, and $outputs outputs',
 		(fitCase) => {
 			const { matrix, model, errors, outputs } = buildFitFixture(fitCase)
 			const gradient = computeGradient(errors, matrix, outputs, model, 0.1)
@@ -510,7 +510,7 @@ describe('computeErrors and computeGradient', () => {
 		},
 	)
 
-	it('compute a gradient whose last bits move when the rows add in reverse, the control on the byte comparison', () => {
+	it('computes a gradient whose last bits move when the rows add in reverse, the control on the byte comparison', () => {
 		const fixture = buildFitFixture(FIT_CONTROL_CASE)
 		const reversed = reverseFitRows(fixture)
 		const { errors, matrix, model, outputs } = fixture
@@ -727,38 +727,41 @@ describe('computeHeadLogits and computeDistributions', () => {
 		scale: Float32Array.of(2, 2),
 	}
 
-	it('standardize, then add each weighted element to the bias', () => {
+	it('standardizes, then adds each weighted element to the bias', () => {
 		const logits = computeHeadLogits(weights, [Float32Array.of(3, 5)])
 		expect(Array.from(logits)).toStrictEqual([1.5, 2])
 	})
 
-	it('calibrate and normalize each row', () => {
+	it('calibrates and normalizes each row', () => {
 		const calibration = { temperature: 2, bias: [0, 0.25] }
 		const values = computeDistributions(Float64Array.of(1, 0), 2, calibration, false)
 		expect(values[0]).toBeCloseTo(1 / (1 + Math.exp(0.25 - 0.5)), 12)
 		expect((values[0] ?? 0) + (values[1] ?? 0)).toBeCloseTo(1, 12)
 	})
 
-	it.each([false, true])('match learn head predictions bit for bit, strict %s', async (strict) => {
-		const table = createTableBackbone([['a', Float32Array.of(0, 0)]], { layers: 4 })
-		const record = {
-			base: TABLE_DIGEST,
-			depth: 2,
-			pooling: 'mean' as const,
-			signature: TABLE_DIGEST,
-			labels: ['true', 'false'],
-			calibration: { temperature: 1.7, bias: [0, -0.4] },
-			dataset: TABLE_DIGEST,
-			seed: 0,
-			metrics: {},
-		}
-		const source = new MemorySource(buildHeadGGUF(record, weights))
-		const head = await createHead(source, { backbone: { ...table, strict } })
-		const features = [Float32Array.of(3, 5), Float32Array.of(-2, 0.25)]
-		const logits = computeHeadLogits(weights, features)
-		const values = computeDistributions(logits, 2, record.calibration, strict)
-		expect(Array.from(values)).toStrictEqual(features.flatMap((feature) => head.predict(feature)))
-	})
+	it.each([false, true])(
+		'matches learn head predictions bit for bit, strict %s',
+		async (strict) => {
+			const table = createTableBackbone([['a', Float32Array.of(0, 0)]], { layers: 4 })
+			const record = {
+				base: TABLE_DIGEST,
+				depth: 2,
+				pooling: 'mean' as const,
+				signature: TABLE_DIGEST,
+				labels: ['true', 'false'],
+				calibration: { temperature: 1.7, bias: [0, -0.4] },
+				dataset: TABLE_DIGEST,
+				seed: 0,
+				metrics: {},
+			}
+			const source = new MemorySource(buildHeadGGUF(record, weights))
+			const head = await createHead(source, { backbone: { ...table, strict } })
+			const features = [Float32Array.of(3, 5), Float32Array.of(-2, 0.25)]
+			const logits = computeHeadLogits(weights, features)
+			const values = computeDistributions(logits, 2, record.calibration, strict)
+			expect(Array.from(values)).toStrictEqual(features.flatMap((feature) => head.predict(feature)))
+		},
+	)
 })
 
 describe('poolOutcomes', () => {

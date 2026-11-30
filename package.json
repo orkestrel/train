@@ -85,7 +85,7 @@
 	"dependencies": {
 		"@orkestrel/agent": "^0.0.49",
 		"@orkestrel/contract": "^0.0.27",
-		"@orkestrel/learn": "file:C:/Users/mikes/WebstormProjects/train/tmp/tarballs/orkestrel-learn-0.0.1-2097a307a3b9.tgz",
+		"@orkestrel/learn": "^0.0.1",
 		"@orkestrel/ndjson": "^0.0.20"
 	},
 	"devDependencies": {
@@ -93,7 +93,7 @@
 		"@orkestrel/browser": "^0.0.36",
 		"@orkestrel/guide": "^0.0.34",
 		"@orkestrel/probe": "^0.0.33",
-		"@orkestrel/scaffold": "^0.0.145",
+		"@orkestrel/scaffold": "^0.0.148",
 		"@orkestrel/test": "^0.0.45",
 		"@types/node": "^24.19.2",
 		"@vitest/browser-playwright": "^5.1.1",

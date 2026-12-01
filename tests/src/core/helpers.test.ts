@@ -1638,16 +1638,28 @@ describe('checkRowProvenance', () => {
 		'Clau\u200Bde',
 		'Gem\u00ADini',
 		'g\u0440t-4o',
-	])('refuses obfuscated or spaced hosted generator %o with the ARGUMENT code', (generator) => {
-		const error = captureError(() => checkRowProvenance({ ...localProvenance, generator }))
-		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
-	})
+		'openaiapi',
+		'openaidistill',
+		'v1openai',
+		'chatgptexport',
+		'chatgptplus',
+		'v1chatgpt',
+		'eastus2gpt-4o',
+		'v1gpt-4o',
+	])(
+		'refuses obfuscated, spaced, or embedded hosted generator %o with the ARGUMENT code',
+		(generator) => {
+			const error = captureError(() => checkRowProvenance({ ...localProvenance, generator }))
+			expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+		},
+	)
 
-	it('admits local names containing non-token xai substrings such as taxaid-local', () => {
-		expect(() =>
-			checkRowProvenance({ ...localProvenance, generator: 'taxaid-local' }),
-		).not.toThrow()
-	})
+	it.for(['taxaid-local', 'open-air-corpus', 'egyptian-arabic'])(
+		'admits local generator name %o without false positives',
+		(generator) => {
+			expect(() => checkRowProvenance({ ...localProvenance, generator })).not.toThrow()
+		},
+	)
 })
 
 describe('collectConversationRows', () => {

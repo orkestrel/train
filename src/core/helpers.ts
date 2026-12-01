@@ -2273,12 +2273,12 @@ export function checkRowProvenance(provenance: RowProvenance): void {
 	}
 	const markers: ReadonlyArray<readonly [marker: string, pattern: RegExp]> = [
 		['anthropic', /anthropic/u],
-		['openai', /(?<![a-z0-9])open[\s\-_.]*ai(?![a-z])/u],
+		['openai', /openai|(?<![a-z0-9])open[\s\-_.]+ai(?![a-z])/u],
 		['google', /google/u],
 		['xai', /(?<![a-z0-9])x[\s\-_.]*ai(?![a-z0-9])/u],
 		['claude', /claude/u],
-		['chatgpt', /(?<![a-z0-9])chat[\s\-_.]*gpt(?![a-z])/u],
-		['gpt-', /(?<![a-z0-9])gpt(?:[\s\-_.]*(?:\d|4o)|(?![a-z0-9]))/u],
+		['chatgpt', /chatgpt|(?<![a-z0-9])chat[\s\-_.]+gpt(?![a-z])/u],
+		['gpt-', /gpt-|(?<![a-z0-9])gpt(?:[\s\-_.]*(?:\d|4o)|(?![a-z0-9]))/u],
 		['gemini', /gemini/u],
 		['grok', /grok/u],
 	]

@@ -1,4 +1,4 @@
-import type { ConversationSnapshot, JudgeAnswer, Judgment } from '@orkestrel/agent'
+import type { ConversationSnapshot, JudgeAnswer, Judgment, Message } from '@orkestrel/agent'
 import type { CSVParseResult, ParseOptions } from '@orkestrel/csv'
 import type {
 	AdapterInterface,
@@ -9,15 +9,28 @@ import type {
 	ArchitectureFamily,
 	ByteSourceInterface,
 	Calibration,
+	ChatTemplateInterface,
 	Digest,
+	GGUFFormat,
 	GGUFTensor,
 	GGUFValue,
 	HeadWeights,
 	SafetensorsFormat,
 	SafetensorsTensor,
+	SectionEntry,
+	SectionFormat,
+	SectionInterface,
+	SectionOptions,
+	SectionTarget,
 	TokenizerInterface,
+	TokenSpan,
+	TrainPlan,
 } from '@orkestrel/learn'
-import type { TemplateFillValues } from '@orkestrel/template'
+import type {
+	TemplateDocument,
+	TemplateFillValues,
+	TemplateTreeInterface,
+} from '@orkestrel/template'
 import type {
 	AdamState,
 	AdapterCalibrationOptions,
@@ -35,6 +48,10 @@ import type {
 	ConversationRowOptions,
 	FeatureMatrix,
 	FeatureStandard,
+	FinetuneRow,
+	FinetunerOptions,
+	FinetunerSchedule,
+	FinetunerSettings,
 	FitJob,
 	FitSetup,
 	FitterContext,
@@ -61,6 +78,11 @@ import type {
 	RefitHeadTrace,
 	RowProvenance,
 	SafetensorsWriteEntry,
+	SectionReadOptions,
+	SectionTraceBlock,
+	SectionTraceOptions,
+	SectionTraceResult,
+	SectionTraceTarget,
 	TensorWeightDiff,
 	TrainerCSVOptions,
 	TrainerCut,
@@ -85,9 +107,11 @@ import {
 	describeFaults,
 	holds,
 	isArray,
+	isBoolean,
 	isBoundedJSONRecord,
 	isFiniteNumber,
 	isFloat32Array,
+	isFunction,
 	isObject,
 	isRecord,
 	isSafeInteger,
@@ -104,12 +128,16 @@ import {
 	ADAPTER_TARGETS,
 	alignOffset,
 	ARCHITECTURE_FAMILIES,
+	BACKWARD_SEGMENT,
 	buildChatMessages,
 	buildGGUF,
 	checkAdapterBinding,
 	checkAdapterOptions,
 	checkHeadWeights,
+	checkSectionBinding,
+	checkSectionOptions,
 	checkSignal,
+	checkTrainPlan,
 	computeElements,
 	computeTensorBytes,
 	digestBytes,
@@ -124,6 +152,8 @@ import {
 	GGUF_MAGIC,
 	GGUF_VERSION,
 	interleaveRotary,
+	isSectionFormat,
+	isSectionTarget,
 	joinBytes,
 	LearnError,
 	matchesCount,
@@ -143,10 +173,16 @@ import {
 	readNamedTensor,
 	readSafetensors,
 	readSafetensorsEntry,
+	readSection,
 	resolveAlignment,
 	roundAway,
 	SAFETENSORS_FORMATS,
 	SAFETENSORS_HEADER_LIMIT,
+	Section,
+	SECTION_KEYS,
+	SECTION_TARGET_SUFFIXES,
+	SECTION_TARGETS,
+	SECTION_TENSOR_PATTERN,
 	SHA256_PATTERN,
 	UTF8_ENCODER,
 	widenHalf,
@@ -171,6 +207,17 @@ import {
 	CHECKPOINT_TENSOR_PREFIXES,
 	CHECKPOINT_TYPE,
 	CHECKPOINT_VERSION,
+	FINETUNER_BATCH,
+	FINETUNER_CLIP,
+	FINETUNER_DECAY,
+	FINETUNER_EPOCHS,
+	FINETUNER_EPSILON,
+	FINETUNER_FIRST,
+	FINETUNER_LIMIT,
+	FINETUNER_RATE,
+	FINETUNER_SECOND,
+	FINETUNER_SEED,
+	FINETUNER_WARMUP,
 	FIT_MESSAGE,
 	FIT_SLOTS,
 	HEAD_FILE_EXTENSION,
@@ -185,6 +232,9 @@ import {
 	PEFT_TENSOR_PATTERN,
 	PRECISION_FORMATS,
 	ROW_KEYS,
+	SECTION_PATCH_TYPE,
+	SECTION_PATCH_VERSION,
+	SECTION_SAFETENSORS_SPECS,
 	TRAINER_FOLD_FLOOR,
 	TRAINER_FOLDS,
 	TRAINER_PENALTIES,
@@ -198,6 +248,8 @@ import {
 	isCheckpointId,
 	isCheckpointMode,
 	isCheckpointTarget,
+	isFinetuneRow,
+	isFinetunerSchedule,
 	isMergeGGUFFormat,
 	isPrecisionFormat,
 	isTrainerRow,
@@ -4876,24 +4928,27 @@ export async function readSafetensorsHeader(
 }
 
 /**
- * Streams a LoRA-merged safetensors file from a base safetensors `ByteSourceInterface` and an
- * `AdapterInterface`, never holding the base file in memory.
+ * Streams a LoRA- or section-merged (or combined) safetensors file from a base safetensors
+ * `ByteSourceInterface`, an optional `AdapterInterface`, and an optional `SectionInterface`, never
+ * holding the base file in memory.
  *
  * @remarks
- * Reads only the base header, checks all adapter bindings before yielding any byte, requires
- * `options.architecture` (`ARGUMENT`) whenever `llama` targets `attn_q`/`attn_k` or `qwen35`
- * targets DeltaNet projections, deinterleaves `llama` `attn_q`/`attn_k` rotary rows and permutes
- * 4B DeltaNet value heads into Hugging Face layout, emits the output safetensors header upfront,
- * copies untargeted tensors (and all tensors when effective scale is `0`) in `chunk`-byte slices,
- * and widens and merges targeted tensors in `strip`-row strips preserving each tensor's base dtype
- * (`F32`, `F16`, or `BF16`). Checks `signal` between slices and strips.
+ * Reads only the base header, validates all adapter and section bindings before yielding any byte,
+ * requires `options.architecture` (`ARGUMENT`) whenever `llama` targets `attn_q`/`attn_k` or
+ * `qwen35` targets DeltaNet projections, deinterleaves `llama` `attn_q`/`attn_k` rotary rows and
+ * permutes 4B DeltaNet value heads into Hugging Face layout, emits the output safetensors header
+ * upfront, copies untargeted tensors in `chunk`-byte slices, and replaces full-rank `section`
+ * tensors, adds scaled LoRA `adapter` deltas, or both in `strip`-row strips preserving each
+ * tensor's base dtype (`F32`, `F16`, or `BF16`). When both `section` and `adapter` target the same
+ * weight tensor, `section` replaces the base weight first and `adapter` adds its scaled delta on
+ * top. Checks `signal` between slices and strips.
  *
- * @param options - The base byte source, adapter, architecture, optional base/scale, slice sizes, and signal
+ * @param options - The base byte source, optional adapter and section, architecture, optional base/scale, slice sizes, and signal
  * @returns An async generator yielding merged safetensors file chunks
  *
  * @example
  * ```ts
- * for await (const chunk of mergeSafetensors({ source, adapter, architecture })) {
+ * for await (const chunk of mergeSafetensors({ source, adapter, section, architecture })) {
  * 	await sink.write(chunk)
  * }
  * ```
@@ -4901,9 +4956,20 @@ export async function readSafetensorsHeader(
 export async function* mergeSafetensors(
 	options: MergeSafetensorsOptions,
 ): AsyncGenerator<Uint8Array<ArrayBuffer>, void, void> {
-	const { source, adapter, architecture, base, signal } = options
+	const { source, adapter, section, architecture, base, signal } = options
 	checkSignal(signal, 'The safetensors merge')
-	const scale = options.scale ?? adapter.scale
+	if (adapter === undefined && section === undefined) {
+		throw new LearnError('The safetensors merge requires at least one of adapter or section.', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (adapter !== undefined && section !== undefined && adapter.family !== section.family) {
+		throw new LearnError(
+			`The adapter targets family ${quoteFaultText(adapter.family)}, while the section targets ${quoteFaultText(section.family)}.`,
+			{ code: 'BINDING', context: { adapter: adapter.family, section: section.family } },
+		)
+	}
+	const scale = options.scale ?? adapter?.scale ?? 1
 	if (!isFiniteNumber(scale)) {
 		throw new LearnError(`The merge scale ${scale} must be a finite number.`, {
 			code: 'ARGUMENT',
@@ -4924,83 +4990,239 @@ export async function* mergeSafetensors(
 			context: { strip: stripRows },
 		})
 	}
-	if (base !== undefined && adapter.base !== undefined && adapter.base !== base) {
-		throw new LearnError(
-			`The adapter binds to base ${quoteFaultText(adapter.base)}; the safetensors base is ${quoteFaultText(base)}.`,
-			{ code: 'BINDING', context: { base: adapter.base, expected: base } },
+	if (adapter !== undefined) {
+		if (base !== undefined && adapter.base !== undefined && adapter.base !== base) {
+			throw new LearnError(
+				`The adapter binds to base ${quoteFaultText(adapter.base)}; the safetensors base is ${quoteFaultText(base)}.`,
+				{ code: 'BINDING', context: { base: adapter.base, expected: base } },
+			)
+		}
+		checkAdapterArchitecture(
+			adapter.family,
+			adapter.pairs.map((pair) => pair.target),
+			architecture,
 		)
+		if (architecture !== undefined) {
+			checkAdapterBinding(adapter, architecture, base)
+		}
 	}
-	checkAdapterArchitecture(
-		adapter.family,
-		adapter.pairs.map((pair) => pair.target),
-		architecture,
-	)
-	if (architecture !== undefined) {
-		checkAdapterBinding(adapter, architecture, base)
+	if (section !== undefined) {
+		if (base !== undefined && section.base !== undefined && section.base !== base) {
+			throw new LearnError(
+				`The section patch binds to base ${quoteFaultText(section.base)}; the safetensors base is ${quoteFaultText(base)}.`,
+				{ code: 'BINDING', context: { base: section.base, expected: base } },
+			)
+		}
+		if (architecture === undefined) {
+			const sensitive = section.entries.find((entry) =>
+				section.family === 'llama'
+					? entry.target === 'attn_q' || entry.target === 'attn_k'
+					: entry.target === 'attn_qkv' ||
+						entry.target === 'attn_gate' ||
+						entry.target === 'ssm_alpha' ||
+						entry.target === 'ssm_beta' ||
+						entry.target === 'ssm_conv1d' ||
+						entry.target === 'ssm_dt' ||
+						entry.target === 'ssm_a' ||
+						entry.target === 'ssm_out',
+			)
+			if (sensitive !== undefined) {
+				throw new LearnError(
+					`Merging ${quoteFaultText(section.family)} section target ${quoteFaultText(sensitive.target)} into safetensors requires the base architecture option to preserve head layout.`,
+					{ code: 'ARGUMENT', context: { family: section.family, target: sensitive.target } },
+				)
+			}
+		} else {
+			checkSectionBinding(section, architecture, base)
+		}
 	}
 	const header = await readSafetensorsHeader(source, signal)
 	const byName = new Map<string, SafetensorsTensor>(
 		header.tensors.map((tensor) => [tensor.name, tensor]),
 	)
-	const targeted = new Map<string, AdapterPair>()
-	for (const rawPair of adapter.pairs) {
-		const spec = PEFT_TARGET_SPECS[rawPair.target]
-		if (!spec.families.includes(adapter.family)) {
-			throw new LearnError(
-				`The LoRA target ${quoteFaultText(rawPair.target)} is not admitted by family ${quoteFaultText(adapter.family)}.`,
-				{ code: 'BINDING', context: { target: rawPair.target, family: adapter.family } },
-			)
-		}
-		const canonicalName =
-			adapter.family === 'qwen35'
-				? `${PEFT_BASE_QWEN35_PREFIX}${rawPair.layer}.${spec.module}.weight`
-				: `${PEFT_BASE_LAYERS_PREFIX}${rawPair.layer}.${spec.module}.weight`
-		const aliasName = `${PEFT_BASE_LAYERS_PREFIX}${rawPair.layer}.${spec.module}.weight`
-		const matched =
-			byName.get(canonicalName) ?? (adapter.family === 'qwen35' ? byName.get(aliasName) : undefined)
-		if (matched === undefined) {
-			throw new LearnError(
-				`The base safetensors file lacks target tensor ${quoteFaultText(canonicalName)}.`,
-				{ code: 'BINDING', context: { name: canonicalName, pair: rawPair.name } },
-			)
-		}
-		const [columns, rows] = matched.dimensions
-		if (matched.dimensions.length !== 2 || columns !== rawPair.columns || rows !== rawPair.rows) {
-			throw new LearnError(
-				`The adapter pair ${quoteFaultText(rawPair.name)} has shape [${rawPair.columns}, ${rawPair.rows}]; the base tensor ${quoteFaultText(matched.name)} has [${matched.dimensions.join(', ')}].`,
-				{
-					code: 'BINDING',
-					context: {
-						name: matched.name,
-						dimensions: [rawPair.columns, rawPair.rows],
-						expected: matched.dimensions,
+	const targetedAdapters = new Map<string, AdapterPair>()
+	if (adapter !== undefined) {
+		for (const rawPair of adapter.pairs) {
+			const spec = PEFT_TARGET_SPECS[rawPair.target]
+			if (!spec.families.includes(adapter.family)) {
+				throw new LearnError(
+					`The LoRA target ${quoteFaultText(rawPair.target)} is not admitted by family ${quoteFaultText(adapter.family)}.`,
+					{ code: 'BINDING', context: { target: rawPair.target, family: adapter.family } },
+				)
+			}
+			const canonicalName =
+				adapter.family === 'qwen35'
+					? `${PEFT_BASE_QWEN35_PREFIX}${rawPair.layer}.${spec.module}.weight`
+					: `${PEFT_BASE_LAYERS_PREFIX}${rawPair.layer}.${spec.module}.weight`
+			const aliasName = `${PEFT_BASE_LAYERS_PREFIX}${rawPair.layer}.${spec.module}.weight`
+			const matched =
+				byName.get(canonicalName) ??
+				(adapter.family === 'qwen35' ? byName.get(aliasName) : undefined)
+			if (matched === undefined) {
+				throw new LearnError(
+					`The base safetensors file lacks target tensor ${quoteFaultText(canonicalName)}.`,
+					{ code: 'BINDING', context: { name: canonicalName, pair: rawPair.name } },
+				)
+			}
+			const [columns, rows] = matched.dimensions
+			if (matched.dimensions.length !== 2 || columns !== rawPair.columns || rows !== rawPair.rows) {
+				throw new LearnError(
+					`The adapter pair ${quoteFaultText(rawPair.name)} has shape [${rawPair.columns}, ${rawPair.rows}]; the base tensor ${quoteFaultText(matched.name)} has [${matched.dimensions.join(', ')}].`,
+					{
+						code: 'BINDING',
+						context: {
+							name: matched.name,
+							dimensions: [rawPair.columns, rawPair.rows],
+							expected: matched.dimensions,
+						},
 					},
-				},
+				)
+			}
+			targetedAdapters.set(
+				matched.name,
+				permuteRotaryPair(permuteDeltaPair(rawPair, architecture, false), architecture, false),
 			)
 		}
-		targeted.set(
-			matched.name,
-			permuteRotaryPair(permuteDeltaPair(rawPair, architecture, false), architecture, false),
-		)
+	}
+	const targetedSections = new Map<string, SectionEntry>()
+	const appendedSections: Array<{
+		readonly name: string
+		readonly entry: SectionEntry
+		readonly format: SafetensorsFormat
+	}> = []
+	if (section !== undefined) {
+		const fallbackFormat = header.tensors[0]?.format ?? 'F32'
+		for (const rawEntry of section.entries) {
+			const spec = SECTION_SAFETENSORS_SPECS[rawEntry.target]
+			if (!spec.families.includes(section.family)) {
+				throw new LearnError(
+					`The section target ${quoteFaultText(rawEntry.target)} is not admitted by family ${quoteFaultText(section.family)}.`,
+					{ code: 'BINDING', context: { target: rawEntry.target, family: section.family } },
+				)
+			}
+			const canonicalName = spec.top
+				? rawEntry.target === 'output'
+					? spec.suffix
+					: section.family === 'qwen35'
+						? `model.language_model.${spec.suffix}`
+						: `model.${spec.suffix}`
+				: section.family === 'qwen35'
+					? `${PEFT_BASE_QWEN35_PREFIX}${rawEntry.layer}.${spec.suffix}`
+					: `${PEFT_BASE_LAYERS_PREFIX}${rawEntry.layer}.${spec.suffix}`
+			const aliasName = spec.top
+				? rawEntry.target === 'output'
+					? spec.suffix
+					: `model.${spec.suffix}`
+				: `${PEFT_BASE_LAYERS_PREFIX}${rawEntry.layer}.${spec.suffix}`
+			const matched =
+				byName.get(canonicalName) ??
+				(section.family === 'qwen35' ? byName.get(aliasName) : undefined)
+			const permuted = permuteSectionEntry(rawEntry, architecture, false)
+			const transformed =
+				rawEntry.target === 'ssm_a'
+					? {
+							...permuted,
+							values: Float32Array.from(permuted.values, (value) => {
+								if (value >= 0) {
+									throw new LearnError(
+										`The section target ${quoteFaultText(rawEntry.name)} holds non-negative decay ${value}; Hugging Face A_log requires negative ssm_a.`,
+										{ code: 'FORMAT', context: { name: rawEntry.name, value } },
+									)
+								}
+								return Math.fround(Math.log(-value))
+							}),
+						}
+					: permuted
+			if (matched === undefined) {
+				if (rawEntry.target === 'output') {
+					const embed =
+						byName.get('model.language_model.embed_tokens.weight') ??
+						byName.get('model.embed_tokens.weight')
+					if (
+						embed !== undefined &&
+						embed.dimensions.length === 2 &&
+						embed.dimensions[0] === rawEntry.columns &&
+						embed.dimensions[1] === rawEntry.rows
+					) {
+						appendedSections.push({
+							name: canonicalName,
+							entry: transformed,
+							format: embed.format ?? fallbackFormat,
+						})
+						continue
+					}
+				}
+				throw new LearnError(
+					`The base safetensors file lacks target tensor ${quoteFaultText(canonicalName)}.`,
+					{ code: 'BINDING', context: { name: canonicalName, entry: rawEntry.name } },
+				)
+			}
+			const shapeMatches =
+				rawEntry.rows === 1
+					? matched.dimensions.length === 1 && matched.dimensions[0] === rawEntry.columns
+					: rawEntry.target === 'ssm_conv1d'
+						? (matched.dimensions.length === 2 &&
+								matched.dimensions[0] === rawEntry.columns &&
+								matched.dimensions[1] === rawEntry.rows) ||
+							(matched.dimensions.length === 3 &&
+								matched.dimensions[0] === rawEntry.columns &&
+								matched.dimensions[1] === 1 &&
+								matched.dimensions[2] === rawEntry.rows)
+						: matched.dimensions.length === 2 &&
+							matched.dimensions[0] === rawEntry.columns &&
+							matched.dimensions[1] === rawEntry.rows
+			if (!shapeMatches) {
+				throw new LearnError(
+					`The section entry ${quoteFaultText(rawEntry.name)} has shape [${rawEntry.columns}, ${rawEntry.rows}]; the base tensor ${quoteFaultText(matched.name)} has [${matched.dimensions.join(', ')}].`,
+					{
+						code: 'BINDING',
+						context: {
+							name: matched.name,
+							dimensions: [rawEntry.columns, rawEntry.rows],
+							expected: matched.dimensions,
+						},
+					},
+				)
+			}
+			targetedSections.set(matched.name, transformed)
+		}
 	}
 	const headerEntries: Array<readonly [string, unknown]> = []
 	if (header.metadata !== undefined && Object.keys(header.metadata).length > 0) {
 		headerEntries.push(['__metadata__', header.metadata])
 	}
+	const plannedSafetensors: ReadonlyArray<{
+		readonly name: string
+		readonly dtype: SafetensorsFormat
+		readonly shape: readonly number[]
+		readonly byteLength: number
+	}> = [
+		...header.tensors.map((tensor) => ({
+			name: tensor.name,
+			dtype: tensor.format,
+			shape: tensor.dimensions.toReversed(),
+			byteLength: computeTensorBytes(tensor),
+		})),
+		...appendedSections.map((appended) => ({
+			name: appended.name,
+			dtype: appended.format,
+			shape: [appended.entry.rows, appended.entry.columns],
+			byteLength: appended.entry.values.length * GGUF_BLOCKS[appended.format].bytes,
+		})),
+	]
 	let outOffset = 0
-	for (let index = 0; index < header.tensors.length; index += 1) {
-		const tensor = header.tensors[index]
-		if (tensor === undefined) continue
-		const byteLength = computeTensorBytes(tensor)
+	for (let index = 0; index < plannedSafetensors.length; index += 1) {
+		const item = plannedSafetensors[index]
+		if (item === undefined) continue
 		headerEntries.push([
-			tensor.name,
+			item.name,
 			{
-				dtype: tensor.format,
-				shape: tensor.dimensions.toReversed(),
-				data_offsets: [outOffset, outOffset + byteLength],
+				dtype: item.dtype,
+				shape: item.shape,
+				data_offsets: [outOffset, outOffset + item.byteLength],
 			},
 		])
-		outOffset += byteLength
+		outOffset += item.byteLength
 	}
 	const headerBytes = UTF8_ENCODER.encode(JSON.stringify(Object.fromEntries(headerEntries)))
 	if (headerBytes.byteLength > SAFETENSORS_HEADER_LIMIT) {
@@ -5015,10 +5237,11 @@ export async function* mergeSafetensors(
 	yield headerBytes
 	for (const tensor of header.tensors) {
 		checkSignal(signal, 'The safetensors merge')
-		const pair = scale === 0 ? undefined : targeted.get(tensor.name)
+		const pair = scale === 0 ? undefined : targetedAdapters.get(tensor.name)
+		const patchEntry = targetedSections.get(tensor.name)
 		const srcStart = header.offset + tensor.offset
 		const totalBytes = computeTensorBytes(tensor)
-		if (pair === undefined) {
+		if (pair === undefined && patchEntry === undefined) {
 			for (let pos = 0; pos < totalBytes; pos += chunkBytes) {
 				checkSignal(signal, 'The safetensors merge')
 				const sliceLength = Math.min(chunkBytes, totalBytes - pos)
@@ -5026,42 +5249,62 @@ export async function* mergeSafetensors(
 			}
 			continue
 		}
-		const factor = scale * (pair.alpha / pair.rank)
-		const rowBytes = pair.columns * GGUF_BLOCKS[tensor.format].bytes
-		for (let rowStart = 0; rowStart < pair.rows; rowStart += stripRows) {
+		const columns = patchEntry?.columns ?? pair?.columns ?? 1
+		const rows = patchEntry?.rows ?? pair?.rows ?? 1
+		const factor = pair === undefined ? 0 : scale * (pair.alpha / pair.rank)
+		const rowBytes = columns * GGUF_BLOCKS[tensor.format].bytes
+		for (let rowStart = 0; rowStart < rows; rowStart += stripRows) {
 			checkSignal(signal, 'The safetensors merge')
-			const rowCount = Math.min(stripRows, pair.rows - rowStart)
-			const rawStrip = await source.read(
-				srcStart + rowStart * rowBytes,
-				rowCount * rowBytes,
-				signal,
-			)
-			const widened = widenTensor(rawStrip, tensor.format)
-			const merged = addLoRAStrip(widened, pair, rowStart, rowCount, factor)
+			const rowCount = Math.min(stripRows, rows - rowStart)
+			const baseStrip =
+				patchEntry !== undefined
+					? patchEntry.values.slice(rowStart * columns, (rowStart + rowCount) * columns)
+					: widenTensor(
+							await source.read(srcStart + rowStart * rowBytes, rowCount * rowBytes, signal),
+							tensor.format,
+						)
+			const merged =
+				pair !== undefined ? addLoRAStrip(baseStrip, pair, rowStart, rowCount, factor) : baseStrip
 			yield encodeSafetensorsValues(merged, tensor.format)
+		}
+	}
+	for (const appended of appendedSections) {
+		const { entry, format: outFormat } = appended
+		for (let rowStart = 0; rowStart < entry.rows; rowStart += stripRows) {
+			checkSignal(signal, 'The safetensors merge')
+			const rowCount = Math.min(stripRows, entry.rows - rowStart)
+			const strip = entry.values.slice(
+				rowStart * entry.columns,
+				(rowStart + rowCount) * entry.columns,
+			)
+			yield encodeSafetensorsValues(strip, outFormat)
 		}
 	}
 }
 
 /**
- * Streams a LoRA-merged GGUF v3 file from a base GGUF `ByteSourceInterface` and an
- * `AdapterInterface`, keeping untargeted quantized tensors unchanged and memory strictly bounded.
+ * Streams a LoRA- or section-merged (or combined) GGUF v3 file from a base GGUF
+ * `ByteSourceInterface`, keeping untargeted quantized tensors unchanged and memory strictly
+ * bounded.
  *
  * @remarks
- * Reads only the base GGUF header through `@orkestrel/learn`'s `readGGUF`, validates architecture
- * and adapter binding through `checkAdapterBinding` before yielding any byte, copies all metadata
- * verbatim, streams untargeted quantized tensors (`Q8_0`, `Q4_K`, `Q6_K`, `Q5_0`, and float
- * formats) byte-for-byte unchanged in `chunk`-byte slices, and widens and merges targeted tensors
- * row-strip by row-strip into `format` (`'F32'` default, `'BF16'`, `'Q8_0'`, or `'Q4_K'`) aligned
- * to the file's GGUF alignment. When effective scale is `0`, every tensor streams verbatim with its
- * original format.
+ * Reads only the base GGUF header through `@orkestrel/learn`'s `readGGUF`, validates architecture,
+ * adapter binding (`checkAdapterBinding`), and section binding (`checkSectionBinding`) before
+ * yielding any byte, copies all metadata verbatim, streams untargeted quantized tensors (`Q8_0`,
+ * `Q4_K`, `Q6_K`, `Q5_0`, and float formats) byte-for-byte unchanged in `chunk`-byte slices, and
+ * replaces full-rank `section` tensors, adds scaled LoRA `adapter` deltas, or both row-strip by
+ * row-strip into `format` (`'F32'` default, `'BF16'`, `'Q8_0'`, or `'Q4_K'`) aligned to the file's
+ * GGUF alignment. 1D section tensors (normalization gains, biases, and decay factors) and 4-tap
+ * convolutions keep `'F32'` when `format` is quantized so `@orkestrel/learn` and `llama.cpp` load
+ * them cleanly. When both `section` and `adapter` target the same tensor, `section` replaces the
+ * base weight first and `adapter` adds its scaled delta on top.
  *
- * @param options - The base byte source, adapter, output format, optional base/scale, slice sizes, and signal
+ * @param options - The base byte source, optional adapter and section, output format, optional base/scale, slice sizes, and signal
  * @returns An async generator yielding merged GGUF v3 file chunks
  *
  * @example
  * ```ts
- * for await (const chunk of mergeGGUF({ source, adapter, format: 'Q8_0' })) {
+ * for await (const chunk of mergeGGUF({ source, adapter, section, format: 'Q8_0' })) {
  * 	await sink.write(chunk)
  * }
  * ```
@@ -5069,8 +5312,19 @@ export async function* mergeSafetensors(
 export async function* mergeGGUF(
 	options: MergeGGUFOptions,
 ): AsyncGenerator<Uint8Array<ArrayBuffer>, void, void> {
-	const { source, adapter, base, signal } = options
+	const { source, adapter, section, base, signal } = options
 	checkSignal(signal, 'The GGUF merge')
+	if (adapter === undefined && section === undefined) {
+		throw new LearnError('The GGUF merge requires at least one of adapter or section.', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (adapter !== undefined && section !== undefined && adapter.family !== section.family) {
+		throw new LearnError(
+			`The adapter targets family ${quoteFaultText(adapter.family)}, while the section targets ${quoteFaultText(section.family)}.`,
+			{ code: 'BINDING', context: { adapter: adapter.family, section: section.family } },
+		)
+	}
 	const format: MergeGGUFFormat = options.format ?? 'F32'
 	if (!isMergeGGUFFormat(format)) {
 		throw new LearnError(
@@ -5078,7 +5332,7 @@ export async function* mergeGGUF(
 			{ code: 'ARGUMENT', context: { format } },
 		)
 	}
-	const scale = options.scale ?? adapter.scale
+	const scale = options.scale ?? adapter?.scale ?? 1
 	if (!isFiniteNumber(scale)) {
 		throw new LearnError(`The merge scale ${scale} must be a finite number.`, {
 			code: 'ARGUMENT',
@@ -5101,7 +5355,8 @@ export async function* mergeGGUF(
 	}
 	const headerSummary = await readGGUF(source, signal).then((header) => {
 		const architecture = readArchitecture(header.metadata)
-		checkAdapterBinding(adapter, architecture, base)
+		if (adapter !== undefined) checkAdapterBinding(adapter, architecture, base)
+		if (section !== undefined) checkSectionBinding(section, architecture, base)
 		const alignment = resolveAlignment(header.metadata.get(GGUF_KEYS.alignment)) ?? GGUF_ALIGNMENT
 		return {
 			alignment,
@@ -5112,70 +5367,171 @@ export async function* mergeGGUF(
 	})
 	const { alignment, metadataCount, offset: srcOffset, tensors: srcTensors } = headerSummary
 	const byName = new Map<string, GGUFTensor>(srcTensors.map((tensor) => [tensor.name, tensor]))
-	const targeted = new Map<string, AdapterPair>()
-	for (const pair of adapter.pairs) {
-		const baseTensor = byName.get(pair.name)
-		if (baseTensor === undefined) {
-			throw new LearnError(`The base GGUF file lacks target tensor ${quoteFaultText(pair.name)}.`, {
-				code: 'BINDING',
-				context: { name: pair.name },
-			})
-		}
-		if (
-			baseTensor.dimensions.length !== 2 ||
-			baseTensor.dimensions[0] !== pair.columns ||
-			baseTensor.dimensions[1] !== pair.rows
-		) {
-			throw new LearnError(
-				`The adapter pair ${quoteFaultText(pair.name)} has shape [${pair.columns}, ${pair.rows}]; the base GGUF tensor has [${baseTensor.dimensions.join(', ')}].`,
-				{
-					code: 'BINDING',
-					context: {
-						name: pair.name,
-						dimensions: [pair.columns, pair.rows],
-						expected: baseTensor.dimensions,
+	const targetedAdapters = new Map<string, AdapterPair>()
+	if (adapter !== undefined) {
+		for (const pair of adapter.pairs) {
+			const baseTensor = byName.get(pair.name)
+			if (baseTensor === undefined) {
+				throw new LearnError(
+					`The base GGUF file lacks target tensor ${quoteFaultText(pair.name)}.`,
+					{ code: 'BINDING', context: { name: pair.name } },
+				)
+			}
+			if (
+				baseTensor.dimensions.length !== 2 ||
+				baseTensor.dimensions[0] !== pair.columns ||
+				baseTensor.dimensions[1] !== pair.rows
+			) {
+				throw new LearnError(
+					`The adapter pair ${quoteFaultText(pair.name)} has shape [${pair.columns}, ${pair.rows}]; the base GGUF tensor has [${baseTensor.dimensions.join(', ')}].`,
+					{
+						code: 'BINDING',
+						context: {
+							name: pair.name,
+							dimensions: [pair.columns, pair.rows],
+							expected: baseTensor.dimensions,
+						},
 					},
-				},
-			)
+				)
+			}
+			if (!MERGE_SOURCE_FORMATS.includes(baseTensor.format)) {
+				throw new LearnError(
+					`The targeted base GGUF tensor ${quoteFaultText(pair.name)} uses unsupported format ${quoteFaultText(baseTensor.format)}.`,
+					{ code: 'UNSUPPORTED', context: { name: pair.name, format: baseTensor.format } },
+				)
+			}
+			const block = GGUF_BLOCKS[baseTensor.format]
+			if (pair.columns % block.elements !== 0) {
+				throw new LearnError(
+					`The targeted base GGUF tensor ${quoteFaultText(pair.name)} has width ${pair.columns}, not divisible by ${block.elements}.`,
+					{
+						code: 'FORMAT',
+						context: { name: pair.name, columns: pair.columns, block: block.elements },
+					},
+				)
+			}
+			const outBlock = GGUF_BLOCKS[format]
+			if (scale !== 0 && pair.columns % outBlock.elements !== 0) {
+				throw new LearnError(
+					`The merged ${format} tensor ${quoteFaultText(pair.name)} has width ${pair.columns}, not divisible by ${outBlock.elements}.`,
+					{
+						code: 'FORMAT',
+						context: { name: pair.name, columns: pair.columns, format, block: outBlock.elements },
+					},
+				)
+			}
+			targetedAdapters.set(pair.name, pair)
 		}
-		if (!MERGE_SOURCE_FORMATS.includes(baseTensor.format)) {
-			throw new LearnError(
-				`The targeted base GGUF tensor ${quoteFaultText(pair.name)} uses unsupported format ${quoteFaultText(baseTensor.format)}.`,
-				{ code: 'UNSUPPORTED', context: { name: pair.name, format: baseTensor.format } },
-			)
-		}
-		const block = GGUF_BLOCKS[baseTensor.format]
-		if (pair.columns % block.elements !== 0) {
-			throw new LearnError(
-				`The targeted base GGUF tensor ${quoteFaultText(pair.name)} has width ${pair.columns}, not divisible by ${block.elements}.`,
-				{
-					code: 'FORMAT',
-					context: { name: pair.name, columns: pair.columns, block: block.elements },
-				},
-			)
-		}
-		const outBlock = GGUF_BLOCKS[format]
-		if (scale !== 0 && pair.columns % outBlock.elements !== 0) {
-			throw new LearnError(
-				`The merged ${format} tensor ${quoteFaultText(pair.name)} has width ${pair.columns}, not divisible by ${outBlock.elements}.`,
-				{
-					code: 'FORMAT',
-					context: { name: pair.name, columns: pair.columns, format, block: outBlock.elements },
-				},
-			)
-		}
-		targeted.set(pair.name, pair)
 	}
+	const targetedSections = new Map<string, SectionEntry>()
+	const appendedSections: SectionEntry[] = []
+	if (section !== undefined) {
+		for (const entry of section.entries) {
+			const baseTensor = byName.get(entry.name)
+			if (baseTensor === undefined) {
+				if (entry.name === 'output.weight') {
+					const embed = byName.get('token_embd.weight')
+					if (
+						embed !== undefined &&
+						embed.dimensions.length === 2 &&
+						embed.dimensions[0] === entry.columns &&
+						embed.dimensions[1] === entry.rows
+					) {
+						const outBlock = GGUF_BLOCKS[format]
+						if (entry.columns % outBlock.elements !== 0) {
+							throw new LearnError(
+								`The merged ${format} tensor ${quoteFaultText(entry.name)} has width ${entry.columns}, not divisible by ${outBlock.elements}.`,
+								{
+									code: 'FORMAT',
+									context: {
+										name: entry.name,
+										columns: entry.columns,
+										format,
+										block: outBlock.elements,
+									},
+								},
+							)
+						}
+						appendedSections.push(entry)
+						continue
+					}
+				}
+				throw new LearnError(
+					`The base GGUF file lacks target tensor ${quoteFaultText(entry.name)}.`,
+					{ code: 'BINDING', context: { name: entry.name } },
+				)
+			}
+			const dimsMatch =
+				entry.rows === 1
+					? baseTensor.dimensions.length === 1 && baseTensor.dimensions[0] === entry.columns
+					: baseTensor.dimensions.length === 2 &&
+						baseTensor.dimensions[0] === entry.columns &&
+						baseTensor.dimensions[1] === entry.rows
+			if (!dimsMatch) {
+				throw new LearnError(
+					`The section entry ${quoteFaultText(entry.name)} has shape [${entry.columns}, ${entry.rows}]; the base GGUF tensor has [${baseTensor.dimensions.join(', ')}].`,
+					{
+						code: 'BINDING',
+						context: {
+							name: entry.name,
+							dimensions: [entry.columns, entry.rows],
+							expected: baseTensor.dimensions,
+						},
+					},
+				)
+			}
+			const keepFloat = entry.rows === 1 || entry.target === 'ssm_conv1d'
+			const outBlock = GGUF_BLOCKS[format]
+			if (!keepFloat && entry.columns % outBlock.elements !== 0) {
+				throw new LearnError(
+					`The merged ${format} tensor ${quoteFaultText(entry.name)} has width ${entry.columns}, not divisible by ${outBlock.elements}.`,
+					{
+						code: 'FORMAT',
+						context: {
+							name: entry.name,
+							columns: entry.columns,
+							format,
+							block: outBlock.elements,
+						},
+					},
+				)
+			}
+			targetedSections.set(entry.name, entry)
+		}
+	}
+	const plannedGGUF: ReadonlyArray<{
+		readonly name: string
+		readonly dimensions: readonly number[]
+		readonly format: GGUFFormat
+	}> = [
+		...srcTensors.map((tensor) => {
+			const hasAdapter = scale !== 0 && targetedAdapters.has(tensor.name)
+			const patchEntry = targetedSections.get(tensor.name)
+			const keepFloat =
+				patchEntry !== undefined && (patchEntry.rows === 1 || patchEntry.target === 'ssm_conv1d')
+			const nextFormat: GGUFFormat =
+				hasAdapter || patchEntry !== undefined
+					? keepFloat && (format === 'Q8_0' || format === 'Q4_K' || format === 'BF16')
+						? 'F32'
+						: format
+					: tensor.format
+			return { name: tensor.name, dimensions: tensor.dimensions, format: nextFormat }
+		}),
+		...appendedSections.map((entry) => ({
+			name: entry.name,
+			dimensions: [entry.columns, entry.rows],
+			format,
+		})),
+	]
 	const outTensors: GGUFTensor[] = []
 	let outOffset = 0
-	for (let index = 0; index < srcTensors.length; index += 1) {
-		const tensor = srcTensors[index]
-		if (tensor === undefined) continue
-		const nextFormat = scale !== 0 && targeted.has(tensor.name) ? format : tensor.format
+	for (let index = 0; index < plannedGGUF.length; index += 1) {
+		const spec = plannedGGUF[index]
+		if (spec === undefined) continue
 		const next: GGUFTensor = {
-			name: tensor.name,
-			dimensions: tensor.dimensions,
-			format: nextFormat,
+			name: spec.name,
+			dimensions: spec.dimensions,
+			format: spec.format,
 			offset: outOffset,
 		}
 		outTensors.push(next)
@@ -5233,9 +5589,10 @@ export async function* mergeGGUF(
 		const outTensor = outTensors[index]
 		if (srcTensor === undefined || outTensor === undefined) continue
 		const srcStart = srcOffset + srcTensor.offset
-		const pair = scale === 0 ? undefined : targeted.get(srcTensor.name)
+		const pair = scale === 0 ? undefined : targetedAdapters.get(srcTensor.name)
+		const patchEntry = targetedSections.get(srcTensor.name)
 		const outBytes = computeTensorBytes(outTensor)
-		if (pair === undefined) {
+		if (pair === undefined && patchEntry === undefined) {
 			const srcBytes = computeTensorBytes(srcTensor)
 			for (let pos = 0; pos < srcBytes; pos += chunkBytes) {
 				checkSignal(signal, 'The GGUF merge')
@@ -5243,21 +5600,45 @@ export async function* mergeGGUF(
 				yield await source.read(srcStart + pos, sliceLength, signal)
 			}
 		} else {
-			const factor = scale * (pair.alpha / pair.rank)
+			const columns = patchEntry?.columns ?? pair?.columns ?? 1
+			const rows = patchEntry?.rows ?? pair?.rows ?? 1
+			const factor = pair === undefined ? 0 : scale * (pair.alpha / pair.rank)
 			const block = GGUF_BLOCKS[srcTensor.format]
-			const rowBytes = (pair.columns / block.elements) * block.bytes
-			for (let rowStart = 0; rowStart < pair.rows; rowStart += stripRows) {
+			const rowBytes = (columns / block.elements) * block.bytes
+			const targetFormat: MergeGGUFFormat = isMergeGGUFFormat(outTensor.format)
+				? outTensor.format
+				: 'F32'
+			for (let rowStart = 0; rowStart < rows; rowStart += stripRows) {
 				checkSignal(signal, 'The GGUF merge')
-				const rowCount = Math.min(stripRows, pair.rows - rowStart)
-				const rawStrip = await source.read(
-					srcStart + rowStart * rowBytes,
-					rowCount * rowBytes,
-					signal,
-				)
-				const widened = widenTensor(rawStrip, srcTensor.format)
-				const merged = addLoRAStrip(widened, pair, rowStart, rowCount, factor)
-				yield encodeGGUFValues(merged, format)
+				const rowCount = Math.min(stripRows, rows - rowStart)
+				const baseStrip =
+					patchEntry !== undefined
+						? patchEntry.values.slice(rowStart * columns, (rowStart + rowCount) * columns)
+						: widenTensor(
+								await source.read(srcStart + rowStart * rowBytes, rowCount * rowBytes, signal),
+								srcTensor.format,
+							)
+				const merged =
+					pair !== undefined ? addLoRAStrip(baseStrip, pair, rowStart, rowCount, factor) : baseStrip
+				yield encodeGGUFValues(merged, targetFormat)
 			}
+		}
+		const pad = alignOffset(outBytes, alignment) - outBytes
+		if (pad > 0) yield new Uint8Array(pad)
+	}
+	for (let index = 0; index < appendedSections.length; index += 1) {
+		const entry = appendedSections[index]
+		const outTensor = outTensors[srcTensors.length + index]
+		if (entry === undefined || outTensor === undefined) continue
+		const outBytes = computeTensorBytes(outTensor)
+		for (let rowStart = 0; rowStart < entry.rows; rowStart += stripRows) {
+			checkSignal(signal, 'The GGUF merge')
+			const rowCount = Math.min(stripRows, entry.rows - rowStart)
+			const strip = entry.values.slice(
+				rowStart * entry.columns,
+				(rowStart + rowCount) * entry.columns,
+			)
+			yield encodeGGUFValues(strip, format)
 		}
 		const pad = alignOffset(outBytes, alignment) - outBytes
 		if (pad > 0) yield new Uint8Array(pad)
@@ -6260,4 +6641,891 @@ export async function combineAdapters(
 		scale: 1,
 		pairs: combinedPairs,
 	})
+}
+
+/**
+ * Permutes one full-rank `SectionEntry` between GGUF layout and Hugging Face safetensors layout
+ * for `llama` rotary projections (`attn_q`, `attn_k`) and `qwen35` grouped-value DeltaNet
+ * projections (`values !== keys`).
+ *
+ * @remarks
+ * Inverts GGUF adjacent-pair rotary rows through `deinterleaveRotary` when `toGGUF` is `false`
+ * (and applies `interleaveRotary` when `toGGUF` is `true`). On `qwen35` architectures with
+ * `delta.values !== delta.keys`, permutes value-head blocks across `attn_qkv`, `attn_gate`,
+ * `ssm_alpha`, `ssm_beta`, `ssm_conv1d`, `ssm_dt`, `ssm_a`, and `ssm_out`. Returns `entry`
+ * unchanged when `architecture` is absent or no layout transform applies.
+ *
+ * @param entry - The full-rank section tensor entry
+ * @param architecture - Optional base decoder architecture carrying head counts
+ * @param toGGUF - If `true`, converts Hugging Face order to GGUF order; if `false`, GGUF to Hugging Face
+ * @returns The layout-permuted `SectionEntry`
+ *
+ * @example
+ * ```ts
+ * permuteSectionEntry(entry, undefined, false) === entry // true
+ * ```
+ */
+export function permuteSectionEntry(
+	entry: SectionEntry,
+	architecture: Architecture | undefined,
+	toGGUF: boolean,
+): SectionEntry {
+	if (architecture === undefined) return entry
+	if (
+		ARCHITECTURE_FAMILIES[architecture.family].interleaved &&
+		(entry.target === 'attn_q' || entry.target === 'attn_k')
+	) {
+		const heads = entry.target === 'attn_q' ? architecture.queries : architecture.groups
+		const expectedRows = heads * architecture.head
+		if (entry.rows !== expectedRows) {
+			throw new LearnError(
+				`The ${entry.target} section entry ${quoteFaultText(entry.name)} has ${entry.rows} rows; expected ${expectedRows}.`,
+				{
+					code: 'BINDING',
+					context: { name: entry.name, rows: entry.rows, expected: expectedRows },
+				},
+			)
+		}
+		const bytes = new Uint8Array(
+			entry.values.buffer,
+			entry.values.byteOffset,
+			entry.values.byteLength,
+		)
+		const rowBytes = entry.columns * 4
+		const reordered = toGGUF
+			? interleaveRotary(bytes, heads, rowBytes)
+			: deinterleaveRotary(bytes, heads, rowBytes)
+		return { ...entry, values: new Float32Array(reordered.buffer) }
+	}
+	const delta = architecture.delta
+	if (delta === undefined || delta.values === delta.keys) return entry
+	const { keys, values, head } = delta
+	if (
+		!isSafeInteger(keys) ||
+		keys < 1 ||
+		!isSafeInteger(values) ||
+		values < 1 ||
+		values % keys !== 0 ||
+		!isSafeInteger(head) ||
+		head < 1
+	) {
+		throw new LearnError('The delta architecture head counts are invalid for permutation.', {
+			code: 'FORMAT',
+			context: { keys, values, head },
+		})
+	}
+	if (entry.target === 'attn_qkv' || entry.target === 'ssm_conv1d') {
+		const prefixRows = 2 * keys * head
+		const expectedRows = prefixRows + values * head
+		if (entry.rows !== expectedRows) {
+			throw new LearnError(
+				`The ${entry.target} section entry ${quoteFaultText(entry.name)} has ${entry.rows} rows; expected ${expectedRows}.`,
+				{
+					code: 'BINDING',
+					context: { name: entry.name, rows: entry.rows, expected: expectedRows },
+				},
+			)
+		}
+		const prefixFloats = prefixRows * entry.columns
+		const valueSlice = permuteHeadBlocks(
+			entry.values.subarray(prefixFloats),
+			1,
+			values,
+			keys,
+			head * entry.columns,
+			toGGUF,
+		)
+		const out = new Float32Array(entry.values.length)
+		out.set(entry.values.subarray(0, prefixFloats), 0)
+		out.set(valueSlice, prefixFloats)
+		return { ...entry, values: out }
+	}
+	if (entry.target === 'attn_gate') {
+		const expectedRows = values * head
+		if (entry.rows !== expectedRows) {
+			throw new LearnError(
+				`The attn_gate section entry ${quoteFaultText(entry.name)} has ${entry.rows} rows; expected ${expectedRows}.`,
+				{
+					code: 'BINDING',
+					context: { name: entry.name, rows: entry.rows, expected: expectedRows },
+				},
+			)
+		}
+		return {
+			...entry,
+			values: permuteHeadBlocks(entry.values, 1, values, keys, head * entry.columns, toGGUF),
+		}
+	}
+	if (entry.target === 'ssm_alpha' || entry.target === 'ssm_beta') {
+		if (entry.rows !== values) {
+			throw new LearnError(
+				`The ${entry.target} section entry ${quoteFaultText(entry.name)} has ${entry.rows} rows; expected ${values}.`,
+				{ code: 'BINDING', context: { name: entry.name, rows: entry.rows, expected: values } },
+			)
+		}
+		return {
+			...entry,
+			values: permuteHeadBlocks(entry.values, 1, values, keys, entry.columns, toGGUF),
+		}
+	}
+	if (entry.target === 'ssm_dt' || entry.target === 'ssm_a') {
+		if (entry.columns !== values) {
+			throw new LearnError(
+				`The ${entry.target} section entry ${quoteFaultText(entry.name)} has ${entry.columns} columns; expected ${values}.`,
+				{
+					code: 'BINDING',
+					context: { name: entry.name, columns: entry.columns, expected: values },
+				},
+			)
+		}
+		return {
+			...entry,
+			values: permuteHeadBlocks(entry.values, 1, values, keys, 1, toGGUF),
+		}
+	}
+	if (entry.target === 'ssm_out') {
+		const expectedColumns = values * head
+		if (entry.columns !== expectedColumns) {
+			throw new LearnError(
+				`The ssm_out section entry ${quoteFaultText(entry.name)} has ${entry.columns} columns; expected ${expectedColumns}.`,
+				{
+					code: 'BINDING',
+					context: { name: entry.name, columns: entry.columns, expected: expectedColumns },
+				},
+			)
+		}
+		return {
+			...entry,
+			values: permuteHeadBlocks(entry.values, entry.rows, values, keys, head, toGGUF),
+		}
+	}
+	return entry
+}
+
+/**
+ * Serializes validated full-rank section patch options or a live `SectionInterface` into a GGUF v3
+ * section patch file (`general.type = "patch"`, `orkestrel.patch.version = 1`, optional
+ * `orkestrel.base`) readable by `readSectionGGUF` and `@orkestrel/learn`'s `createSection`.
+ *
+ * @remarks
+ * Admits `'F32'` (default), `'BF16'`, and `'Q8_0'`. When `format` is `'Q8_0'`, 1D tensors and
+ * tensors whose column width is not a multiple of 32 are stored as `'F32'` so normalization gains,
+ * biases, and 4-tap convolutions round-trip losslessly alongside `Q8_0`-compressed weight matrices.
+ * Entries are ordered canonically by ascending layer and `SECTION_TARGETS` order, with top-level
+ * entries trailing.
+ *
+ * @param options - The validated section options or live section patch
+ * @param format - Storage format for full-rank patch tensors (`'F32'`, `'BF16'`, or `'Q8_0'`). Default: `'F32'`
+ * @returns The serialized GGUF v3 section patch bytes
+ *
+ * @example
+ * ```ts
+ * const bytes = buildSectionGGUF(section, 'BF16')
+ * ```
+ */
+export function buildSectionGGUF(
+	options: SectionOptions | SectionInterface,
+	format: SectionFormat = 'F32',
+): Uint8Array<ArrayBuffer> {
+	const normalized: SectionOptions = {
+		digest: options.digest,
+		family: options.family,
+		entries: options.entries,
+		...(options.base === undefined ? {} : { base: options.base }),
+	}
+	checkSectionOptions(normalized)
+	if (!isSectionFormat(format)) {
+		throw new LearnError(
+			`The section patch format ${quoteFaultText(String(format))} must be "F32", "BF16", or "Q8_0".`,
+			{ code: 'ARGUMENT', context: { format } },
+		)
+	}
+	const ordered = [...options.entries].toSorted((left, right) => {
+		const leftLayer = left.layer ?? Number.POSITIVE_INFINITY
+		const rightLayer = right.layer ?? Number.POSITIVE_INFINITY
+		return (
+			leftLayer - rightLayer ||
+			SECTION_TARGETS.indexOf(left.target) - SECTION_TARGETS.indexOf(right.target)
+		)
+	})
+	const metadata = new Map<string, GGUFValue>([
+		[SECTION_KEYS.role, { encoding: 'string', value: SECTION_PATCH_TYPE }],
+		[SECTION_KEYS.version, { encoding: 'uint32', value: SECTION_PATCH_VERSION }],
+		[GGUF_KEYS.architecture, { encoding: 'string', value: options.family }],
+		[GGUF_KEYS.alignment, { encoding: 'uint32', value: GGUF_ALIGNMENT }],
+		...(options.base === undefined
+			? []
+			: [[SECTION_KEYS.base, { encoding: 'string', value: options.base }] as const]),
+	])
+	const items = ordered.map((entry) => {
+		const dimensions = entry.rows === 1 ? [entry.columns] : [entry.columns, entry.rows]
+		const tensorFormat: SectionFormat =
+			format === 'Q8_0' && (entry.rows === 1 || entry.columns % GGUF_BLOCKS.Q8_0.elements !== 0)
+				? 'F32'
+				: format
+		return {
+			name: entry.name,
+			dimensions,
+			format: tensorFormat,
+			bytes: encodeGGUFValues(entry.values, tensorFormat),
+		}
+	})
+	const tensors: GGUFTensor[] = []
+	let offset = 0
+	for (let index = 0; index < items.length; index += 1) {
+		const item = items[index]
+		if (item === undefined) continue
+		tensors.push({
+			name: item.name,
+			dimensions: item.dimensions,
+			format: item.format,
+			offset,
+		})
+		offset = alignOffset(offset + item.bytes.byteLength, GGUF_ALIGNMENT)
+	}
+	const data = new Uint8Array(offset)
+	for (let index = 0; index < items.length; index += 1) {
+		const item = items[index]
+		const tensor = tensors[index]
+		if (item === undefined || tensor === undefined) continue
+		data.set(item.bytes, tensor.offset)
+	}
+	return buildGGUF(metadata, tensors, data)
+}
+
+/**
+ * Reads and validates a GGUF v3 full-rank section patch from a `ByteSourceInterface`, returning an
+ * immutable `SectionInterface` and verifying optional architecture and base bindings.
+ *
+ * @remarks
+ * Delegates GGUF v3 decoding (`general.type = "patch"`, `orkestrel.patch.version = 1`, `F32`/`BF16`/
+ * `Q8_0` widening) to `@orkestrel/learn`'s `readSection`, wraps the result in `new Section(...)`,
+ * and verifies `options.architecture` and `options.base` through `checkSectionBinding` (refusing
+ * mismatches with `BINDING`). Works identically in Node and Chromium.
+ *
+ * @param source - The byte source holding the GGUF v3 section patch
+ * @param options - Optional architecture binding, base digest binding, and abort signal
+ * @returns The immutable `SectionInterface`
+ *
+ * @example
+ * ```ts
+ * const patch = await readSectionGGUF(new MemorySource(bytes), { architecture, base })
+ * await backbone.section(patch)
+ * ```
+ */
+export async function readSectionGGUF(
+	source: ByteSourceInterface,
+	options: SectionReadOptions = {},
+): Promise<SectionInterface> {
+	checkSignal(options.signal, 'The section patch read')
+	const parsed = await readSection(source, options.signal)
+	const patch = new Section(parsed)
+	if (options.architecture !== undefined) {
+		checkSectionBinding(patch, options.architecture, options.base)
+	} else if (
+		options.base !== undefined &&
+		patch.base !== undefined &&
+		patch.base !== options.base
+	) {
+		throw new LearnError(
+			`The section patch binds to base ${quoteFaultText(patch.base)}, not expected ${quoteFaultText(options.base)}.`,
+			{ code: 'BINDING', context: { patch: patch.base, expected: options.base } },
+		)
+	}
+	return patch
+}
+
+/**
+ * Computes the learning rate for 1-based optimizer step `step` out of `total` steps under linear
+ * warmup followed by `'cosine'` or `'constant'` schedule.
+ *
+ * @remarks
+ * During warmup (`warmup > 0 && step <= warmup`), scales linearly as `rate * (step / warmup)`.
+ * After warmup, `'constant'` returns `rate` and `'cosine'` decays along
+ * `0.5 * rate * (1 + cos(pi * (step - warmup) / max(1, total - warmup)))`.
+ *
+ * @param step - The 1-based optimizer step index
+ * @param total - The total planned optimizer steps
+ * @param rate - The peak non-negative finite learning rate
+ * @param warmup - The non-negative integer linear warmup step count
+ * @param schedule - The post-warmup schedule (`'cosine'` or `'constant'`)
+ * @returns The step's non-negative learning rate
+ *
+ * @example
+ * ```ts
+ * computeFinetunerRate(1, 10, 0.001, 2, 'cosine') // 0.0005
+ * ```
+ */
+export function computeFinetunerRate(
+	step: number,
+	total: number,
+	rate: number,
+	warmup: number,
+	schedule: FinetunerSchedule,
+): number {
+	if (!matchesCount(step, 1) || !matchesCount(total, 1)) {
+		throw new LearnError(
+			`The step (${step}) and total (${total}) must be positive safe integers.`,
+			{ code: 'ARGUMENT', context: { step, total } },
+		)
+	}
+	if (!isFiniteNumber(rate) || rate < 0) {
+		throw new LearnError(`The learning rate ${rate} must be a non-negative finite number.`, {
+			code: 'ARGUMENT',
+			context: { rate },
+		})
+	}
+	if (!isSafeInteger(warmup) || warmup < 0) {
+		throw new LearnError(`The warmup step count ${warmup} must be a non-negative integer.`, {
+			code: 'ARGUMENT',
+			context: { warmup },
+		})
+	}
+	if (!isFinetunerSchedule(schedule)) {
+		throw new LearnError(
+			`The learning rate schedule ${quoteFaultText(String(schedule))} must be "cosine" or "constant".`,
+			{ code: 'ARGUMENT', context: { schedule } },
+		)
+	}
+	if (warmup > 0 && step <= warmup) {
+		return rate * (step / warmup)
+	}
+	if (schedule === 'constant' || total <= warmup) {
+		return rate
+	}
+	const span = Math.max(1, total - warmup)
+	const progress = Math.min(1, Math.max(0, (step - warmup) / span))
+	return rate * 0.5 * (1 + Math.cos(Math.PI * progress))
+}
+
+/**
+ * Validates and resolves a `FinetunerOptions` record into checked `FinetunerSettings` with every
+ * default applied.
+ *
+ * @remarks
+ * Refuses invalid modes, base digests, optimizer hyperparameters, loop bounds, fold settings,
+ * mode/plan mismatches (such as `mode: 'adapter'` carrying `section` settings), or invalid
+ * checkpoint intervals and identifiers with the `ARGUMENT` code.
+ *
+ * @param options - The finetuner configuration to validate
+ * @returns The resolved `FinetunerSettings`
+ *
+ * @example
+ * ```ts
+ * resolveFinetunerSettings(options).optimizer.rate // 0.0001
+ * ```
+ */
+export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSettings {
+	if (!isRecord(options)) {
+		throw new LearnError('The finetuner options must be a plain object.', { code: 'ARGUMENT' })
+	}
+	const { mode, architecture, base, optimizer, loop, adapter, section, checkpoint } = options
+	if (!isCheckpointMode(mode)) {
+		throw new LearnError(
+			`The finetuner mode ${quoteFaultText(String(mode))} must be "adapter" or "section".`,
+			{ code: 'ARGUMENT', context: { mode } },
+		)
+	}
+	if (!isString(base) || !SHA256_PATTERN.test(base)) {
+		throw new LearnError(
+			`The finetuner base digest ${quoteFaultText(String(base))} must be a 64-character lowercase SHA-256 hex digest.`,
+			{ code: 'ARGUMENT', context: { base } },
+		)
+	}
+	const rate = optimizer?.rate ?? FINETUNER_RATE
+	const decay = optimizer?.decay ?? FINETUNER_DECAY
+	const first = optimizer?.first ?? FINETUNER_FIRST
+	const second = optimizer?.second ?? FINETUNER_SECOND
+	const epsilon = optimizer?.epsilon ?? FINETUNER_EPSILON
+	const clip = optimizer?.clip ?? FINETUNER_CLIP
+	const warmup = optimizer?.warmup ?? FINETUNER_WARMUP
+	const schedule = optimizer?.schedule ?? 'cosine'
+	if (!isFiniteNumber(rate) || rate < 0) {
+		throw new LearnError(`The optimizer rate ${rate} must be a non-negative finite number.`, {
+			code: 'ARGUMENT',
+			context: { rate },
+		})
+	}
+	if (!isFiniteNumber(decay) || decay < 0) {
+		throw new LearnError(`The optimizer decay ${decay} must be a non-negative finite number.`, {
+			code: 'ARGUMENT',
+			context: { decay },
+		})
+	}
+	if (!isFiniteNumber(first) || first < 0 || first >= 1) {
+		throw new LearnError(`The optimizer first moment ${first} must lie in [0, 1).`, {
+			code: 'ARGUMENT',
+			context: { first },
+		})
+	}
+	if (!isFiniteNumber(second) || second < 0 || second >= 1) {
+		throw new LearnError(`The optimizer second moment ${second} must lie in [0, 1).`, {
+			code: 'ARGUMENT',
+			context: { second },
+		})
+	}
+	if (!isFiniteNumber(epsilon) || epsilon <= 0) {
+		throw new LearnError(`The optimizer epsilon ${epsilon} must be a positive finite number.`, {
+			code: 'ARGUMENT',
+			context: { epsilon },
+		})
+	}
+	if (!isFiniteNumber(clip) || clip < 0) {
+		throw new LearnError(`The optimizer clip ${clip} must be a non-negative finite number.`, {
+			code: 'ARGUMENT',
+			context: { clip },
+		})
+	}
+	if (!isSafeInteger(warmup) || warmup < 0) {
+		throw new LearnError(`The optimizer warmup ${warmup} must be a non-negative integer.`, {
+			code: 'ARGUMENT',
+			context: { warmup },
+		})
+	}
+	if (!isFinetunerSchedule(schedule)) {
+		throw new LearnError(
+			`The optimizer schedule ${quoteFaultText(String(schedule))} must be "cosine" or "constant".`,
+			{ code: 'ARGUMENT', context: { schedule } },
+		)
+	}
+	const epochs = loop?.epochs ?? FINETUNER_EPOCHS
+	const batch = loop?.batch ?? FINETUNER_BATCH
+	const segment = loop?.segment ?? BACKWARD_SEGMENT
+	const limit = loop?.limit ?? FINETUNER_LIMIT
+	const steps = loop?.steps
+	const seed = loop?.seed ?? FINETUNER_SEED
+	const folds = loop?.folds
+	const fold = loop?.fold
+	if (!matchesCount(epochs, 1)) {
+		throw new LearnError(`The loop epochs ${epochs} must be a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { epochs },
+		})
+	}
+	if (!matchesCount(batch, 1)) {
+		throw new LearnError(`The loop batch size ${batch} must be a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { batch },
+		})
+	}
+	if (!matchesCount(segment, 1)) {
+		throw new LearnError(`The loop segment width ${segment} must be a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { segment },
+		})
+	}
+	if (!matchesCount(limit, 2)) {
+		throw new LearnError(`The loop token limit ${limit} must be an integer of at least 2.`, {
+			code: 'ARGUMENT',
+			context: { limit },
+		})
+	}
+	if (steps !== undefined && !matchesCount(steps, 1)) {
+		throw new LearnError(`The loop steps cap ${steps} must be a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { steps },
+		})
+	}
+	if (!isSafeInteger(seed) || seed < 0 || seed > 0xffff_ffff) {
+		throw new LearnError(`The loop seed ${seed} must be an unsigned 32-bit integer.`, {
+			code: 'ARGUMENT',
+			context: { seed },
+		})
+	}
+	if (folds !== undefined) {
+		if (!matchesCount(folds, 2)) {
+			throw new LearnError(`The loop folds count ${folds} must be an integer of at least 2.`, {
+				code: 'ARGUMENT',
+				context: { folds },
+			})
+		}
+		const resolvedFold = fold ?? 0
+		if (!isSafeInteger(resolvedFold) || resolvedFold < 0 || resolvedFold >= folds) {
+			throw new LearnError(
+				`The loop fold ${resolvedFold} must be an integer from 0 to ${folds - 1}.`,
+				{ code: 'ARGUMENT', context: { fold: resolvedFold, folds } },
+			)
+		}
+	} else if (fold !== undefined) {
+		throw new LearnError('The loop fold option requires loop.folds to be set.', {
+			code: 'ARGUMENT',
+			context: { fold },
+		})
+	}
+	const plan: TrainPlan = {
+		mode,
+		segment,
+		...(adapter === undefined ? {} : { adapter: { ...adapter, seed } }),
+		...(section === undefined ? {} : { section }),
+	}
+	checkTrainPlan(plan, architecture)
+	if (checkpoint !== undefined) {
+		if (!isRecord(checkpoint) || !isObject(checkpoint.store)) {
+			throw new LearnError('The checkpoint configuration requires a CheckpointStoreInterface.', {
+				code: 'ARGUMENT',
+			})
+		}
+		checkCheckpointId(checkpoint.id)
+		if (!matchesCount(checkpoint.every, 1)) {
+			throw new LearnError(
+				`The checkpoint interval ${checkpoint.every} must be a positive integer.`,
+				{ code: 'ARGUMENT', context: { every: checkpoint.every } },
+			)
+		}
+		if (checkpoint.resume !== undefined && !isBoolean(checkpoint.resume)) {
+			throw new LearnError('The checkpoint resume flag must be a boolean.', { code: 'ARGUMENT' })
+		}
+	}
+	return {
+		mode,
+		base,
+		optimizer: { rate, decay, first, second, epsilon, clip, warmup, schedule },
+		loop: {
+			epochs,
+			batch,
+			segment,
+			limit,
+			...(steps === undefined ? {} : { steps }),
+			seed,
+			...(folds === undefined ? {} : { folds, fold: fold ?? 0 }),
+		},
+		...(adapter === undefined ? {} : { adapter }),
+		...(section === undefined ? {} : { section }),
+		...(checkpoint === undefined
+			? {}
+			: {
+					checkpoint: {
+						store: checkpoint.store,
+						id: checkpoint.id,
+						every: checkpoint.every,
+						resume: checkpoint.resume ?? false,
+					},
+				}),
+	}
+}
+
+/**
+ * Validates every `FinetuneRow` (including `checkRowProvenance`), renders any `messages` row
+ * through `ChatTemplate` or `@orkestrel/template`, and tokenizes `(prompt, completion)` pairs into
+ * prompt-masked `TokenSpan` records before step 1.
+ *
+ * @remarks
+ * Refuses empty row lists, malformed rows, hosted-model provenance markers, missing templates when
+ * `messages` is used, empty prompt or completion encodings, and spans exceeding `limit` tokens
+ * with the `ARGUMENT` code.
+ *
+ * @param rows - The fine-tuning rows to validate and tokenize
+ * @param tokenizer - The tokenizer encoding prompts and completions
+ * @param limit - The maximum admitted token length per example
+ * @param template - Optional `ChatTemplateInterface`, compiled `TemplateTreeInterface`, or Jinja source
+ * @returns Prompt-masked `TokenSpan` records in row order
+ *
+ * @example
+ * ```ts
+ * const spans = admitFinetuneRows(rows, backbone.tokenizer, 512)
+ * spans[0]?.prompt // number of masked prompt tokens
+ * ```
+ */
+export function admitFinetuneRows(
+	rows: readonly FinetuneRow[],
+	tokenizer: TokenizerInterface,
+	limit: number,
+	template?: ChatTemplateInterface | TemplateTreeInterface | TemplateDocument | string,
+): readonly TokenSpan[] {
+	if (!isArray(rows) || rows.length === 0) {
+		throw new LearnError('The finetuner received no rows; pass at least one supervised row.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const templateDoc: TemplateDocument | undefined =
+		template === undefined
+			? undefined
+			: isString(template)
+				? compileTemplate(template)
+				: isTemplateDocument(template)
+					? template
+					: 'document' in template && isTemplateDocument(template.document)
+						? template.document
+						: undefined
+	const chatTemplate: ChatTemplateInterface | undefined =
+		template !== undefined &&
+		!isString(template) &&
+		'render' in template &&
+		'source' in template &&
+		isFunction(template.render)
+			? template
+			: undefined
+	return rows.map((row, index) => {
+		if (!isFinetuneRow(row)) {
+			throw new LearnError(
+				`The finetune row at index ${index} is malformed: pass either "prompt" or "messages", a string "completion", optional non-empty "group"/"label", and a local "provenance".`,
+				{ code: 'ARGUMENT', context: { row: index } },
+			)
+		}
+		checkRowProvenance(row.provenance)
+		const promptText =
+			row.prompt !== undefined
+				? row.prompt
+				: renderFinetunePrompt(row.messages ?? [], index, chatTemplate, templateDoc)
+		if (
+			!matchesTokenBound(tokenizer, promptText, limit) ||
+			!matchesTokenBound(tokenizer, row.completion, limit)
+		) {
+			throw new LearnError(
+				`The finetune row at index ${index} exceeds the ${limit}-token UTF-8 bound.`,
+				{ code: 'ARGUMENT', context: { row: index, limit } },
+			)
+		}
+		const promptTokens = tokenizer.encode(promptText)
+		const completionTokens = tokenizer.encode(row.completion)
+		if (promptTokens.length === 0) {
+			throw new LearnError(
+				`The finetune row at index ${index} encoded an empty prompt; prompt masking requires at least 1 prompt token.`,
+				{ code: 'ARGUMENT', context: { row: index } },
+			)
+		}
+		if (completionTokens.length === 0) {
+			throw new LearnError(
+				`The finetune row at index ${index} encoded an empty completion; loss requires at least 1 completion token.`,
+				{ code: 'ARGUMENT', context: { row: index } },
+			)
+		}
+		const total = promptTokens.length + completionTokens.length
+		if (total > limit) {
+			throw new LearnError(
+				`The finetune row at index ${index} encodes to ${total} tokens, past the limit of ${limit}.`,
+				{ code: 'ARGUMENT', context: { row: index, tokens: total, limit } },
+			)
+		}
+		const tokens = new Uint32Array(total)
+		tokens.set(promptTokens, 0)
+		tokens.set(completionTokens, promptTokens.length)
+		return { tokens, prompt: promptTokens.length }
+	})
+}
+
+/**
+ * Renders one chat-message fine-tuning row into prompt text through either a `ChatTemplateInterface`
+ * or a compiled `@orkestrel/template` tree.
+ *
+ * @param messages - The conversation messages to render
+ * @param rowIndex - Zero-based row index reported in error context
+ * @param chatTemplate - Optional `ChatTemplateInterface`
+ * @param compiledTemplate - Optional compiled `@orkestrel/template` tree
+ * @returns The rendered prompt text
+ *
+ * @example
+ * ```ts
+ * renderFinetunePrompt([{ id: '1', role: 'user', content: 'hi' }], 0, undefined, tree)
+ * ```
+ */
+export function renderFinetunePrompt(
+	messages: readonly Message[],
+	rowIndex: number,
+	chatTemplate: ChatTemplateInterface | undefined,
+	compiledTemplate: TemplateDocument | undefined,
+): string {
+	if (chatTemplate !== undefined) {
+		return chatTemplate.render(messages, { addGenerationPrompt: true })
+	}
+	if (compiledTemplate !== undefined) {
+		const evaluated = attempt(() =>
+			evaluateTemplate(compiledTemplate, {
+				messages: buildChatMessages(messages),
+				add_generation_prompt: true,
+			}),
+		)
+		if (!evaluated.success) {
+			throw new LearnError(
+				`The finetune row at index ${rowIndex} failed template rendering: ${isTemplateError(evaluated.error) ? evaluated.error.message : String(evaluated.error)}`,
+				{ code: 'ARGUMENT', context: { row: rowIndex }, cause: evaluated.error },
+			)
+		}
+		return evaluated.value
+	}
+	throw new LearnError(
+		`The finetune row at index ${rowIndex} carries messages, which require options.template.`,
+		{ code: 'ARGUMENT', context: { row: rowIndex } },
+	)
+}
+
+/**
+ * Computes the deterministic SHA-256 dataset digest binding a sequence of `FinetuneRow` records to
+ * a resumable training checkpoint.
+ *
+ * @param rows - The admitted fine-tuning rows in order
+ * @returns The 64-character lowercase hexadecimal SHA-256 digest
+ *
+ * @example
+ * ```ts
+ * (await computeFinetuneDatasetDigest(rows)).length // 64
+ * ```
+ */
+export async function computeFinetuneDatasetDigest(rows: readonly FinetuneRow[]): Promise<Digest> {
+	const canonical = canonicalStringify(
+		rows.map((row) => ({
+			...(row.prompt === undefined ? {} : { prompt: row.prompt }),
+			...(row.messages === undefined ? {} : { messages: row.messages }),
+			completion: row.completion,
+			...(row.group === undefined ? {} : { group: row.group }),
+			...(row.label === undefined ? {} : { label: row.label }),
+			provenance: row.provenance,
+		})),
+	)
+	return digestBytes(UTF8_ENCODER.encode(canonical ?? '[]'))
+}
+
+/**
+ * Attributes per-block and per-target gradient-norm sensitivity over frozen base weights through a
+ * `BackwardInterface` and development `TokenSpan` rows, ranking highest-sensitivity decoder blocks
+ * and targets to guide static surgical `mode: 'section'` selection.
+ *
+ * @remarks
+ * Configures the backward engine in static `mode: 'section'`, accumulates exact gradients across
+ * every development `TokenSpan`, captures the unclipped mean gradient per target through a
+ * zero-rate (`rate: 0, decay: 0, first: 0, second: 0, clip: 0`) step so parameters remain
+ * unchanged, snapshots the captured gradients, and ranks both individual targets and per-block
+ * aggregates by descending L2 norm. Refuses empty `examples` with `ARGUMENT` and respects `signal`
+ * with `ABORT`.
+ *
+ * @param options - The backward engine, architecture, development `TokenSpan` rows, optional layer/target filters, and signal
+ * @returns Ranked per-block and per-target gradient-norm attributions and mean cross-entropy loss
+ *
+ * @example
+ * ```ts
+ * const trace = await traceSections({ backward, architecture, examples })
+ * const topLayers = trace.blocks.slice(0, 2).map((block) => block.layer)
+ * ```
+ */
+export async function traceSections(options: SectionTraceOptions): Promise<SectionTraceResult> {
+	const { backward, architecture, examples, layers, targets, norms, segment, signal } = options
+	checkSignal(signal, 'The section trace')
+	if (!isArray(examples) || examples.length === 0) {
+		throw new LearnError('Section tracing requires at least one development TokenSpan example.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const plan: TrainPlan = {
+		mode: 'section',
+		...(segment === undefined ? {} : { segment }),
+		section: {
+			...(layers === undefined ? {} : { layers }),
+			...(targets === undefined ? {} : { targets }),
+			...(norms === undefined ? {} : { norms }),
+		},
+	}
+	checkTrainPlan(plan, architecture)
+	await backward.configure(plan)
+	checkSignal(signal, 'The section trace')
+	await backward.zero()
+	let lossWeighted = 0
+	let tokens = 0
+	for (let index = 0; index < examples.length; index += 1) {
+		checkSignal(signal, 'The section trace')
+		const example = examples[index]
+		if (example === undefined) continue
+		const reading = await backward.accumulate(example, signal)
+		lossWeighted += reading.loss * reading.count
+		tokens += reading.count
+	}
+	checkSignal(signal, 'The section trace')
+	// Captures exact unclipped mean gradients in Adam's first moment while keeping parameters unchanged.
+	await backward.step(
+		{
+			step: 1,
+			rate: 0,
+			decay: 0,
+			first: 0,
+			second: 0,
+			epsilon: FINETUNER_EPSILON,
+			clip: 0,
+			scale: 1 / examples.length,
+		},
+		signal,
+	)
+	const states = await backward.snapshot(signal)
+	const suffixToTarget = new Map<string, SectionTarget>(
+		SECTION_TARGETS.map((target) => [SECTION_TARGET_SUFFIXES[target], target]),
+	)
+	const tracedTargets: SectionTraceTarget[] = []
+	const blockBuckets = new Map<number, SectionTraceTarget[]>()
+	let totalSq = 0
+	for (let stateIndex = 0; stateIndex < states.length; stateIndex += 1) {
+		const state = states[stateIndex]
+		if (state === undefined) continue
+		const match = SECTION_TENSOR_PATTERN.exec(state.name)
+		const rawLayer = match?.[1]
+		const rawSuffix = match?.[2]
+		const rawTop = match?.[3]
+		const target =
+			rawTop !== undefined
+				? isSectionTarget(rawTop)
+					? rawTop
+					: undefined
+				: rawSuffix === undefined
+					? undefined
+					: suffixToTarget.get(rawSuffix)
+		if (target === undefined) continue
+		const layer = rawLayer === undefined ? undefined : Number(rawLayer)
+		const grad = state.first
+		const elements = grad.length
+		let sumSq = 0
+		let peak = 0
+		for (let index = 0; index < elements; index += 1) {
+			const value = grad[index] ?? 0
+			sumSq += value * value
+			const magnitude = Math.abs(value)
+			if (magnitude > peak) peak = magnitude
+		}
+		totalSq += sumSq
+		const norm = Math.sqrt(sumSq)
+		const rms = elements > 0 ? norm / Math.sqrt(elements) : 0
+		const entry: SectionTraceTarget = {
+			name: state.name,
+			...(layer === undefined ? {} : { layer }),
+			target,
+			elements,
+			norm,
+			rms,
+			maximum: peak,
+		}
+		tracedTargets.push(entry)
+		if (layer !== undefined) {
+			const bucket = blockBuckets.get(layer) ?? []
+			bucket.push(entry)
+			blockBuckets.set(layer, bucket)
+		}
+	}
+	const sortedTargets = tracedTargets.toSorted(
+		(left, right) =>
+			right.norm - left.norm ||
+			(left.layer ?? Number.POSITIVE_INFINITY) - (right.layer ?? Number.POSITIVE_INFINITY) ||
+			SECTION_TARGETS.indexOf(left.target) - SECTION_TARGETS.indexOf(right.target),
+	)
+	const blocks: readonly SectionTraceBlock[] = [...blockBuckets.entries()]
+		.map(([layer, entries]) => {
+			const ordered = entries.toSorted(
+				(left, right) =>
+					right.norm - left.norm ||
+					SECTION_TARGETS.indexOf(left.target) - SECTION_TARGETS.indexOf(right.target),
+			)
+			const blockSq = ordered.reduce((sum, item) => sum + item.norm * item.norm, 0)
+			const elements = ordered.reduce((sum, item) => sum + item.elements, 0)
+			const norm = Math.sqrt(blockSq)
+			return {
+				layer,
+				norm,
+				rms: elements > 0 ? norm / Math.sqrt(elements) : 0,
+				elements,
+				targets: ordered,
+			}
+		})
+		.toSorted((left, right) => right.norm - left.norm || left.layer - right.layer)
+	return {
+		loss: tokens > 0 ? lossWeighted / tokens : 0,
+		tokens,
+		total: Math.sqrt(totalSq),
+		blocks,
+		targets: sortedTargets,
+	}
 }

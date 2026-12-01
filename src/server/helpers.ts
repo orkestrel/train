@@ -152,7 +152,8 @@ export async function writeMergedFile(
 }
 
 /**
- * Streams a LoRA-merged safetensors file to `path` atomically through an exclusive `.part` file.
+ * Streams an adapter- or section-merged safetensors file to `path` atomically through an exclusive
+ * `.part` file.
  *
  * @remarks
  * Uses `mergeSafetensors` so untargeted tensors stream in bounded slices and targeted tensors merge
@@ -176,7 +177,8 @@ export async function writeMergedSafetensorsFile(
 }
 
 /**
- * Streams a LoRA-merged GGUF v3 file to `path` atomically through an exclusive `.part` file.
+ * Streams an adapter- or section-merged GGUF v3 file to `path` atomically through an exclusive
+ * `.part` file.
  *
  * @remarks
  * Uses `mergeGGUF` so base metadata copies verbatim, untargeted quantized tensors stream

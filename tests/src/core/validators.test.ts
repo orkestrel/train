@@ -4,6 +4,8 @@ import {
 	isCheckpointId,
 	isCheckpointMode,
 	isCheckpointTarget,
+	isFinetuneRow,
+	isFinetunerSchedule,
 	isMergeGGUFFormat,
 	isPEFTBundle,
 	isPEFTConfig,
@@ -371,5 +373,58 @@ describe('isByteSink', () => {
 		expect(isByteSink({ write() {}, close() {}, abort: 'bad' })).toBe(false)
 		expect(isByteSink({ write() {} })).toBe(false)
 		expect(isByteSink(null)).toBe(false)
+	})
+})
+
+describe('isFinetunerSchedule', () => {
+	it.for([
+		['cosine', true],
+		['constant', true],
+		['linear', false],
+		['', false],
+		[null, false],
+	] as const)('classifies fine-tuner schedule %o cleanly', ([value, expected]) => {
+		expect(isFinetunerSchedule(value)).toBe(expected)
+	})
+})
+
+describe('isFinetuneRow', () => {
+	const provenance = {
+		source: 'local',
+		licence: 'MIT',
+		generator: 'human',
+		date: '2026-12-01',
+		digest: '0'.repeat(64),
+	}
+
+	it('accepts prompt+completion and messages+completion rows with optional group and label', () => {
+		expect(isFinetuneRow({ prompt: 'Q:', completion: ' A', provenance })).toBe(true)
+		expect(
+			isFinetuneRow({
+				messages: [{ role: 'user', content: 'hi' }],
+				completion: 'hello',
+				group: 'g1',
+				label: 'admit',
+				provenance,
+			}),
+		).toBe(true)
+	})
+
+	it.for([
+		['missing completion', { prompt: 'Q:', provenance }],
+		['missing provenance', { prompt: 'Q:', completion: ' A' }],
+		[
+			'both prompt and messages',
+			{ prompt: 'Q:', messages: [{ role: 'user', content: 'hi' }], completion: 'A', provenance },
+		],
+		['neither prompt nor messages', { completion: 'A', provenance }],
+		['empty messages', { messages: [], completion: 'A', provenance }],
+		['non-record message', { messages: ['hi'], completion: 'A', provenance }],
+		['empty group', { prompt: 'Q:', completion: 'A', group: '', provenance }],
+		['empty label', { prompt: 'Q:', completion: 'A', label: '', provenance }],
+		['extra property', { prompt: 'Q:', completion: 'A', provenance, extra: 1 }],
+		['null', null],
+	] as const)('refuses invalid fine-tune row with %s', ([, candidate]) => {
+		expect(isFinetuneRow(candidate)).toBe(false)
 	})
 })

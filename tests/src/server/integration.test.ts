@@ -10,31 +10,43 @@ import {
 	scanMatrixSilent,
 } from '@orkestrel/test'
 import { createScratch, readMatrix } from '@orkestrel/test/server'
+import type { TrainQueueResource } from '@src/core'
 import {
 	buildCheckpointGGUF,
+	createTrainQueue,
+	Finetuner,
 	FIT_BATCH,
 	FIT_PROGRAM,
 	readCheckpointGGUF,
+	readSectionGGUF,
 	SerialFitter,
 	ThreadFitter,
 	Trainer,
 } from '@src/core'
 import { createFileCheckpointStore } from '@src/server'
+import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
 	ABORT_FITTER_CASE,
 	buildClusterRows,
+	buildFinetuneRows,
 	buildFitContext,
 	buildFoldJobs,
 	buildSampleCheckpoint,
+	buildSeededTinyBase,
 	buildTinyBase,
 	cloneProvenanceCaseWithObserved,
 	collectCheckpointStoreMatrixCases,
+	computeCosine,
+	CONVERGENCE_LLAMA_ARCHITECTURE,
+	CONVERGENCE_QWEN35_ARCHITECTURE,
+	createKernelBackwardHandle,
 	createTableBackbone,
 	extractCode,
 	FITTER_CASES,
 	FITTER_PENALTIES,
+	flattenArtifactParameters,
 	listTableEntries,
 	LONG_FITTER_CASE,
 	NOUL_QUESTION,
@@ -48,7 +60,11 @@ import {
 	viewHeadBytes,
 	viewWeightBytes,
 } from '../../setup.js'
-import { PROVENANCE_MATRIX_DIRECTORY, runCheckpointAdamSchedule } from '../../setupServer.js'
+import {
+	createThreadBackwardHandle,
+	PROVENANCE_MATRIX_DIRECTORY,
+	runCheckpointAdamSchedule,
+} from '../../setupServer.js'
 
 const BASE = buildTinyBase()
 const CASES = FITTER_CASES.map((fitterCase) => [fitterCase.classes, fitterCase] as const)
@@ -381,4 +397,224 @@ describe('FileCheckpointStore persistence, resume, and matrix lifecycle', () => 
 			scratch.destroy()
 		}
 	})
+})
+
+describe('Finetuner and createTrainQueue on Node ThreadBackward and FileCheckpointStore', () => {
+	it.for([
+		{ name: 'tiny-llama', architecture: CONVERGENCE_LLAMA_ARCHITECTURE },
+		{ name: 'tiny-qwen35', architecture: CONVERGENCE_QWEN35_ARCHITECTURE },
+	])(
+		'matches KernelBackward 20-step loss and parameter cosine on Node ThreadBackward for $name',
+		{ timeout: 30_000 },
+		async ({ architecture }) => {
+			const baseBytes = buildSeededTinyBase(architecture)
+			const beforeDigest = await digestBytes(baseBytes)
+			const rows = buildFinetuneRows(2)
+			const kernelHandle = await createKernelBackwardHandle(baseBytes)
+			const threadHandle = await createThreadBackwardHandle(baseBytes, 64, 2)
+			try {
+				const kernelResult = await new Finetuner({
+					mode: 'adapter',
+					backward: kernelHandle.backward,
+					tokenizer: kernelHandle.tokenizer,
+					architecture: kernelHandle.architecture,
+					base: kernelHandle.base,
+					rows,
+					adapter: { rank: 4, alpha: 8 },
+					optimizer: { rate: 0.05, warmup: 2, schedule: 'cosine', clip: 2, decay: 0 },
+					loop: { epochs: 20, batch: 2, steps: 20, seed: 29 },
+				}).execute()
+
+				const threadResult = await new Finetuner({
+					mode: 'adapter',
+					backward: threadHandle.backward,
+					tokenizer: threadHandle.tokenizer,
+					architecture: threadHandle.architecture,
+					base: threadHandle.base,
+					rows,
+					adapter: { rank: 4, alpha: 8 },
+					optimizer: { rate: 0.05, warmup: 2, schedule: 'cosine', clip: 2, decay: 0 },
+					loop: { epochs: 20, batch: 2, steps: 20, seed: 29 },
+				}).execute()
+
+				expect(await digestBytes(baseBytes)).toBe(beforeDigest)
+				const maxLossDiff = Math.max(
+					...kernelResult.history.map((entry, index) =>
+						Math.abs(entry.loss - (threadResult.history[index]?.loss ?? 0)),
+					),
+				)
+				expect(maxLossDiff).toBeLessThanOrEqual(1e-4)
+				const cosine = computeCosine(
+					flattenArtifactParameters(requireValue(kernelResult.adapter)),
+					flattenArtifactParameters(requireValue(threadResult.adapter)),
+				)
+				expect(cosine).toBeGreaterThanOrEqual(0.9999)
+				expect(requireValue(threadResult.history.at(-1)).loss).toBeLessThan(
+					0.6 * requireValue(threadResult.history[0]).loss,
+				)
+			} finally {
+				await threadHandle.destroy()
+				await kernelHandle.destroy()
+			}
+		},
+	)
+
+	it.for([
+		{ mode: 'adapter' as const, section: undefined },
+		{
+			mode: 'section' as const,
+			section: {
+				blocks: 1,
+				interval: 3,
+				targets: ['ffn_down'] as const,
+				norms: true,
+			},
+		},
+	])(
+		'resumes 10-step Finetuner bit-for-bit on FileCheckpointStore and leaves zero .part files on abort in $mode mode',
+		{ timeout: 30_000 },
+		async ({ mode, section }) => {
+			const scratch = createScratch()
+			const checkpointDir = join(scratch.path, 'checkpoints')
+			const store = createFileCheckpointStore({ directory: checkpointDir })
+			const baseBytes = buildTinyBase()
+			const rows = buildFinetuneRows(6)
+			const modeOptions =
+				mode === 'adapter'
+					? { adapter: { rank: 4, alpha: 8, targets: ['attn_q', 'attn_v'] as const } }
+					: { section }
+
+			const fullHandle = await createThreadBackwardHandle(baseBytes, 64, 2)
+			const firstHandle = await createThreadBackwardHandle(baseBytes, 64, 2)
+			const secondHandle = await createThreadBackwardHandle(baseBytes, 64, 2)
+			try {
+				const uninterrupted = await new Finetuner({
+					mode,
+					backward: fullHandle.backward,
+					tokenizer: fullHandle.tokenizer,
+					architecture: fullHandle.architecture,
+					base: fullHandle.base,
+					rows,
+					...modeOptions,
+					optimizer: { rate: 0.015, warmup: 2, schedule: 'cosine', clip: 1, decay: 0 },
+					loop: { epochs: 10, batch: 2, steps: 10, seed: 47 },
+				}).execute()
+
+				const stopAtFive = new AbortController()
+				const firstRun = new Finetuner({
+					mode,
+					backward: firstHandle.backward,
+					tokenizer: firstHandle.tokenizer,
+					architecture: firstHandle.architecture,
+					base: firstHandle.base,
+					rows,
+					...modeOptions,
+					optimizer: { rate: 0.015, warmup: 2, schedule: 'cosine', clip: 1, decay: 0 },
+					loop: { epochs: 10, batch: 2, steps: 10, seed: 47 },
+					checkpoint: { store, id: `node-${mode}`, every: 5 },
+				})
+				firstRun.emitter.on('checkpoint', (event) => {
+					if (event.step === 5) stopAtFive.abort()
+				})
+				const aborted = await captureProduction(() => firstRun.execute(stopAtFive.signal))
+				expect(extractCode(aborted)).toBe('ABORT')
+				const entriesAfterAbort = await readdir(checkpointDir)
+				expect(entriesAfterAbort.filter((name) => name.endsWith('.part'))).toStrictEqual([])
+
+				const resumed = await new Finetuner({
+					mode,
+					backward: secondHandle.backward,
+					tokenizer: secondHandle.tokenizer,
+					architecture: secondHandle.architecture,
+					base: secondHandle.base,
+					rows,
+					...modeOptions,
+					optimizer: { rate: 0.015, warmup: 2, schedule: 'cosine', clip: 1, decay: 0 },
+					loop: { epochs: 10, batch: 2, steps: 10, seed: 47 },
+					checkpoint: { store, id: `node-${mode}`, every: 5, resume: true },
+				}).execute()
+
+				expect(resumed.step).toBe(uninterrupted.step)
+				expect(resumed.rng).toBe(uninterrupted.rng)
+				expect(resumed.bytes).toStrictEqual(uninterrupted.bytes)
+				const sectionCount =
+					mode === 'section'
+						? (await readSectionGGUF(new MemorySource(resumed.bytes), { base: secondHandle.base }))
+								.entries.length
+						: 1
+				expect(sectionCount).toBeGreaterThan(0)
+			} finally {
+				await fullHandle.destroy()
+				await firstHandle.destroy()
+				await secondHandle.destroy()
+				scratch.destroy()
+			}
+		},
+	)
+
+	it('runs createTrainQueue over pooled Node ThreadBackward resources with AbortSignal release and idempotent destroy', async () => {
+		const baseBytes = buildTinyBase()
+		const probe = await createKernelBackwardHandle(baseBytes)
+		const handles = new WeakMap<TrainQueueResource, () => Promise<void>>()
+		const queue = createTrainQueue({
+			concurrency: 1,
+			pool: {
+				max: 1,
+				create: async (): Promise<TrainQueueResource> => {
+					const handle = await createThreadBackwardHandle(baseBytes, 64, 2)
+					const backbone = await createBackbone(new MemorySource(baseBytes), {
+						executor: createSerialExecutor(),
+						strict: true,
+					})
+					const resource: TrainQueueResource = { backbone, backward: handle.backward }
+					handles.set(resource, async () => {
+						await handle.destroy()
+						await backbone.destroy()
+					})
+					return resource
+				},
+				destroy: async (resource) => {
+					const teardown = handles.get(resource)
+					if (teardown !== undefined) await teardown()
+				},
+			},
+		})
+		try {
+			const abortController = new AbortController()
+			const abortedOutcome = await captureProduction(() =>
+				queue.enqueue({
+					job: 'finetune',
+					signal: abortController.signal,
+					options: {
+						mode: 'adapter',
+						tokenizer: probe.tokenizer,
+						architecture: probe.architecture,
+						base: probe.base,
+						rows: buildFinetuneRows(4),
+						adapter: { rank: 2, alpha: 4, targets: ['attn_q'] },
+						loop: { epochs: 20, batch: 2, steps: 20, seed: 5 },
+						on: {
+							step: (event) => {
+								if (event.step === 1) abortController.abort()
+							},
+						},
+					},
+				}),
+			)
+			expect(extractCode(abortedOutcome)).toBe('ABORT')
+
+			const sections = await queue.enqueue({
+				job: 'sections',
+				options: {
+					architecture: probe.architecture,
+					examples: [{ tokens: Uint32Array.of(1, 45, 50, 55), prompt: 2 }],
+				},
+			})
+			expect(sections.job).toBe('sections')
+		} finally {
+			await queue.destroy()
+			await queue.destroy()
+			await probe.destroy()
+		}
+	}, 30_000)
 })

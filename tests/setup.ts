@@ -6,27 +6,37 @@ import type {
 	Architecture,
 	ARCHITECTURE_KEYS,
 	BackboneInterface,
+	BackwardInterface,
 	ByteSourceInterface,
 	Calibration,
 	Digest,
+	ExecutorContext,
 	GenerationResult,
 	GGUFTensor,
 	GGUFValue,
 	HeadWeights,
 	SafetensorsFormat,
+	SectionEntry,
+	SectionInterface,
+	SectionTarget,
 	ThreadHostInterface,
 	ThreadSetup,
+	TokenizerInterface,
+	WeightLayout,
 } from '@orkestrel/learn'
 import type { MatrixCase, MatrixValue } from '@orkestrel/test'
 import type {
 	AdamState,
 	Checkpoint,
+	CheckpointEntry,
 	CheckpointMode,
 	CheckpointStoreInterface,
 	CheckpointTarget,
 	FeatureMatrix,
+	FinetuneRow,
 	FitJob,
 	FitterContext,
+	RowProvenance,
 	SafetensorsWriteEntry,
 	TrainerRow,
 } from '@src/core'
@@ -40,10 +50,17 @@ import {
 	BLOCK_TENSORS,
 	buildByteTable,
 	buildGGUF,
+	checkSignal,
+	compileKernel,
 	computeElements,
 	computeMixers,
 	computeTensorBytes,
 	computeTensorDimensions,
+	computeWeightLayout,
+	createKernelBackward,
+	createSerialExecutor,
+	createTokenizer,
+	digestBytes,
 	encodeGGUFBigInts,
 	encodeGGUFNumbers,
 	encodeGGUFString,
@@ -56,13 +73,17 @@ import {
 	isLearnError,
 	joinBytes,
 	LearnError,
+	MEMORY_PAGE,
 	narrowHalf,
+	readArchitecture,
 	readGGUFHeader,
 	readSafetensors,
 	renderArchitectureKey,
+	Section,
 	UTF8_ENCODER,
 	widenHalf,
 	widenTensor,
+	writeWeights,
 } from '@orkestrel/learn'
 import { captureProduction, filterMatrixDistinct } from '@orkestrel/test'
 import {
@@ -73,6 +94,7 @@ import {
 	buildFeatureMatrix,
 	buildHeadWeights,
 	buildSafetensors,
+	checkCheckpointId,
 	computeClassWeights,
 	computeErrors,
 	computeLogistic,
@@ -2042,4 +2064,491 @@ export function wrapRecordingByteSource(
 			return inner.read(offset, length, signal)
 		},
 	}
+}
+
+/** Creates an in-memory `CheckpointStoreInterface` for host-independent fine-tuner resume tests. */
+export function createMemoryCheckpointStore(): CheckpointStoreInterface & {
+	readonly entries: Map<string, Uint8Array<ArrayBuffer>>
+} {
+	const entries = new Map<string, Uint8Array<ArrayBuffer>>()
+	return {
+		entries,
+		async save(input, signal) {
+			checkSignal(signal, 'The checkpoint save')
+			checkCheckpointId(input.id)
+			const copy = new Uint8Array(input.bytes.byteLength)
+			copy.set(input.bytes)
+			entries.set(input.id, copy)
+		},
+		async load(id, signal): Promise<CheckpointEntry | undefined> {
+			checkSignal(signal, 'The checkpoint load')
+			checkCheckpointId(id)
+			const stored = entries.get(id)
+			if (stored === undefined) return undefined
+			const copy = new Uint8Array(stored.byteLength)
+			copy.set(stored)
+			return { id, bytes: copy }
+		},
+		async has(id, signal) {
+			checkSignal(signal, 'The checkpoint check')
+			checkCheckpointId(id)
+			return entries.has(id)
+		},
+		async list(signal) {
+			checkSignal(signal, 'The checkpoint list')
+			return [...entries.keys()].toSorted()
+		},
+		async remove(id, signal) {
+			checkSignal(signal, 'The checkpoint remove')
+			checkCheckpointId(id)
+			entries.delete(id)
+		},
+		async clear(signal) {
+			checkSignal(signal, 'The checkpoint clear')
+			entries.clear()
+		},
+	}
+}
+
+/** Holds a valid local-origin `RowProvenance` record for fine-tuning tests. */
+export const FINETUNE_LOCAL_PROVENANCE: RowProvenance = Object.freeze({
+	source: 'local-unit-fixture',
+	licence: 'MIT',
+	generator: 'orkestrel-test-local',
+	date: '2026-12-01',
+	digest: '1'.repeat(64),
+})
+
+/** Builds deterministic prompt-completion fine-tuning rows for tiny base models. */
+export function buildFinetuneRows(count = 6): readonly FinetuneRow[] {
+	const samples: readonly FinetuneRow[] = [
+		{
+			prompt: 'ask: refund one\nans:',
+			completion: ' admit',
+			group: 'g1',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		},
+		{
+			prompt: 'ask: refund two\nans:',
+			completion: ' admit',
+			group: 'g1',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		},
+		{
+			prompt: 'ask: hello three\nans:',
+			completion: ' refuse',
+			group: 'g2',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		},
+		{
+			prompt: 'ask: hello four\nans:',
+			completion: ' refuse',
+			group: 'g2',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		},
+		{
+			prompt: 'ask: receipt five\nans:',
+			completion: ' admit',
+			group: 'g3',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		},
+		{
+			prompt: 'ask: weather six\nans:',
+			completion: ' refuse',
+			group: 'g3',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		},
+		{
+			prompt: 'ask: cancel seven\nans:',
+			completion: ' admit',
+			group: 'g4',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		},
+		{
+			prompt: 'ask: chatter eight\nans:',
+			completion: ' refuse',
+			group: 'g4',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		},
+	]
+	return samples.slice(0, Math.min(count, samples.length))
+}
+
+/** Holds a live `KernelBackward` alongside its base metadata, context, weights, and teardown hook. */
+export interface BackwardTestHandle {
+	readonly backward: BackwardInterface
+	readonly context: ExecutorContext
+	readonly weights: WeightLayout
+	readonly architecture: Architecture
+	readonly tokenizer: TokenizerInterface
+	readonly base: Digest
+	readonly destroy: () => Promise<void>
+}
+
+/** Creates a live `KernelBackward` over raw GGUF base bytes with deterministic strict mode. */
+export async function createKernelBackwardHandle(
+	baseBytes: Uint8Array<ArrayBuffer>,
+	limit = 64,
+): Promise<BackwardTestHandle> {
+	const header = readGGUFHeader(baseBytes)
+	const architecture = readArchitecture(header.metadata)
+	const weights = computeWeightLayout(architecture, limit, header.tensors)
+	const executor = createSerialExecutor()
+	const pages = Math.ceil(weights.length / MEMORY_PAGE)
+	const memory = new WebAssembly.Memory({
+		initial: pages,
+		maximum: pages,
+		shared: executor.shared,
+	})
+	writeWeights(memory, baseBytes, header, weights)
+	const module = compileKernel(true, executor.shared)
+	const context: ExecutorContext = {
+		memory,
+		strict: true,
+		architecture,
+		limit,
+		...(module === undefined ? {} : { module }),
+	}
+	await executor.start(context)
+	const base = await digestBytes(baseBytes)
+	const tokenizer = createTokenizer(header.metadata)
+	const backward = createKernelBackward({ context, weights, executor, base })
+	return {
+		backward,
+		context,
+		weights,
+		architecture,
+		tokenizer,
+		base,
+		destroy: async () => {
+			await backward.destroy()
+			await executor.destroy()
+		},
+	}
+}
+
+/** Builds a full-rank seeded tiny decoder GGUF base for convergence and parity tests. */
+export function buildSeededTinyBase(
+	architecture: Architecture = TINY_ARCHITECTURE,
+	seed = 7301,
+): Uint8Array<ArrayBuffer> {
+	const random = seededRandom(seed)
+	const { family, delta } = architecture
+	const mixers = computeMixers(architecture)
+	const names: ReadonlyArray<readonly [name: string, suffix: string]> = [
+		['token_embd.weight', 'token_embd.weight'],
+		...mixers.flatMap((mixer, layer) =>
+			Object.keys(BLOCK_TENSORS[family][mixer]).map((suffix): readonly [string, string] => [
+				`blk.${layer}.${suffix}`,
+				suffix,
+			]),
+		),
+		['output_norm.weight', 'output_norm.weight'],
+	]
+	const tensors = names.map(([name, suffix]) => {
+		const dimensions = computeTensorDimensions(suffix, architecture)
+		const values = Float32Array.from({ length: computeElements(dimensions) }, () =>
+			suffix.endsWith('norm.weight')
+				? Math.fround(0.95 + 0.1 * random())
+				: suffix === 'ssm_a'
+					? Math.fround(-0.8 + 0.6 * random())
+					: suffix === 'token_embd.weight'
+						? Math.fround((random() - 0.5) * 1.4)
+						: Math.fround((random() - 0.5) * 0.4),
+		)
+		return { name, dimensions, values }
+	})
+	const offsets = tensors
+		.slice(0, -1)
+		.reduce<readonly number[]>(
+			(placed, tensor) => [
+				...placed,
+				alignOffset((placed.at(-1) ?? 0) + tensor.values.byteLength, GGUF_ALIGNMENT),
+			],
+			[0],
+		)
+	const ending = tensors.at(-1)
+	const data = new Float32Array(((offsets.at(-1) ?? 0) + (ending?.values.byteLength ?? 0)) / 4)
+	for (const [index, tensor] of tensors.entries()) {
+		data.set(tensor.values, (offsets[index] ?? 0) / 4)
+	}
+	const shape: ReadonlyArray<readonly [name: keyof typeof ARCHITECTURE_KEYS, value: number]> = [
+		['dimension', architecture.dimension],
+		['layers', architecture.layers],
+		['queries', architecture.queries],
+		['groups', architecture.groups],
+		['width', architecture.width],
+	]
+	const blocks: ReadonlyArray<readonly [name: keyof typeof ARCHITECTURE_KEYS, value: number]> =
+		delta === undefined
+			? []
+			: [
+					['head', architecture.head],
+					['value', architecture.head],
+					['rotary', architecture.rotary],
+					['interval', delta.interval],
+					['keys', delta.keys],
+					['values', delta.values],
+					['state', delta.head],
+					['inner', delta.values * delta.head],
+					['taps', delta.taps],
+				]
+	const recurrent: ReadonlyArray<readonly [string, GGUFValue]> =
+		delta === undefined
+			? []
+			: [
+					[
+						renderArchitectureKey(family, 'recurrent'),
+						{ encoding: 'array', element: 'bool', value: mixers.map((mixer) => mixer === 'delta') },
+					],
+				]
+	const metadata = new Map<string, GGUFValue>([
+		[GGUF_KEYS.architecture, { encoding: 'string', value: family }],
+		[GGUF_KEYS.alignment, { encoding: 'uint32', value: GGUF_ALIGNMENT }],
+		...shape.map(([name, value]): readonly [string, GGUFValue] => [
+			renderArchitectureKey(family, name),
+			{ encoding: 'uint32', value },
+		]),
+		[renderArchitectureKey(family, 'theta'), { encoding: 'float32', value: architecture.theta }],
+		[
+			renderArchitectureKey(family, 'epsilon'),
+			{ encoding: 'float32', value: architecture.epsilon },
+		],
+		...blocks.map(([name, value]): readonly [string, GGUFValue] => [
+			renderArchitectureKey(family, name),
+			{ encoding: 'uint32', value },
+		]),
+		...recurrent,
+		[GGUF_KEYS.model, { encoding: 'string', value: 'gpt2' }],
+		[GGUF_KEYS.pre, { encoding: 'string', value: 'gpt-2' }],
+		[GGUF_KEYS.tokens, { encoding: 'array', element: 'string', value: buildByteTable() }],
+		[GGUF_KEYS.merges, { encoding: 'array', element: 'string', value: [] }],
+	])
+	return buildGGUF(
+		metadata,
+		tensors.map((tensor, index) => ({
+			name: tensor.name,
+			dimensions: tensor.dimensions,
+			format: 'F32',
+			offset: offsets[index] ?? 0,
+		})),
+		new Uint8Array(data.buffer),
+	)
+}
+
+/** Builds a deterministic `SectionInterface` covering 2D weights, 1D norms, and optional output head. */
+export function buildSampleSection(
+	architecture: Architecture,
+	options: {
+		readonly base?: Digest
+		readonly includeNorms?: boolean
+		readonly includeOutput?: boolean
+		readonly includeRecurrent?: boolean
+		readonly seed?: number
+	} = {},
+): SectionInterface {
+	const includeNorms = options.includeNorms ?? true
+	const random = seededRandom(options.seed ?? 6101)
+	const specs: Array<{
+		readonly name: string
+		readonly layer?: number
+		readonly target: SectionTarget
+		readonly rows: number
+		readonly columns: number
+		readonly scale: number
+	}> = []
+	const mixers = computeMixers(architecture)
+	const firstLayer = 0
+	const mixer = mixers[firstLayer] ?? 'attention'
+	if (mixer === 'attention') {
+		const qRows = architecture.queries * architecture.head
+		const kRows = architecture.groups * architecture.head
+		specs.push(
+			{
+				name: `blk.${firstLayer}.attn_q.weight`,
+				layer: firstLayer,
+				target: 'attn_q',
+				rows: qRows,
+				columns: architecture.dimension,
+				scale: 0.08,
+			},
+			{
+				name: `blk.${firstLayer}.attn_k.weight`,
+				layer: firstLayer,
+				target: 'attn_k',
+				rows: kRows,
+				columns: architecture.dimension,
+				scale: 0.08,
+			},
+			{
+				name: `blk.${firstLayer}.ffn_up.weight`,
+				layer: firstLayer,
+				target: 'ffn_up',
+				rows: architecture.width,
+				columns: architecture.dimension,
+				scale: 0.08,
+			},
+		)
+		if (includeNorms) {
+			specs.push({
+				name: `blk.${firstLayer}.attn_norm.weight`,
+				layer: firstLayer,
+				target: 'attn_norm',
+				rows: 1,
+				columns: architecture.dimension,
+				scale: 0.25,
+			})
+		}
+	} else {
+		const delta = architecture.delta
+		const keys = delta?.keys ?? architecture.groups
+		const values = delta?.values ?? architecture.queries
+		const deltaHead = delta?.head ?? architecture.head
+		const qkvRows = (2 * keys + values) * deltaHead
+		specs.push(
+			{
+				name: `blk.${firstLayer}.attn_qkv.weight`,
+				layer: firstLayer,
+				target: 'attn_qkv',
+				rows: qkvRows,
+				columns: architecture.dimension,
+				scale: 0.08,
+			},
+			{
+				name: `blk.${firstLayer}.ssm_out.weight`,
+				layer: firstLayer,
+				target: 'ssm_out',
+				rows: architecture.dimension,
+				columns: values * deltaHead,
+				scale: 0.08,
+			},
+		)
+		if (includeNorms) {
+			specs.push({
+				name: `blk.${firstLayer}.attn_norm.weight`,
+				layer: firstLayer,
+				target: 'attn_norm',
+				rows: 1,
+				columns: architecture.dimension,
+				scale: 0.25,
+			})
+		}
+		if (options.includeRecurrent === true) {
+			const taps = delta?.taps ?? 4
+			specs.push(
+				{
+					name: `blk.${firstLayer}.ssm_a`,
+					layer: firstLayer,
+					target: 'ssm_a',
+					rows: 1,
+					columns: values,
+					scale: 0.25,
+				},
+				{
+					name: `blk.${firstLayer}.ssm_conv1d.weight`,
+					layer: firstLayer,
+					target: 'ssm_conv1d',
+					rows: qkvRows,
+					columns: taps,
+					scale: 0.1,
+				},
+			)
+		}
+	}
+	if (options.includeOutput === true) {
+		specs.push({
+			name: 'output.weight',
+			target: 'output',
+			rows: architecture.vocabulary,
+			columns: architecture.dimension,
+			scale: 0.05,
+		})
+	}
+	const entries: SectionEntry[] = specs.map((spec) => ({
+		name: spec.name,
+		...(spec.layer === undefined ? {} : { layer: spec.layer }),
+		target: spec.target,
+		rows: spec.rows,
+		columns: spec.columns,
+		values: Float32Array.from({ length: spec.rows * spec.columns }, () =>
+			Math.fround((random() - 0.5) * 2 * spec.scale),
+		),
+	}))
+	return new Section({
+		digest: '0'.repeat(64),
+		family: architecture.family,
+		base: options.base ?? '0'.repeat(64),
+		entries,
+	})
+}
+
+/** Collects an async iterable of byte chunks into one contiguous buffer. */
+export async function collectBytes(
+	chunks: AsyncIterable<Uint8Array>,
+): Promise<Uint8Array<ArrayBuffer>> {
+	const parts: Uint8Array[] = []
+	for await (const chunk of chunks) parts.push(chunk)
+	return joinBytes(parts)
+}
+
+/** Collects a browser `ReadableStream` of byte chunks into one contiguous buffer. */
+export async function collectStreamBytes(
+	stream: ReadableStream<Uint8Array>,
+): Promise<Uint8Array<ArrayBuffer>> {
+	const reader = stream.getReader()
+	const parts: Uint8Array[] = []
+	try {
+		for (let step = await reader.read(); !step.done; step = await reader.read()) {
+			parts.push(step.value)
+		}
+	} finally {
+		reader.releaseLock()
+	}
+	return joinBytes(parts)
+}
+
+/** Holds a 32-dimension tiny llama architecture used for 20-step convergence and cross-host parity. */
+export const CONVERGENCE_LLAMA_ARCHITECTURE: Architecture = Object.freeze({
+	...TINY_ARCHITECTURE,
+	dimension: 32,
+	width: 64,
+	queries: 4,
+	groups: 2,
+	head: 8,
+	rotary: 8,
+})
+
+/** Holds a 32-dimension tiny qwen35 hybrid architecture used for 20-step convergence and cross-host parity. */
+export const CONVERGENCE_QWEN35_ARCHITECTURE: Architecture = Object.freeze({
+	...TINY_HYBRID_ARCHITECTURE,
+	dimension: 32,
+	width: 64,
+	queries: 4,
+	groups: 2,
+	head: 8,
+	rotary: 4,
+	delta: Object.freeze({
+		interval: 2,
+		keys: 2,
+		values: 4,
+		head: 8,
+		taps: 4,
+	}),
+})
+
+/** Flattens all float parameters of an adapter or section into one vector for cosine comparisons. */
+export function flattenArtifactParameters(
+	artifact: AdapterInterface | SectionInterface,
+): Float32Array {
+	const arrays =
+		'pairs' in artifact
+			? artifact.pairs.flatMap((pair) => [pair.down, pair.up])
+			: artifact.entries.map((entry) => entry.values)
+	const total = arrays.reduce((sum, values) => sum + values.length, 0)
+	const out = new Float32Array(total)
+	arrays.reduce((offset, values) => {
+		out.set(values, offset)
+		return offset + values.length
+	}, 0)
+	return out
 }

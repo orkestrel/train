@@ -1,20 +1,35 @@
-import type { JudgeQuestion, Judgment } from '@orkestrel/agent'
+import type { JudgeQuestion, Judgment, Message } from '@orkestrel/agent'
 import type { JSONRecord } from '@orkestrel/contract'
+import type { EmitterErrorHandler, EmitterHooks, EmitterInterface } from '@orkestrel/emitter'
 import type {
 	AdapterInterface,
+	AdapterTarget,
 	Architecture,
 	ArchitectureFamily,
 	BackboneInterface,
+	BackwardInterface,
 	ByteSourceInterface,
+	ChatTemplateInterface,
 	Digest,
 	GGUFFormat,
 	HeadRecord,
 	HeadWeights,
 	SafetensorsFormat,
+	SectionFormat,
+	SectionInterface,
+	SectionTarget,
 	ThreadHostInterface,
 	ThreadSetup,
+	TokenizerInterface,
+	TokenSpan,
 } from '@orkestrel/learn'
-import type { TemplateFillValues, TemplateTreeInterface } from '@orkestrel/template'
+import type { PoolOptions } from '@orkestrel/pool'
+import type { QueueEventMap, QueueStoreInterface } from '@orkestrel/queue'
+import type {
+	TemplateDocument,
+	TemplateFillValues,
+	TemplateTreeInterface,
+} from '@orkestrel/template'
 
 /**
  * Carries one labelled training row: the state text a backbone reads, its category label, and an
@@ -1263,27 +1278,32 @@ export interface ByteSinkInterface {
 export type MergeGGUFFormat = 'F32' | 'BF16' | 'Q8_0' | 'Q4_K'
 
 /**
- * Configures streaming LoRA merge over a base safetensors `ByteSourceInterface`.
+ * Configures streaming LoRA adapter or full-rank section merge (or both) over a base safetensors
+ * `ByteSourceInterface`.
  *
  * @remarks
  * Reads only the safetensors header upfront, copies untargeted tensors in `chunk`-byte slices, and
- * widens and merges targeted tensors in strips of `strip` rows without buffering the base file.
- * Pass `architecture` whenever `llama` targets `attn_q`/`attn_k` or `qwen35` targets DeltaNet
- * projections.
+ * replaces full-rank `section` entries, adds LoRA `adapter` deltas, or both in strips of `strip`
+ * rows without buffering the base file. At least one of `adapter` or `section` must be supplied;
+ * when both target the same weight tensor, `section` replaces the base weight first and `adapter`
+ * adds its scaled low-rank delta on top. Pass `architecture` whenever `llama` targets
+ * `attn_q`/`attn_k` or `qwen35` targets DeltaNet projections.
  *
  * @example
  * ```ts
- * const options: MergeSafetensorsOptions = { source, adapter, architecture, scale: 1 }
+ * const options: MergeSafetensorsOptions = { source, adapter, section, architecture, scale: 1 }
  * ```
  */
 export interface MergeSafetensorsOptions {
 	/** Holds the base safetensors byte source. */
 	readonly source: ByteSourceInterface
-	/** Holds the LoRA adapter to merge into targeted base tensors. */
-	readonly adapter: AdapterInterface
-	/** Holds the optional base architecture used for binding checks and 4B value-head permutation. */
+	/** Holds the optional LoRA adapter to merge into targeted base tensors. */
+	readonly adapter?: AdapterInterface
+	/** Holds the optional full-rank section patch to replace targeted base tensors. */
+	readonly section?: SectionInterface
+	/** Holds the optional base architecture used for binding checks and layout transforms. */
 	readonly architecture?: Architecture
-	/** Holds the optional base file SHA-256 digest checked against `adapter.base`. */
+	/** Holds the optional base file SHA-256 digest checked against `adapter.base` and `section.base`. */
 	readonly base?: Digest
 	/** Holds an optional finite scale override replacing `adapter.scale`. */
 	readonly scale?: number
@@ -1296,26 +1316,32 @@ export interface MergeSafetensorsOptions {
 }
 
 /**
- * Configures streaming LoRA merge over a base GGUF v3 `ByteSourceInterface`.
+ * Configures streaming LoRA adapter or full-rank section merge (or both) over a base GGUF v3
+ * `ByteSourceInterface`.
  *
  * @remarks
  * Copies base metadata verbatim, streams untargeted quantized tensors byte-for-byte unchanged in
- * `chunk`-byte slices, and widens and merges targeted tensors row-strip by row-strip into `format`
- * (`'F32'`, `'BF16'`, `'Q8_0'`, or `'Q4_K'`), aligned to the file's GGUF alignment.
+ * `chunk`-byte slices, and replaces full-rank `section` entries, adds LoRA `adapter` deltas, or
+ * both row-strip by row-strip into `format` (`'F32'`, `'BF16'`, `'Q8_0'`, or `'Q4_K'`), aligned to
+ * the file's GGUF alignment. At least one of `adapter` or `section` must be supplied; when both
+ * target the same tensor, `section` replaces the base weight first and `adapter` adds its scaled
+ * delta on top.
  *
  * @example
  * ```ts
- * const options: MergeGGUFOptions = { source, adapter, format: 'F32' }
+ * const options: MergeGGUFOptions = { source, adapter, section, format: 'F32' }
  * ```
  */
 export interface MergeGGUFOptions {
 	/** Holds the base GGUF byte source. */
 	readonly source: ByteSourceInterface
-	/** Holds the LoRA adapter to merge into targeted base tensors. */
-	readonly adapter: AdapterInterface
+	/** Holds the optional LoRA adapter to merge into targeted base tensors. */
+	readonly adapter?: AdapterInterface
+	/** Holds the optional full-rank section patch to replace targeted base tensors. */
+	readonly section?: SectionInterface
 	/** Holds the output tensor format for merged targeted tensors. Default: `'F32'`. */
 	readonly format?: MergeGGUFFormat
-	/** Holds the optional base file SHA-256 digest checked against `adapter.base`. */
+	/** Holds the optional base file SHA-256 digest checked against `adapter.base` and `section.base`. */
 	readonly base?: Digest
 	/** Holds an optional finite scale override replacing `adapter.scale`. */
 	readonly scale?: number
@@ -1656,4 +1682,862 @@ export interface AdapterCombinationOptions {
 	readonly base?: Digest
 	/** Cancels the combination; rejects with the `ABORT` code. */
 	readonly signal?: AbortSignal
+}
+
+/**
+ * Names the learning-rate decay schedule a `Finetuner` runs after optional linear warmup.
+ *
+ * @example
+ * ```ts
+ * const schedule: FinetunerSchedule = 'cosine'
+ * ```
+ */
+export type FinetunerSchedule = 'cosine' | 'constant'
+
+/**
+ * Carries one supervised fine-tuning example: either rendered `prompt` text or chat `messages`
+ * rendered through a template, its supervised `completion`, optional fold `group` and `label`, and
+ * its checked local `provenance`.
+ *
+ * @remarks
+ * Every row passes `checkRowProvenance` before step 1 so hosted-model markers are refused upfront.
+ * Exactly one of `prompt` or `messages` must be supplied.
+ *
+ * @example
+ * ```ts
+ * const row: FinetuneRow = {
+ * 	prompt: 'user: Check berth A.\nassistant: ',
+ * 	completion: 'met',
+ * 	group: 'subject-1',
+ * 	provenance,
+ * }
+ * ```
+ */
+export interface FinetuneRow {
+	/** Holds the rendered prompt text preceding the completion when `messages` is omitted. */
+	readonly prompt?: string
+	/** Holds optional conversation messages rendered into prompt text through the configured template. */
+	readonly messages?: readonly Message[]
+	/** Holds the supervised completion text scored by teacher-forced cross-entropy. */
+	readonly completion: string
+	/** Holds the optional group identifier kept together in one cross-validation fold. */
+	readonly group?: string
+	/** Holds the optional stratum label used for stratified fold assignment. */
+	readonly label?: string
+	/** Holds the checked local provenance record refusing hosted-model markers. */
+	readonly provenance: RowProvenance
+}
+
+/**
+ * Configures decoupled AdamW hyperparameters and learning-rate schedule for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * const optimizer: FinetunerOptimizerOptions = { rate: 1e-4, decay: 0.01, warmup: 2, schedule: 'cosine' }
+ * ```
+ */
+export interface FinetunerOptimizerOptions {
+	/** Holds the peak learning rate. Default: `FINETUNER_RATE`. */
+	readonly rate?: number
+	/** Holds the decoupled weight decay coefficient. Default: `FINETUNER_DECAY`. */
+	readonly decay?: number
+	/** Holds the first-moment decay rate (`beta1`). Default: `FINETUNER_FIRST`. */
+	readonly first?: number
+	/** Holds the second-moment decay rate (`beta2`). Default: `FINETUNER_SECOND`. */
+	readonly second?: number
+	/** Holds the denominator stability floor. Default: `FINETUNER_EPSILON`. */
+	readonly epsilon?: number
+	/** Holds the global L2 gradient norm clip ceiling (`0` disables clipping). Default: `FINETUNER_CLIP`. */
+	readonly clip?: number
+	/** Holds the number of linear warmup steps. Default: `FINETUNER_WARMUP`. */
+	readonly warmup?: number
+	/** Holds the post-warmup learning-rate schedule (`'cosine'` or `'constant'`). Default: `'cosine'`. */
+	readonly schedule?: FinetunerSchedule
+}
+
+/**
+ * Configures deterministic epoch, batch, segment, step, seed, and fold settings for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * const loop: FinetunerLoopOptions = { epochs: 2, batch: 2, segment: 64, seed: 7 }
+ * ```
+ */
+export interface FinetunerLoopOptions {
+	/** Holds the number of passes over the training rows when `steps` is omitted. Default: `FINETUNER_EPOCHS`. */
+	readonly epochs?: number
+	/** Holds the number of examples accumulated per optimizer step. Default: `FINETUNER_BATCH`. */
+	readonly batch?: number
+	/** Holds the activation-checkpoint segment width in tokens. Default: `BACKWARD_SEGMENT`. */
+	readonly segment?: number
+	/** Holds the maximum token length admitted for any prompt plus completion. Default: `2048`. */
+	readonly limit?: number
+	/** Holds an optional explicit optimizer step cap overriding `epochs * ceil(train / batch)`. */
+	readonly steps?: number
+	/** Holds the deterministic unsigned 32-bit seed for ordering and initialization. Default: `FINETUNER_SEED`. */
+	readonly seed?: number
+	/** Holds the zero-based held validation fold index when `folds` is supplied. Default: `0`. */
+	readonly fold?: number
+	/** Holds the optional stratified group-preserving fold count (`>= 2`). */
+	readonly folds?: number
+}
+
+/**
+ * Configures LoRA adapter rank, scaling numerator, targets, and layers for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * const adapter: FinetunerAdapterOptions = { rank: 4, alpha: 8, targets: ['attn_q', 'attn_v'] }
+ * ```
+ */
+export interface FinetunerAdapterOptions {
+	/** Holds the positive integer LoRA rank. */
+	readonly rank: number
+	/** Holds the positive finite LoRA alpha scaling numerator. */
+	readonly alpha: number
+	/** Holds the optional subset of adapter target stems to train. */
+	readonly targets?: readonly AdapterTarget[]
+	/** Holds the optional 0-based decoder layer indexes to adapt. */
+	readonly layers?: readonly number[]
+}
+
+/**
+ * Configures static surgical or LISA rotating full-rank section retraining for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * const section: FinetunerSectionOptions = { blocks: 1, interval: 5, norms: true, format: 'BF16' }
+ * ```
+ */
+export interface FinetunerSectionOptions {
+	/** Holds the number of active blocks rotated per LISA interval. */
+	readonly blocks?: number
+	/** Holds the number of optimizer steps between LISA block rotations. */
+	readonly interval?: number
+	/** Holds the optional subset of section target stems to train. */
+	readonly targets?: readonly SectionTarget[]
+	/** Holds the optional 0-based decoder layer indexes for surgical or LISA selection. */
+	readonly layers?: readonly number[]
+	/** True to keep all RMSNorm gain vectors unfrozen across layers as persistent anchors. */
+	readonly norms?: boolean
+	/** Holds the storage format for inactive overlays and exported section GGUF. Default: `'F32'`. */
+	readonly format?: SectionFormat
+}
+
+/**
+ * Configures periodic GGUF v3 checkpointing and exact resume for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * const checkpoint: FinetunerCheckpointOptions = { store, id: 'run-1', every: 5, resume: true }
+ * ```
+ */
+export interface FinetunerCheckpointOptions {
+	/** Holds the host checkpoint store used to save and load checkpoints. */
+	readonly store: CheckpointStoreInterface
+	/** Holds the validated checkpoint identifier written and resumed under. */
+	readonly id: string
+	/** Holds the positive integer step interval between checkpoint writes. */
+	readonly every: number
+	/** True to resume from an existing checkpoint under `id` if present in `store`. */
+	readonly resume?: boolean
+}
+
+/**
+ * Configures a cross-host `Finetuner` driving an `@orkestrel/learn` `BackwardInterface`.
+ *
+ * @example
+ * ```ts
+ * const options: FinetunerOptions = {
+ * 	mode: 'adapter',
+ * 	backward,
+ * 	tokenizer,
+ * 	architecture,
+ * 	base,
+ * 	rows,
+ * 	adapter: { rank: 4, alpha: 8 },
+ * }
+ * ```
+ */
+export interface FinetunerOptions {
+	/** Selects LoRA adapter fine-tuning or full-rank surgical/LISA section retraining. */
+	readonly mode: CheckpointMode
+	/** Holds the backward execution engine (CPU WASM SIMD or WebGPU). */
+	readonly backward: BackwardInterface
+	/** Holds the tokenizer encoding prompts and completions. */
+	readonly tokenizer: TokenizerInterface
+	/** Holds the base decoder architecture. */
+	readonly architecture: Architecture
+	/** Holds the 64-character lowercase SHA-256 digest of the frozen base file. */
+	readonly base: Digest
+	/** Holds the supervised fine-tuning rows. */
+	readonly rows: readonly FinetuneRow[]
+	/** Holds the optional chat template or Jinja source rendering `row.messages`. */
+	readonly template?: ChatTemplateInterface | TemplateTreeInterface | TemplateDocument | string
+	/** Holds optional decoupled AdamW optimizer settings. */
+	readonly optimizer?: FinetunerOptimizerOptions
+	/** Holds optional epoch, batch, segment, limit, step, seed, and fold settings. */
+	readonly loop?: FinetunerLoopOptions
+	/** Holds LoRA settings required when `mode === 'adapter'`. */
+	readonly adapter?: FinetunerAdapterOptions
+	/** Holds surgical or LISA settings required when `mode === 'section'`. */
+	readonly section?: FinetunerSectionOptions
+	/** Holds optional periodic GGUF checkpointing and resume settings. */
+	readonly checkpoint?: FinetunerCheckpointOptions
+	/** Holds optional initial event listeners wired at construction. */
+	readonly on?: EmitterHooks<FinetunerEventMap>
+	/** Holds the optional emitter listener-error handler. */
+	readonly error?: EmitterErrorHandler
+}
+
+/**
+ * Carries a `Finetuner`'s validated options with every default resolved.
+ *
+ * @example
+ * ```ts
+ * resolveFinetunerSettings(options).optimizer.schedule // 'cosine'
+ * ```
+ */
+export interface FinetunerSettings {
+	/** Holds the active training mode (`'adapter'` or `'section'`). */
+	readonly mode: CheckpointMode
+	/** Holds the base model SHA-256 digest. */
+	readonly base: Digest
+	/** Holds the resolved decoupled AdamW settings. */
+	readonly optimizer: {
+		readonly rate: number
+		readonly decay: number
+		readonly first: number
+		readonly second: number
+		readonly epsilon: number
+		readonly clip: number
+		readonly warmup: number
+		readonly schedule: FinetunerSchedule
+	}
+	/** Holds the resolved loop settings. */
+	readonly loop: {
+		readonly epochs: number
+		readonly batch: number
+		readonly segment: number
+		readonly limit: number
+		readonly steps?: number
+		readonly seed: number
+		readonly fold?: number
+		readonly folds?: number
+	}
+	/** Holds the validated LoRA settings when `mode === 'adapter'`. */
+	readonly adapter?: FinetunerAdapterOptions
+	/** Holds the validated section settings when `mode === 'section'`. */
+	readonly section?: FinetunerSectionOptions
+	/** Holds the validated checkpoint settings when configured. */
+	readonly checkpoint?: {
+		readonly store: CheckpointStoreInterface
+		readonly id: string
+		readonly every: number
+		readonly resume: boolean
+	}
+}
+
+/**
+ * Carries the payload emitted when a `Finetuner` starts or resumes execution.
+ *
+ * @example
+ * ```ts
+ * const event: FinetunerStartEvent = { mode: 'adapter', step: 0, epoch: 0, resumed: false, total: 10 }
+ * ```
+ */
+export interface FinetunerStartEvent {
+	/** Holds the active training mode. */
+	readonly mode: CheckpointMode
+	/** Holds the starting completed optimizer step count. */
+	readonly step: number
+	/** Holds the starting completed epoch count. */
+	readonly epoch: number
+	/** True when execution resumed from a persisted checkpoint. */
+	readonly resumed: boolean
+	/** Holds the total target optimizer steps for the run. */
+	readonly total: number
+}
+
+/**
+ * Carries the metrics emitted after one completed optimizer step of `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * const event: FinetunerStepEvent = { step: 1, epoch: 0, cursor: 1, loss: 2.1, tokens: 8, rate: 1e-4, norm: 0.4 }
+ * ```
+ */
+export interface FinetunerStepEvent {
+	/** Holds the 1-based completed optimizer step count. */
+	readonly step: number
+	/** Holds the completed epoch count after this step. */
+	readonly epoch: number
+	/** Holds the dataset cursor after this step. */
+	readonly cursor: number
+	/** Holds the token-weighted mean cross-entropy loss across the batch. */
+	readonly loss: number
+	/** Holds the total target completion tokens scored in the batch. */
+	readonly tokens: number
+	/** Holds the learning rate applied on this step. */
+	readonly rate: number
+	/** Holds the pre-clip global L2 gradient norm returned by the backward engine. */
+	readonly norm: number
+}
+
+/**
+ * Carries the metrics emitted when `Finetuner` finishes one full pass over the training rows.
+ *
+ * @example
+ * ```ts
+ * const event: FinetunerEpochEvent = { epoch: 1, step: 4, loss: 1.5 }
+ * ```
+ */
+export interface FinetunerEpochEvent {
+	/** Holds the 1-based completed epoch count. */
+	readonly epoch: number
+	/** Holds the completed optimizer step count at epoch end. */
+	readonly step: number
+	/** Holds the token-weighted mean loss over steps in this epoch. */
+	readonly loss: number
+}
+
+/**
+ * Carries the payload emitted after `Finetuner` persists a GGUF v3 checkpoint.
+ *
+ * @example
+ * ```ts
+ * const event: FinetunerCheckpointEvent = { id: 'run-1', step: 5, epoch: 1, bytes: 4096 }
+ * ```
+ */
+export interface FinetunerCheckpointEvent {
+	/** Holds the persisted checkpoint identifier. */
+	readonly id: string
+	/** Holds the completed optimizer step recorded in the checkpoint. */
+	readonly step: number
+	/** Holds the completed epoch recorded in the checkpoint. */
+	readonly epoch: number
+	/** Holds the serialized GGUF v3 checkpoint byte length. */
+	readonly bytes: number
+}
+
+/**
+ * Maps each `Finetuner` lifecycle event name to its listener argument tuple.
+ *
+ * @example
+ * ```ts
+ * finetuner.emitter.on('step', (event) => console.log(event.loss))
+ * ```
+ */
+export type FinetunerEventMap = {
+	/** Emitted once when execution starts or resumes. */
+	readonly start: readonly [event: FinetunerStartEvent]
+	/** Emitted after each completed optimizer step. */
+	readonly step: readonly [event: FinetunerStepEvent]
+	/** Emitted after each completed epoch. */
+	readonly epoch: readonly [event: FinetunerEpochEvent]
+	/** Emitted after each persisted checkpoint. */
+	readonly checkpoint: readonly [event: FinetunerCheckpointEvent]
+	/** Emitted once after export completes. */
+	readonly done: readonly [result: FinetunerResult]
+}
+
+/**
+ * Carries the exported weights, serialized GGUF v3 bytes, counters, and step history returned by
+ * `Finetuner.execute`.
+ *
+ * @example
+ * ```ts
+ * const result = await finetuner.execute()
+ * result.step // 10
+ * ```
+ */
+export interface FinetunerResult {
+	/** Holds the active training mode (`'adapter'` or `'section'`). */
+	readonly mode: CheckpointMode
+	/** Holds the final completed optimizer step count. */
+	readonly step: number
+	/** Holds the final completed epoch count. */
+	readonly epoch: number
+	/** Holds the final dataset cursor. */
+	readonly cursor: number
+	/** Holds the final unsigned 32-bit generator state. */
+	readonly rng: number
+	/** Holds the SHA-256 digest of the admitted fine-tuning rows. */
+	readonly dataset: Digest
+	/** Holds the mean loss across all executed steps, or `0` when zero steps ran. */
+	readonly loss: number
+	/** Holds the per-step metrics recorded during this execution. */
+	readonly history: readonly FinetunerStepEvent[]
+	/** Holds the zero-based held validation row indexes when `loop.folds` is configured; empty otherwise. */
+	readonly held: readonly number[]
+	/** Holds the exported immutable LoRA adapter when `mode === 'adapter'`. */
+	readonly adapter?: AdapterInterface
+	/** Holds the exported immutable full-rank section patch when `mode === 'section'`. */
+	readonly section?: SectionInterface
+	/** Holds the serialized GGUF v3 adapter or section patch bytes. */
+	readonly bytes: Uint8Array<ArrayBuffer>
+}
+
+/**
+ * Drives cross-host LoRA adapter and surgical/LISA section fine-tuning over a `BackwardInterface`.
+ *
+ * @example
+ * ```ts
+ * const finetuner = createFinetuner(options)
+ * const result = await finetuner.execute(signal)
+ * ```
+ */
+export interface FinetunerInterface {
+	/** Exposes the typed synchronous lifecycle event emitter. */
+	readonly emitter: EmitterInterface<FinetunerEventMap>
+	/**
+	 * Executes the configured fine-tuning run, resuming from a checkpoint when requested, and
+	 * returns the exported adapter or section patch.
+	 *
+	 * @param signal - Cancels the run cooperatively; rejects with the `ABORT` code
+	 * @returns The exported weights, GGUF v3 bytes, counters, and step history
+	 */
+	execute(signal?: AbortSignal): Promise<FinetunerResult>
+}
+
+/**
+ * Configures binding checks and cancellation when reading a GGUF v3 section patch through
+ * `readSectionGGUF`.
+ *
+ * @example
+ * ```ts
+ * const options: SectionReadOptions = { architecture: backbone.architecture, base: backbone.digest }
+ * ```
+ */
+export interface SectionReadOptions {
+	/** Holds the optional base architecture verified against every patch entry through `checkSectionBinding`. */
+	readonly architecture?: Architecture
+	/** Holds the optional base file SHA-256 digest checked against `patch.base`. */
+	readonly base?: Digest
+	/** Cancels the read; rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Describes how one GGUF `SectionTarget` maps to its Hugging Face safetensors tensor suffix and
+ * admitted decoder families.
+ *
+ * @example
+ * ```ts
+ * const spec: SectionTargetSpec = SECTION_SAFETENSORS_SPECS.ffn_down
+ * spec.suffix // 'mlp.down_proj.weight'
+ * ```
+ */
+export interface SectionTargetSpec {
+	/** Holds the Hugging Face tensor suffix beneath the layer prefix or model root. */
+	readonly suffix: string
+	/** True when this target sits at the model root rather than inside a decoder layer. */
+	readonly top: boolean
+	/** Holds the decoder families that admit this target stem. */
+	readonly families: readonly ArchitectureFamily[]
+}
+
+/**
+ * Configures per-block and per-target gradient-norm attribution through `traceSections`.
+ *
+ * @example
+ * ```ts
+ * const options: SectionTraceOptions = { backward, architecture, examples }
+ * ```
+ */
+export interface SectionTraceOptions {
+	/** Holds the backward engine evaluating exact gradients over frozen base weights. */
+	readonly backward: BackwardInterface
+	/** Holds the base decoder architecture. */
+	readonly architecture: Architecture
+	/** Holds the development `TokenSpan` rows whose gradients are averaged and attributed. */
+	readonly examples: readonly TokenSpan[]
+	/** Holds the optional 0-based decoder layer indexes to trace; defaults to all layers. */
+	readonly layers?: readonly number[]
+	/** Holds the optional subset of section target stems to trace. */
+	readonly targets?: readonly SectionTarget[]
+	/** True to include all RMSNorm gain targets across layers. */
+	readonly norms?: boolean
+	/** Holds the optional activation-checkpoint segment width in tokens. */
+	readonly segment?: number
+	/** Cancels the attribution pass; rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Carries one target tensor's gradient-norm sensitivity attribution returned by `traceSections`.
+ *
+ * @example
+ * ```ts
+ * const target: SectionTraceTarget = {
+ * 	name: 'blk.0.ffn_down.weight',
+ * 	layer: 0,
+ * 	target: 'ffn_down',
+ * 	elements: 96,
+ * 	norm: 0.42,
+ * 	rms: 0.043,
+ * 	maximum: 0.12,
+ * }
+ * ```
+ */
+export interface SectionTraceTarget {
+	/** Holds the canonical GGUF tensor name. */
+	readonly name: string
+	/** Holds the 0-based decoder block index, or omitted for top-level targets. */
+	readonly layer?: number
+	/** Names the section target stem. */
+	readonly target: SectionTarget
+	/** Holds the total scalar element count of the tensor. */
+	readonly elements: number
+	/** Holds the L2 norm of the mean gradient across the traced examples. */
+	readonly norm: number
+	/** Holds the root-mean-square gradient magnitude `norm / sqrt(elements)`. */
+	readonly rms: number
+	/** Holds the maximum absolute elementwise gradient magnitude. */
+	readonly maximum: number
+}
+
+/**
+ * Carries one decoder block's aggregated gradient-norm sensitivity attribution returned by
+ * `traceSections`.
+ *
+ * @example
+ * ```ts
+ * const block: SectionTraceBlock = { layer: 1, norm: 0.85, rms: 0.05, elements: 288, targets }
+ * ```
+ */
+export interface SectionTraceBlock {
+	/** Holds the 0-based decoder block index. */
+	readonly layer: number
+	/** Holds the combined L2 gradient norm across all traced targets in this block. */
+	readonly norm: number
+	/** Holds the root-mean-square gradient magnitude across all traced elements in this block. */
+	readonly rms: number
+	/** Holds the total traced element count in this block. */
+	readonly elements: number
+	/** Holds this block's traced targets ranked by descending gradient norm. */
+	readonly targets: readonly SectionTraceTarget[]
+}
+
+/**
+ * Carries the ranked per-block and per-target gradient-norm attributions returned by
+ * `traceSections`.
+ *
+ * @example
+ * ```ts
+ * const trace = await traceSections({ backward, architecture, examples })
+ * trace.blocks[0]?.layer // highest-sensitivity decoder block
+ * ```
+ */
+export interface SectionTraceResult {
+	/** Holds the token-weighted mean cross-entropy loss across all traced examples. */
+	readonly loss: number
+	/** Holds the total scored target tokens across all traced examples. */
+	readonly tokens: number
+	/** Holds the global L2 gradient norm across all traced targets. */
+	readonly total: number
+	/** Holds decoder blocks ranked by descending gradient norm to guide static surgical selection. */
+	readonly blocks: readonly SectionTraceBlock[]
+	/** Holds every traced target tensor ranked by descending gradient norm. */
+	readonly targets: readonly SectionTraceTarget[]
+}
+
+/**
+ * Carries the pooled execution resources leased to each job in `createTrainQueue`.
+ *
+ * @example
+ * ```ts
+ * const resource: TrainQueueResource = { backbone, backward }
+ * ```
+ */
+export interface TrainQueueResource {
+	/** Holds the optional pooled backbone for tracing and calibration jobs. */
+	readonly backbone?: BackboneInterface
+	/** Holds the optional pooled backward engine for fine-tuning and section attribution jobs. */
+	readonly backward?: BackwardInterface
+}
+
+/**
+ * Requests one fine-tuning run through `createTrainQueue` using the leased `backward` resource.
+ *
+ * @example
+ * ```ts
+ * const job: TrainQueueFinetuneJob = { job: 'finetune', options }
+ * ```
+ */
+export interface TrainQueueFinetuneJob {
+	/** Selects fine-tuning execution. */
+	readonly job: 'finetune'
+	/** Holds the `FinetunerOptions` excluding the pooled `backward` engine. */
+	readonly options: Omit<FinetunerOptions, 'backward'>
+	/** Optional caller abort signal combined with the queue attempt signal. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Requests one held-fold adapter scale calibration sweep through `createTrainQueue`.
+ *
+ * @example
+ * ```ts
+ * const job: TrainQueueCalibrateJob = { job: 'calibrate', options }
+ * ```
+ */
+export interface TrainQueueCalibrateJob {
+	/** Selects adapter calibration execution. */
+	readonly job: 'calibrate'
+	/** Holds the `AdapterCalibrationOptions` passed to `calibrateAdapter`. */
+	readonly options: AdapterCalibrationOptions
+	/** Optional caller abort signal combined with the queue attempt signal. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Requests one per-token `traceHead` attribution through `createTrainQueue`.
+ *
+ * @example
+ * ```ts
+ * const job: TrainQueueTraceJob = { job: 'trace', options: { record, weights, state } }
+ * ```
+ */
+export interface TrainQueueTraceJob {
+	/** Selects head attribution execution. */
+	readonly job: 'trace'
+	/** Holds the `HeadTraceOptions`, defaulting `backbone` to the leased pooled backbone. */
+	readonly options: Omit<HeadTraceOptions, 'backbone' | 'signal'> & {
+		readonly backbone?: BackboneInterface
+	}
+	/** Optional caller abort signal combined with the queue attempt signal. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Requests one `traceSections` gradient-norm attribution through `createTrainQueue`.
+ *
+ * @example
+ * ```ts
+ * const job: TrainQueueSectionsJob = { job: 'sections', options: { architecture, examples } }
+ * ```
+ */
+export interface TrainQueueSectionsJob {
+	/** Selects section gradient-norm attribution execution. */
+	readonly job: 'sections'
+	/** Holds the `SectionTraceOptions` excluding the pooled `backward` engine. */
+	readonly options: Omit<SectionTraceOptions, 'backward' | 'signal'>
+	/** Optional caller abort signal combined with the queue attempt signal. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Requests one GGUF v3 checkpoint serialization and optional store write through `createTrainQueue`.
+ *
+ * @example
+ * ```ts
+ * const job: TrainQueueCheckpointJob = { job: 'checkpoint', id: 'step-5', checkpoint, store }
+ * ```
+ */
+export interface TrainQueueCheckpointJob {
+	/** Selects checkpoint export execution. */
+	readonly job: 'checkpoint'
+	/** Holds the validated checkpoint identifier. */
+	readonly id: string
+	/** Holds the checkpoint payload serialized through `buildCheckpointGGUF`. */
+	readonly checkpoint: Checkpoint
+	/** Holds an optional checkpoint store to persist the serialized bytes into. */
+	readonly store?: CheckpointStoreInterface
+	/** Optional caller abort signal combined with the queue attempt signal. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Requests one streaming GGUF merge through `createTrainQueue`.
+ *
+ * @example
+ * ```ts
+ * const job: TrainQueueMergeGGUFJob = { job: 'mergeGGUF', options: { source, adapter, format: 'Q8_0' } }
+ * ```
+ */
+export interface TrainQueueMergeGGUFJob {
+	/** Selects streaming GGUF merge execution. */
+	readonly job: 'mergeGGUF'
+	/** Holds the `MergeGGUFOptions` forwarded to `mergeGGUF`. */
+	readonly options: MergeGGUFOptions
+	/** Holds an optional `ByteSinkInterface` receiving streamed chunks instead of buffering bytes. */
+	readonly sink?: ByteSinkInterface
+	/** Optional caller abort signal combined with the queue attempt signal. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Requests one streaming safetensors merge through `createTrainQueue`.
+ *
+ * @example
+ * ```ts
+ * const job: TrainQueueMergeSafetensorsJob = { job: 'mergeSafetensors', options: { source, adapter, architecture } }
+ * ```
+ */
+export interface TrainQueueMergeSafetensorsJob {
+	/** Selects streaming safetensors merge execution. */
+	readonly job: 'mergeSafetensors'
+	/** Holds the `MergeSafetensorsOptions` forwarded to `mergeSafetensors`. */
+	readonly options: MergeSafetensorsOptions
+	/** Holds an optional `ByteSinkInterface` receiving streamed chunks instead of buffering bytes. */
+	readonly sink?: ByteSinkInterface
+	/** Optional caller abort signal combined with the queue attempt signal. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Discriminates every background training job accepted by `createTrainQueue`.
+ *
+ * @example
+ * ```ts
+ * const job: TrainQueueJob = { job: 'calibrate', options }
+ * ```
+ */
+export type TrainQueueJob =
+	| TrainQueueFinetuneJob
+	| TrainQueueCalibrateJob
+	| TrainQueueTraceJob
+	| TrainQueueSectionsJob
+	| TrainQueueCheckpointJob
+	| TrainQueueMergeGGUFJob
+	| TrainQueueMergeSafetensorsJob
+
+/**
+ * Carries the result of a `TrainQueueFinetuneJob`.
+ *
+ * @example
+ * ```ts
+ * const out: TrainQueueFinetuneResult = { job: 'finetune', result }
+ * ```
+ */
+export interface TrainQueueFinetuneResult {
+	/** Identifies the completed fine-tuning job. */
+	readonly job: 'finetune'
+	/** Holds the `FinetunerResult` returned by `Finetuner.execute`. */
+	readonly result: FinetunerResult
+}
+
+/**
+ * Carries the result of a `TrainQueueCalibrateJob`.
+ *
+ * @example
+ * ```ts
+ * const out: TrainQueueCalibrateResult = { job: 'calibrate', result }
+ * ```
+ */
+export interface TrainQueueCalibrateResult {
+	/** Identifies the completed calibration job. */
+	readonly job: 'calibrate'
+	/** Holds the `AdapterCalibrationResult` returned by `calibrateAdapter`. */
+	readonly result: AdapterCalibrationResult
+}
+
+/**
+ * Carries the result of a `TrainQueueTraceJob`.
+ *
+ * @example
+ * ```ts
+ * const out: TrainQueueTraceResult = { job: 'trace', result }
+ * ```
+ */
+export interface TrainQueueTraceResult {
+	/** Identifies the completed head attribution job. */
+	readonly job: 'trace'
+	/** Holds the `HeadTraceResult` returned by `traceHead`. */
+	readonly result: HeadTraceResult
+}
+
+/**
+ * Carries the result of a `TrainQueueSectionsJob`.
+ *
+ * @example
+ * ```ts
+ * const out: TrainQueueSectionsResult = { job: 'sections', result }
+ * ```
+ */
+export interface TrainQueueSectionsResult {
+	/** Identifies the completed section attribution job. */
+	readonly job: 'sections'
+	/** Holds the `SectionTraceResult` returned by `traceSections`. */
+	readonly result: SectionTraceResult
+}
+
+/**
+ * Carries the result of a `TrainQueueCheckpointJob`.
+ *
+ * @example
+ * ```ts
+ * const out: TrainQueueCheckpointResult = { job: 'checkpoint', id: 'step-5', bytes }
+ * ```
+ */
+export interface TrainQueueCheckpointResult {
+	/** Identifies the completed checkpoint export job. */
+	readonly job: 'checkpoint'
+	/** Holds the exported checkpoint identifier. */
+	readonly id: string
+	/** Holds the serialized GGUF v3 checkpoint bytes. */
+	readonly bytes: Uint8Array<ArrayBuffer>
+}
+
+/**
+ * Carries the result of a `TrainQueueMergeGGUFJob` or `TrainQueueMergeSafetensorsJob`.
+ *
+ * @example
+ * ```ts
+ * const out: TrainQueueMergeResult = { job: 'mergeGGUF', bytes }
+ * ```
+ */
+export interface TrainQueueMergeResult {
+	/** Identifies the completed streaming merge job. */
+	readonly job: 'mergeGGUF' | 'mergeSafetensors'
+	/** Holds the collected merged bytes, or an empty `Uint8Array` when streamed to a `sink`. */
+	readonly bytes: Uint8Array<ArrayBuffer>
+}
+
+/**
+ * Discriminates every result returned by `createTrainQueue`.
+ *
+ * @example
+ * ```ts
+ * const out: TrainQueueResult = await queue.enqueue(job)
+ * ```
+ */
+export type TrainQueueResult =
+	| TrainQueueFinetuneResult
+	| TrainQueueCalibrateResult
+	| TrainQueueTraceResult
+	| TrainQueueSectionsResult
+	| TrainQueueCheckpointResult
+	| TrainQueueMergeResult
+
+/**
+ * Configures `createTrainQueue`, composing `@orkestrel/worker`'s `createWorker` over pooled
+ * `{ backbone, backward }` training resources.
+ *
+ * @example
+ * ```ts
+ * const options: TrainQueueOptions = {
+ * 	pool: { create: async () => ({ backbone, backward }), destroy: async (r) => { await r.backward?.destroy() } },
+ * 	concurrency: 1,
+ * }
+ * ```
+ */
+export interface TrainQueueOptions {
+	/** Holds the resource pool options forwarded to `@orkestrel/worker`. */
+	readonly pool: Omit<PoolOptions<TrainQueueResource>, 'capacity'> & {
+		readonly capacity?: never
+	}
+	/** Holds the maximum concurrent jobs in flight. Default: `1`. */
+	readonly concurrency?: number
+	/** Holds the default extra attempts per job on failure. Default: `0`. */
+	readonly retries?: number
+	/** Holds the per-attempt timeout in milliseconds (`0` disables the deadline). */
+	readonly timeout?: number
+	/** Holds an optional durable queue store forwarded to `@orkestrel/worker`. */
+	readonly store?: QueueStoreInterface<TrainQueueJob>
+	/** Holds optional initial queue lifecycle listeners. */
+	readonly on?: EmitterHooks<QueueEventMap<TrainQueueResult>>
+	/** Holds the optional queue emitter listener-error handler. */
+	readonly error?: EmitterErrorHandler
 }

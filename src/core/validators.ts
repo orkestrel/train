@@ -3,6 +3,8 @@ import type {
 	Checkpoint,
 	CheckpointMode,
 	CheckpointTarget,
+	FinetuneRow,
+	FinetunerSchedule,
 	MergeGGUFFormat,
 	PEFTBundle,
 	PEFTConfig,
@@ -330,5 +332,75 @@ export function isByteSink(value: unknown): value is ByteSinkInterface {
 		}
 		const abort: unknown = Reflect.get(value, 'abort')
 		return abort === undefined || isFunction(abort)
+	})
+}
+
+/**
+ * Checks whether a value is an admitted `Finetuner` learning-rate decay schedule (`'cosine'` or
+ * `'constant'`).
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is an admitted schedule; false otherwise
+ *
+ * @example
+ * ```ts
+ * isFinetunerSchedule('cosine') // true
+ * isFinetunerSchedule('linear') // false
+ * ```
+ */
+export function isFinetunerSchedule(value: unknown): value is FinetunerSchedule {
+	return value === 'cosine' || value === 'constant'
+}
+
+/**
+ * Checks whether a value is a structurally valid `FinetuneRow` carrying either a string `prompt`
+ * or a non-empty `messages` array, a string `completion`, optional non-empty `group` and `label`,
+ * and a record `provenance`.
+ *
+ * @remarks
+ * Never throws, whatever the value's accessors do. Provenance field content and hosted-model
+ * markers are verified separately by `checkRowProvenance`.
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is structurally a `FinetuneRow`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isFinetuneRow({ prompt: 'user: hi\nassistant: ', completion: 'hello', provenance }) // true
+ * ```
+ */
+export function isFinetuneRow(value: unknown): value is FinetuneRow {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = [
+			'prompt',
+			'messages',
+			'completion',
+			'group',
+			'label',
+			'provenance',
+		]
+		const keys = Object.keys(value)
+		if (!keys.every((key) => allowed.includes(key))) return false
+		if (!isString(value['completion'])) return false
+		const hasPrompt = Object.hasOwn(value, 'prompt') && value['prompt'] !== undefined
+		const hasMessages = Object.hasOwn(value, 'messages') && value['messages'] !== undefined
+		if (hasPrompt === hasMessages) return false
+		if (hasPrompt && !isString(value['prompt'])) return false
+		if (
+			hasMessages &&
+			(!isArray(value['messages']) ||
+				value['messages'].length === 0 ||
+				!value['messages'].every(isRecord))
+		) {
+			return false
+		}
+		if (Object.hasOwn(value, 'group') && value['group'] !== undefined) {
+			if (!isString(value['group']) || value['group'].length === 0) return false
+		}
+		if (Object.hasOwn(value, 'label') && value['label'] !== undefined) {
+			if (!isString(value['label']) || value['label'].length === 0) return false
+		}
+		return isRecord(value['provenance'])
 	})
 }

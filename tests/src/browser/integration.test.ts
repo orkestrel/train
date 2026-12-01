@@ -19,7 +19,7 @@ import {
 	scanMatrixIdle,
 	scanMatrixSilent,
 } from '@orkestrel/test'
-import type { Checkpoint, CheckpointTarget } from '@src/core'
+import type { Checkpoint, CheckpointTarget, TrainQueueResource } from '@src/core'
 import {
 	buildCheckpointFile,
 	createIndexedDBCheckpointStore,
@@ -27,10 +27,14 @@ import {
 } from '@src/browser'
 import {
 	buildCheckpointGGUF,
+	buildSectionGGUF,
 	computeDistributions,
 	computeHeadLogits,
+	createTrainQueue,
+	Finetuner,
 	FIT_PROGRAM,
 	readCheckpointGGUF,
+	readSectionGGUF,
 	stepCheckpointAdam,
 	stepRandom,
 	ThreadFitter,
@@ -40,10 +44,16 @@ import { describe, expect, it } from 'vitest'
 import checkpointMatrixSource from '../../fixtures/matrices/checkpoint.md?raw'
 import {
 	buildClusterRows,
+	buildFinetuneRows,
 	buildFitContext,
+	buildSampleSection,
+	buildSeededTinyBase,
 	buildTinyBase,
 	cloneProvenanceCaseWithObserved,
 	collectCheckpointStoreMatrixCases,
+	CONVERGENCE_LLAMA_ARCHITECTURE,
+	CONVERGENCE_QWEN35_ARCHITECTURE,
+	createKernelBackwardHandle,
 	createTableBackbone,
 	extractCode,
 	FITTER_CASES,
@@ -51,6 +61,7 @@ import {
 	NOUL_QUESTION,
 	TINY_HYBRID_ARCHITECTURE,
 	TINY_HYBRID_HEADS,
+	TINY_Q80_ARCHITECTURE,
 	TOPIC_QUESTION,
 	TOPIC_ROWS,
 	viewBytes,
@@ -390,4 +401,213 @@ describe('IndexedDBCheckpointStore resume and browser persistence in Chromium', 
 		)
 		expect(drifted.some((finding) => finding.rule === 'outcome')).toBe(true)
 	}, 60_000)
+})
+
+describe('Finetuner, Section GGUF, and createTrainQueue offline in Chromium', () => {
+	it.for([
+		{ name: 'tiny-llama', architecture: CONVERGENCE_LLAMA_ARCHITECTURE },
+		{ name: 'tiny-qwen35', architecture: CONVERGENCE_QWEN35_ARCHITECTURE },
+	])(
+		'converges over 20 AdamW steps in Chromium and preserves base GGUF SHA-256 immutability on $name',
+		{ timeout: 30_000 },
+		async ({ architecture }) => {
+			const baseBytes = buildSeededTinyBase(architecture)
+			const beforeDigest = await digestBytes(baseBytes)
+			const handle = await createKernelBackwardHandle(baseBytes)
+			try {
+				const result = await new Finetuner({
+					mode: 'adapter',
+					backward: handle.backward,
+					tokenizer: handle.tokenizer,
+					architecture: handle.architecture,
+					base: handle.base,
+					rows: buildFinetuneRows(2),
+					adapter: { rank: 4, alpha: 8 },
+					optimizer: { rate: 0.05, warmup: 2, schedule: 'cosine', clip: 2, decay: 0 },
+					loop: { epochs: 20, batch: 2, steps: 20, seed: 29 },
+				}).execute()
+
+				expect(await digestBytes(baseBytes)).toBe(beforeDigest)
+				expect(result.step).toBe(20)
+				expect(requireValue(result.history.at(-1)).loss).toBeLessThan(
+					0.6 * requireValue(result.history[0]).loss,
+				)
+			} finally {
+				await handle.destroy()
+			}
+		},
+	)
+
+	it.for([
+		{ mode: 'adapter' as const, section: undefined },
+		{
+			mode: 'section' as const,
+			section: {
+				blocks: 1,
+				interval: 3,
+				targets: ['ffn_down'] as const,
+				norms: true,
+			},
+		},
+	])(
+		'resumes 10-step Finetuner bit-for-bit in Chromium IndexedDBCheckpointStore for $mode mode',
+		{ timeout: 30_000 },
+		async ({ mode, section }) => {
+			const store = createIndexedDBCheckpointStore({
+				name: `train-idb-ft-${mode}-${crypto.randomUUID()}`,
+			})
+			const baseBytes = buildTinyBase()
+			const rows = buildFinetuneRows(6)
+			const modeOptions =
+				mode === 'adapter'
+					? { adapter: { rank: 4, alpha: 8, targets: ['attn_q', 'attn_v'] as const } }
+					: { section }
+			const fullHandle = await createKernelBackwardHandle(baseBytes)
+			const firstHandle = await createKernelBackwardHandle(baseBytes)
+			const secondHandle = await createKernelBackwardHandle(baseBytes)
+			try {
+				const uninterrupted = await new Finetuner({
+					mode,
+					backward: fullHandle.backward,
+					tokenizer: fullHandle.tokenizer,
+					architecture: fullHandle.architecture,
+					base: fullHandle.base,
+					rows,
+					...modeOptions,
+					optimizer: { rate: 0.015, warmup: 2, schedule: 'cosine', clip: 1, decay: 0 },
+					loop: { epochs: 10, batch: 2, steps: 10, seed: 47 },
+				}).execute()
+
+				const stopAtFive = new AbortController()
+				const firstRun = new Finetuner({
+					mode,
+					backward: firstHandle.backward,
+					tokenizer: firstHandle.tokenizer,
+					architecture: firstHandle.architecture,
+					base: firstHandle.base,
+					rows,
+					...modeOptions,
+					optimizer: { rate: 0.015, warmup: 2, schedule: 'cosine', clip: 1, decay: 0 },
+					loop: { epochs: 10, batch: 2, steps: 10, seed: 47 },
+					checkpoint: { store, id: `idb-${mode}`, every: 5 },
+				})
+				firstRun.emitter.on('checkpoint', (event) => {
+					if (event.step === 5) stopAtFive.abort()
+				})
+				const stopped = await captureProduction(() => firstRun.execute(stopAtFive.signal))
+				expect(extractCode(stopped)).toBe('ABORT')
+
+				const resumed = await new Finetuner({
+					mode,
+					backward: secondHandle.backward,
+					tokenizer: secondHandle.tokenizer,
+					architecture: secondHandle.architecture,
+					base: secondHandle.base,
+					rows,
+					...modeOptions,
+					optimizer: { rate: 0.015, warmup: 2, schedule: 'cosine', clip: 1, decay: 0 },
+					loop: { epochs: 10, batch: 2, steps: 10, seed: 47 },
+					checkpoint: { store, id: `idb-${mode}`, every: 5, resume: true },
+				}).execute()
+
+				expect(resumed.step).toBe(uninterrupted.step)
+				expect(resumed.rng).toBe(uninterrupted.rng)
+				expect(resumed.bytes).toStrictEqual(uninterrupted.bytes)
+			} finally {
+				await fullHandle.destroy()
+				await firstHandle.destroy()
+				await secondHandle.destroy()
+				await store.clear()
+			}
+		},
+	)
+
+	it('round-trips buildSectionGGUF/readSectionGGUF with Backbone.section and runs createTrainQueue offline in Chromium', async () => {
+		const baseBytes = buildTinyBase(TINY_Q80_ARCHITECTURE)
+		const baseDigest = await digestBytes(baseBytes)
+		const section = buildSampleSection(TINY_Q80_ARCHITECTURE, { base: baseDigest })
+		const sectionBytes = buildSectionGGUF(section, 'F32')
+		const reloaded = await readSectionGGUF(new MemorySource(sectionBytes), { base: baseDigest })
+		const backbone = await createBackbone(new MemorySource(baseBytes), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			await requireValue(backbone.section).call(backbone, reloaded)
+			const logits = await backbone.predict([1, 45, 72])
+			expect(logits.length).toBeGreaterThan(0)
+			expect(Array.from(logits).every(Number.isFinite)).toBe(true)
+		} finally {
+			await backbone.destroy()
+		}
+
+		const smallBase = buildTinyBase()
+		const probe = await createKernelBackwardHandle(smallBase)
+		const handles = new WeakMap<TrainQueueResource, () => Promise<void>>()
+		const queue = createTrainQueue({
+			concurrency: 1,
+			pool: {
+				max: 1,
+				create: async (): Promise<TrainQueueResource> => {
+					const handle = await createKernelBackwardHandle(smallBase)
+					const pooledBackbone = await createBackbone(new MemorySource(smallBase), {
+						executor: createSerialExecutor(),
+						strict: true,
+					})
+					const resource: TrainQueueResource = {
+						backbone: pooledBackbone,
+						backward: handle.backward,
+					}
+					handles.set(resource, async () => {
+						await handle.destroy()
+						await pooledBackbone.destroy()
+					})
+					return resource
+				},
+				destroy: async (resource) => {
+					const teardown = handles.get(resource)
+					if (teardown !== undefined) await teardown()
+				},
+			},
+		})
+		try {
+			queue.pause()
+			const abortController = new AbortController()
+			const pendingAbort = captureProduction(() =>
+				queue.enqueue({
+					job: 'finetune',
+					signal: abortController.signal,
+					options: {
+						mode: 'adapter',
+						tokenizer: probe.tokenizer,
+						architecture: probe.architecture,
+						base: probe.base,
+						rows: buildFinetuneRows(4),
+						adapter: { rank: 2, alpha: 4, targets: ['attn_q'] },
+						loop: { epochs: 20, batch: 2, steps: 20, seed: 5 },
+						on: {
+							step: (event) => {
+								if (event.step === 1) abortController.abort()
+							},
+						},
+					},
+				}),
+			)
+			queue.resume()
+			expect(extractCode(await pendingAbort)).toBe('ABORT')
+
+			const traced = await queue.enqueue({
+				job: 'sections',
+				options: {
+					architecture: probe.architecture,
+					examples: [{ tokens: Uint32Array.of(1, 45, 50, 55), prompt: 2 }],
+				},
+			})
+			expect(traced.job).toBe('sections')
+		} finally {
+			await queue.destroy()
+			await queue.destroy()
+			await probe.destroy()
+		}
+	}, 30_000)
 })

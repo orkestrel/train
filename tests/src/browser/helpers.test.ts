@@ -6,7 +6,7 @@ import {
 	MemorySource,
 	readSafetensors,
 } from '@orkestrel/learn'
-import { captureProduction } from '@orkestrel/test'
+import { captureProduction, requireValue } from '@orkestrel/test'
 import {
 	buildByteStream,
 	buildCheckpointFile,
@@ -29,6 +29,7 @@ import {
 	buildQ80TinyBase,
 	buildSampleAdapter,
 	buildSampleSafetensorsBase,
+	buildSampleSection,
 	buildTinyBase,
 	computeCosine,
 	extractCode,
@@ -326,5 +327,62 @@ describe('buildMergedSafetensorsFile', () => {
 		expect(namedFile.name).toBe('custom.safetensors')
 		expect(new Uint8Array(await namedFile.arrayBuffer())).toStrictEqual(baseBytes)
 		expect(new Uint8Array(await defaultFile.arrayBuffer())).not.toStrictEqual(baseBytes)
+	})
+
+	it('streams section-merged and adapter+section-merged GGUF and safetensors in Chromium matching Backbone.section', async () => {
+		const baseBytes = buildTinyBase(TINY_Q80_ARCHITECTURE)
+		const baseDigest = await digestBytes(baseBytes)
+		const section = buildSampleSection(TINY_Q80_ARCHITECTURE, {
+			base: baseDigest,
+			includeOutput: true,
+		})
+		const adapter = buildSampleAdapter(TINY_Q80_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			base: baseDigest,
+			targets: ['attn_v', 'ffn_down'],
+		})
+		const mergedGGUF = await readStreamBytes(
+			streamMergedGGUF({
+				source: new MemorySource(baseBytes),
+				adapter,
+				section,
+				format: 'F32',
+			}),
+		)
+		const dynBackbone = await createBackbone(new MemorySource(baseBytes), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		const mergedBackbone = await createBackbone(new MemorySource(mergedGGUF), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			await requireValue(dynBackbone.section).call(dynBackbone, section)
+			await requireValue(dynBackbone.adapt).call(dynBackbone, adapter)
+			const tokens = dynBackbone.tokenizer.encode('hi')
+			const dynLogits = await dynBackbone.predict(tokens)
+			const mergedLogits = await mergedBackbone.predict(tokens)
+			const maxDiff = Math.max(
+				...Array.from(dynLogits, (value, index) => Math.abs(value - (mergedLogits[index] ?? 0))),
+			)
+			expect(maxDiff).toBeLessThanOrEqual(1e-5)
+		} finally {
+			await dynBackbone.destroy()
+			await mergedBackbone.destroy()
+		}
+
+		const sfBase = buildSampleSafetensorsBase(TINY_ARCHITECTURE, 'F32')
+		const sfSection = buildSampleSection(TINY_ARCHITECTURE, { includeNorms: false })
+		const sfBytes = await readStreamBytes(
+			streamMergedSafetensors({
+				source: new MemorySource(sfBase),
+				section: sfSection,
+				architecture: TINY_ARCHITECTURE,
+			}),
+		)
+		expect(sfBytes.byteLength).toBe(sfBase.byteLength)
+		expect(sfBytes).not.toStrictEqual(sfBase)
 	})
 })

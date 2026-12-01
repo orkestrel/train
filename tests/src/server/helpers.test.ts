@@ -7,7 +7,7 @@ import {
 	readSafetensors,
 } from '@orkestrel/learn'
 import { createFileSource } from '@orkestrel/learn/server'
-import { captureProduction } from '@orkestrel/test'
+import { captureProduction, requireValue } from '@orkestrel/test'
 import { createScratch } from '@orkestrel/test/server'
 import {
 	buildFileByteSink,
@@ -25,6 +25,7 @@ import {
 	buildQ80TinyBase,
 	buildSampleAdapter,
 	buildSampleSafetensorsBase,
+	buildSampleSection,
 	buildTinyBase,
 	computeCosine,
 	extractCode,
@@ -289,6 +290,79 @@ describe('writeMergedGGUFFile', () => {
 				await dynamicBackbone.destroy()
 				await mergedBackbone.destroy()
 			}
+		} finally {
+			scratch.destroy()
+		}
+	})
+
+	it('writes section-merged and adapter+section-merged GGUF and safetensors files matching Backbone.section and leaves zero .part files on abort', async () => {
+		const scratch = createScratch()
+		try {
+			const baseBytes = buildTinyBase(TINY_Q80_ARCHITECTURE)
+			const baseDigest = await digestBytes(baseBytes)
+			const section = buildSampleSection(TINY_Q80_ARCHITECTURE, {
+				base: baseDigest,
+				includeOutput: true,
+			})
+			const adapter = buildSampleAdapter(TINY_Q80_ARCHITECTURE, {
+				rank: 2,
+				alpha: 4,
+				base: baseDigest,
+				targets: ['attn_v', 'ffn_down'],
+			})
+			const ggufPath = join(scratch.path, 'section-merged.gguf')
+			await writeMergedGGUFFile(ggufPath, {
+				source: new MemorySource(baseBytes),
+				adapter,
+				section,
+				format: 'F32',
+			})
+
+			const dynBackbone = await createBackbone(new MemorySource(baseBytes), {
+				executor: createSerialExecutor(),
+				strict: true,
+			})
+			const mergedBackbone = await createBackbone(await createFileSource(ggufPath), {
+				executor: createSerialExecutor(),
+				strict: true,
+			})
+			try {
+				await requireValue(dynBackbone.section).call(dynBackbone, section)
+				await requireValue(dynBackbone.adapt).call(dynBackbone, adapter)
+				const tokens = dynBackbone.tokenizer.encode('hello')
+				const dynLogits = await dynBackbone.predict(tokens)
+				const mergedLogits = await mergedBackbone.predict(tokens)
+				const maxDiff = Math.max(
+					...Array.from(dynLogits, (value, index) => Math.abs(value - (mergedLogits[index] ?? 0))),
+				)
+				expect(maxDiff).toBeLessThanOrEqual(1e-5)
+			} finally {
+				await dynBackbone.destroy()
+				await mergedBackbone.destroy()
+			}
+
+			const sfBase = buildSampleSafetensorsBase(TINY_ARCHITECTURE, 'F32')
+			const sfSection = buildSampleSection(TINY_ARCHITECTURE, { includeNorms: false })
+			const sfPath = join(scratch.path, 'section-merged.safetensors')
+			await writeMergedSafetensorsFile(sfPath, {
+				source: new MemorySource(sfBase),
+				section: sfSection,
+				architecture: TINY_ARCHITECTURE,
+			})
+			const sfWritten = new Uint8Array(await readFile(sfPath))
+			expect(sfWritten.byteLength).toBe(sfBase.byteLength)
+			expect(sfWritten).not.toStrictEqual(sfBase)
+
+			const abortedPath = join(scratch.path, 'aborted-section.gguf')
+			const abortedOutcome = await captureProduction(() =>
+				writeMergedGGUFFile(abortedPath, {
+					source: new MemorySource(baseBytes),
+					section,
+					signal: AbortSignal.abort(),
+				}),
+			)
+			expect(extractCode(abortedOutcome)).toBe('ABORT')
+			expect(scratch.names().filter((name) => name.endsWith('.part'))).toStrictEqual([])
 		} finally {
 			scratch.destroy()
 		}

@@ -28,15 +28,17 @@ import {
 	readAdapter,
 	readGGUFHeader,
 	readSafetensors,
+	SECTION_KEYS,
 	UTF8_ENCODER,
 	widenTensor,
 } from '@orkestrel/learn'
 import { isNDJSONError } from '@orkestrel/ndjson'
-import { createTemplateTree } from '@orkestrel/template'
+import { compileTemplate, createTemplateTree } from '@orkestrel/template'
 import { captureError, captureProduction, createRecorder, requireValue } from '@orkestrel/test'
 import {
 	ADAPTER_CALIBRATION_SCALES,
 	addLoRAStrip,
+	admitFinetuneRows,
 	admitRows,
 	assignFolds,
 	buildAdapterGGUF,
@@ -47,6 +49,7 @@ import {
 	buildHeadWeights,
 	buildOperatingTable,
 	buildSafetensors,
+	buildSectionGGUF,
 	buildSplits,
 	calibrateAdapter,
 	CALIBRATION_PRIOR,
@@ -73,6 +76,8 @@ import {
 	computeDatasetDigest,
 	computeDistributions,
 	computeErrors,
+	computeFinetuneDatasetDigest,
+	computeFinetunerRate,
 	computeGradient,
 	computeHeadLogits,
 	computeHeadName,
@@ -109,33 +114,42 @@ import {
 	permuteDeltaPair,
 	permuteHeadBlocks,
 	permuteRotaryPair,
+	permuteSectionEntry,
 	poolOutcomes,
 	readAdapterPEFT,
 	readCheckpointGGUF,
 	readFitWeights,
 	readSafetensorsHeader,
+	readSectionGGUF,
 	readTrainerCSV,
 	readTrainerRows,
 	refitTracedHead,
+	renderFinetunePrompt,
 	renderRowRefusal,
+	resolveFinetunerSettings,
 	resolveTrainerSettings,
+	SECTION_PATCH_TYPE,
+	SECTION_PATCH_VERSION,
 	selectPenalty,
 	stepAdam,
 	stepCheckpointAdam,
 	stepRandom,
 	traceHead,
+	traceSections,
 	Trainer,
 	TRAINER_PENALTIES,
 	writeByteSink,
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
+	buildFinetuneRows,
 	buildFitFixture,
 	buildJudgment,
 	buildQ80TinyBase,
 	buildSampleAdapter,
 	buildSampleLlamaHFCheckpoint,
 	buildSampleSafetensorsBase,
+	buildSampleSection,
 	buildSeededGradients,
 	buildTinyBase,
 	buildVirtualStreamingGGUFSource,
@@ -148,8 +162,10 @@ import {
 	computeCosine,
 	computeWeightedLoss,
 	createInertHost,
+	createKernelBackwardHandle,
 	createTableBackbone,
 	extractCode,
+	FINETUNE_LOCAL_PROVENANCE,
 	FIT_CASES,
 	FIT_CONTROL_CASE,
 	iterateChunks,
@@ -4194,5 +4210,379 @@ describe('combineAdapters', () => {
 			extractCode(badShape),
 			extractCode(aborted),
 		]).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'ARGUMENT', 'BINDING', 'BINDING', 'BINDING', 'ABORT'])
+	})
+})
+
+describe('buildSectionGGUF and readSectionGGUF', () => {
+	it.for(['F32', 'BF16', 'Q8_0'] as const)(
+		'round-trips Section GGUF v3 patch in %s format and preserves metadata and binding checks',
+		async (format) => {
+			const baseBytes = buildTinyBase(TINY_Q80_ARCHITECTURE)
+			const baseDigest = await digestBytes(baseBytes)
+			const section = buildSampleSection(TINY_Q80_ARCHITECTURE, {
+				base: baseDigest,
+				includeOutput: true,
+			})
+			const bytes = buildSectionGGUF(section, format)
+			const header = readGGUFHeader(bytes)
+			expect(header.metadata.get(SECTION_KEYS.role)).toStrictEqual({
+				encoding: 'string',
+				value: SECTION_PATCH_TYPE,
+			})
+			expect(header.metadata.get(SECTION_KEYS.version)).toStrictEqual({
+				encoding: 'uint32',
+				value: SECTION_PATCH_VERSION,
+			})
+			expect(header.metadata.get(SECTION_KEYS.base)).toStrictEqual({
+				encoding: 'string',
+				value: baseDigest,
+			})
+
+			const reloaded = await readSectionGGUF(new MemorySource(bytes), { base: baseDigest })
+			expect(reloaded.family).toBe(section.family)
+			expect(reloaded.base).toBe(baseDigest)
+			expect(reloaded.entries.map((entry) => entry.name).toSorted()).toStrictEqual(
+				section.entries.map((entry) => entry.name).toSorted(),
+			)
+			for (const expected of section.entries) {
+				const got = requireValue(reloaded.entries.find((entry) => entry.name === expected.name))
+				const maxErr = Math.max(
+					...Array.from(expected.values, (value, index) =>
+						Math.abs(value - (got.values[index] ?? 0)),
+					),
+				)
+				expect(computeCosine(expected.values, got.values)).toBeGreaterThanOrEqual(
+					format === 'F32' ? 0.999999 : 0.999,
+				)
+				expect(maxErr).toBeLessThanOrEqual(format === 'F32' ? 0 : 0.01)
+			}
+
+			const wrongBase = await captureProduction(() =>
+				readSectionGGUF(new MemorySource(bytes), { base: 'f'.repeat(64) }),
+			)
+			const aborted = await captureProduction(() =>
+				readSectionGGUF(new MemorySource(bytes), { signal: AbortSignal.abort() }),
+			)
+			const malformed = await captureProduction(() =>
+				readSectionGGUF(new MemorySource(Uint8Array.of(1, 2, 3, 4))),
+			)
+			expect([extractCode(wrongBase), extractCode(aborted), extractCode(malformed)]).toStrictEqual([
+				'BINDING',
+				'ABORT',
+				'FORMAT',
+			])
+		},
+	)
+})
+
+describe('permuteSectionEntry', () => {
+	it('inverts llama rotary deinterleave, qwen35 4B value-head permutation, and ssm_a <-> A_log transform', () => {
+		const llamaSection = buildSampleSection(TINY_ARCHITECTURE)
+		const qEntry = requireValue(llamaSection.entries.find((entry) => entry.target === 'attn_q'))
+		const hfQ = permuteSectionEntry(qEntry, TINY_ARCHITECTURE, false)
+		const backQ = permuteSectionEntry(hfQ, TINY_ARCHITECTURE, true)
+		expect(hfQ.values).not.toStrictEqual(qEntry.values)
+		expect(backQ.values).toStrictEqual(qEntry.values)
+
+		const qwenSection = buildSampleSection(QWEN35_4B_SAMPLE_ARCHITECTURE, {
+			includeRecurrent: true,
+		})
+		for (const entry of qwenSection.entries) {
+			const toHf = permuteSectionEntry(entry, QWEN35_4B_SAMPLE_ARCHITECTURE, false)
+			const backToGguf = permuteSectionEntry(toHf, QWEN35_4B_SAMPLE_ARCHITECTURE, true)
+			const maxErr = Math.max(
+				...Array.from(entry.values, (value, index) =>
+					Math.abs(value - (backToGguf.values[index] ?? 0)),
+				),
+			)
+			expect(maxErr).toBeLessThanOrEqual(entry.target === 'ssm_a' ? 1e-5 : 0)
+		}
+	})
+})
+
+describe('mergeGGUF and mergeSafetensors with section parity', () => {
+	it.for(['F32', 'BF16', 'Q8_0'] as const)(
+		'merges a Section standalone and combined with an Adapter into GGUF (%s) matching Backbone.section logits',
+		async (format) => {
+			const baseBytes =
+				format === 'F32'
+					? buildTinyBase(TINY_Q80_ARCHITECTURE)
+					: buildQ80TinyBase(TINY_Q80_ARCHITECTURE)
+			const baseSource = new MemorySource(baseBytes)
+			const baseDigest = await digestBytes(baseBytes)
+			const section = buildSampleSection(TINY_Q80_ARCHITECTURE, {
+				base: baseDigest,
+				includeOutput: true,
+			})
+			const adapter = buildSampleAdapter(TINY_Q80_ARCHITECTURE, {
+				rank: 4,
+				alpha: 8,
+				base: baseDigest,
+				targets: ['attn_v', 'ffn_down'],
+			})
+
+			// Standalone section merge (including untied output.weight appended onto tied base)
+			const mergedSectionBytes = await collectAsyncBytes(
+				mergeGGUF({ source: baseSource, section, format }),
+			)
+			const mergedHeader = readGGUFHeader(mergedSectionBytes)
+			expect(mergedHeader.tensors.some((tensor) => tensor.name === 'output.weight')).toBe(true)
+
+			const dynamicBackbone = await createBackbone(baseSource, {
+				executor: createSerialExecutor(),
+				strict: true,
+			})
+			const mergedBackbone = await createBackbone(new MemorySource(mergedSectionBytes), {
+				executor: createSerialExecutor(),
+				strict: true,
+			})
+			try {
+				await requireValue(dynamicBackbone.section).call(dynamicBackbone, section)
+				const tokens = [1, 45, 72, 99]
+				const dynLogits = await dynamicBackbone.predict(tokens)
+				const mergedLogits = await mergedBackbone.predict(tokens)
+				const maxDiff = Math.max(
+					...Array.from(dynLogits, (value, index) => Math.abs(value - (mergedLogits[index] ?? 0))),
+				)
+				expect(computeCosine(dynLogits, mergedLogits)).toBeGreaterThanOrEqual(
+					format === 'F32' ? 0.999999 : 0.999,
+				)
+				expect(maxDiff).toBeLessThanOrEqual(format === 'F32' ? 1e-5 : 0.1)
+
+				// Combined adapter + section merge
+				const combinedBytes = await collectAsyncBytes(
+					mergeGGUF({ source: baseSource, adapter, section, format }),
+				)
+				const combinedBackbone = await createBackbone(new MemorySource(combinedBytes), {
+					executor: createSerialExecutor(),
+					strict: true,
+				})
+				try {
+					await requireValue(dynamicBackbone.adapt).call(dynamicBackbone, adapter)
+					const bothDyn = await dynamicBackbone.predict(tokens)
+					const bothMerged = await combinedBackbone.predict(tokens)
+					const combinedDiff = Math.max(
+						...Array.from(bothDyn, (value, index) => Math.abs(value - (bothMerged[index] ?? 0))),
+					)
+					expect(computeCosine(bothDyn, bothMerged)).toBeGreaterThanOrEqual(
+						format === 'F32' ? 0.999999 : 0.999,
+					)
+					expect(combinedDiff).toBeLessThanOrEqual(format === 'F32' ? 1e-5 : 0.1)
+				} finally {
+					await combinedBackbone.destroy()
+				}
+			} finally {
+				await dynamicBackbone.destroy()
+				await mergedBackbone.destroy()
+			}
+		},
+	)
+
+	it('merges a Section standalone and combined with an Adapter into Safetensors matching importBase + Backbone.section logits', async () => {
+		const hf = buildSampleLlamaHFCheckpoint({ ...TINY_ARCHITECTURE, layers: 1 }, 'F32', 7401)
+		const baseGGUF = importBase(hf.weights, hf.tokenizer, hf.config)
+		const baseDigest = await digestBytes(baseGGUF)
+		const section = buildSampleSection(hf.architecture, {
+			base: baseDigest,
+			includeNorms: true,
+			includeOutput: true,
+		})
+		const adapter = buildSampleAdapter(hf.architecture, {
+			rank: 2,
+			alpha: 4,
+			base: baseDigest,
+			targets: ['attn_v', 'ffn_down'],
+		})
+
+		const mergedSf = await collectAsyncBytes(
+			mergeSafetensors({
+				source: new MemorySource(hf.weights),
+				section,
+				adapter,
+				architecture: hf.architecture,
+			}),
+		)
+		const [sfTensors] = readSafetensors(mergedSf)
+		expect(sfTensors.some((tensor) => tensor.name === 'lm_head.weight')).toBe(true)
+
+		const untiedConfig = hf.config.replace(
+			'"tie_word_embeddings":true',
+			'"tie_word_embeddings":false',
+		)
+		const mergedGGUF = importBase(mergedSf, hf.tokenizer, untiedConfig)
+		const mergedBackbone = await createBackbone(new MemorySource(mergedGGUF), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		const dynBackbone = await createBackbone(new MemorySource(baseGGUF), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			await requireValue(dynBackbone.section).call(dynBackbone, section)
+			await requireValue(dynBackbone.adapt).call(dynBackbone, adapter)
+			const tokens = [1, 45, 72, 99]
+			const mergedLogits = await mergedBackbone.predict(tokens)
+			const dynLogits = await dynBackbone.predict(tokens)
+			const maxDiff = Math.max(
+				...Array.from(dynLogits, (value, index) => Math.abs(value - (mergedLogits[index] ?? 0))),
+			)
+			expect(maxDiff).toBeLessThanOrEqual(1e-5)
+		} finally {
+			await mergedBackbone.destroy()
+			await dynBackbone.destroy()
+		}
+
+		// Qwen3.5 safetensors section merge (non-norm adapter targets)
+		const qwenSfBase = buildSampleSafetensorsBase(TINY_HYBRID_ARCHITECTURE, 'F32')
+		const qwenSection = buildSampleSection(TINY_HYBRID_ARCHITECTURE, { includeNorms: false })
+		const qwenMerged = await collectAsyncBytes(
+			mergeSafetensors({
+				source: new MemorySource(qwenSfBase),
+				section: qwenSection,
+				architecture: TINY_HYBRID_ARCHITECTURE,
+			}),
+		)
+		expect(qwenMerged.byteLength).toBe(qwenSfBase.byteLength)
+	})
+})
+
+describe('Finetuner helpers and traceSections', () => {
+	it('computes warmup + cosine and constant schedules accurately', () => {
+		expect(computeFinetunerRate(1, 10, 0.01, 2, 'cosine')).toBeCloseTo(0.005, 8)
+		expect(computeFinetunerRate(2, 10, 0.01, 2, 'cosine')).toBeCloseTo(0.01, 8)
+		expect(computeFinetunerRate(6, 10, 0.01, 2, 'cosine')).toBeCloseTo(0.005, 8)
+		expect(computeFinetunerRate(10, 10, 0.01, 2, 'cosine')).toBeCloseTo(0, 8)
+		expect(computeFinetunerRate(10, 10, 0.01, 2, 'constant')).toBeCloseTo(0.01, 8)
+	})
+
+	it('resolves finetuner settings, admits rows with ChatTemplate and @orkestrel/template, and hashes dataset deterministically', async () => {
+		const handle = await createKernelBackwardHandle(buildTinyBase())
+		try {
+			const rows = buildFinetuneRows(4)
+			const resolved = resolveFinetunerSettings({
+				mode: 'adapter',
+				backward: handle.backward,
+				tokenizer: handle.tokenizer,
+				architecture: handle.architecture,
+				base: handle.base,
+				rows,
+				adapter: { rank: 4, alpha: 8 },
+			})
+			expect(resolved.mode).toBe('adapter')
+			expect(resolved.optimizer.schedule).toBe('cosine')
+
+			const badCombo = captureError(() =>
+				resolveFinetunerSettings({
+					mode: 'adapter',
+					backward: handle.backward,
+					tokenizer: handle.tokenizer,
+					architecture: handle.architecture,
+					base: handle.base,
+					rows,
+					adapter: { rank: 4, alpha: 8 },
+					section: { layers: [0] },
+				}),
+			)
+			expect(isLearnError(badCombo) && badCombo.code).toBe('ARGUMENT')
+
+			const spans = admitFinetuneRows(rows, handle.tokenizer, 64)
+			expect(spans).toHaveLength(4)
+			expect(requireValue(spans[0]).prompt).toBeGreaterThan(0)
+			expect(requireValue(spans[0]).tokens.length).toBeGreaterThan(requireValue(spans[0]).prompt)
+
+			const src = '{% for m in messages %}{{ m.role }}: {{ m.content }}\n{% endfor %}assistant:'
+			const chatPrompt = renderFinetunePrompt(
+				[{ id: 'm1', role: 'user', content: 'hi' }],
+				0,
+				new ChatTemplate({ source: src }),
+				undefined,
+			)
+			const docPrompt = renderFinetunePrompt(
+				[{ id: 'm1', role: 'user', content: 'hi' }],
+				0,
+				undefined,
+				compileTemplate(src),
+			)
+			expect(chatPrompt).toBe('user: hi\nassistant:')
+			expect(docPrompt).toBe(chatPrompt)
+
+			const digestA = await computeFinetuneDatasetDigest(rows)
+			const digestB = await computeFinetuneDatasetDigest(rows)
+			const digestC = await computeFinetuneDatasetDigest(rows.slice(0, 3))
+			expect(digestA).toBe(digestB)
+			expect(digestA).not.toBe(digestC)
+			expect(digestA).toMatch(/^[0-9a-f]{64}$/)
+
+			// Hosted provenance refusal
+			const hosted = captureError(() =>
+				admitFinetuneRows(
+					[
+						{
+							prompt: 'q:',
+							completion: ' a',
+							provenance: { ...FINETUNE_LOCAL_PROVENANCE, source: 'anthropic-export' },
+						},
+					],
+					handle.tokenizer,
+					64,
+				),
+			)
+			expect(isLearnError(hosted) && hosted.code).toBe('ARGUMENT')
+		} finally {
+			await handle.destroy()
+		}
+	})
+
+	it('traces per-block and per-target gradient sensitivity through traceSections without mutating base weights', async () => {
+		const baseBytes = buildTinyBase()
+		const beforeDigest = await digestBytes(baseBytes)
+		const handle = await createKernelBackwardHandle(baseBytes)
+		try {
+			const examples = admitFinetuneRows(buildFinetuneRows(4), handle.tokenizer, 64)
+			const report = await traceSections({
+				backward: handle.backward,
+				architecture: handle.architecture,
+				examples,
+				targets: ['attn_q', 'ffn_down'],
+			})
+			expect(await digestBytes(baseBytes)).toBe(beforeDigest)
+			expect(report.tokens).toBeGreaterThan(0)
+			expect(report.loss).toBeGreaterThan(0)
+			expect(report.total).toBeGreaterThan(0)
+			expect(report.blocks).toHaveLength(handle.architecture.layers)
+			expect(report.targets.length).toBeGreaterThanOrEqual(handle.architecture.layers * 2)
+			// Descending gradient-norm ranking invariant
+			for (let index = 1; index < report.blocks.length; index += 1) {
+				expect(requireValue(report.blocks[index - 1]).norm).toBeGreaterThanOrEqual(
+					requireValue(report.blocks[index]).norm,
+				)
+			}
+			for (let index = 1; index < report.targets.length; index += 1) {
+				expect(requireValue(report.targets[index - 1]).norm).toBeGreaterThanOrEqual(
+					requireValue(report.targets[index]).norm,
+				)
+			}
+
+			// Negative controls: empty examples -> ARGUMENT, aborted signal -> ABORT
+			const empty = await captureProduction(() =>
+				traceSections({
+					backward: handle.backward,
+					architecture: handle.architecture,
+					examples: [],
+				}),
+			)
+			const aborted = await captureProduction(() =>
+				traceSections({
+					backward: handle.backward,
+					architecture: handle.architecture,
+					examples,
+					signal: AbortSignal.abort(),
+				}),
+			)
+			expect([extractCode(empty), extractCode(aborted)]).toStrictEqual(['ARGUMENT', 'ABORT'])
+		} finally {
+			await handle.destroy()
+		}
 	})
 })

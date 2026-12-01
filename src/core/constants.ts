@@ -1,5 +1,17 @@
-import type { AdapterTarget, ArchitectureFamily, GGUFFormat, ThreadProgram } from '@orkestrel/learn'
-import type { MergeGGUFFormat, PEFTTargetSpec, PrecisionFormat } from './types.js'
+import type {
+	AdapterTarget,
+	ArchitectureFamily,
+	GGUFFormat,
+	SectionTarget,
+	ThreadProgram,
+} from '@orkestrel/learn'
+import type {
+	FinetunerSchedule,
+	MergeGGUFFormat,
+	PEFTTargetSpec,
+	PrecisionFormat,
+	SectionTargetSpec,
+} from './types.js'
 
 /**
  * Holds the stratified fold count a trainer runs when its options name none.
@@ -815,3 +827,279 @@ export const PRECISION_FORMATS: readonly PrecisionFormat[] = Object.freeze([
 	'Q8_0',
 	'Q4_K_M',
 ])
+
+/**
+ * Holds the default peak learning rate for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * FINETUNER_RATE // 0.0001
+ * ```
+ */
+export const FINETUNER_RATE = 1e-4
+
+/**
+ * Holds the default decoupled AdamW weight decay for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * FINETUNER_DECAY // 0.01
+ * ```
+ */
+export const FINETUNER_DECAY = 0.01
+
+/**
+ * Holds the default AdamW first-moment decay (`beta1`) for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * FINETUNER_FIRST // 0.9
+ * ```
+ */
+export const FINETUNER_FIRST = 0.9
+
+/**
+ * Holds the default AdamW second-moment decay (`beta2`) for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * FINETUNER_SECOND // 0.999
+ * ```
+ */
+export const FINETUNER_SECOND = 0.999
+
+/**
+ * Holds the default AdamW denominator stability floor for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * FINETUNER_EPSILON // 1e-8
+ * ```
+ */
+export const FINETUNER_EPSILON = 1e-8
+
+/**
+ * Holds the default global L2 gradient norm clip ceiling for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * FINETUNER_CLIP // 1
+ * ```
+ */
+export const FINETUNER_CLIP = 1
+
+/**
+ * Holds the default linear warmup step count for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * FINETUNER_WARMUP // 0
+ * ```
+ */
+export const FINETUNER_WARMUP = 0
+
+/**
+ * Lists the learning-rate decay schedules admitted by `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * FINETUNER_SCHEDULES // ['cosine', 'constant']
+ * ```
+ */
+export const FINETUNER_SCHEDULES: readonly FinetunerSchedule[] = Object.freeze([
+	'cosine',
+	'constant',
+])
+
+/**
+ * Holds the default epoch count for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * FINETUNER_EPOCHS // 1
+ * ```
+ */
+export const FINETUNER_EPOCHS = 1
+
+/**
+ * Holds the default mini-batch example accumulation count for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * FINETUNER_BATCH // 1
+ * ```
+ */
+export const FINETUNER_BATCH = 1
+
+/**
+ * Holds the default token length limit for `Finetuner` examples.
+ *
+ * @example
+ * ```ts
+ * FINETUNER_LIMIT // 2048
+ * ```
+ */
+export const FINETUNER_LIMIT = 2048
+
+/**
+ * Holds the default deterministic PRNG seed for `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * FINETUNER_SEED // 0
+ * ```
+ */
+export const FINETUNER_SEED = 0
+
+/**
+ * Holds the `general.type` value written into every GGUF v3 section patch file.
+ *
+ * @example
+ * ```ts
+ * SECTION_PATCH_TYPE // 'patch'
+ * ```
+ */
+export const SECTION_PATCH_TYPE = 'patch'
+
+/**
+ * Holds the schema version written to `orkestrel.patch.version` in every section patch GGUF file.
+ *
+ * @example
+ * ```ts
+ * SECTION_PATCH_VERSION // 1
+ * ```
+ */
+export const SECTION_PATCH_VERSION = 1
+
+/**
+ * Maps each full-rank `SectionTarget` stem to its Hugging Face safetensors tensor suffix, root
+ * placement flag, and admitted decoder families.
+ *
+ * @example
+ * ```ts
+ * SECTION_SAFETENSORS_SPECS.ffn_down.suffix // 'mlp.down_proj.weight'
+ * ```
+ */
+export const SECTION_SAFETENSORS_SPECS: Readonly<Record<SectionTarget, SectionTargetSpec>> =
+	Object.freeze({
+		attn_norm: Object.freeze({
+			suffix: 'input_layernorm.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		attn_q: Object.freeze({
+			suffix: 'self_attn.q_proj.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		attn_k: Object.freeze({
+			suffix: 'self_attn.k_proj.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		attn_v: Object.freeze({
+			suffix: 'self_attn.v_proj.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		attn_q_norm: Object.freeze({
+			suffix: 'self_attn.q_norm.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		attn_k_norm: Object.freeze({
+			suffix: 'self_attn.k_norm.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		attn_output: Object.freeze({
+			suffix: 'self_attn.o_proj.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		attn_qkv: Object.freeze({
+			suffix: 'linear_attn.in_proj_qkv.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		attn_gate: Object.freeze({
+			suffix: 'linear_attn.in_proj_z.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		ssm_beta: Object.freeze({
+			suffix: 'linear_attn.in_proj_b.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		ssm_alpha: Object.freeze({
+			suffix: 'linear_attn.in_proj_a.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		ssm_conv1d: Object.freeze({
+			suffix: 'linear_attn.conv1d.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		ssm_dt: Object.freeze({
+			suffix: 'linear_attn.dt_bias',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		ssm_a: Object.freeze({
+			suffix: 'linear_attn.A_log',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		ssm_norm: Object.freeze({
+			suffix: 'linear_attn.norm.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		ssm_out: Object.freeze({
+			suffix: 'linear_attn.out_proj.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		ffn_norm: Object.freeze({
+			suffix: 'post_attention_layernorm.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama']),
+		}),
+		post_attention_norm: Object.freeze({
+			suffix: 'post_attention_layernorm.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		ffn_gate: Object.freeze({
+			suffix: 'mlp.gate_proj.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		ffn_up: Object.freeze({
+			suffix: 'mlp.up_proj.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		ffn_down: Object.freeze({
+			suffix: 'mlp.down_proj.weight',
+			top: false,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		token_embd: Object.freeze({
+			suffix: 'embed_tokens.weight',
+			top: true,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		output_norm: Object.freeze({
+			suffix: 'norm.weight',
+			top: true,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		output: Object.freeze({
+			suffix: 'lm_head.weight',
+			top: true,
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+	})

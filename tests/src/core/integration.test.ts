@@ -91,6 +91,7 @@ import {
 	collectAdapterFormatMatrixCases,
 	collectCheckpointCodecMatrixCases,
 	collectProvenanceMatrixCases,
+	collectTrainerMatrixCases,
 	CONVERSATION_PROMPT_TEMPLATE,
 	createProvenanceReasonEngine,
 	LOCAL_ROW_PROVENANCE,
@@ -105,6 +106,15 @@ import {
 	PROVENANCE_SPOKEN_RULES,
 	PROVENANCE_SURFACES,
 	runCheckpointAdamSchedule,
+	TRAINER_MATRIX_CALIBRATIONS,
+	TRAINER_MATRIX_HOSTS,
+	TRAINER_MATRIX_MODES,
+	TRAINER_MATRIX_PROVENANCES,
+	TRAINER_MATRIX_RESUMES,
+	TRAINER_MATRIX_ROTATIONS,
+	TRAINER_MATRIX_SIGNALS,
+	TRAINER_MATRIX_SPOKEN_RULES,
+	TRAINER_MATRIX_SURFACES,
 } from '../../setupServer.js'
 
 describe('src core integration', () => {
@@ -739,4 +749,81 @@ describe('src core adapterFormat matrix', () => {
 			),
 		).toBe(true)
 	})
+})
+
+const TRAINER_MATRIX = readMatrix(PROVENANCE_MATRIX_DIRECTORY, 'trainer')
+
+describe('src core trainer matrix', () => {
+	it('passes structural, conflict, catalog, case, silent, idle, spoken, and @orkestrel/reason parity scans', async () => {
+		const cases = await collectTrainerMatrixCases()
+		const subjects = cases.map((entry) => entry.subject)
+		const engine = createProvenanceReasonEngine()
+
+		expect(TRAINER_MATRIX.rows).toHaveLength(17)
+		expect(TRAINER_MATRIX.findings).toStrictEqual([])
+		expect(scanMatrix(TRAINER_MATRIX)).toStrictEqual([])
+		expect(scanMatrixConflicts(TRAINER_MATRIX.rows, 'ruled')).toStrictEqual([])
+		expect(scanMatrixConflicts(TRAINER_MATRIX.rows, 'today')).toStrictEqual([])
+		expect(collectMatrixOwed([TRAINER_MATRIX])).toStrictEqual([])
+		expect(scanMatrixUnlisted(TRAINER_MATRIX, 'surface', TRAINER_MATRIX_SURFACES)).toStrictEqual([])
+		expect(scanMatrixUnlisted(TRAINER_MATRIX, 'mode', TRAINER_MATRIX_MODES)).toStrictEqual([])
+		expect(scanMatrixUnlisted(TRAINER_MATRIX, 'rotation', TRAINER_MATRIX_ROTATIONS)).toStrictEqual(
+			[],
+		)
+		expect(scanMatrixUnlisted(TRAINER_MATRIX, 'host', TRAINER_MATRIX_HOSTS)).toStrictEqual([])
+		expect(scanMatrixUnlisted(TRAINER_MATRIX, 'resume', TRAINER_MATRIX_RESUMES)).toStrictEqual([])
+		expect(
+			scanMatrixUnlisted(TRAINER_MATRIX, 'provenance', TRAINER_MATRIX_PROVENANCES),
+		).toStrictEqual([])
+		expect(
+			scanMatrixUnlisted(TRAINER_MATRIX, 'calibration', TRAINER_MATRIX_CALIBRATIONS),
+		).toStrictEqual([])
+		expect(scanMatrixUnlisted(TRAINER_MATRIX, 'signal', TRAINER_MATRIX_SIGNALS)).toStrictEqual([])
+		expect(scanMatrixCases(TRAINER_MATRIX, cases, 'today')).toStrictEqual([])
+		expect(scanMatrixCases(TRAINER_MATRIX, cases, 'ruled')).toStrictEqual([])
+		expect(scanMatrixSilent(TRAINER_MATRIX, subjects, 'outcome', 'today')).toStrictEqual([])
+		expect(scanMatrixIdle(TRAINER_MATRIX, subjects, 'today')).toStrictEqual([])
+		expect(scanMatrixIdle(TRAINER_MATRIX, subjects, 'ruled')).toStrictEqual([])
+		expect(scanMatrixSpoken(TRAINER_MATRIX, TRAINER_MATRIX_SPOKEN_RULES)).toStrictEqual([])
+		expect(engine.validate(buildMatrixDefinition(TRAINER_MATRIX, 'today')).valid).toBe(true)
+		expect(scanMatrixReason(TRAINER_MATRIX, subjects, engine, 'today')).toStrictEqual([])
+		expect(scanMatrixReason(TRAINER_MATRIX, subjects, engine, 'ruled')).toStrictEqual([])
+	}, 60_000)
+
+	it('catches planted negative controls on trainer matrix', async () => {
+		const cases = await collectTrainerMatrixCases()
+		const subjects = cases.map((entry) => entry.subject)
+		const resumedCase = requireValue(
+			cases.find((entry) => entry.label === 'finetune/section/lisa/cpu/matching/clean/active'),
+		)
+		const diverged = scanMatrixCases(
+			TRAINER_MATRIX,
+			[cloneProvenanceCaseWithObserved(resumedCase, 'outcome', 'drifted')],
+			'today',
+		)
+		expect(diverged.some((finding) => finding.rule === 'outcome')).toBe(true)
+
+		const withoutRow = cloneProvenanceMatrixWithoutRow(TRAINER_MATRIX, 'trainer-13')
+		expect(scanMatrixSilent(withoutRow, subjects, 'outcome', 'today').length).toBeGreaterThan(0)
+
+		const conflicted = cloneProvenanceMatrixWithConflict(
+			TRAINER_MATRIX,
+			'trainer-10',
+			'trainer-999',
+			'outcome',
+			'BINDING',
+		)
+		expect(scanMatrix(conflicted).some((finding) => finding.rule === 'conflict')).toBe(true)
+
+		const ungrounded = cloneProvenanceMatrixWithWhy(
+			TRAINER_MATRIX,
+			'trainer-6',
+			'Aborts an adapter run when the zero-flip abort signal fires mid-segment with ABORT.',
+		)
+		expect(
+			scanMatrixSpoken(ungrounded, TRAINER_MATRIX_SPOKEN_RULES).some(
+				(finding) => finding.id === 'trainer-6' && finding.rule === 'condition',
+			),
+		).toBe(true)
+	}, 60_000)
 })

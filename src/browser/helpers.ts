@@ -227,7 +227,8 @@ export function buildByteStream(
 }
 
 /**
- * Streams a LoRA-merged safetensors file in the browser as a pull-driven `ReadableStream`.
+ * Streams an adapter- or section-merged safetensors file in the browser as a pull-driven
+ * `ReadableStream`.
  *
  * @remarks
  * Delegates to `mergeSafetensors` and `buildByteStream`, pulling bounded slices without holding the
@@ -248,7 +249,8 @@ export function streamMergedSafetensors(
 }
 
 /**
- * Streams a LoRA-merged GGUF v3 file in the browser as a pull-driven `ReadableStream`.
+ * Streams an adapter- or section-merged GGUF v3 file in the browser as a pull-driven
+ * `ReadableStream`.
  *
  * @remarks
  * Delegates to `mergeGGUF` and `buildByteStream`, pulling bounded slices without holding the full
@@ -269,7 +271,8 @@ export function streamMergedGGUF(
 }
 
 /**
- * Builds a browser `File` containing LoRA-merged safetensors bytes assembled from `mergeSafetensors`.
+ * Builds a browser `File` containing adapter- or section-merged safetensors bytes assembled from
+ * `mergeSafetensors`.
  *
  * @remarks
  * Collects streamed chunks into a `File` with media type `SAFETENSORS_FILE_TYPE` and filename

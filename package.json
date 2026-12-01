@@ -91,7 +91,8 @@
 		"@orkestrel/indexeddb": "^0.0.21",
 		"@orkestrel/learn": "^0.0.1",
 		"@orkestrel/ndjson": "^0.0.20",
-		"@orkestrel/template": "^0.0.18"
+		"@orkestrel/template": "^0.0.18",
+		"@orkestrel/worker": "^0.0.26"
 	},
 	"devDependencies": {
 		"@microsoft/api-extractor": "^7.60.1",

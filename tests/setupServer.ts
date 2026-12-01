@@ -1,5 +1,5 @@
 import type { ConversationSnapshot } from '@orkestrel/agent'
-import type { Architecture, GGUFValue } from '@orkestrel/learn'
+import type { Architecture, ExecutorContext, GGUFValue } from '@orkestrel/learn'
 import type {
 	Matrix,
 	MatrixCase,
@@ -11,6 +11,7 @@ import type {
 	Checkpoint,
 	CheckpointMode,
 	CheckpointTarget,
+	FinetunerOptions,
 	RowProvenance,
 	SafetensorsWriteEntry,
 	TrainerSettings,
@@ -20,18 +21,26 @@ import {
 	Adapter,
 	alignOffset,
 	buildGGUF,
+	compileKernel,
 	computeTensorBytes,
+	computeWeightLayout,
 	createBackbone,
 	createSerialExecutor,
+	createTokenizer,
+	digestBytes,
 	GGUF_ALIGNMENT,
 	importBase,
 	isLearnError,
+	MEMORY_PAGE,
 	MemorySource,
 	readAdapter,
+	readArchitecture,
 	readGGUFHeader,
 	readSafetensors,
 	widenTensor,
+	writeWeights,
 } from '@orkestrel/learn'
+import { createThreadBackward } from '@orkestrel/learn/server'
 import {
 	createAtom,
 	createLogicalDefinition,
@@ -51,6 +60,7 @@ import {
 	buildAdapterGGUF,
 	buildCheckpointGGUF,
 	buildSafetensors,
+	calibrateAdapter,
 	CHECKPOINT_KEYS,
 	CHECKPOINT_MODES,
 	CHECKPOINT_VERSION,
@@ -58,6 +68,7 @@ import {
 	collectConversationRows,
 	deinterleaveRotary,
 	encodeSafetensorsValues,
+	Finetuner,
 	ggufToPEFT,
 	inferRowLabels,
 	inferStrata,
@@ -71,7 +82,9 @@ import {
 	stepCheckpointAdam,
 	stepRandom,
 } from '@src/core'
+import type { BackwardTestHandle } from './setup.js'
 import {
+	buildFinetuneRows,
 	buildSampleAdapter,
 	buildSampleCheckpoint,
 	buildSampleLlamaHFCheckpoint,
@@ -80,7 +93,10 @@ import {
 	CHECKPOINT_MATRIX_SIGNALS,
 	CHOICE_QUESTION,
 	collectAsyncBytes,
+	createKernelBackwardHandle,
+	createMemoryCheckpointStore,
 	createTableBackbone,
+	FINETUNE_LOCAL_PROVENANCE,
 	TINY_ARCHITECTURE,
 	TINY_HYBRID_ARCHITECTURE,
 	TINY_QWEN35_EQUAL_ARCHITECTURE,
@@ -1070,6 +1086,345 @@ export async function collectAdapterFormatMatrixCases(): Promise<readonly Matrix
 	}
 	for (const combo of mergeCombos) {
 		cases.push(await runAdapterMergeMatrixCase(combo))
+	}
+	return filterMatrixDistinct(cases)
+}
+
+/** Creates a live Node `ThreadBackward` handle over shared WebAssembly memory for server tests. */
+export async function createThreadBackwardHandle(
+	baseBytes: Uint8Array<ArrayBuffer>,
+	limit = 64,
+	size = 2,
+): Promise<BackwardTestHandle> {
+	const header = readGGUFHeader(baseBytes)
+	const architecture = readArchitecture(header.metadata)
+	const weights = computeWeightLayout(architecture, limit, header.tensors)
+	const pages = Math.ceil(weights.length / MEMORY_PAGE)
+	const memory = new WebAssembly.Memory({
+		initial: pages,
+		maximum: pages,
+		shared: true,
+	})
+	writeWeights(memory, baseBytes, header, weights)
+	const module = compileKernel(true, true)
+	const context: ExecutorContext = {
+		memory,
+		strict: true,
+		architecture,
+		limit,
+		...(module === undefined ? {} : { module }),
+	}
+	const base = await digestBytes(baseBytes)
+	const tokenizer = createTokenizer(header.metadata)
+	const backward = await createThreadBackward({
+		context,
+		weights,
+		base,
+		host: { size },
+	})
+	return {
+		backward,
+		context,
+		weights,
+		architecture,
+		tokenizer,
+		base,
+		destroy: async () => {
+			await backward.destroy()
+		},
+	}
+}
+
+/** Lists `surface` values governed by `trainer.md`. */
+export const TRAINER_MATRIX_SURFACES = Object.freeze(['finetune', 'calibrate'] as const)
+/** Lists `mode` values governed by `trainer.md`. */
+export const TRAINER_MATRIX_MODES = Object.freeze(['adapter', 'section'] as const)
+/** Lists `rotation` values governed by `trainer.md`. */
+export const TRAINER_MATRIX_ROTATIONS = Object.freeze(['static', 'lisa'] as const)
+/** Lists `host` values governed by `trainer.md`. */
+export const TRAINER_MATRIX_HOSTS = Object.freeze(['cpu', 'webgpu'] as const)
+/** Lists `resume` values governed by `trainer.md`. */
+export const TRAINER_MATRIX_RESUMES = Object.freeze([
+	'fresh',
+	'matching',
+	'mismatchedBase',
+	'mismatchedDataset',
+] as const)
+/** Lists `provenance` values governed by `trainer.md`. */
+export const TRAINER_MATRIX_PROVENANCES = Object.freeze(['clean', 'hostedMarker'] as const)
+/** Lists `calibration` values governed by `trainer.md`. */
+export const TRAINER_MATRIX_CALIBRATIONS = Object.freeze([
+	'zeroFlipExists',
+	'allScalesFlip',
+] as const)
+/** Lists `signal` values governed by `trainer.md`. */
+export const TRAINER_MATRIX_SIGNALS = Object.freeze([
+	'active',
+	'abortedMidSegment',
+	'destroyed',
+] as const)
+
+/** Defines spoken-prose grounding rules audited against `trainer.md`. */
+export const TRAINER_MATRIX_SPOKEN_RULES: ReadonlyArray<
+	readonly [pattern: RegExp, fields: readonly string[]]
+> = Object.freeze([
+	[/\bLISA\b|\bstatic\b/u, ['rotation']],
+	[/\bhosted-model provenance\b|\bclean provenance\b/iu, ['provenance']],
+	[/\bbase or dataset digest\b|\bmatching\b|\bfresh\b/iu, ['resume']],
+	[/\babort signal\b|\bsignal is active\b|\bdestroyed\b/iu, ['signal']],
+	[/\bzero-flip\b|\bevery candidate\b/iu, ['calibration']],
+])
+
+/** Runs one live `Finetuner` matrix cell for `trainer.md`. */
+export async function runTrainerFinetuneMatrixCase(options: {
+	readonly mode: 'adapter' | 'section'
+	readonly rotation: 'static' | 'lisa'
+	readonly host: 'cpu'
+	readonly resume: 'fresh' | 'matching' | 'mismatchedBase' | 'mismatchedDataset'
+	readonly provenance: 'clean' | 'hostedMarker'
+	readonly signal: 'active' | 'abortedMidSegment' | 'destroyed'
+}): Promise<MatrixCase> {
+	const baseBytes = buildTinyBase()
+	const handle = await createKernelBackwardHandle(baseBytes)
+	const cleanRows = buildFinetuneRows(4)
+	const rows =
+		options.provenance === 'hostedMarker'
+			? [
+					{
+						prompt: 'q:',
+						completion: ' a',
+						provenance: { ...FINETUNE_LOCAL_PROVENANCE, generator: 'gpt-4o' },
+					},
+				]
+			: cleanRows
+	const subject: MatrixSubject = {
+		surface: 'finetune',
+		mode: options.mode,
+		rotation: options.rotation,
+		host: options.host,
+		resume: options.resume,
+		provenance: options.provenance,
+		signal: options.signal,
+	}
+	const label = `finetune/${options.mode}/${options.rotation}/${options.host}/${options.resume}/${options.provenance}/${options.signal}`
+
+	const modeOptions: Partial<FinetunerOptions> =
+		options.mode === 'adapter'
+			? {
+					adapter: { rank: 2, alpha: 4, targets: ['attn_q'] },
+					...(options.rotation === 'lisa'
+						? { section: { blocks: 1, interval: 2, targets: ['ffn_down'] } }
+						: {}),
+				}
+			: {
+					section:
+						options.rotation === 'lisa'
+							? { blocks: 1, interval: 2, targets: ['ffn_down'], norms: true }
+							: { layers: [0], targets: ['ffn_down'], norms: true },
+				}
+
+	try {
+		const store = createMemoryCheckpointStore()
+		const reference: { bytes?: Uint8Array<ArrayBuffer> } = {}
+		if (
+			options.resume !== 'fresh' &&
+			!(options.mode === 'adapter' && options.rotation === 'lisa') &&
+			options.provenance === 'clean'
+		) {
+			const seedHandle = await createKernelBackwardHandle(baseBytes)
+			const refHandle = await createKernelBackwardHandle(baseBytes)
+			try {
+				const refRun = await new Finetuner({
+					mode: options.mode,
+					backward: refHandle.backward,
+					tokenizer: refHandle.tokenizer,
+					architecture: refHandle.architecture,
+					base: refHandle.base,
+					rows: cleanRows,
+					...modeOptions,
+					optimizer: { rate: 0.01, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+					loop: { epochs: 4, batch: 2, steps: 4, seed: 13 },
+				}).execute()
+				reference.bytes = refRun.bytes
+
+				const seedFinetuner = new Finetuner({
+					mode: options.mode,
+					backward: seedHandle.backward,
+					tokenizer: seedHandle.tokenizer,
+					architecture: seedHandle.architecture,
+					base: seedHandle.base,
+					rows: cleanRows,
+					...modeOptions,
+					optimizer: { rate: 0.01, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+					loop: { epochs: 4, batch: 2, steps: 4, seed: 13 },
+					checkpoint: { store, id: 'matrix-ckpt', every: 2 },
+				})
+				const stopAtTwo = new AbortController()
+				seedFinetuner.emitter.on('checkpoint', (event) => {
+					if (event.step === 2) stopAtTwo.abort()
+				})
+				await captureProduction(() => seedFinetuner.execute(stopAtTwo.signal))
+
+				if (options.resume === 'mismatchedBase') {
+					const stored = requireValue(await store.load('matrix-ckpt'))
+					const decoded = await readCheckpointGGUF(new MemorySource(stored.bytes))
+					await store.save({
+						id: 'matrix-ckpt',
+						bytes: buildCheckpointGGUF({ ...decoded, base: 'f'.repeat(64) }),
+					})
+				}
+			} finally {
+				await seedHandle.destroy()
+				await refHandle.destroy()
+			}
+		}
+
+		const runRows =
+			options.resume === 'mismatchedDataset' && options.provenance === 'clean'
+				? buildFinetuneRows(6)
+				: rows
+
+		if (options.signal === 'destroyed') {
+			await handle.backward.destroy()
+		}
+
+		const controller = new AbortController()
+		const settled = await captureProduction(async () => {
+			const finetuner = new Finetuner({
+				mode: options.mode,
+				backward: handle.backward,
+				tokenizer: handle.tokenizer,
+				architecture: handle.architecture,
+				base: handle.base,
+				rows: runRows,
+				...modeOptions,
+				optimizer: { rate: 0.01, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 4, batch: 2, steps: 4, seed: 13 },
+				...(options.resume === 'fresh'
+					? {}
+					: { checkpoint: { store, id: 'matrix-ckpt', every: 2, resume: true } }),
+			})
+			if (options.signal === 'abortedMidSegment') {
+				finetuner.emitter.on('step', () => {
+					controller.abort()
+				})
+			}
+			return finetuner.execute(controller.signal)
+		})
+
+		const outcome =
+			settled.status === 'rejected'
+				? isLearnError(settled.reason)
+					? settled.reason.code
+					: 'unexpected'
+				: options.resume === 'matching'
+					? reference.bytes !== undefined &&
+						settled.value.bytes.byteLength === reference.bytes.byteLength &&
+						settled.value.bytes.every((byte, index) => byte === reference.bytes?.[index])
+						? 'resumedBitExact'
+						: 'drifted'
+					: 'converged'
+
+		return { label, subject, observed: { outcome } }
+	} finally {
+		await handle.destroy()
+	}
+}
+
+/** Runs one live `calibrateAdapter` matrix cell for `trainer.md`. */
+export async function runTrainerCalibrateMatrixCase(options: {
+	readonly calibration: 'zeroFlipExists' | 'allScalesFlip'
+	readonly signal: 'active' | 'abortedMidSegment' | 'destroyed'
+}): Promise<MatrixCase> {
+	const adapter = buildSampleAdapter(TINY_ARCHITECTURE, { rank: 2, alpha: 4 })
+	const backbone = await createBackbone(new MemorySource(buildTinyBase()), {
+		executor: createSerialExecutor(),
+		strict: true,
+	})
+	const rows = [
+		{ state: 'user: refund one', label: 'a', group: 'g1' },
+		{ state: 'user: refund two', label: 'b', group: 'g1' },
+		{ state: 'user: chatter one', label: 'a', group: 'g2' },
+		{ state: 'user: chatter two', label: 'b', group: 'g2' },
+	]
+	try {
+		if (options.signal === 'destroyed') await backbone.destroy()
+		const controller = new AbortController()
+		const calls = { count: 0 }
+		const settled = await captureProduction(() =>
+			calibrateAdapter({
+				adapter,
+				rows,
+				folds: 2,
+				scales: [0.5, 1],
+				baseline: ['a', 'b'],
+				signal: controller.signal,
+				evaluate: async (scaled, held) => {
+					calls.count += 1
+					if (options.signal === 'destroyed') {
+						await backbone.predict([1, 2])
+					}
+					if (options.signal === 'abortedMidSegment' && calls.count === 1) {
+						controller.abort()
+					}
+					if (options.calibration === 'zeroFlipExists') {
+						return {
+							predictions: scaled.scale === 0.5 ? held.map((row) => row.label) : ['b', 'a'],
+						}
+					}
+					return { predictions: ['b', 'a'] }
+				},
+			}),
+		)
+		const outcome =
+			settled.status === 'rejected'
+				? isLearnError(settled.reason)
+					? settled.reason.code
+					: 'unexpected'
+				: settled.value.safe
+					? 'safeScale'
+					: 'unsafeBest'
+		return {
+			label: `calibrate/${options.calibration}/${options.signal}`,
+			subject: {
+				surface: 'calibrate',
+				calibration: options.calibration,
+				signal: options.signal,
+			},
+			observed: { outcome },
+		}
+	} finally {
+		await backbone.destroy()
+	}
+}
+
+/** Collects deduplicated live `MatrixCase` records covering every row of `trainer.md`. */
+export async function collectTrainerMatrixCases(): Promise<readonly MatrixCase[]> {
+	const finetuneCombos = TRAINER_MATRIX_MODES.flatMap((mode) =>
+		TRAINER_MATRIX_ROTATIONS.flatMap((rotation) =>
+			TRAINER_MATRIX_RESUMES.flatMap((resume) =>
+				TRAINER_MATRIX_PROVENANCES.flatMap((provenance) =>
+					TRAINER_MATRIX_SIGNALS.map((signal) => ({
+						mode,
+						rotation,
+						host: 'cpu' as const,
+						resume,
+						provenance,
+						signal,
+					})),
+				),
+			),
+		),
+	)
+	const calibrateCombos = TRAINER_MATRIX_CALIBRATIONS.flatMap((calibration) =>
+		TRAINER_MATRIX_SIGNALS.map((signal) => ({ calibration, signal })),
+	)
+	const cases: MatrixCase[] = []
+	for (const combo of finetuneCombos) {
+		cases.push(await runTrainerFinetuneMatrixCase(combo))
+	}
+	for (const combo of calibrateCombos) {
+		cases.push(await runTrainerCalibrateMatrixCase(combo))
 	}
 	return filterMatrixDistinct(cases)
 }

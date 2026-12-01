@@ -1,5 +1,5 @@
 import type { AdapterTarget, ArchitectureFamily, GGUFFormat, ThreadProgram } from '@orkestrel/learn'
-import type { MergeGGUFFormat, PEFTTargetSpec } from './types.js'
+import type { MergeGGUFFormat, PEFTTargetSpec, PrecisionFormat } from './types.js'
 
 /**
  * Holds the stratified fold count a trainer runs when its options name none.
@@ -789,3 +789,29 @@ export const MERGE_CHUNK_BYTES = 1_048_576
  * ```
  */
 export const MERGE_ROW_STRIP = 256
+
+/**
+ * Lists the default candidate LoRA scales swept by `calibrateAdapter`.
+ *
+ * @example
+ * ```ts
+ * ADAPTER_CALIBRATION_SCALES // [0, 0.25, 0.5, 0.75, 1, 1.25, 1.5]
+ * ```
+ */
+export const ADAPTER_CALIBRATION_SCALES: readonly number[] = Object.freeze([
+	0, 0.25, 0.5, 0.75, 1, 1.25, 1.5,
+])
+
+/**
+ * Lists the precision and quantization formats admitted by full-vs-compressed shift comparisons.
+ *
+ * @example
+ * ```ts
+ * PRECISION_FORMATS // ['BF16', 'Q8_0', 'Q4_K_M']
+ * ```
+ */
+export const PRECISION_FORMATS: readonly PrecisionFormat[] = Object.freeze([
+	'BF16',
+	'Q8_0',
+	'Q4_K_M',
+])

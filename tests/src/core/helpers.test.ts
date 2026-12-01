@@ -1,6 +1,12 @@
 import type { JudgeAnswer, JudgeQuestion } from '@orkestrel/agent'
 import type { ThreadHostInterface } from '@orkestrel/learn'
-import type { AdamState, Checkpoint, CheckpointTarget, TrainerSettings } from '@src/core'
+import type {
+	AdamState,
+	Checkpoint,
+	CheckpointTarget,
+	TrainerRow,
+	TrainerSettings,
+} from '@src/core'
 import { createConversation, isJudgeError } from '@orkestrel/agent'
 import { seededRandom } from '@orkestrel/contract'
 import {
@@ -29,6 +35,7 @@ import { isNDJSONError } from '@orkestrel/ndjson'
 import { createTemplateTree } from '@orkestrel/template'
 import { captureError, captureProduction, createRecorder, requireValue } from '@orkestrel/test'
 import {
+	ADAPTER_CALIBRATION_SCALES,
 	addLoRAStrip,
 	admitRows,
 	assignFolds,
@@ -41,6 +48,7 @@ import {
 	buildOperatingTable,
 	buildSafetensors,
 	buildSplits,
+	calibrateAdapter,
 	CALIBRATION_PRIOR,
 	checkAdapterArchitecture,
 	checkCheckpointId,
@@ -57,6 +65,7 @@ import {
 	collectConversationRows,
 	collectJudgmentRows,
 	collectRows,
+	combineAdapters,
 	computeAccuracy,
 	computeAUC,
 	computeCalibrationGradient,
@@ -74,7 +83,9 @@ import {
 	computeStandard,
 	countChanges,
 	countFlips,
+	countFormatChanges,
 	deinterleaveRotary,
+	diffWeights,
 	encodeGGUFValues,
 	encodeQ4KValues,
 	encodeQ80Values,
@@ -105,6 +116,7 @@ import {
 	readSafetensorsHeader,
 	readTrainerCSV,
 	readTrainerRows,
+	refitTracedHead,
 	renderRowRefusal,
 	resolveTrainerSettings,
 	selectPenalty,
@@ -112,6 +124,7 @@ import {
 	stepCheckpointAdam,
 	stepRandom,
 	traceHead,
+	Trainer,
 	TRAINER_PENALTIES,
 	writeByteSink,
 } from '@src/core'
@@ -142,6 +155,7 @@ import {
 	iterateChunks,
 	JUDGMENT_CASES,
 	NOUL_QUESTION,
+	PAIR_QUESTION,
 	QWEN35_4B_SAMPLE_ARCHITECTURE,
 	REFUND_QUESTION,
 	reverseFitColumns,
@@ -155,8 +169,11 @@ import {
 	TINY_Q80_ARCHITECTURE,
 	TINY_QWEN35_EQUAL_ARCHITECTURE,
 	TOPIC_QUESTION,
+	TOPIC_ROWS,
 	viewBytes,
 	viewWeightBytes,
+	wrapBackbonePrefixes,
+	wrapRecordingByteSource,
 } from '../../setup.js'
 
 const backbone = createTableBackbone([['a', Float32Array.of(1, 2)]], { layers: 4, limit: 3 })
@@ -1589,6 +1606,109 @@ describe('traceHead', () => {
 		}
 		expect(embeds.count).toBe(0)
 	})
+
+	it('uses single-pass backbone prefixes with embed parity under 1e-6 and catches planted divisor or depth controls', async () => {
+		const realBackbone = await createBackbone(new MemorySource(buildTinyBase()), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const dimension = realBackbone.architecture.dimension
+			const weights = {
+				matrix: Float32Array.from({ length: 2 * dimension }, (_, index) => Math.sin(index + 1)),
+				bias: Float32Array.of(0.35, -0.2),
+				mean: Float32Array.from({ length: dimension }, (_, index) => 0.1 * Math.cos(index)),
+				scale: Float32Array.from({ length: dimension }, (_, index) => 1 + 0.2 * (index % 3)),
+			}
+			const record = {
+				base: realBackbone.digest,
+				depth: 2,
+				pooling: 'mean' as const,
+				signature: '1'.repeat(64),
+				labels: ['admit', 'refuse'],
+				calibration: { temperature: 1.25, bias: [0, -0.15] },
+				dataset: '2'.repeat(64),
+				seed: 0,
+				metrics: { auc: 1 },
+			}
+			const state = 'vessel=cargo; clearance=valid'
+			const prefixCalls = createRecorder<readonly [number, number | undefined]>()
+			const embedCalls = createRecorder<readonly [number]>()
+			const tracked = wrapBackbonePrefixes(realBackbone, {
+				mode: 'delegate',
+				onEmbed: embedCalls.handler,
+				onPrefixes: prefixCalls.handler,
+			})
+			const embedOnly = wrapBackbonePrefixes(realBackbone, { mode: 'omit' })
+			const fastTrace = await traceHead({ backbone: tracked, record, weights, state })
+			const slowTrace = await traceHead({ backbone: embedOnly, record, weights, state })
+			const tokenCount = realBackbone.tokenizer.encode(state).length
+			expect(prefixCalls.calls).toStrictEqual([[tokenCount, 2]])
+			expect(embedCalls.count).toBe(0)
+			const embeddingGap = Math.max(
+				...Array.from(fastTrace.embedding, (value, index) =>
+					Math.abs(value - (slowTrace.embedding[index] ?? 0)),
+				),
+			)
+			const vectorGap = Math.max(
+				...fastTrace.tokens.flatMap((token, tokenIndex) =>
+					Array.from(token.vector, (value, col) =>
+						Math.abs(value - (slowTrace.tokens[tokenIndex]?.vector[col] ?? 0)),
+					),
+				),
+			)
+			const identityGap = Math.max(
+				...[0, 1].map((label) => {
+					const summed =
+						(weights.bias[label] ?? 0) +
+						fastTrace.tokens.reduce((sum, token) => sum + (token.shares[label] ?? 0), 0)
+					return Math.abs(summed - (fastTrace.logits[label] ?? 0))
+				}),
+			)
+			expect(embeddingGap).toBeLessThanOrEqual(1e-6)
+			expect(vectorGap).toBeLessThanOrEqual(1e-6)
+			expect(identityGap).toBeLessThanOrEqual(1e-5)
+
+			// Planted negative control 1: drop the 1/(t+1) prefix divisor from packed prefix vectors.
+			const droppedDivisor = wrapBackbonePrefixes(realBackbone, { mode: 'dropDivisor' })
+			const brokenDivisorTrace = await traceHead({
+				backbone: droppedDivisor,
+				record,
+				weights,
+				state,
+			})
+			const divisorLogitGap = Math.max(
+				...[0, 1].map((label) =>
+					Math.abs((brokenDivisorTrace.logits[label] ?? 0) - (slowTrace.logits[label] ?? 0)),
+				),
+			)
+			expect(divisorLogitGap).toBeGreaterThan(1)
+
+			// Planted negative control 2: swap depth from 2 to 1 inside prefixes.
+			const swappedDepth = wrapBackbonePrefixes(realBackbone, { mode: 'swapDepth' })
+			const swappedDepthTrace = await traceHead({
+				backbone: swappedDepth,
+				record,
+				weights,
+				state,
+			})
+			const depthGap = Math.max(
+				...Array.from(swappedDepthTrace.embedding, (value, index) =>
+					Math.abs(value - (slowTrace.embedding[index] ?? 0)),
+				),
+			)
+			expect(depthGap).toBeGreaterThan(1e-3)
+
+			// Refuses mismatched packed length from prefixes with ARGUMENT.
+			const shortPrefixes = wrapBackbonePrefixes(realBackbone, { mode: 'short' })
+			const badLength = await captureProduction(() =>
+				traceHead({ backbone: shortPrefixes, record, weights, state }),
+			)
+			expect(extractCode(badLength)).toBe('ARGUMENT')
+		} finally {
+			await realBackbone.destroy()
+		}
+	})
 })
 
 describe('countFlips', () => {
@@ -1667,6 +1787,34 @@ describe('countChanges', () => {
 			rate: 0.5,
 			indexes: [1, 3],
 		})
+	})
+
+	it('records optional BF16, Q8_0, and Q4_K_M precision formats and refuses unsupported format tags', () => {
+		const compared = countChanges({
+			before: ['met', 'unmet', 'met'],
+			after: ['met', 'met', 'met'],
+			formats: { before: 'BF16', after: 'Q8_0' },
+		})
+		expect(compared).toStrictEqual({
+			total: 3,
+			unchanged: 2,
+			changed: 1,
+			rate: 1 / 3,
+			indexes: [1],
+			formats: { before: 'BF16', after: 'Q8_0' },
+		})
+		const q4 = countChanges({
+			before: ['met', 'unmet'],
+			after: ['unmet', 'unmet'],
+			formats: { before: 'BF16', after: 'Q4_K_M' },
+		})
+		expect(q4.formats).toStrictEqual({ before: 'BF16', after: 'Q4_K_M' })
+		const invalid = captureError(() =>
+			Reflect.apply(countChanges, undefined, [
+				{ before: ['a'], after: ['a'], formats: { before: 'BF16', after: 'F32' } },
+			]),
+		)
+		expect(isLearnError(invalid) && invalid.code).toBe('ARGUMENT')
 	})
 
 	it('refuses empty or mismatched-length arrays with the ARGUMENT code', () => {
@@ -3227,5 +3375,824 @@ describe('mergeGGUF', () => {
 			await q4kDynamic.destroy()
 			await q4kMerged.destroy()
 		}
+	})
+})
+
+describe('countFormatChanges', () => {
+	it('compares BF16, Q8_0, and Q4_K_M base and adapted outputs with paired label-free shifts and labelled flips', () => {
+		const expected = ['met', 'unmet', 'met', 'unmet']
+		const base = {
+			BF16: ['met', 'met', 'met', 'unmet'],
+			Q8_0: ['met', 'met', 'met', 'unmet'],
+			Q4_K_M: ['met', 'met', 'unmet', 'unmet'],
+		}
+		const adapted = {
+			BF16: ['met', 'unmet', 'met', 'unmet'],
+			Q8_0: ['met', 'unmet', 'met', 'unmet'],
+			Q4_K_M: ['met', 'unmet', 'met', 'met'],
+		}
+		const report = countFormatChanges({ base, adapted, expected })
+		expect(report.reference).toBe('BF16')
+		expect(report.total).toBe(4)
+		expect(report.delta?.indexes).toStrictEqual([1])
+		expect(report.gain?.positive).toBe(1)
+		expect(report.gain?.negative).toBe(0)
+		expect(report.formats.map((entry) => entry.format)).toStrictEqual(['Q8_0', 'Q4_K_M'])
+		expect(report.formats[0]?.base.changed).toBe(0)
+		expect(report.formats[0]?.base.formats).toStrictEqual({ before: 'BF16', after: 'Q8_0' })
+		expect(report.formats[0]?.adapted?.changed).toBe(0)
+		expect(report.formats[0]?.delta?.indexes).toStrictEqual([1])
+		expect(report.formats[0]?.gain?.positive).toBe(1)
+		expect(report.formats[1]?.base.indexes).toStrictEqual([2])
+		expect(report.formats[1]?.adapted?.indexes).toStrictEqual([3])
+		expect(report.formats[1]?.flips?.negative).toBe(1)
+		expect(report.formats[1]?.gain?.positive).toBe(2)
+		expect(report.formats[1]?.gain?.negative).toBe(1)
+	})
+
+	it('supports custom reference formats and base-only label-free comparisons', () => {
+		const report = countFormatChanges({
+			reference: 'Q8_0',
+			base: { Q8_0: ['admit', 'refuse'], Q4_K_M: ['admit', 'admit'] },
+		})
+		expect(report.reference).toBe('Q8_0')
+		expect(report.delta).toBeUndefined()
+		expect(report.gain).toBeUndefined()
+		expect(report.formats).toHaveLength(1)
+		expect(report.formats[0]?.format).toBe('Q4_K_M')
+		expect(report.formats[0]?.base.rate).toBe(0.5)
+		expect(report.formats[0]?.flips).toBeUndefined()
+	})
+
+	it('refuses unknown format keys, missing reference arrays, mismatched lengths, and empty comparisons with ARGUMENT', () => {
+		const badRef = captureError(() =>
+			Reflect.apply(countFormatChanges, undefined, [
+				{ reference: 'F32', base: { BF16: ['a'], Q8_0: ['a'] } },
+			]),
+		)
+		const badKey = captureError(() =>
+			Reflect.apply(countFormatChanges, undefined, [{ base: { BF16: ['a'], F32: ['a'] } }]),
+		)
+		const missingRef = captureError(() => countFormatChanges({ base: { Q8_0: ['a'] } }))
+		const lengthMismatch = captureError(() =>
+			countFormatChanges({ base: { BF16: ['a', 'b'], Q8_0: ['a'] } }),
+		)
+		const adaptedWithoutBase = captureError(() =>
+			countFormatChanges({
+				base: { BF16: ['a'], Q8_0: ['a'] },
+				adapted: { BF16: ['a'], Q4_K_M: ['a'] },
+			}),
+		)
+		const adaptedWithoutRef = captureError(() =>
+			countFormatChanges({
+				base: { BF16: ['a'], Q8_0: ['a'] },
+				adapted: { Q8_0: ['a'] },
+			}),
+		)
+		const nothingToCompare = captureError(() => countFormatChanges({ base: { BF16: ['a'] } }))
+		expect(
+			[
+				badRef,
+				badKey,
+				missingRef,
+				lengthMismatch,
+				adaptedWithoutBase,
+				adaptedWithoutRef,
+				nothingToCompare,
+			].map((error) => isLearnError(error) && error.code),
+		).toStrictEqual([
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+		])
+	})
+})
+
+describe('refitTracedHead', () => {
+	it('traces misclassified development rows, augments training folds, and reduces errors with countFlips reporting', async () => {
+		const entries: Array<readonly [string, Float32Array]> = [
+			['a', Float32Array.of(3, 0)],
+			['ab', Float32Array.of(3, 0)],
+			['ac', Float32Array.of(2.9, 0)],
+			['ad', Float32Array.of(3.1, 0)],
+			['ae', Float32Array.of(2.8, 0)],
+			['af', Float32Array.of(3.2, 0)],
+			['b', Float32Array.of(-3, 0)],
+			['ba', Float32Array.of(-3, 0)],
+			['bc', Float32Array.of(-2.9, 0)],
+			['bd', Float32Array.of(-3.1, 0)],
+			['be', Float32Array.of(-2.8, 0)],
+			['bf', Float32Array.of(-3.2, 0)],
+			['x', Float32Array.of(1.0, 4)],
+			['xa', Float32Array.of(1.0, 4)],
+			['xb', Float32Array.of(0.9, 4.1)],
+			['xc', Float32Array.of(1.1, 3.9)],
+			['y', Float32Array.of(3, -2)],
+			['ya', Float32Array.of(3, -2)],
+		]
+		const tableBackbone = createTableBackbone(entries, { layers: 2 })
+		const train: readonly TrainerRow[] = [
+			{ state: 'ab', label: 'alpha' },
+			{ state: 'ac', label: 'alpha' },
+			{ state: 'ad', label: 'alpha' },
+			{ state: 'ae', label: 'alpha' },
+			{ state: 'af', label: 'alpha' },
+			{ state: 'ba', label: 'beta' },
+			{ state: 'bc', label: 'beta' },
+			{ state: 'bd', label: 'beta' },
+			{ state: 'be', label: 'beta' },
+			{ state: 'bf', label: 'beta' },
+		]
+		const initialTrainer = new Trainer({
+			backbone: tableBackbone,
+			depth: 1,
+			question: PAIR_QUESTION,
+			folds: 3,
+			penalties: [0.01],
+		})
+		const initial = await initialTrainer.execute(train)
+		const development: readonly TrainerRow[] = [
+			{ state: 'xa', label: 'beta' },
+			{ state: 'xb', label: 'beta' },
+			{ state: 'xc', label: 'beta' },
+			{ state: 'ya', label: 'alpha' },
+		]
+		const refit = await refitTracedHead({
+			backbone: tableBackbone,
+			question: PAIR_QUESTION,
+			record: initial.record,
+			weights: initial.weights,
+			train,
+			development,
+			weight: 3,
+			folds: 3,
+			penalties: [0.01],
+		})
+		expect(refit.traces.length).toBeGreaterThan(0)
+		expect(refit.traces[0]?.expected).toBe('beta')
+		expect(refit.traces[0]?.predicted).toBe('alpha')
+		expect(refit.traces[0]?.trace.tokens.length).toBe(2)
+		expect(refit.flips.total).toBe(development.length)
+		expect(refit.flips.positive).toBeGreaterThan(0)
+		expect(refit.flips.negative).toBe(0)
+		expect(refit.augmented.length).toBe(train.length + refit.traces.length * 3)
+		expect(refit.augmented[train.length]?.group).toBe(`refit:${refit.traces[0]?.index}`)
+	})
+
+	it('runs end-to-end on a real backbone with single-pass prefixes and custom augment rows', async () => {
+		const realBackbone = await createBackbone(new MemorySource(buildTinyBase()), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const trainer = new Trainer({
+				backbone: realBackbone,
+				depth: 2,
+				question: TOPIC_QUESTION,
+				folds: 3,
+				penalties: [0.1],
+			})
+			const initial = await trainer.execute(TOPIC_ROWS)
+			const dev = TOPIC_ROWS.slice(0, 6)
+			const refit = await refitTracedHead({
+				backbone: realBackbone,
+				question: TOPIC_QUESTION,
+				record: initial.record,
+				weights: initial.weights,
+				train: TOPIC_ROWS,
+				development: dev,
+				augment: [{ state: 'user: refund order', label: 'refund' }],
+				folds: 3,
+				penalties: [0.1],
+			})
+			expect(refit.augmented.length).toBe(TOPIC_ROWS.length + 1)
+			expect(refit.flips.total).toBe(dev.length)
+			expect(refit.before).toHaveLength(dev.length)
+			expect(refit.after).toHaveLength(dev.length)
+		} finally {
+			await realBackbone.destroy()
+		}
+	})
+
+	it('refuses mismatched base bindings, invalid weights or options, and aborted signals', async () => {
+		const tableBackbone = createTableBackbone([['a', Float32Array.of(1, 0)]], { layers: 2 })
+		const weights = {
+			matrix: Float32Array.of(1, 0, 0, 0),
+			bias: Float32Array.of(0, 0),
+			mean: Float32Array.of(0, 0),
+			scale: Float32Array.of(1, 1),
+		}
+		const record = {
+			base: TABLE_DIGEST,
+			depth: 1,
+			pooling: 'mean' as const,
+			signature: '1'.repeat(64),
+			labels: ['alpha', 'beta'],
+			calibration: { temperature: 1, bias: [0, 0] },
+			dataset: '2'.repeat(64),
+			seed: 0,
+			metrics: {},
+		}
+		const train = [{ state: 'a', label: 'alpha' }]
+		const binding = await captureProduction(() =>
+			refitTracedHead({
+				backbone: tableBackbone,
+				question: PAIR_QUESTION,
+				record: { ...record, base: 'ff'.repeat(32) },
+				weights,
+				train,
+				development: train,
+				folds: 3,
+			}),
+		)
+		const badWeight = await captureProduction(() =>
+			refitTracedHead({
+				backbone: tableBackbone,
+				question: PAIR_QUESTION,
+				record,
+				weights,
+				train,
+				development: train,
+				weight: 0,
+				folds: 3,
+			}),
+		)
+		const badLabels = await captureProduction(() =>
+			refitTracedHead({
+				backbone: tableBackbone,
+				question: PAIR_QUESTION,
+				record: { ...record, labels: ['wrong', 'beta'] },
+				weights,
+				train,
+				development: train,
+				folds: 3,
+			}),
+		)
+		const aborted = await captureProduction(() =>
+			refitTracedHead({
+				backbone: tableBackbone,
+				question: PAIR_QUESTION,
+				record,
+				weights,
+				train,
+				development: train,
+				folds: 3,
+				signal: AbortSignal.abort(),
+			}),
+		)
+		expect([
+			extractCode(binding),
+			extractCode(badWeight),
+			extractCode(badLabels),
+			extractCode(aborted),
+		]).toStrictEqual(['BINDING', 'ARGUMENT', 'ARGUMENT', 'ABORT'])
+	})
+})
+
+describe('calibrateAdapter', () => {
+	const groupedRows: readonly TrainerRow[] = [
+		{ state: 'r0', label: 'met', group: 'g0' },
+		{ state: 'r1', label: 'unmet', group: 'g0' },
+		{ state: 'r2', label: 'met', group: 'g1' },
+		{ state: 'r3', label: 'unmet', group: 'g1' },
+		{ state: 'r4', label: 'met', group: 'g2' },
+		{ state: 'r5', label: 'unmet', group: 'g2' },
+		{ state: 'r6', label: 'met', group: 'g3' },
+		{ state: 'r7', label: 'unmet', group: 'g3' },
+		{ state: 'r8', label: 'met', group: 'g4' },
+		{ state: 'r9', label: 'unmet', group: 'g4' },
+		{ state: 'r10', label: 'met', group: 'g5' },
+		{ state: 'r11', label: 'unmet', group: 'g5' },
+	]
+
+	it('sweeps zero-copy scaled adapter views, respects group folds, and rejects higher-scoring negative-flip scales', async () => {
+		const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q', 'ffn_down'],
+		})
+		const seenScales: number[] = []
+		const shareProofs: boolean[] = []
+		const calibrated = await calibrateAdapter({
+			adapter,
+			rows: groupedRows,
+			folds: 3,
+			fold: 0,
+			seed: 7,
+			scales: [0, 0.5, 1, 1.5],
+			evaluate(scaled, held) {
+				seenScales.push(scaled.scale)
+				shareProofs.push(
+					scaled.pairs.every(
+						(pair, index) =>
+							pair.down === adapter.pairs[index]?.down && pair.up === adapter.pairs[index]?.up,
+					),
+				)
+				const predictionsByScale = new Map<number, readonly string[]>([
+					[0, held.map(() => 'met')],
+					[0.5, held.map((row) => row.label)],
+					[1, held.map((row) => row.label)],
+					[1.5, held.map(() => 'unmet')],
+				])
+				const scoresByScale = new Map<number, number>([
+					[0, 0.5],
+					[0.5, 0.9],
+					[1, 0.9],
+					[1.5, 0.99],
+				])
+				return {
+					predictions: predictionsByScale.get(scaled.scale) ?? [],
+					score: scoresByScale.get(scaled.scale) ?? 0,
+				}
+			},
+		})
+		// Scale 0 evaluated once for baseline and reused; every view shares down/up storage with 0 copies.
+		expect(seenScales).toStrictEqual([0, 0.5, 1, 1.5])
+		expect(shareProofs).toStrictEqual([true, true, true, true])
+		expect(calibrated.adapter.pairs[0]?.down).toBe(adapter.pairs[0]?.down)
+		expect(calibrated.adapter.pairs[0]?.up).toBe(adapter.pairs[0]?.up)
+		// Scale 1.5 scored 0.99 but flipped base-correct 'met' rows; tie between 0.5 and 1 picks smaller |scale|.
+		expect(calibrated.safe).toBe(true)
+		expect(calibrated.scale).toBe(0.5)
+		expect(calibrated.adapter.scale).toBe(0.5)
+		expect(calibrated.flips.negative).toBe(0)
+		expect(calibrated.candidates).toHaveLength(4)
+		// Held fold keeps groups intact: every group appears in exactly one fold.
+		const heldGroups = new Set(calibrated.held.map((index) => groupedRows[index]?.group))
+		const trainGroups = new Set(
+			groupedRows.flatMap((row, index) => (calibrated.held.includes(index) ? [] : [row.group])),
+		)
+		expect([...heldGroups].filter((group) => trainGroups.has(group))).toStrictEqual([])
+	})
+
+	it('catches planted leaked group assignments before evaluation and flags forced negative-flip scales', async () => {
+		const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q'],
+		})
+		const evalCalls = createRecorder<readonly [number]>()
+		// Planted negative control 1: group g0 leaks across fold 0 and fold 1.
+		const leakedAssignment = [0, 1, 1, 1, 2, 2, 0, 0, 1, 1, 2, 2]
+		const leaked = await captureProduction(() =>
+			calibrateAdapter({
+				adapter,
+				rows: groupedRows,
+				folds: 3,
+				assignment: leakedAssignment,
+				evaluate(scaled, held) {
+					evalCalls.handler(scaled.scale)
+					return { predictions: held.map((row) => row.label) }
+				},
+			}),
+		)
+		expect(extractCode(leaked)).toBe('ARGUMENT')
+		expect(evalCalls.count).toBe(0)
+
+		// Planted negative control 2: only a negative-flip scale is offered -> safe is false and negative > 0.
+		const forced = await calibrateAdapter({
+			adapter,
+			rows: groupedRows,
+			folds: 3,
+			scales: [1.5],
+			baseline: ['met', 'met', 'met', 'met'],
+			evaluate(_scaled, held) {
+				return { predictions: held.map(() => 'unmet'), score: 0.99 }
+			},
+		})
+		expect(forced.safe).toBe(false)
+		expect(forced.scale).toBe(1.5)
+		expect(forced.flips.negative).toBeGreaterThan(0)
+	})
+
+	it('uses ADAPTER_CALIBRATION_SCALES by default and refuses invalid scales, folds, or aborted signals', async () => {
+		const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q'],
+		})
+		const defaults = await calibrateAdapter({
+			adapter,
+			rows: groupedRows,
+			folds: 3,
+			evaluate(_scaled, held) {
+				return { predictions: held.map((row) => row.label) }
+			},
+		})
+		expect(defaults.candidates.map((candidate) => candidate.scale)).toStrictEqual([
+			...ADAPTER_CALIBRATION_SCALES,
+		])
+		const duplicateScales = await captureProduction(() =>
+			calibrateAdapter({
+				adapter,
+				rows: groupedRows,
+				folds: 3,
+				scales: [0.5, 0.5],
+				evaluate(_scaled, held) {
+					return { predictions: held.map((row) => row.label) }
+				},
+			}),
+		)
+		const badFold = await captureProduction(() =>
+			calibrateAdapter({
+				adapter,
+				rows: groupedRows,
+				folds: 3,
+				fold: 3,
+				evaluate(_scaled, held) {
+					return { predictions: held.map((row) => row.label) }
+				},
+			}),
+		)
+		const aborted = await captureProduction(() =>
+			calibrateAdapter({
+				adapter,
+				rows: groupedRows,
+				folds: 3,
+				signal: AbortSignal.abort(),
+				evaluate(_scaled, held) {
+					return { predictions: held.map((row) => row.label) }
+				},
+			}),
+		)
+		expect([
+			extractCode(duplicateScales),
+			extractCode(badFold),
+			extractCode(aborted),
+		]).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'ABORT'])
+	})
+})
+
+describe('diffWeights', () => {
+	it('reports exact bit identity with zero bytes changed across identical GGUF files', async () => {
+		const baseBytes = buildTinyBase()
+		const report = await diffWeights({
+			before: new MemorySource(baseBytes),
+			after: new MemorySource(baseBytes),
+		})
+		expect(report.unchanged).toBe(report.tensors.length)
+		expect(report.changed).toBe(0)
+		expect(report.frobenius).toBe(0)
+		expect(report.relative).toBe(0)
+		expect(report.maximum).toBe(0)
+		expect(
+			report.tensors.every(
+				(tensor) =>
+					tensor.exact &&
+					tensor.bytes === 0 &&
+					tensor.frobenius === 0 &&
+					tensor.relative === 0 &&
+					tensor.maximum === 0,
+			),
+		).toBe(true)
+	})
+
+	it('proves frozen tensors remain exact while quantifying targeted LoRA deltas in streaming slices', async () => {
+		const baseBytes = buildQ80TinyBase(TINY_Q80_ARCHITECTURE)
+		const adapter = buildSampleAdapter(TINY_Q80_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q'],
+		})
+		const mergedBytes = await collectAsyncBytes(
+			mergeGGUF({
+				source: new MemorySource(baseBytes),
+				adapter,
+				format: 'F32',
+				strip: 4,
+			}),
+		)
+		const beforeReads: Array<{ readonly length: number; readonly offset: number }> = []
+		const afterReads: Array<{ readonly length: number; readonly offset: number }> = []
+		const boundedBefore = wrapRecordingByteSource(new MemorySource(baseBytes), (length, offset) => {
+			beforeReads.push({ length, offset })
+		})
+		const boundedAfter = wrapRecordingByteSource(
+			new MemorySource(mergedBytes),
+			(length, offset) => {
+				afterReads.push({ length, offset })
+			},
+		)
+		const report = await diffWeights({
+			before: boundedBefore,
+			after: boundedAfter,
+			chunk: 128,
+			strip: 2,
+		})
+		const targetedNames = new Set(adapter.pairs.map((pair) => pair.name))
+		expect(report.changed).toBe(targetedNames.size)
+		expect(report.unchanged).toBe(report.tensors.length - targetedNames.size)
+		for (const tensor of report.tensors) {
+			expect(tensor.exact).toBe(!targetedNames.has(tensor.name))
+		}
+		const changedTensor = requireValue(
+			report.tensors.find((tensor) => tensor.name === 'blk.0.attn_q.weight'),
+		)
+		expect(changedTensor.before).toBe('Q8_0')
+		expect(changedTensor.after).toBe('F32')
+		expect(changedTensor.bytes).toBeGreaterThan(0)
+		expect(changedTensor.frobenius).toBeGreaterThan(0)
+		expect(changedTensor.relative).toBeGreaterThan(0)
+		expect(changedTensor.maximum).toBeGreaterThan(0)
+		expect(report.frobenius).toBeGreaterThan(0)
+		expect(report.relative).toBeGreaterThan(0)
+		expect(report.relative).toBeLessThan(1)
+		// Every tensor body read stayed bounded by chunk/strip (<= 256 B), never loading the full file.
+		const baseHeader = readGGUFHeader(baseBytes)
+		const mergedHeader = readGGUFHeader(mergedBytes)
+		const baseBodyReads = beforeReads
+			.filter((entry) => entry.offset >= baseHeader.offset)
+			.map((entry) => entry.length)
+		const mergedBodyReads = afterReads
+			.filter((entry) => entry.offset >= mergedHeader.offset)
+			.map((entry) => entry.length)
+		expect(baseBodyReads.length).toBeGreaterThan(10)
+		expect(mergedBodyReads.length).toBeGreaterThan(10)
+		expect(Math.max(...baseBodyReads)).toBeLessThanOrEqual(256)
+		expect(Math.max(...mergedBodyReads)).toBeLessThanOrEqual(256)
+	})
+
+	it('matches exact hand-computed Frobenius, relative, and max abs deltas on known F32 weights', async () => {
+		const beforeData = encodeGGUFValues(Float32Array.of(3, 4, 0, 0), 'F32')
+		const afterData = encodeGGUFValues(Float32Array.of(3, 7, -4, 0), 'F32')
+		const meta = new Map([
+			[GGUF_KEYS.alignment, { encoding: 'uint32' as const, value: GGUF_ALIGNMENT }],
+		])
+		const beforeGGUF = buildGGUF(
+			meta,
+			[{ name: 'w', dimensions: [2, 2], format: 'F32', offset: 0 }],
+			beforeData,
+		)
+		const afterGGUF = buildGGUF(
+			meta,
+			[{ name: 'w', dimensions: [2, 2], format: 'F32', offset: 0 }],
+			afterData,
+		)
+		const report = await diffWeights({
+			before: new MemorySource(beforeGGUF),
+			after: new MemorySource(afterGGUF),
+			chunk: 8,
+			strip: 1,
+		})
+		expect(report.changed).toBe(1)
+		expect(report.tensors[0]?.exact).toBe(false)
+		expect(report.tensors[0]?.frobenius).toBeCloseTo(5, 12)
+		expect(report.tensors[0]?.relative).toBeCloseTo(1, 12)
+		expect(report.tensors[0]?.maximum).toBe(4)
+		expect(report.frobenius).toBeCloseTo(5, 12)
+		expect(report.relative).toBeCloseTo(1, 12)
+		expect(report.maximum).toBe(4)
+	})
+
+	it('refuses mismatched tensor sets, mismatched shapes, invalid slices, and aborted signals', async () => {
+		const data = encodeGGUFValues(Float32Array.of(1, 2, 3, 4), 'F32')
+		const meta = new Map([
+			[GGUF_KEYS.alignment, { encoding: 'uint32' as const, value: GGUF_ALIGNMENT }],
+		])
+		const one = buildGGUF(meta, [{ name: 'a', dimensions: [2, 2], format: 'F32', offset: 0 }], data)
+		const otherName = buildGGUF(
+			meta,
+			[{ name: 'b', dimensions: [2, 2], format: 'F32', offset: 0 }],
+			data,
+		)
+		const otherShape = buildGGUF(
+			meta,
+			[{ name: 'a', dimensions: [4, 1], format: 'F32', offset: 0 }],
+			data,
+		)
+		const missing = await captureProduction(() =>
+			diffWeights({ before: new MemorySource(one), after: new MemorySource(otherName) }),
+		)
+		const shape = await captureProduction(() =>
+			diffWeights({ before: new MemorySource(one), after: new MemorySource(otherShape) }),
+		)
+		const badChunk = await captureProduction(() =>
+			diffWeights({ before: new MemorySource(one), after: new MemorySource(one), chunk: 0 }),
+		)
+		const aborted = await captureProduction(() =>
+			diffWeights({
+				before: new MemorySource(one),
+				after: new MemorySource(one),
+				signal: AbortSignal.abort(),
+			}),
+		)
+		expect([
+			extractCode(missing),
+			extractCode(shape),
+			extractCode(badChunk),
+			extractCode(aborted),
+		]).toStrictEqual(['BINDING', 'BINDING', 'ARGUMENT', 'ABORT'])
+	})
+})
+
+describe('combineAdapters', () => {
+	it('merges adapters with matching down bases linearly without increasing rank', async () => {
+		const first = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			seed: 9101,
+			base: TABLE_DIGEST,
+			targets: ['attn_q'],
+		})
+		const second = new Adapter({
+			digest: '1'.repeat(64),
+			family: first.family,
+			alpha: 8,
+			base: TABLE_DIGEST,
+			scale: 1,
+			pairs: first.pairs.map((pair) => ({
+				...pair,
+				alpha: 8,
+				down: Float32Array.from(pair.down),
+				up: Float32Array.from(pair.up, (value) => Math.fround(value * 0.5)),
+			})),
+		})
+		const combined = await combineAdapters([
+			{ adapter: first, weight: 0.6 },
+			{ adapter: second, weight: 0.4 },
+		])
+		expect(combined).toBeInstanceOf(Adapter)
+		expect(combined.scale).toBe(1)
+		expect(combined.base).toBe(TABLE_DIGEST)
+		expect(combined.pairs[0]?.rank).toBe(2)
+		const zeroBase = new Float32Array((first.pairs[0]?.rows ?? 0) * (first.pairs[0]?.columns ?? 0))
+		const pair0First = requireValue(first.pairs[0])
+		const pair0Second = requireValue(second.pairs[0])
+		const pair0Combined = requireValue(combined.pairs[0])
+		const expectedDelta = addLoRAStrip(
+			addLoRAStrip(
+				zeroBase,
+				pair0First,
+				0,
+				pair0First.rows,
+				0.6 * (pair0First.alpha / pair0First.rank),
+			),
+			pair0Second,
+			0,
+			pair0Second.rows,
+			0.4 * (pair0Second.alpha / pair0Second.rank),
+		)
+		const actualDelta = addLoRAStrip(
+			zeroBase,
+			pair0Combined,
+			0,
+			pair0Combined.rows,
+			combined.scale * (pair0Combined.alpha / pair0Combined.rank),
+		)
+		const maxGap = Math.max(
+			...Array.from(expectedDelta, (value, index) => Math.abs(value - (actualDelta[index] ?? 0))),
+		)
+		expect(maxGap).toBeLessThan(1e-5)
+		const ggufBytes = buildAdapterGGUF(combined)
+		expect(combined.digest).toBe(await digestBytes(ggufBytes))
+		const reloaded = await readAdapter(new MemorySource(ggufBytes))
+		expect(reloaded.digest).toBe(combined.digest)
+	})
+
+	it('block-stacks adapters with differing bases and ranks exactly and verifies GGUF load and countFlips', async () => {
+		const first = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			seed: 9201,
+			targets: ['attn_q', 'ffn_down'],
+		})
+		const second = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 3,
+			alpha: 6,
+			seed: 9202,
+			targets: ['attn_q', 'attn_v'],
+		})
+		const combined = await combineAdapters(
+			[
+				{ adapter: first, weight: 0.7 },
+				{ adapter: second, weight: 0.3 },
+			],
+			{ alpha: 8 },
+		)
+		const shared = requireValue(combined.pairs.find((pair) => pair.name === 'blk.0.attn_q.weight'))
+		const onlyFirst = requireValue(
+			combined.pairs.find((pair) => pair.name === 'blk.0.ffn_down.weight'),
+		)
+		const onlySecond = requireValue(
+			combined.pairs.find((pair) => pair.name === 'blk.0.attn_v.weight'),
+		)
+		expect(shared.rank).toBe(5)
+		expect(onlyFirst.rank).toBe(2)
+		expect(onlySecond.rank).toBe(3)
+		const fPair = requireValue(first.pairs.find((pair) => pair.name === 'blk.0.attn_q.weight'))
+		const sPair = requireValue(second.pairs.find((pair) => pair.name === 'blk.0.attn_q.weight'))
+		const zeros = new Float32Array(fPair.rows * fPair.columns)
+		const expected = addLoRAStrip(
+			addLoRAStrip(zeros, fPair, 0, fPair.rows, 0.7 * (fPair.alpha / fPair.rank)),
+			sPair,
+			0,
+			sPair.rows,
+			0.3 * (sPair.alpha / sPair.rank),
+		)
+		const actual = addLoRAStrip(zeros, shared, 0, shared.rows, shared.alpha / shared.rank)
+		const maxGap = Math.max(
+			...Array.from(expected, (value, index) => Math.abs(value - (actual[index] ?? 0))),
+		)
+		expect(maxGap).toBeLessThan(1e-5)
+
+		const ggufBytes = buildAdapterGGUF(combined)
+		const reloaded = new Adapter(await readAdapter(new MemorySource(ggufBytes)))
+		expect(reloaded.digest).toBe(combined.digest)
+
+		const baseBytes = buildTinyBase()
+		const realBackbone = await createBackbone(new MemorySource(baseBytes), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const prompts = ['alpha', 'beta', 'gamma', 'delta'].map((text) =>
+				realBackbone.tokenizer.encode(text),
+			)
+			const baseWinners: number[] = []
+			for (const prompt of prompts) {
+				const logits = await realBackbone.predict(prompt)
+				const best = Array.from(logits).reduce(
+					(acc, value, index) => (value > acc.value ? { index, value } : acc),
+					{ index: 0, value: Number.NEGATIVE_INFINITY },
+				)
+				baseWinners.push(best.index)
+			}
+			await requireValue(realBackbone.adapt).call(realBackbone, reloaded)
+			const combinedWinners: number[] = []
+			for (const prompt of prompts) {
+				const logits = await realBackbone.predict(prompt)
+				const best = Array.from(logits).reduce(
+					(acc, value, index) => (value > acc.value ? { index, value } : acc),
+					{ index: 0, value: Number.NEGATIVE_INFINITY },
+				)
+				combinedWinners.push(best.index)
+			}
+			const flips = countFlips({
+				expected: baseWinners,
+				before: baseWinners,
+				after: combinedWinners,
+			})
+			expect(flips.total).toBe(prompts.length)
+			expect(flips.kept + flips.negative).toBe(prompts.length)
+		} finally {
+			await realBackbone.destroy()
+		}
+	})
+
+	it('refuses empty lists, non-finite weights, incompatible families, conflicting bases, shape conflicts, and aborted signals', async () => {
+		const llama = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			base: 'a'.repeat(64),
+			targets: ['attn_q'],
+		})
+		const llamaOtherBase = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			base: 'b'.repeat(64),
+			targets: ['attn_q'],
+		})
+		const qwen = buildSampleAdapter(TINY_HYBRID_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q'],
+		})
+		const wideLlama = buildSampleAdapter(TINY_Q80_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q'],
+		})
+		const empty = await captureProduction(() => combineAdapters([]))
+		const badWeight = await captureProduction(() =>
+			combineAdapters([{ adapter: llama, weight: Number.NaN }]),
+		)
+		const badAlpha = await captureProduction(() =>
+			combineAdapters([{ adapter: llama }], { alpha: 0 }),
+		)
+		const badFamily = await captureProduction(() =>
+			combineAdapters([{ adapter: llama }, { adapter: qwen }]),
+		)
+		const badBase = await captureProduction(() =>
+			combineAdapters([{ adapter: llama }, { adapter: llamaOtherBase }]),
+		)
+		const badShape = await captureProduction(() =>
+			combineAdapters([{ adapter: llama }, { adapter: wideLlama }]),
+		)
+		const aborted = await captureProduction(() =>
+			combineAdapters([{ adapter: llama }], { signal: AbortSignal.abort() }),
+		)
+		expect([
+			extractCode(empty),
+			extractCode(badWeight),
+			extractCode(badAlpha),
+			extractCode(badFamily),
+			extractCode(badBase),
+			extractCode(badShape),
+			extractCode(aborted),
+		]).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'ARGUMENT', 'BINDING', 'BINDING', 'BINDING', 'ABORT'])
 	})
 })

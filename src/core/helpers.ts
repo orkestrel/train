@@ -20,6 +20,11 @@ import type {
 import type { TemplateFillValues } from '@orkestrel/template'
 import type {
 	AdamState,
+	AdapterCalibrationOptions,
+	AdapterCalibrationResult,
+	AdapterCombinationEntry,
+	AdapterCombinationOptions,
+	AdapterScaleCandidate,
 	ByteSinkInterface,
 	ChangeCountOptions,
 	ChangeCountResult,
@@ -36,6 +41,9 @@ import type {
 	FlipCountOptions,
 	FlipCountResult,
 	FoldSplit,
+	FormatChangeEntry,
+	FormatChangeOptions,
+	FormatChangeResult,
 	HeadTraceOptions,
 	HeadTraceResult,
 	HeadTraceToken,
@@ -47,14 +55,21 @@ import type {
 	PEFTBundle,
 	PEFTConfig,
 	PEFTConversionOptions,
+	PrecisionFormat,
+	RefitHeadOptions,
+	RefitHeadResult,
+	RefitHeadTrace,
 	RowProvenance,
 	SafetensorsWriteEntry,
+	TensorWeightDiff,
 	TrainerCSVOptions,
 	TrainerCut,
 	TrainerOptions,
 	TrainerRow,
 	TrainerSelection,
 	TrainerSettings,
+	WeightDiffOptions,
+	WeightDiffResult,
 } from './types.js'
 import {
 	collectQuestionKeys,
@@ -95,6 +110,7 @@ import {
 	checkAdapterOptions,
 	checkHeadWeights,
 	checkSignal,
+	computeElements,
 	computeTensorBytes,
 	digestBytes,
 	encodeGGUFBigInts,
@@ -147,6 +163,7 @@ import {
 	ADAM_EPSILON,
 	ADAM_FIRST,
 	ADAM_SECOND,
+	ADAPTER_CALIBRATION_SCALES,
 	CALIBRATION_PRIOR,
 	CALIBRATION_RATE,
 	CALIBRATION_STEPS,
@@ -166,6 +183,7 @@ import {
 	PEFT_QWEN35_PREFIX,
 	PEFT_TARGET_SPECS,
 	PEFT_TENSOR_PATTERN,
+	PRECISION_FORMATS,
 	ROW_KEYS,
 	TRAINER_FOLD_FLOOR,
 	TRAINER_FOLDS,
@@ -173,6 +191,7 @@ import {
 	TRAINER_REPEATS,
 	TRAINER_SEED,
 } from './constants.js'
+import { Trainer } from './trainers/Trainer.js'
 import {
 	isByteSink,
 	isCheckpoint,
@@ -180,6 +199,7 @@ import {
 	isCheckpointMode,
 	isCheckpointTarget,
 	isMergeGGUFFormat,
+	isPrecisionFormat,
 	isTrainerRow,
 } from './validators.js'
 
@@ -2130,9 +2150,11 @@ export function collectJudgmentRows(
  * logit.
  *
  * @remarks
- * Tokenizes `state`, checks `1 <= tokens.length <= backbone.limit`, embeds every causal prefix
- * `tokens.slice(0, t + 1)` at `record.depth`, reconstructs `u_0 = e_1` and
- * `u_t = (t + 1) * e_{t + 1} - t * e_t` in `Float64`, and projects each token's share
+ * Tokenizes `state`, checks `1 <= tokens.length <= backbone.limit`, reads all causal prefix
+ * embeddings in one `O(L)` forward through `backbone.prefixes(tokens, { depth: record.depth, signal })`
+ * when available (falling back to per-prefix `backbone.embed` on custom backbones that omit
+ * `prefixes`), reconstructs `u_0 = e_1` and `u_t = (t + 1) * e_{t + 1} - t * e_t` in `Float64`, and
+ * projects each token's share
  * `s_{t,k} = (1 / L) * sum_c (matrix[k * D + c] / scale[c]) * (u_t[c] - mean[c])`. For every label
  * `k`, `weights.bias[k] + sum_t s_{t,k}` equals `logits[k]`, and `probabilities` matches
  * `Head.predict(embedding)`. Rejects with the `BINDING` code when `record.base` differs from
@@ -2211,16 +2233,34 @@ export async function traceHead(options: HeadTraceOptions): Promise<HeadTraceRes
 		)
 	}
 	const prefixes: Float32Array[] = []
-	for (let end = 1; end <= length; end += 1) {
+	if (typeof backbone.prefixes === 'function') {
 		checkSignal(signal, 'The head trace')
-		const prefix = await backbone.embed(tokenIds.slice(0, end), record.depth, signal)
-		if (prefix.length !== dimension) {
+		const packed = await backbone.prefixes(Uint32Array.from(tokenIds), {
+			depth: record.depth,
+			...(signal === undefined ? {} : { signal }),
+		})
+		const expected = length * dimension
+		if (packed.length !== expected) {
 			throw new LearnError(
-				`The backbone returned ${prefix.length} feature values for prefix length ${end}; expected ${dimension}.`,
-				{ code: 'ARGUMENT', context: { prefix: end, dimension, actual: prefix.length } },
+				`The backbone prefixes returned ${packed.length} feature values for ${length} tokens; expected ${expected}.`,
+				{ code: 'ARGUMENT', context: { tokens: length, dimension, actual: packed.length } },
 			)
 		}
-		prefixes.push(prefix)
+		for (let position = 0; position < length; position += 1) {
+			prefixes.push(packed.subarray(position * dimension, (position + 1) * dimension))
+		}
+	} else {
+		for (let end = 1; end <= length; end += 1) {
+			checkSignal(signal, 'The head trace')
+			const prefix = await backbone.embed(tokenIds.slice(0, end), record.depth, signal)
+			if (prefix.length !== dimension) {
+				throw new LearnError(
+					`The backbone returned ${prefix.length} feature values for prefix length ${end}; expected ${dimension}.`,
+					{ code: 'ARGUMENT', context: { prefix: end, dimension, actual: prefix.length } },
+				)
+			}
+			prefixes.push(prefix)
+		}
 	}
 	const tokens: readonly HeadTraceToken[] = tokenIds.map((token, position) => {
 		const current = prefixes[position] ?? new Float32Array(dimension)
@@ -2326,15 +2366,16 @@ export function countFlips<T = string>(options: FlipCountOptions<T>): FlipCountR
 
 /**
  * Counts label-free decision shifts between baseline and candidate outputs and lists each shifted
- * row index.
+ * row index, optionally recording the compared precision formats (`'BF16'`, `'Q8_0'`, `'Q4_K_M'`).
  *
  * @remarks
  * Intended for comparing full and compressed model decisions without requiring ground-truth labels.
- * Thrown with the `ARGUMENT` code when `before` is empty or differs in length from `after`.
+ * Thrown with the `ARGUMENT` code when `before` is empty, differs in length from `after`, or
+ * `formats` carries an unsupported precision format.
  *
  * @typeParam T - The decision value type compared with strict equality
- * @param options - The baseline and candidate predictions
- * @returns The total, unchanged, and changed counts, the change rate, and shifted row indexes
+ * @param options - The baseline and candidate predictions and optional precision formats
+ * @returns The total, unchanged, and changed counts, the change rate, shifted row indexes, and optional formats
  *
  * @example
  * ```ts
@@ -2342,7 +2383,7 @@ export function countFlips<T = string>(options: FlipCountOptions<T>): FlipCountR
  * ```
  */
 export function countChanges<T = string>(options: ChangeCountOptions<T>): ChangeCountResult {
-	const { before, after } = options
+	const { before, after, formats } = options
 	const total = before.length
 	if (total === 0 || after.length !== total) {
 		throw new LearnError(
@@ -2350,9 +2391,216 @@ export function countChanges<T = string>(options: ChangeCountOptions<T>): Change
 			{ code: 'ARGUMENT', context: { before: total, after: after.length } },
 		)
 	}
+	if (formats !== undefined) {
+		if (
+			!isRecord(formats) ||
+			!isPrecisionFormat(formats.before) ||
+			!isPrecisionFormat(formats.after)
+		) {
+			throw new LearnError(
+				'The change comparison formats must name "BF16", "Q8_0", or "Q4_K_M" for both before and after.',
+				{ code: 'ARGUMENT' },
+			)
+		}
+	}
 	const indexes = before.flatMap((value, index) => (value === after[index] ? [] : [index]))
 	const changed = indexes.length
-	return { total, unchanged: total - changed, changed, rate: changed / total, indexes }
+	return {
+		total,
+		unchanged: total - changed,
+		changed,
+		rate: changed / total,
+		indexes,
+		...(formats === undefined ? {} : { formats: { before: formats.before, after: formats.after } }),
+	}
+}
+
+/**
+ * Compares full-vs-compressed outputs across `'BF16'`, `'Q8_0'`, and `'Q4_K_M'` formats before and
+ * optionally after adaptation using `countChanges` and optional `countFlips`.
+ *
+ * @remarks
+ * Validates `reference` (default `'BF16'`) and every supplied format key against
+ * `isPrecisionFormat`, verifies matching non-empty row lengths across all supplied arrays, and
+ * emits per-format shift and optional flip entries in `PRECISION_FORMATS` order. Thrown with the
+ * `ARGUMENT` code when `base` omits the reference format, carries unknown formats, has mismatched
+ * lengths, or supplies nothing to compare.
+ *
+ * @typeParam T - The decision value type compared with strict equality
+ * @param options - The reference format, baseline format outputs, optional adapted outputs, and optional expected labels
+ * @returns The reference and per-format shift and optional flip reports
+ *
+ * @example
+ * ```ts
+ * const report = countFormatChanges({
+ * 	base: { BF16: ['met', 'unmet'], Q8_0: ['met', 'unmet'], Q4_K_M: ['met', 'met'] },
+ * })
+ * report.formats.map((entry) => entry.format) // ['Q8_0', 'Q4_K_M']
+ * ```
+ */
+export function countFormatChanges<T = string>(
+	options: FormatChangeOptions<T>,
+): FormatChangeResult {
+	if (!isRecord(options)) {
+		throw new LearnError('The format change options must be a plain object carrying base.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const reference: PrecisionFormat = options.reference ?? 'BF16'
+	if (!isPrecisionFormat(reference)) {
+		throw new LearnError(
+			`The reference format ${quoteFaultText(String(reference))} must be "BF16", "Q8_0", or "Q4_K_M".`,
+			{ code: 'ARGUMENT', context: { reference } },
+		)
+	}
+	if (!isRecord(options.base)) {
+		throw new LearnError('The format change base outputs must be a plain object keyed by format.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const badBaseKey = Object.keys(options.base).find((key) => !isPrecisionFormat(key))
+	if (badBaseKey !== undefined) {
+		throw new LearnError(
+			`The base format key ${quoteFaultText(badBaseKey)} is not one of "BF16", "Q8_0", or "Q4_K_M".`,
+			{ code: 'ARGUMENT', context: { format: badBaseKey } },
+		)
+	}
+	if (options.adapted !== undefined) {
+		if (!isRecord(options.adapted)) {
+			throw new LearnError(
+				'The format change adapted outputs must be a plain object keyed by format.',
+				{ code: 'ARGUMENT' },
+			)
+		}
+		const badAdaptedKey = Object.keys(options.adapted).find((key) => !isPrecisionFormat(key))
+		if (badAdaptedKey !== undefined) {
+			throw new LearnError(
+				`The adapted format key ${quoteFaultText(badAdaptedKey)} is not one of "BF16", "Q8_0", or "Q4_K_M".`,
+				{ code: 'ARGUMENT', context: { format: badAdaptedKey } },
+			)
+		}
+	}
+	const refBase = options.base[reference]
+	if (!isArray(refBase) || refBase.length === 0) {
+		throw new LearnError(
+			`The base outputs must include a non-empty array for reference format ${quoteFaultText(reference)}.`,
+			{ code: 'ARGUMENT', context: { reference } },
+		)
+	}
+	const total = refBase.length
+	const expected = options.expected
+	if (expected !== undefined && (!isArray(expected) || expected.length !== total)) {
+		throw new LearnError(
+			`The expected labels must hold ${total} entries matching reference format ${quoteFaultText(reference)}.`,
+			{ code: 'ARGUMENT', context: { expected: isArray(expected) ? expected.length : -1, total } },
+		)
+	}
+	const refAdapted = options.adapted?.[reference]
+	if (refAdapted !== undefined && (!isArray(refAdapted) || refAdapted.length !== total)) {
+		throw new LearnError(
+			`The adapted outputs for ${quoteFaultText(reference)} must hold ${total} entries.`,
+			{ code: 'ARGUMENT', context: { format: reference, total } },
+		)
+	}
+	for (const format of PRECISION_FORMATS) {
+		const baseSeries = options.base[format]
+		if (baseSeries !== undefined && (!isArray(baseSeries) || baseSeries.length !== total)) {
+			throw new LearnError(
+				`The base outputs for ${quoteFaultText(format)} must hold ${total} entries.`,
+				{ code: 'ARGUMENT', context: { format, total } },
+			)
+		}
+		const adaptedSeries = options.adapted?.[format]
+		if (adaptedSeries !== undefined) {
+			if (!isArray(adaptedSeries) || adaptedSeries.length !== total) {
+				throw new LearnError(
+					`The adapted outputs for ${quoteFaultText(format)} must hold ${total} entries.`,
+					{ code: 'ARGUMENT', context: { format, total } },
+				)
+			}
+			if (baseSeries === undefined) {
+				throw new LearnError(
+					`The adapted outputs include ${quoteFaultText(format)}, which is absent from base outputs.`,
+					{ code: 'ARGUMENT', context: { format } },
+				)
+			}
+			if (format !== reference && refAdapted === undefined) {
+				throw new LearnError(
+					`The adapted outputs include ${quoteFaultText(format)} without reference format ${quoteFaultText(reference)}.`,
+					{ code: 'ARGUMENT', context: { format, reference } },
+				)
+			}
+		}
+	}
+	const otherFormats = PRECISION_FORMATS.filter(
+		(format) => format !== reference && options.base[format] !== undefined,
+	)
+	if (otherFormats.length === 0 && refAdapted === undefined) {
+		throw new LearnError(
+			`The format change comparison requires at least one other format beside ${quoteFaultText(reference)} or adapted outputs for ${quoteFaultText(reference)}.`,
+			{ code: 'ARGUMENT', context: { reference } },
+		)
+	}
+	const formats: readonly FormatChangeEntry[] = otherFormats.map((format) => {
+		const baseSeries = options.base[format] ?? []
+		const base = countChanges({
+			before: refBase,
+			after: baseSeries,
+			formats: { before: reference, after: format },
+		})
+		const flips =
+			expected === undefined
+				? undefined
+				: countFlips({ expected, before: refBase, after: baseSeries })
+		const adaptedSeries = options.adapted?.[format]
+		const adapted =
+			adaptedSeries === undefined || refAdapted === undefined
+				? undefined
+				: countChanges({
+						before: refAdapted,
+						after: adaptedSeries,
+						formats: { before: reference, after: format },
+					})
+		const delta =
+			adaptedSeries === undefined
+				? undefined
+				: countChanges({
+						before: baseSeries,
+						after: adaptedSeries,
+						formats: { before: format, after: format },
+					})
+		const gain =
+			adaptedSeries === undefined || expected === undefined
+				? undefined
+				: countFlips({ expected, before: baseSeries, after: adaptedSeries })
+		return {
+			format,
+			base,
+			...(adapted === undefined ? {} : { adapted }),
+			...(delta === undefined ? {} : { delta }),
+			...(flips === undefined ? {} : { flips }),
+			...(gain === undefined ? {} : { gain }),
+		}
+	})
+	const delta =
+		refAdapted === undefined
+			? undefined
+			: countChanges({
+					before: refBase,
+					after: refAdapted,
+					formats: { before: reference, after: reference },
+				})
+	const gain =
+		refAdapted === undefined || expected === undefined
+			? undefined
+			: countFlips({ expected, before: refBase, after: refAdapted })
+	return {
+		reference,
+		total,
+		...(delta === undefined ? {} : { delta }),
+		...(gain === undefined ? {} : { gain }),
+		formats,
+	}
 }
 
 /**
@@ -5014,4 +5262,1002 @@ export async function* mergeGGUF(
 		const pad = alignOffset(outBytes, alignment) - outBytes
 		if (pad > 0) yield new Uint8Array(pad)
 	}
+}
+
+/**
+ * Scores labelled development rows with an initial head, traces every misclassified row through
+ * `traceHead`, refits a new head through `Trainer` over augmented training rows, and reports labelled
+ * flips through `countFlips`.
+ *
+ * @remarks
+ * Validates `record` binding (`BINDING`), `record.pooling === 'mean'`, `record.labels` parity with
+ * `question`, `weights`, `calibration`, `train`, `development`, and optional `augment` before any
+ * backbone forward. Each development row is embedded once, scored before and after refitting, and
+ * misclassified rows are traced in row order. When `augment` is omitted, each misclassified
+ * development row is appended `weight` times (default `1`), carrying `group: row.group ?? "refit:<index>"`
+ * whenever `weight > 1` so duplicates remain in one cross-validation fold. Rejects with `ABORT`
+ * when `signal` aborts.
+ *
+ * @param options - The backbone, question, initial head, training rows, development rows, and trainer options
+ * @returns The refitted trainer result, misclassified row traces, flip counts, augmented rows, and predictions
+ *
+ * @example
+ * ```ts
+ * const refit = await refitTracedHead({
+ * 	backbone,
+ * 	question,
+ * 	record,
+ * 	weights,
+ * 	train,
+ * 	development,
+ * 	folds: 3,
+ * })
+ * refit.flips.total === development.length // true
+ * ```
+ */
+export async function refitTracedHead(options: RefitHeadOptions): Promise<RefitHeadResult> {
+	if (!isRecord(options)) {
+		throw new LearnError('The head refit options must be a plain object.', { code: 'ARGUMENT' })
+	}
+	const {
+		backbone,
+		question,
+		record,
+		weights,
+		train,
+		development,
+		augment,
+		target,
+		folds,
+		repeats,
+		seed,
+		penalties,
+		threads,
+		signal,
+	} = options
+	checkSignal(signal, 'The head refit')
+	const weight = options.weight ?? 1
+	if (!matchesCount(weight, 1)) {
+		throw new LearnError(`The refit augmentation weight is ${weight}; pass a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { weight },
+		})
+	}
+	if (record.base !== backbone.digest) {
+		throw new LearnError(
+			`The head binds base ${quoteFaultText(record.base)}, not backbone ${quoteFaultText(backbone.digest)}.`,
+			{ code: 'BINDING', context: { expected: record.base, actual: backbone.digest } },
+		)
+	}
+	if (record.pooling !== 'mean') {
+		throw new LearnError(
+			`The head pooling is ${quoteFaultText(record.pooling)}; traced refitting requires mean pooling.`,
+			{ code: 'ARGUMENT', context: { pooling: record.pooling } },
+		)
+	}
+	const trainerOptions: TrainerOptions = {
+		backbone,
+		depth: record.depth,
+		question,
+		...(target === undefined ? {} : { target }),
+		...(folds === undefined ? {} : { folds }),
+		...(repeats === undefined ? {} : { repeats }),
+		...(seed === undefined ? {} : { seed }),
+		...(penalties === undefined ? {} : { penalties }),
+		...(threads === undefined ? {} : { threads }),
+	}
+	const settings = resolveTrainerSettings(trainerOptions)
+	const classes = settings.labels.length
+	if (
+		record.labels.length !== classes ||
+		record.labels.some((label, index) => label !== settings.labels[index])
+	) {
+		throw new LearnError(
+			'The head record labels do not match the candidate labels of the question.',
+			{ code: 'ARGUMENT', context: { record: record.labels.length, question: classes } },
+		)
+	}
+	checkHeadWeights(weights, classes)
+	const { dimension } = backbone.architecture
+	if (weights.mean.length !== dimension) {
+		throw new LearnError(
+			`The head weights have width ${weights.mean.length}; the backbone embeds width ${dimension}.`,
+			{ code: 'ARGUMENT', context: { classes, dimension, width: weights.mean.length } },
+		)
+	}
+	if (
+		!Number.isFinite(record.calibration.temperature) ||
+		record.calibration.temperature <= 0 ||
+		record.calibration.bias.length !== classes ||
+		!record.calibration.bias.every(Number.isFinite)
+	) {
+		throw new LearnError(
+			`The head calibration requires a positive finite temperature and ${classes} finite label biases.`,
+			{ code: 'ARGUMENT', context: { classes } },
+		)
+	}
+	const admittedTrain = admitRows(train)
+	const admittedDev = admitRows(development)
+	const admittedAugment = augment === undefined ? undefined : admitRows(augment)
+	const devLabelIndexes = inferRowLabels(admittedDev, settings)
+	const expected = devLabelIndexes.map((index) => settings.labels[index] ?? '')
+	const devTokens = encodeStates(admittedDev, backbone.tokenizer, backbone.limit)
+	const features: Float32Array[] = []
+	for (const tokens of devTokens) {
+		checkSignal(signal, 'The head refit')
+		features.push(await backbone.embed(tokens, record.depth, signal))
+	}
+	const initialDistributions = computeDistributions(
+		computeHeadLogits(weights, features),
+		classes,
+		record.calibration,
+		backbone.strict,
+	)
+	const before = admittedDev.map((_, rowIndex) => {
+		const offset = rowIndex * classes
+		const scores = Array.from({ length: classes }, (__, labelIndex) => ({
+			labelIndex,
+			score: initialDistributions[offset + labelIndex] ?? Number.NEGATIVE_INFINITY,
+		}))
+		const winner = scores.reduce((best, entry) => (entry.score > best.score ? entry : best))
+		return settings.labels[winner.labelIndex] ?? ''
+	})
+	const mistakes = expected.flatMap((label, index) => (before[index] === label ? [] : [index]))
+	const traces: RefitHeadTrace[] = []
+	for (const index of mistakes) {
+		checkSignal(signal, 'The head refit')
+		const row = admittedDev[index]
+		if (row === undefined) continue
+		const trace = await traceHead({
+			backbone,
+			record,
+			weights,
+			state: row.state,
+			...(signal === undefined ? {} : { signal }),
+		})
+		traces.push({
+			index,
+			row,
+			expected: expected[index] ?? '',
+			predicted: before[index] ?? '',
+			trace,
+		})
+	}
+	const addedRows: readonly TrainerRow[] =
+		admittedAugment !== undefined
+			? admittedAugment
+			: mistakes.flatMap((index) => {
+					const row = admittedDev[index]
+					if (row === undefined) return []
+					if (weight === 1) return [row]
+					const group = row.group ?? `refit:${index}`
+					return Array.from({ length: weight }, () => ({
+						state: row.state,
+						label: row.label,
+						group,
+					}))
+				})
+	const augmented: readonly TrainerRow[] = [...admittedTrain, ...addedRows]
+	const trainer = new Trainer(trainerOptions)
+	const result = await trainer.execute(augmented, signal)
+	const refittedDistributions = computeDistributions(
+		computeHeadLogits(result.weights, features),
+		classes,
+		result.record.calibration,
+		backbone.strict,
+	)
+	const after = admittedDev.map((_, rowIndex) => {
+		const offset = rowIndex * classes
+		const scores = Array.from({ length: classes }, (__, labelIndex) => ({
+			labelIndex,
+			score: refittedDistributions[offset + labelIndex] ?? Number.NEGATIVE_INFINITY,
+		}))
+		const winner = scores.reduce((best, entry) => (entry.score > best.score ? entry : best))
+		return settings.labels[winner.labelIndex] ?? ''
+	})
+	const flips = countFlips({ expected, before, after })
+	return { result, traces, flips, augmented, before, after }
+}
+
+/**
+ * Sweeps candidate LoRA scales through zero-copy `adapter.scaled(scale)` views over a held fold
+ * verified against group leaks through `checkFolds`, selecting the highest-scoring scale with zero
+ * negative flips whenever one exists.
+ *
+ * @remarks
+ * Validates `adapter`, `rows`, `scales`, `folds`, `fold`, `seed`, and optional `assignment` through
+ * `checkFolds` before invoking `evaluate` so leaked groups reject immediately with `ARGUMENT` and
+ * zero evaluations. When `baseline` is omitted, `adapter.scaled(0)` is evaluated once and reused if
+ * `0` also appears in `scales`. Selects the scale maximizing `score` among candidates with
+ * `flips.negative === 0` (`safe: true`), breaking ties by higher `flips.positive` then smaller
+ * `Math.abs(scale)`. When every candidate causes negative flips (`safe: false`), selects the scale
+ * with the fewest negative flips, breaking ties by highest `score` then smaller `Math.abs(scale)`.
+ *
+ * @param options - The adapter, rows, held-fold evaluator, candidate scales, fold settings, and signal
+ * @returns The selected scale, zero-copy scaled adapter view, flip report, safety flag, and all candidates
+ *
+ * @example
+ * ```ts
+ * const calibrated = await calibrateAdapter({
+ * 	adapter,
+ * 	rows,
+ * 	folds: 3,
+ * 	evaluate: (scaled, held) => ({ predictions: held.map((row) => row.label) }),
+ * })
+ * calibrated.safe // true
+ * ```
+ */
+export async function calibrateAdapter(
+	options: AdapterCalibrationOptions,
+): Promise<AdapterCalibrationResult> {
+	if (!isRecord(options)) {
+		throw new LearnError('The adapter calibration options must be a plain object.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const { adapter, rows, evaluate, signal } = options
+	checkSignal(signal, 'The adapter calibration')
+	checkAdapterOptions(adapter)
+	if (typeof adapter.scaled !== 'function') {
+		throw new LearnError('The adapter must expose a scaled(scale) zero-copy view method.', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (typeof evaluate !== 'function') {
+		throw new LearnError('The adapter calibration evaluate option must be a function.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const scales = options.scales ?? ADAPTER_CALIBRATION_SCALES
+	if (
+		!isArray(scales) ||
+		scales.length === 0 ||
+		!scales.every((scale) => isFiniteNumber(scale)) ||
+		new Set(scales).size !== scales.length
+	) {
+		throw new LearnError(
+			'The adapter calibration scales must be a non-empty array of unique finite numbers.',
+			{ code: 'ARGUMENT', context: { scales: isArray(scales) ? scales.length : -1 } },
+		)
+	}
+	const folds = options.folds ?? TRAINER_FOLDS
+	if (!matchesCount(folds, 2)) {
+		throw new LearnError(
+			`The adapter calibration runs ${folds} folds; pass an integer of at least 2.`,
+			{ code: 'ARGUMENT', context: { folds } },
+		)
+	}
+	const fold = options.fold ?? 0
+	if (!isSafeInteger(fold) || fold < 0 || fold >= folds) {
+		throw new LearnError(
+			`The held fold index is ${fold}; pass an integer from 0 to ${folds - 1}.`,
+			{ code: 'ARGUMENT', context: { fold, folds } },
+		)
+	}
+	const seed = options.seed ?? TRAINER_SEED
+	if (!Number.isSafeInteger(seed)) {
+		throw new LearnError(`The adapter calibration seed is ${seed}; pass a safe integer.`, {
+			code: 'ARGUMENT',
+			context: { seed },
+		})
+	}
+	const admitted = admitRows(rows)
+	const strata = inferStrata(admitted)
+	const distinctLabels = [...new Set(admitted.map((row) => row.label))]
+	const groups = admitted.some((row) => row.group !== undefined)
+		? admitted.map((row) => row.group)
+		: undefined
+	const assignment: readonly number[] =
+		options.assignment === undefined
+			? assignFolds(strata, folds, seed, groups)
+			: [...options.assignment]
+	if (
+		assignment.length !== admitted.length ||
+		!assignment.every((value) => isSafeInteger(value) && value >= 0 && value < folds)
+	) {
+		throw new LearnError(
+			`The fold assignment must hold ${admitted.length} integer fold indexes from 0 to ${folds - 1}.`,
+			{
+				code: 'ARGUMENT',
+				context: { assignment: assignment.length, rows: admitted.length, folds },
+			},
+		)
+	}
+	const foldSettings: TrainerSettings = {
+		depth: 1,
+		labels: distinctLabels,
+		target: undefined,
+		folds,
+		repeats: 1,
+		seed,
+		penalties: [0],
+	}
+	checkFolds(assignment, strata, foldSettings, groups)
+	const held = assignment.flatMap((value, index) => (value === fold ? [index] : []))
+	const heldRows = collectRows(admitted, held)
+	const expected: readonly string[] =
+		options.expected === undefined ? heldRows.map((row) => row.label) : [...options.expected]
+	if (expected.length !== held.length || !expected.every(isString)) {
+		throw new LearnError(
+			`The expected held-fold labels must hold ${held.length} strings matching the held fold.`,
+			{ code: 'ARGUMENT', context: { expected: expected.length, held: held.length } },
+		)
+	}
+	const baselineProvided = options.baseline
+	if (
+		baselineProvided !== undefined &&
+		(!isArray(baselineProvided) ||
+			baselineProvided.length !== held.length ||
+			!baselineProvided.every(isString))
+	) {
+		throw new LearnError(
+			`The baseline held-fold predictions must hold ${held.length} strings matching the held fold.`,
+			{
+				code: 'ARGUMENT',
+				context: {
+					baseline: isArray(baselineProvided) ? baselineProvided.length : -1,
+					held: held.length,
+				},
+			},
+		)
+	}
+	const cachedZero =
+		baselineProvided === undefined
+			? await evaluate(adapter.scaled(0), heldRows, held, signal)
+			: undefined
+	if (cachedZero !== undefined) {
+		if (
+			!isRecord(cachedZero) ||
+			!isArray(cachedZero.predictions) ||
+			cachedZero.predictions.length !== held.length ||
+			!cachedZero.predictions.every(isString)
+		) {
+			throw new LearnError(
+				`The baseline evaluation at scale 0 must return ${held.length} string predictions.`,
+				{ code: 'ARGUMENT', context: { scale: 0, held: held.length } },
+			)
+		}
+		if (cachedZero.score !== undefined && !isFiniteNumber(cachedZero.score)) {
+			throw new LearnError('The baseline evaluation score at scale 0 must be a finite number.', {
+				code: 'ARGUMENT',
+				context: { scale: 0 },
+			})
+		}
+	}
+	const baseline: readonly string[] =
+		baselineProvided === undefined ? [...(cachedZero?.predictions ?? [])] : [...baselineProvided]
+	const candidates: AdapterScaleCandidate[] = []
+	for (const scale of scales) {
+		checkSignal(signal, 'The adapter calibration')
+		const evaluation =
+			scale === 0 && cachedZero !== undefined
+				? cachedZero
+				: await evaluate(adapter.scaled(scale), heldRows, held, signal)
+		if (
+			!isRecord(evaluation) ||
+			!isArray(evaluation.predictions) ||
+			evaluation.predictions.length !== held.length ||
+			!evaluation.predictions.every(isString)
+		) {
+			throw new LearnError(
+				`The evaluation at scale ${scale} must return ${held.length} string predictions.`,
+				{ code: 'ARGUMENT', context: { scale, held: held.length } },
+			)
+		}
+		if (evaluation.score !== undefined && !isFiniteNumber(evaluation.score)) {
+			throw new LearnError(`The evaluation score at scale ${scale} must be a finite number.`, {
+				code: 'ARGUMENT',
+				context: { scale },
+			})
+		}
+		const predictions = [...evaluation.predictions]
+		const flips = countFlips({ expected, before: baseline, after: predictions })
+		const score = evaluation.score ?? (flips.kept + flips.positive) / flips.total
+		candidates.push({ scale, score, flips, predictions })
+	}
+	const zeroFlip = candidates.filter((entry) => entry.flips.negative === 0)
+	const safe = zeroFlip.length > 0
+	const pool = safe ? zeroFlip : candidates
+	const chosen = pool.reduce((best, candidate) => {
+		if (!safe && candidate.flips.negative !== best.flips.negative) {
+			return candidate.flips.negative < best.flips.negative ? candidate : best
+		}
+		if (candidate.score !== best.score) {
+			return candidate.score > best.score ? candidate : best
+		}
+		if (candidate.flips.positive !== best.flips.positive) {
+			return candidate.flips.positive > best.flips.positive ? candidate : best
+		}
+		const bestDistance = Math.abs(best.scale)
+		const candidateDistance = Math.abs(candidate.scale)
+		if (candidateDistance !== bestDistance) {
+			return candidateDistance < bestDistance ? candidate : best
+		}
+		return candidate.scale < best.scale ? candidate : best
+	})
+	return {
+		scale: chosen.scale,
+		adapter: adapter.scaled(chosen.scale),
+		score: chosen.score,
+		flips: chosen.flips,
+		safe,
+		held,
+		assignment,
+		candidates,
+	}
+}
+
+/**
+ * Streams a bounded-memory weight comparison between two GGUF `ByteSourceInterface` files,
+ * reporting per-tensor Frobenius norm, relative delta, max abs delta, and raw-byte identity.
+ *
+ * @remarks
+ * Reads only the GGUF headers upfront and compares every tensor in `chunk`-byte slices and
+ * `strip`-row widened strips without loading either full weight file into memory. Untouched tensors
+ * with identical format and raw bytes report `exact: true`, `bytes: 0`, `frobenius: 0`,
+ * `relative: 0`, and `maximum: 0`. Refuses mismatched tensor sets or dimensions with `BINDING`,
+ * unsupported widened tensor formats with `UNSUPPORTED`, invalid chunk/strip sizes with `ARGUMENT`,
+ * and aborted signals with `ABORT`.
+ *
+ * @param options - The baseline and candidate GGUF byte sources, optional slice bounds, and signal
+ * @returns Per-tensor and aggregate Frobenius, relative, maximum, and exact-match statistics
+ *
+ * @example
+ * ```ts
+ * const diff = await diffWeights({ before: baseSource, after: mergedSource })
+ * diff.unchanged + diff.changed === diff.tensors.length // true
+ * ```
+ */
+export async function diffWeights(options: WeightDiffOptions): Promise<WeightDiffResult> {
+	if (!isRecord(options)) {
+		throw new LearnError(
+			'The weight diff options must be a plain object carrying before and after.',
+			{
+				code: 'ARGUMENT',
+			},
+		)
+	}
+	const { before, after, signal } = options
+	checkSignal(signal, 'The weight diff')
+	if (
+		!isObject(before) ||
+		typeof Reflect.get(before, 'read') !== 'function' ||
+		!isObject(after) ||
+		typeof Reflect.get(after, 'read') !== 'function'
+	) {
+		throw new LearnError(
+			'The weight diff before and after inputs must implement ByteSourceInterface.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const chunkBytes = options.chunk ?? MERGE_CHUNK_BYTES
+	if (!isSafeInteger(chunkBytes) || chunkBytes < 1) {
+		throw new LearnError(`The weight diff chunk size ${chunkBytes} must be a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { chunk: chunkBytes },
+		})
+	}
+	const stripRows = options.strip ?? MERGE_ROW_STRIP
+	if (!isSafeInteger(stripRows) || stripRows < 1) {
+		throw new LearnError(`The weight diff strip height ${stripRows} must be a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { strip: stripRows },
+		})
+	}
+	const beforeHeader = await readGGUF(before, signal)
+	const afterHeader = await readGGUF(after, signal)
+	const afterByName = new Map<string, GGUFTensor>(
+		afterHeader.tensors.map((tensor) => [tensor.name, tensor]),
+	)
+	const beforeNames = new Set(beforeHeader.tensors.map((tensor) => tensor.name))
+	const extra = afterHeader.tensors.find((tensor) => !beforeNames.has(tensor.name))
+	if (extra !== undefined) {
+		throw new LearnError(
+			`The candidate GGUF file carries extra tensor ${quoteFaultText(extra.name)} absent from baseline.`,
+			{ code: 'BINDING', context: { name: extra.name } },
+		)
+	}
+	const paired: Array<{ readonly left: GGUFTensor; readonly right: GGUFTensor }> =
+		beforeHeader.tensors.map((left) => {
+			const right = afterByName.get(left.name)
+			if (right === undefined) {
+				throw new LearnError(
+					`The candidate GGUF file lacks baseline tensor ${quoteFaultText(left.name)}.`,
+					{ code: 'BINDING', context: { name: left.name } },
+				)
+			}
+			if (
+				left.dimensions.length !== right.dimensions.length ||
+				left.dimensions.some((extent, index) => extent !== right.dimensions[index])
+			) {
+				throw new LearnError(
+					`The tensor ${quoteFaultText(left.name)} has dimensions [${left.dimensions.join(', ')}] in baseline and [${right.dimensions.join(', ')}] in candidate.`,
+					{
+						code: 'BINDING',
+						context: { name: left.name, before: left.dimensions, after: right.dimensions },
+					},
+				)
+			}
+			return { left, right }
+		})
+	const records: Array<{
+		readonly left: GGUFTensor
+		readonly entry: TensorWeightDiff
+		readonly diffSumSq: number
+		readonly baseSumSq: number | undefined
+	}> = []
+	for (const { left, right } of paired) {
+		checkSignal(signal, 'The weight diff')
+		const leftBytes = computeTensorBytes(left)
+		const rightBytes = computeTensorBytes(right)
+		const leftStart = beforeHeader.offset + left.offset
+		const rightStart = afterHeader.offset + right.offset
+		const overlap = Math.min(leftBytes, rightBytes)
+		let differingBytes = Math.abs(leftBytes - rightBytes)
+		for (let pos = 0; pos < overlap; pos += chunkBytes) {
+			checkSignal(signal, 'The weight diff')
+			const sliceLength = Math.min(chunkBytes, overlap - pos)
+			const leftSlice = await before.read(leftStart + pos, sliceLength, signal)
+			const rightSlice = await after.read(rightStart + pos, sliceLength, signal)
+			for (let byteIndex = 0; byteIndex < sliceLength; byteIndex += 1) {
+				if (leftSlice[byteIndex] !== rightSlice[byteIndex]) differingBytes += 1
+			}
+		}
+		const exact = left.format === right.format && differingBytes === 0
+		if (exact) {
+			records.push({
+				left,
+				entry: {
+					name: left.name,
+					dimensions: [...left.dimensions],
+					before: left.format,
+					after: right.format,
+					exact: true,
+					bytes: 0,
+					frobenius: 0,
+					relative: 0,
+					maximum: 0,
+				},
+				diffSumSq: 0,
+				baseSumSq: undefined,
+			})
+			continue
+		}
+		if (!MERGE_SOURCE_FORMATS.includes(left.format)) {
+			throw new LearnError(
+				`The baseline tensor ${quoteFaultText(left.name)} uses unsupported format ${quoteFaultText(left.format)}.`,
+				{ code: 'UNSUPPORTED', context: { name: left.name, format: left.format } },
+			)
+		}
+		if (!MERGE_SOURCE_FORMATS.includes(right.format)) {
+			throw new LearnError(
+				`The candidate tensor ${quoteFaultText(right.name)} uses unsupported format ${quoteFaultText(right.format)}.`,
+				{ code: 'UNSUPPORTED', context: { name: right.name, format: right.format } },
+			)
+		}
+		const elements = computeElements(left.dimensions)
+		const leftBlock = GGUF_BLOCKS[left.format]
+		const rightBlock = GGUF_BLOCKS[right.format]
+		if (elements % leftBlock.elements !== 0 || elements % rightBlock.elements !== 0) {
+			throw new LearnError(
+				`The tensor ${quoteFaultText(left.name)} element count ${elements} is not aligned to its format blocks.`,
+				{
+					code: 'FORMAT',
+					context: {
+						name: left.name,
+						elements,
+						before: leftBlock.elements,
+						after: rightBlock.elements,
+					},
+				},
+			)
+		}
+		const smallBlock = Math.min(leftBlock.elements, rightBlock.elements)
+		const largeBlock = Math.max(leftBlock.elements, rightBlock.elements)
+		const unitElements =
+			Array.from({ length: smallBlock }, (_, index) => largeBlock * (index + 1)).find(
+				(candidate) => candidate % smallBlock === 0,
+			) ?? largeBlock * smallBlock
+		const firstExtent = left.dimensions[0] ?? 0
+		const rowAligned =
+			left.dimensions.length >= 2 && firstExtent > 0 && firstExtent % unitElements === 0
+		const unitBytes = Math.max(
+			(unitElements / leftBlock.elements) * leftBlock.bytes,
+			(unitElements / rightBlock.elements) * rightBlock.bytes,
+		)
+		const stripElements = rowAligned
+			? Math.max(
+					1,
+					Math.min(
+						stripRows,
+						Math.max(
+							1,
+							Math.floor(
+								chunkBytes /
+									Math.max(
+										(firstExtent / leftBlock.elements) * leftBlock.bytes,
+										(firstExtent / rightBlock.elements) * rightBlock.bytes,
+									),
+							),
+						),
+					),
+				) * firstExtent
+			: Math.max(1, Math.min(stripRows, Math.max(1, Math.floor(chunkBytes / unitBytes)))) *
+				unitElements
+		let diffSumSq = 0
+		let baseSumSq = 0
+		let maxAbs = 0
+		for (let elemPos = 0; elemPos < elements; elemPos += stripElements) {
+			checkSignal(signal, 'The weight diff')
+			const count = Math.min(stripElements, elements - elemPos)
+			const leftRaw = await before.read(
+				leftStart + (elemPos / leftBlock.elements) * leftBlock.bytes,
+				(count / leftBlock.elements) * leftBlock.bytes,
+				signal,
+			)
+			const rightRaw = await after.read(
+				rightStart + (elemPos / rightBlock.elements) * rightBlock.bytes,
+				(count / rightBlock.elements) * rightBlock.bytes,
+				signal,
+			)
+			const leftWide = widenTensor(leftRaw, left.format)
+			const rightWide = widenTensor(rightRaw, right.format)
+			for (let index = 0; index < count; index += 1) {
+				const leftVal = leftWide[index] ?? 0
+				const rightVal = rightWide[index] ?? 0
+				const delta = rightVal - leftVal
+				const absDelta = Math.abs(delta)
+				diffSumSq += delta * delta
+				baseSumSq += leftVal * leftVal
+				if (absDelta > maxAbs) maxAbs = absDelta
+			}
+		}
+		const frobenius = Math.sqrt(diffSumSq)
+		const baseNorm = Math.sqrt(baseSumSq)
+		const relative =
+			frobenius === 0 ? 0 : baseNorm === 0 ? Number.POSITIVE_INFINITY : frobenius / baseNorm
+		records.push({
+			left,
+			entry: {
+				name: left.name,
+				dimensions: [...left.dimensions],
+				before: left.format,
+				after: right.format,
+				exact: false,
+				bytes: differingBytes,
+				frobenius,
+				relative,
+				maximum: maxAbs,
+			},
+			diffSumSq,
+			baseSumSq,
+		})
+	}
+	const totalDiffSumSq = records.reduce((sum, item) => sum + item.diffSumSq, 0)
+	const frobenius = Math.sqrt(totalDiffSumSq)
+	const exactBaseSums: number[] = []
+	if (frobenius > 0) {
+		for (const item of records) {
+			if (item.baseSumSq !== undefined || !MERGE_SOURCE_FORMATS.includes(item.left.format)) {
+				continue
+			}
+			const elements = computeElements(item.left.dimensions)
+			const block = GGUF_BLOCKS[item.left.format]
+			if (elements % block.elements !== 0) continue
+			const start = beforeHeader.offset + item.left.offset
+			const firstExtent = item.left.dimensions[0] ?? 0
+			const rowAligned =
+				item.left.dimensions.length >= 2 && firstExtent > 0 && firstExtent % block.elements === 0
+			const stripElements = rowAligned
+				? Math.max(
+						1,
+						Math.min(
+							stripRows,
+							Math.max(1, Math.floor(chunkBytes / ((firstExtent / block.elements) * block.bytes))),
+						),
+					) * firstExtent
+				: Math.max(1, Math.min(stripRows, Math.max(1, Math.floor(chunkBytes / block.bytes)))) *
+					block.elements
+			let baseSumSq = 0
+			for (let elemPos = 0; elemPos < elements; elemPos += stripElements) {
+				checkSignal(signal, 'The weight diff')
+				const count = Math.min(stripElements, elements - elemPos)
+				const raw = await before.read(
+					start + (elemPos / block.elements) * block.bytes,
+					(count / block.elements) * block.bytes,
+					signal,
+				)
+				const widened = widenTensor(raw, item.left.format)
+				for (let index = 0; index < count; index += 1) {
+					const value = widened[index] ?? 0
+					baseSumSq += value * value
+				}
+			}
+			exactBaseSums.push(baseSumSq)
+		}
+	}
+	const totalBaseSumSq =
+		records.reduce((sum, item) => sum + (item.baseSumSq ?? 0), 0) +
+		exactBaseSums.reduce((sum, value) => sum + value, 0)
+	const totalBaseNorm = Math.sqrt(totalBaseSumSq)
+	const relative =
+		frobenius === 0 ? 0 : totalBaseNorm === 0 ? Number.POSITIVE_INFINITY : frobenius / totalBaseNorm
+	const tensors = records.map((item) => item.entry)
+	const maximum = tensors.reduce((peak, entry) => Math.max(peak, entry.maximum), 0)
+	const unchanged = tensors.filter((entry) => entry.exact).length
+	return {
+		tensors,
+		frobenius,
+		relative,
+		maximum,
+		unchanged,
+		changed: tensors.length - unchanged,
+	}
+}
+
+/**
+ * Combines `N >= 1` weighted `AdapterInterface` instances into one immutable `Adapter` whose
+ * weight delta equals the weighted sum of every input adapter's delta.
+ *
+ * @remarks
+ * Validates non-empty entries, finite scalar weights, compatible decoder `family`, compatible
+ * `base` digests, and matching `(rows, columns)` shapes per shared target. When every contributor
+ * to a target shares the same rank and identical `down` basis matrix (including a single
+ * contributor), performs an exact linear merge without increasing rank; otherwise performs exact
+ * block-stacked rank concatenation (`down = [A_1; ...; A_m]`, `up = [s_1 B_1, ..., s_m B_m]`) so
+ * cross terms remain identically zero. Serializes through `buildAdapterGGUF` to derive the exact
+ * SHA-256 `digest` of the returned `Adapter`. Refuses invalid inputs with `ARGUMENT`, incompatible
+ * families, bases, or tensor shapes with `BINDING`, and aborted signals with `ABORT`.
+ *
+ * @param entries - One or more weighted adapters to combine
+ * @param options - Optional combined LoRA alpha, base digest binding check, and abort signal
+ * @returns The combined immutable `Adapter` instance
+ *
+ * @example
+ * ```ts
+ * const combined = await combineAdapters([
+ * 	{ adapter: verdictAdapter, weight: 0.5 },
+ * 	{ adapter: rewordAdapter, weight: 0.5 },
+ * ])
+ * combined.scale // 1
+ * ```
+ */
+export async function combineAdapters(
+	entries: readonly AdapterCombinationEntry[],
+	options?: AdapterCombinationOptions,
+): Promise<Adapter> {
+	const signal = options?.signal
+	checkSignal(signal, 'The adapter combine')
+	if (!isArray(entries) || entries.length === 0) {
+		throw new LearnError('The adapter combine requires at least one adapter entry.', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (options !== undefined && !isRecord(options)) {
+		throw new LearnError('The adapter combine options must be a plain object.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const explicitBase = options?.base
+	if (
+		explicitBase !== undefined &&
+		(!isString(explicitBase) || !SHA256_PATTERN.test(explicitBase))
+	) {
+		throw new LearnError(
+			`The adapter combine base digest ${quoteFaultText(String(explicitBase))} must be a 64-character lowercase SHA-256 hex string.`,
+			{ code: 'ARGUMENT', context: { base: explicitBase } },
+		)
+	}
+	const checkedEntries = entries.map((entry, index) => {
+		if (!isRecord(entry) || !isObject(entry.adapter)) {
+			throw new LearnError(`The adapter combine entry at index ${index} must carry an adapter.`, {
+				code: 'ARGUMENT',
+				context: { entry: index },
+			})
+		}
+		checkAdapterOptions(entry.adapter)
+		const weight = entry.weight ?? 1
+		if (!isFiniteNumber(weight)) {
+			throw new LearnError(
+				`The adapter combine weight at index ${index} is ${weight}; pass a finite number.`,
+				{ code: 'ARGUMENT', context: { entry: index, weight } },
+			)
+		}
+		return { adapter: entry.adapter, weight }
+	})
+	const [firstEntry] = checkedEntries
+	if (firstEntry === undefined) {
+		throw new LearnError('The adapter combine requires at least one adapter entry.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const family = firstEntry.adapter.family
+	const mismatchedFamily = checkedEntries.find((entry) => entry.adapter.family !== family)
+	if (mismatchedFamily !== undefined) {
+		throw new LearnError(
+			`The adapters target incompatible families ${quoteFaultText(family)} and ${quoteFaultText(mismatchedFamily.adapter.family)}.`,
+			{ code: 'BINDING', context: { expected: family, actual: mismatchedFamily.adapter.family } },
+		)
+	}
+	const declaredBases = [
+		...new Set(
+			checkedEntries.flatMap((entry) =>
+				entry.adapter.base === undefined ? [] : [entry.adapter.base],
+			),
+		),
+	]
+	if (explicitBase !== undefined) {
+		const wrongBase = declaredBases.find((base) => base !== explicitBase)
+		if (wrongBase !== undefined) {
+			throw new LearnError(
+				`An input adapter binds base ${quoteFaultText(wrongBase)}, differing from expected base ${quoteFaultText(explicitBase)}.`,
+				{ code: 'BINDING', context: { expected: explicitBase, actual: wrongBase } },
+			)
+		}
+	} else if (declaredBases.length > 1) {
+		throw new LearnError(
+			`The input adapters bind conflicting bases ${declaredBases.map(quoteFaultText).join(' and ')}.`,
+			{ code: 'BINDING', context: { bases: declaredBases } },
+		)
+	}
+	const resolvedBase = explicitBase ?? declaredBases[0]
+	const outAlpha = options?.alpha ?? firstEntry.adapter.alpha
+	if (!isFiniteNumber(outAlpha) || outAlpha <= 0) {
+		throw new LearnError(
+			`The combined adapter alpha is ${outAlpha}; pass a positive finite number.`,
+			{ code: 'ARGUMENT', context: { alpha: outAlpha } },
+		)
+	}
+	const grouped = new Map<
+		string,
+		Array<{ readonly pair: AdapterPair; readonly coefficient: number }>
+	>()
+	for (const entry of checkedEntries) {
+		for (const pair of entry.adapter.pairs) {
+			const coefficient = entry.weight * entry.adapter.scale * (pair.alpha / pair.rank)
+			const bucket = grouped.get(pair.name)
+			if (bucket === undefined) {
+				grouped.set(pair.name, [{ pair, coefficient }])
+			} else {
+				bucket.push({ pair, coefficient })
+			}
+		}
+	}
+	const orderedKeys = [...grouped.keys()].toSorted((leftKey, rightKey) => {
+		const leftPair = grouped.get(leftKey)?.[0]?.pair
+		const rightPair = grouped.get(rightKey)?.[0]?.pair
+		if (leftPair === undefined || rightPair === undefined) return leftKey.localeCompare(rightKey)
+		return (
+			leftPair.layer - rightPair.layer ||
+			ADAPTER_TARGETS.indexOf(leftPair.target) - ADAPTER_TARGETS.indexOf(rightPair.target)
+		)
+	})
+	const combinedPairs: readonly AdapterPair[] = orderedKeys.map((name) => {
+		const bucket = grouped.get(name) ?? []
+		const [head] = bucket
+		if (head === undefined) {
+			throw new LearnError(`The combined target ${quoteFaultText(name)} holds no pairs.`, {
+				code: 'ARGUMENT',
+				context: { name },
+			})
+		}
+		const { layer, group, slot, target, columns, rows } = head.pair
+		for (const item of bucket) {
+			if (
+				item.pair.layer !== layer ||
+				item.pair.target !== target ||
+				item.pair.columns !== columns ||
+				item.pair.rows !== rows
+			) {
+				throw new LearnError(
+					`The adapters disagree on shape for ${quoteFaultText(name)}: [${columns}, ${rows}] vs [${item.pair.columns}, ${item.pair.rows}].`,
+					{
+						code: 'BINDING',
+						context: {
+							name,
+							expected: [columns, rows],
+							actual: [item.pair.columns, item.pair.rows],
+						},
+					},
+				)
+			}
+		}
+		const matchingBasis =
+			bucket.length === 1 ||
+			bucket.every(
+				(item) =>
+					item.pair.rank === head.pair.rank &&
+					item.pair.down.every((value, index) => value === head.pair.down[index]),
+			)
+		if (matchingBasis) {
+			const rank = head.pair.rank
+			const down = Float32Array.from(head.pair.down)
+			const up = new Float32Array(rows * rank)
+			const scaleFactor = rank / outAlpha
+			for (let index = 0; index < up.length; index += 1) {
+				let sum = 0
+				for (let itemIndex = 0; itemIndex < bucket.length; itemIndex += 1) {
+					const item = bucket[itemIndex]
+					if (item === undefined) continue
+					sum += item.coefficient * (item.pair.up[index] ?? 0)
+				}
+				const value = Math.fround(scaleFactor * sum)
+				if (!Number.isFinite(value)) {
+					throw new LearnError(
+						`The combined up projection for ${quoteFaultText(name)} overflowed single precision.`,
+						{ code: 'ARGUMENT', context: { name } },
+					)
+				}
+				up[index] = value
+			}
+			return { name, layer, group, slot, target, columns, rows, rank, alpha: outAlpha, down, up }
+		}
+		const totalRank = bucket.reduce((sum, item) => sum + item.pair.rank, 0)
+		if (
+			!isSafeInteger(totalRank) ||
+			!isSafeInteger(totalRank * columns) ||
+			!isSafeInteger(rows * totalRank)
+		) {
+			throw new LearnError(
+				`The combined rank ${totalRank} for ${quoteFaultText(name)} exceeds safe integer limits.`,
+				{ code: 'ARGUMENT', context: { name, rank: totalRank } },
+			)
+		}
+		const down = new Float32Array(totalRank * columns)
+		const up = new Float32Array(rows * totalRank)
+		let rankOffset = 0
+		for (let itemIndex = 0; itemIndex < bucket.length; itemIndex += 1) {
+			const item = bucket[itemIndex]
+			if (item === undefined) continue
+			down.set(item.pair.down, rankOffset * columns)
+			const factor = (totalRank * item.coefficient) / outAlpha
+			for (let row = 0; row < rows; row += 1) {
+				const dstRow = row * totalRank + rankOffset
+				const srcRow = row * item.pair.rank
+				for (let col = 0; col < item.pair.rank; col += 1) {
+					const value = Math.fround(factor * (item.pair.up[srcRow + col] ?? 0))
+					if (!Number.isFinite(value)) {
+						throw new LearnError(
+							`The combined up projection for ${quoteFaultText(name)} overflowed single precision.`,
+							{ code: 'ARGUMENT', context: { name } },
+						)
+					}
+					up[dstRow + col] = value
+				}
+			}
+			rankOffset += item.pair.rank
+		}
+		return {
+			name,
+			layer,
+			group,
+			slot,
+			target,
+			columns,
+			rows,
+			rank: totalRank,
+			alpha: outAlpha,
+			down,
+			up,
+		}
+	})
+	checkSignal(signal, 'The adapter combine')
+	const placeholderOptions: AdapterOptions = {
+		digest: '0'.repeat(64),
+		family,
+		alpha: outAlpha,
+		...(resolvedBase === undefined ? {} : { base: resolvedBase }),
+		scale: 1,
+		pairs: combinedPairs,
+	}
+	const ggufBytes = buildAdapterGGUF(placeholderOptions)
+	const digest = await digestBytes(ggufBytes)
+	return new Adapter({
+		digest,
+		family,
+		alpha: outAlpha,
+		...(resolvedBase === undefined ? {} : { base: resolvedBase }),
+		scale: 1,
+		pairs: combinedPairs,
+	})
 }

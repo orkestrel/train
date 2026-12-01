@@ -6,6 +6,7 @@ import type {
 	MergeGGUFFormat,
 	PEFTBundle,
 	PEFTConfig,
+	PrecisionFormat,
 	TrainerRow,
 } from './types.js'
 import {
@@ -288,6 +289,23 @@ export function isPEFTBundle(value: unknown): value is PEFTBundle {
  */
 export function isMergeGGUFFormat(value: unknown): value is MergeGGUFFormat {
 	return value === 'F32' || value === 'BF16' || value === 'Q8_0' || value === 'Q4_K'
+}
+
+/**
+ * Checks whether a value is an admitted precision format for full-vs-compressed decision shift
+ * comparisons (`'BF16'`, `'Q8_0'`, or `'Q4_K_M'`).
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is an admitted precision format; false otherwise
+ *
+ * @example
+ * ```ts
+ * isPrecisionFormat('Q4_K_M') // true
+ * isPrecisionFormat('F32') // false
+ * ```
+ */
+export function isPrecisionFormat(value: unknown): value is PrecisionFormat {
+	return value === 'BF16' || value === 'Q8_0' || value === 'Q4_K_M'
 }
 
 /**

@@ -7,6 +7,7 @@ import {
 	isMergeGGUFFormat,
 	isPEFTBundle,
 	isPEFTConfig,
+	isPrecisionFormat,
 	isTrainerRow,
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
@@ -349,6 +350,17 @@ describe('isMergeGGUFFormat', () => {
 		expect(isMergeGGUFFormat('Q5_0')).toBe(false)
 		expect(isMergeGGUFFormat('Q6_K')).toBe(false)
 		expect(isMergeGGUFFormat(null)).toBe(false)
+	})
+})
+
+describe('isPrecisionFormat', () => {
+	it('accepts BF16, Q8_0, and Q4_K_M and refuses other formats', () => {
+		expect(isPrecisionFormat('BF16')).toBe(true)
+		expect(isPrecisionFormat('Q8_0')).toBe(true)
+		expect(isPrecisionFormat('Q4_K_M')).toBe(true)
+		expect(isPrecisionFormat('F32')).toBe(false)
+		expect(isPrecisionFormat('Q4_K')).toBe(false)
+		expect(isPrecisionFormat(null)).toBe(false)
 	})
 })
 

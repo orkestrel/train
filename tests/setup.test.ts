@@ -67,6 +67,8 @@ import {
 	viewBytes,
 	viewHeadBytes,
 	viewWeightBytes,
+	wrapBackbonePrefixes,
+	wrapRecordingByteSource,
 } from './setup.js'
 
 describe('createTableBackbone', () => {
@@ -619,5 +621,42 @@ describe('buildTinyBase', () => {
 			'ABORT',
 		)
 		expect(typeof collectCheckpointStoreMatrixCases).toBe('function')
+	})
+})
+
+describe('wrapBackbonePrefixes and wrapRecordingByteSource', () => {
+	it('delegates and records prefix calls and byte reads cleanly', async () => {
+		const realBackbone = await createBackbone(new MemorySource(buildTinyBase()), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const prefixCalls = createRecorder<readonly [number, number | undefined]>()
+			const embedCalls = createRecorder<readonly [number]>()
+			const wrapped = wrapBackbonePrefixes(realBackbone, {
+				mode: 'delegate',
+				onEmbed: embedCalls.handler,
+				onPrefixes: prefixCalls.handler,
+			})
+			const omitted = wrapBackbonePrefixes(realBackbone, { mode: 'omit' })
+			const tokens = realBackbone.tokenizer.encode('ab')
+			const packed = await wrapped.prefixes?.(tokens, { depth: 2 })
+			expect(packed?.length).toBe(2 * realBackbone.architecture.dimension)
+			expect(prefixCalls.calls).toStrictEqual([[2, 2]])
+			expect(omitted.prefixes).toBeUndefined()
+			const embedded = await wrapped.embed(tokens, 2)
+			expect(embedded.length).toBe(realBackbone.architecture.dimension)
+			expect(embedCalls.calls).toStrictEqual([[2]])
+		} finally {
+			await realBackbone.destroy()
+		}
+		const reads = createRecorder<readonly [number, number]>()
+		const source = wrapRecordingByteSource(
+			new MemorySource(Uint8Array.of(10, 20, 30, 40)),
+			reads.handler,
+		)
+		const slice = await source.read(1, 2)
+		expect(Array.from(slice)).toStrictEqual([20, 30])
+		expect(reads.calls).toStrictEqual([[2, 1]])
 	})
 })

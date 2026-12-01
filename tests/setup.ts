@@ -1946,3 +1946,100 @@ export async function collectCheckpointStoreMatrixCases(
 	}
 	return filterMatrixDistinct(cases)
 }
+
+/** Configures a delegating `BackboneInterface` wrapper for single-pass prefix parity and negative controls. */
+export interface WrappedBackboneOptions {
+	/** Selects how `prefixes` behaves: delegate, omit, drop `1/(t+1)` divisor, swap depth to `1`, or truncate. */
+	readonly mode?: 'delegate' | 'omit' | 'dropDivisor' | 'swapDepth' | 'short'
+	/** Receives the token count on every `embed` call. */
+	readonly onEmbed?: (tokens: number) => void
+	/** Receives the token count and depth on every `prefixes` call. */
+	readonly onPrefixes?: (tokens: number, depth: number | undefined) => void
+}
+
+/** Wraps a real `BackboneInterface` to record `embed`/`prefixes` calls or inject prefix negative controls. */
+export function wrapBackbonePrefixes(
+	inner: BackboneInterface,
+	options: WrappedBackboneOptions = {},
+): BackboneInterface {
+	const mode = options.mode ?? 'delegate'
+	if (mode === 'omit') {
+		return {
+			architecture: inner.architecture,
+			digest: inner.digest,
+			tokenizer: inner.tokenizer,
+			strict: inner.strict,
+			limit: inner.limit,
+			async embed(tokens, depth, signal) {
+				options.onEmbed?.(tokens.length)
+				return inner.embed(tokens, depth, signal)
+			},
+			predict(sequence, signal) {
+				return inner.predict(sequence, signal)
+			},
+			generate(sequence, generationOptions, signal) {
+				return inner.generate(sequence, generationOptions, signal)
+			},
+			destroy() {
+				return inner.destroy()
+			},
+		}
+	}
+	return {
+		architecture: inner.architecture,
+		digest: inner.digest,
+		tokenizer: inner.tokenizer,
+		strict: inner.strict,
+		limit: inner.limit,
+		async embed(tokens, depth, signal) {
+			options.onEmbed?.(tokens.length)
+			return inner.embed(tokens, depth, signal)
+		},
+		predict(sequence, signal) {
+			return inner.predict(sequence, signal)
+		},
+		generate(sequence, generationOptions, signal) {
+			return inner.generate(sequence, generationOptions, signal)
+		},
+		destroy() {
+			return inner.destroy()
+		},
+		async prefixes(tokens, prefixOptions) {
+			options.onPrefixes?.(tokens.length, prefixOptions?.depth)
+			if (mode === 'short') return new Float32Array(inner.architecture.dimension)
+			const delegate = inner.prefixes
+			if (delegate === undefined) {
+				throw new LearnError('The wrapped backbone exposes no prefixes method.', {
+					code: 'UNSUPPORTED',
+				})
+			}
+			if (mode === 'swapDepth') {
+				return delegate.call(inner, tokens, { ...prefixOptions, depth: 1 })
+			}
+			const clean = await delegate.call(inner, tokens, prefixOptions)
+			if (mode === 'delegate') return clean
+			const dimension = inner.architecture.dimension
+			const broken = new Float32Array(clean.length)
+			for (let pos = 0; pos < tokens.length; pos += 1) {
+				for (let col = 0; col < dimension; col += 1) {
+					broken[pos * dimension + col] = (clean[pos * dimension + col] ?? 0) * (pos + 1)
+				}
+			}
+			return broken
+		},
+	}
+}
+
+/** Wraps a `ByteSourceInterface` to record every slice length read during streaming operations. */
+export function wrapRecordingByteSource(
+	inner: ByteSourceInterface,
+	onRead: (length: number, offset: number) => void,
+): ByteSourceInterface {
+	return {
+		size: inner.size,
+		async read(offset, length, signal) {
+			onRead(length, offset)
+			return inner.read(offset, length, signal)
+		},
+	}
+}

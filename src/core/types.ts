@@ -7,6 +7,7 @@ import type {
 	BackboneInterface,
 	ByteSourceInterface,
 	Digest,
+	GGUFFormat,
 	HeadRecord,
 	HeadWeights,
 	SafetensorsFormat,
@@ -696,13 +697,44 @@ export interface FlipCountResult {
 }
 
 /**
- * Configures a label-free decision shift comparison between baseline and candidate predictions.
+ * Names a model precision or quantization format compared by full-vs-compressed decision shift
+ * helpers (`'BF16'`, `'Q8_0'`, or `'Q4_K_M'`).
+ *
+ * @example
+ * ```ts
+ * const format: PrecisionFormat = 'Q8_0'
+ * ```
+ */
+export type PrecisionFormat = 'BF16' | 'Q8_0' | 'Q4_K_M'
+
+/**
+ * Pairs the baseline and candidate precision formats compared by `countChanges`.
+ *
+ * @example
+ * ```ts
+ * const formats: ChangeFormatPair = { before: 'BF16', after: 'Q8_0' }
+ * ```
+ */
+export interface ChangeFormatPair {
+	/** Holds the baseline precision format. */
+	readonly before: PrecisionFormat
+	/** Holds the candidate precision format. */
+	readonly after: PrecisionFormat
+}
+
+/**
+ * Configures a label-free decision shift comparison between baseline and candidate predictions,
+ * optionally tagged with their precision formats.
  *
  * @typeParam T - The decision value type compared with strict equality
  *
  * @example
  * ```ts
- * const options: ChangeCountOptions = { before: ['admit', 'refuse'], after: ['admit', 'admit'] }
+ * const options: ChangeCountOptions = {
+ * 	before: ['admit', 'refuse'],
+ * 	after: ['admit', 'admit'],
+ * 	formats: { before: 'BF16', after: 'Q8_0' },
+ * }
  * ```
  */
 export interface ChangeCountOptions<T = string> {
@@ -710,11 +742,13 @@ export interface ChangeCountOptions<T = string> {
 	readonly before: readonly T[]
 	/** Holds the candidate prediction for each row. */
 	readonly after: readonly T[]
+	/** Holds the optional baseline and candidate precision formats. */
+	readonly formats?: ChangeFormatPair
 }
 
 /**
- * Carries the counts, observed change rate, and shifted row indexes of a label-free decision
- * comparison.
+ * Carries the counts, observed change rate, shifted row indexes, and optional precision format pair
+ * of a label-free decision comparison.
  *
  * @example
  * ```ts
@@ -732,6 +766,93 @@ export interface ChangeCountResult {
 	readonly rate: number
 	/** Holds the indexes of rows whose prediction changed. */
 	readonly indexes: readonly number[]
+	/** Holds the compared baseline and candidate precision formats when supplied. */
+	readonly formats?: ChangeFormatPair
+}
+
+/**
+ * Maps precision formats (`'BF16'`, `'Q8_0'`, `'Q4_K_M'`) to their per-row model outputs.
+ *
+ * @typeParam T - The decision value type compared with strict equality
+ *
+ * @example
+ * ```ts
+ * const outputs: FormatOutputMap = { BF16: ['met', 'unmet'], Q8_0: ['met', 'unmet'] }
+ * ```
+ */
+export type FormatOutputMap<T = string> = Readonly<Partial<Record<PrecisionFormat, readonly T[]>>>
+
+/**
+ * Configures a full-vs-compressed decision shift comparison across `'BF16'`, `'Q8_0'`, and
+ * `'Q4_K_M'` outputs before and optionally after adaptation.
+ *
+ * @typeParam T - The decision value type compared with strict equality
+ *
+ * @example
+ * ```ts
+ * const options: FormatChangeOptions = {
+ * 	base: { BF16: ['met', 'unmet'], Q8_0: ['met', 'met'], Q4_K_M: ['met', 'met'] },
+ * }
+ * ```
+ */
+export interface FormatChangeOptions<T = string> {
+	/** Holds the reference precision format compared against. Default: `'BF16'`. */
+	readonly reference?: PrecisionFormat
+	/** Holds baseline outputs keyed by precision format. */
+	readonly base: FormatOutputMap<T>
+	/** Holds optional adapted outputs keyed by precision format. */
+	readonly adapted?: FormatOutputMap<T>
+	/** Holds optional expected labels for paired labelled flip reports. */
+	readonly expected?: readonly T[]
+}
+
+/**
+ * Carries one compressed format's label-free shifts and optional labelled flips against the
+ * reference format and across adaptation.
+ *
+ * @example
+ * ```ts
+ * const entry: FormatChangeEntry = { format: 'Q8_0', base }
+ * ```
+ */
+export interface FormatChangeEntry {
+	/** Holds the compared compressed format. */
+	readonly format: PrecisionFormat
+	/** Holds label-free shifts from the reference baseline to this format's baseline outputs. */
+	readonly base: ChangeCountResult
+	/** Holds label-free shifts from the reference adapted outputs to this format's adapted outputs. */
+	readonly adapted?: ChangeCountResult
+	/** Holds label-free shifts from baseline to adapted outputs within this format. */
+	readonly delta?: ChangeCountResult
+	/** Holds labelled flips from the reference baseline to this format's baseline outputs. */
+	readonly flips?: FlipCountResult
+	/** Holds labelled flips from baseline to adapted outputs within this format. */
+	readonly gain?: FlipCountResult
+}
+
+/**
+ * Carries full-vs-compressed decision shift and optional flip reports across `'BF16'`, `'Q8_0'`,
+ * and `'Q4_K_M'` outputs.
+ *
+ * @example
+ * ```ts
+ * const report = countFormatChanges({
+ * 	base: { BF16: ['met', 'unmet'], Q8_0: ['met', 'unmet'], Q4_K_M: ['met', 'met'] },
+ * })
+ * report.formats.length // 2
+ * ```
+ */
+export interface FormatChangeResult {
+	/** Holds the reference precision format compared against. */
+	readonly reference: PrecisionFormat
+	/** Holds the total number of compared rows. */
+	readonly total: number
+	/** Holds baseline-vs-adapted shifts within the reference format when adapted outputs exist. */
+	readonly delta?: ChangeCountResult
+	/** Holds baseline-vs-adapted labelled flips within the reference format when adapted and expected exist. */
+	readonly gain?: FlipCountResult
+	/** Holds per-format shift and flip reports in `PRECISION_FORMATS` order. */
+	readonly formats: readonly FormatChangeEntry[]
 }
 
 /**
@@ -1203,5 +1324,336 @@ export interface MergeGGUFOptions {
 	/** Holds the row strip height for targeted tensors. Default: `MERGE_ROW_STRIP`. */
 	readonly strip?: number
 	/** Cancels the merge between slices; it then rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Configures a traced head refit over initial training rows and labelled development rows.
+ *
+ * @remarks
+ * Scores every `development` row with the initial head, traces every misclassified row through
+ * `traceHead`, builds an augmented training set from `train` plus either `augment` or the
+ * misclassified development rows repeated `weight` times, refits through `Trainer`, and reports
+ * `countFlips` on `development`.
+ *
+ * @example
+ * ```ts
+ * const options: RefitHeadOptions = {
+ * 	backbone,
+ * 	question,
+ * 	record,
+ * 	weights,
+ * 	train,
+ * 	development,
+ * }
+ * ```
+ */
+export interface RefitHeadOptions {
+	/** Holds the backbone that embeds and traces states. */
+	readonly backbone: BackboneInterface
+	/** Holds the question the head answers. */
+	readonly question: JudgeQuestion
+	/** Holds the initial head's `orkestrel.*` record. */
+	readonly record: HeadRecord
+	/** Holds the initial head's weights. */
+	readonly weights: HeadWeights
+	/** Holds the baseline training rows the initial head trained on. */
+	readonly train: readonly TrainerRow[]
+	/** Holds the labelled development rows scored and traced for misclassifications. */
+	readonly development: readonly TrainerRow[]
+	/** Holds optional custom augmentation rows appended to `train` instead of misclassified rows. */
+	readonly augment?: readonly TrainerRow[]
+	/** Holds the positive integer repetition count applied to each misclassified row when `augment` is omitted. Default: `1`. */
+	readonly weight?: number
+	/** Holds the row label a noul's `true` reads. */
+	readonly target?: string
+	/** Holds the number of stratified folds passed to `Trainer`. */
+	readonly folds?: number
+	/** Holds the number of fold assignments passed to `Trainer`. */
+	readonly repeats?: number
+	/** Holds the seed of the first fold assignment passed to `Trainer`. */
+	readonly seed?: number
+	/** Holds the L2 strengths passed to `Trainer`. */
+	readonly penalties?: readonly number[]
+	/** Creates the thread host `Trainer` fits across. */
+	readonly threads?: () => ThreadHostInterface
+	/** Cancels embedding, tracing, and refitting; rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Carries one misclassified development row alongside its initial prediction and token trace.
+ *
+ * @example
+ * ```ts
+ * const entry: RefitHeadTrace = {
+ * 	index: 0,
+ * 	row: { state: 'user: refund me', label: 'true' },
+ * 	expected: 'true',
+ * 	predicted: 'false',
+ * 	trace,
+ * }
+ * ```
+ */
+export interface RefitHeadTrace {
+	/** Holds the zero-based index of the row inside `development`. */
+	readonly index: number
+	/** Holds the owned copy of the misclassified development row. */
+	readonly row: TrainerRow
+	/** Holds the expected head label for this row. */
+	readonly expected: string
+	/** Holds the initial head's predicted label for this row. */
+	readonly predicted: string
+	/** Holds the per-token head attribution trace for this row. */
+	readonly trace: HeadTraceResult
+}
+
+/**
+ * Carries the refitted head, per-token error traces, augmented training rows, and labelled flip
+ * report returned by `refitTracedHead`.
+ *
+ * @example
+ * ```ts
+ * const refit = await refitTracedHead({ backbone, question, record, weights, train, development })
+ * refit.flips.positive >= 0 // true
+ * ```
+ */
+export interface RefitHeadResult {
+	/** Holds the refitted head returned by `Trainer.execute`. */
+	readonly result: TrainerResult
+	/** Holds the attribution traces of every initially misclassified development row. */
+	readonly traces: readonly RefitHeadTrace[]
+	/** Holds the `countFlips` report comparing initial and refitted predictions on `development`. */
+	readonly flips: FlipCountResult
+	/** Holds the augmented training rows passed to `Trainer.execute`. */
+	readonly augmented: readonly TrainerRow[]
+	/** Holds the initial head's predicted labels on `development`, in row order. */
+	readonly before: readonly string[]
+	/** Holds the refitted head's predicted labels on `development`, in row order. */
+	readonly after: readonly string[]
+}
+
+/**
+ * Carries one candidate scale's held-fold predictions and optional custom objective score returned
+ * by a `calibrateAdapter` evaluator callback.
+ *
+ * @example
+ * ```ts
+ * const evaluation: AdapterScaleEvaluation = { predictions: ['met', 'unmet'], score: 0.9 }
+ * ```
+ */
+export interface AdapterScaleEvaluation {
+	/** Holds the predicted labels for each held-fold row, in held-fold order. */
+	readonly predictions: readonly string[]
+	/** Holds an optional finite objective score to maximize; defaults to held-fold accuracy. */
+	readonly score?: number
+}
+
+/**
+ * Carries one evaluated scale candidate from a held-fold `calibrateAdapter` sweep.
+ *
+ * @example
+ * ```ts
+ * const candidate: AdapterScaleCandidate = { scale: 0.5, score: 1, flips, predictions: ['met'] }
+ * ```
+ */
+export interface AdapterScaleCandidate {
+	/** Holds the candidate LoRA scale multiplier. */
+	readonly scale: number
+	/** Holds the objective score achieved at this scale. */
+	readonly score: number
+	/** Holds the `countFlips` comparison against baseline predictions on the held fold. */
+	readonly flips: FlipCountResult
+	/** Holds the predicted labels on the held fold at this scale. */
+	readonly predictions: readonly string[]
+}
+
+/**
+ * Configures a held-fold LoRA scale calibration sweep through zero-copy `adapter.scaled(scale)`
+ * views with group-leak validation through `checkFolds`.
+ *
+ * @example
+ * ```ts
+ * const options: AdapterCalibrationOptions = {
+ * 	adapter,
+ * 	rows,
+ * 	evaluate: async (scaled, held) => ({ predictions: held.map(() => 'met') }),
+ * }
+ * ```
+ */
+export interface AdapterCalibrationOptions {
+	/** Holds the trained LoRA adapter swept through zero-copy `scaled(scale)` views. */
+	readonly adapter: AdapterInterface
+	/** Holds the labelled rows whose folds are assigned and checked against group leaks. */
+	readonly rows: readonly TrainerRow[]
+	/** Evaluates one zero-copy scaled adapter view over the held-fold rows and indexes. */
+	readonly evaluate: (
+		adapter: AdapterInterface,
+		held: readonly TrainerRow[],
+		indexes: readonly number[],
+		signal?: AbortSignal,
+	) => Promise<AdapterScaleEvaluation> | AdapterScaleEvaluation
+	/** Holds the candidate scales to sweep. Default: `ADAPTER_CALIBRATION_SCALES`. */
+	readonly scales?: readonly number[]
+	/** Holds the stratified fold count. Default: `TRAINER_FOLDS`. */
+	readonly folds?: number
+	/** Holds the zero-based held fold index evaluated by the sweep. Default: `0`. */
+	readonly fold?: number
+	/** Holds the seed passed to `assignFolds` when `assignment` is omitted. Default: `TRAINER_SEED`. */
+	readonly seed?: number
+	/** Holds an optional precomputed per-row fold assignment verified through `checkFolds`. */
+	readonly assignment?: readonly number[]
+	/** Holds optional baseline unadapted predictions on the held fold; otherwise evaluated at scale `0`. */
+	readonly baseline?: readonly string[]
+	/** Holds optional expected labels on the held fold; defaults to each held row's `label`. */
+	readonly expected?: readonly string[]
+	/** Cancels the sweep between candidate scales; rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Carries the selected zero-copy scaled adapter, held-fold flip metrics, fold assignment, and every
+ * candidate scale evaluated by `calibrateAdapter`.
+ *
+ * @example
+ * ```ts
+ * const calibrated = await calibrateAdapter({ adapter, rows, evaluate })
+ * calibrated.adapter.scale === calibrated.scale // true
+ * ```
+ */
+export interface AdapterCalibrationResult {
+	/** Holds the selected scale multiplier. */
+	readonly scale: number
+	/** Holds the zero-copy `adapter.scaled(scale)` view for the selected scale. */
+	readonly adapter: AdapterInterface
+	/** Holds the objective score achieved by the selected scale. */
+	readonly score: number
+	/** Holds the `countFlips` comparison for the selected scale on the held fold. */
+	readonly flips: FlipCountResult
+	/** True when the selected scale achieves zero negative flips on the held fold. */
+	readonly safe: boolean
+	/** Holds the zero-based row indexes belonging to the held fold, ascending. */
+	readonly held: readonly number[]
+	/** Holds the validated per-row fold assignment. */
+	readonly assignment: readonly number[]
+	/** Holds every candidate scale result in candidate order. */
+	readonly candidates: readonly AdapterScaleCandidate[]
+}
+
+/**
+ * Configures a bounded-memory streaming GGUF weight comparison over two `ByteSourceInterface`
+ * inputs.
+ *
+ * @example
+ * ```ts
+ * const options: WeightDiffOptions = { before: baseSource, after: mergedSource }
+ * ```
+ */
+export interface WeightDiffOptions {
+	/** Holds the baseline GGUF byte source. */
+	readonly before: ByteSourceInterface
+	/** Holds the candidate GGUF byte source. */
+	readonly after: ByteSourceInterface
+	/** Holds the maximum raw-byte slice size per read. Default: `MERGE_CHUNK_BYTES`. */
+	readonly chunk?: number
+	/** Holds the maximum row strip height per widened read. Default: `MERGE_ROW_STRIP`. */
+	readonly strip?: number
+	/** Cancels the comparison between slices; rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Carries one tensor's streaming weight-difference metrics and raw-byte identity status.
+ *
+ * @example
+ * ```ts
+ * const tensor: TensorWeightDiff = {
+ * 	name: 'blk.0.attn_q.weight',
+ * 	dimensions: [8, 8],
+ * 	before: 'F32',
+ * 	after: 'F32',
+ * 	exact: true,
+ * 	bytes: 0,
+ * 	frobenius: 0,
+ * 	relative: 0,
+ * 	maximum: 0,
+ * }
+ * ```
+ */
+export interface TensorWeightDiff {
+	/** Holds the GGUF tensor name. */
+	readonly name: string
+	/** Holds the tensor dimensions in GGUF innermost-first order. */
+	readonly dimensions: readonly number[]
+	/** Holds the baseline tensor format. */
+	readonly before: GGUFFormat
+	/** Holds the candidate tensor format. */
+	readonly after: GGUFFormat
+	/** True when both tensors share the same format and every raw byte is identical. */
+	readonly exact: boolean
+	/** Holds the count of differing raw byte positions (or byte length plus offset diffs across formats). */
+	readonly bytes: number
+	/** Holds the Frobenius norm of `after - before` accumulated in double precision. */
+	readonly frobenius: number
+	/** Holds the relative Frobenius norm `frobenius / baselineNorm`. */
+	readonly relative: number
+	/** Holds the maximum elementwise absolute difference `max |after - before|`. */
+	readonly maximum: number
+}
+
+/**
+ * Carries per-tensor and aggregate streaming GGUF weight-difference metrics returned by
+ * `diffWeights`.
+ *
+ * @example
+ * ```ts
+ * const report = await diffWeights({ before: baseSource, after: mergedSource })
+ * report.unchanged + report.changed === report.tensors.length // true
+ * ```
+ */
+export interface WeightDiffResult {
+	/** Holds per-tensor weight difference metrics in baseline tensor order. */
+	readonly tensors: readonly TensorWeightDiff[]
+	/** Holds the aggregate Frobenius norm across all tensors. */
+	readonly frobenius: number
+	/** Holds the aggregate relative Frobenius norm across all tensors. */
+	readonly relative: number
+	/** Holds the maximum elementwise absolute difference across all tensors. */
+	readonly maximum: number
+	/** Holds the count of tensors with `exact === true`. */
+	readonly unchanged: number
+	/** Holds the count of tensors with `exact === false`. */
+	readonly changed: number
+}
+
+/**
+ * Pairs one `AdapterInterface` with its scalar combination weight for `combineAdapters`.
+ *
+ * @example
+ * ```ts
+ * const entry: AdapterCombinationEntry = { adapter, weight: 0.5 }
+ * ```
+ */
+export interface AdapterCombinationEntry {
+	/** Holds the LoRA adapter to include in the combination. */
+	readonly adapter: AdapterInterface
+	/** Holds the finite scalar weight multiplying this adapter's delta. Default: `1`. */
+	readonly weight?: number
+}
+
+/**
+ * Configures multi-adapter combination through `combineAdapters`.
+ *
+ * @example
+ * ```ts
+ * const options: AdapterCombinationOptions = { alpha: 8, base: backbone.digest }
+ * ```
+ */
+export interface AdapterCombinationOptions {
+	/** Holds the positive finite LoRA alpha for the combined adapter. Default: first adapter's alpha. */
+	readonly alpha?: number
+	/** Holds an optional base model SHA-256 digest checked against every input adapter's base binding. */
+	readonly base?: Digest
+	/** Cancels the combination; rejects with the `ABORT` code. */
 	readonly signal?: AbortSignal
 }

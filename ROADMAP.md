@@ -110,7 +110,9 @@ Items 4 onward list Step 4 pulled items (Waves 4A and 4C) and post-publish trigg
   `src/core` (rank concatenation and weighted linear merge across domains), verified on sealed sets
   with `countFlips`.
 - **13.** After learn and train are published, with learn's item 21, fine-tune mixture-of-experts
-  models: adapters over the router and the experts, read on a sealed set (learn's
+  models: adapters over the router and the experts paired with cold-expert paging and large-base
+  `4B–9B+` LISA inactive block overlay spilling to disk or Chromium OPFS
+  (`../learn/.orkestrel/learn/research/ssd-paging.md`), read on a sealed set (learn's
   `.orkestrel/learn/research/clustering-moe.md`; 3 to 5 hours).
 - **14.** **Pure-TypeScript re-quantization in `mergeGGUF` (pulled into Step 4 Wave 4A
   `s4-train-quickwins`):** implement `Q8_0` and `Q4_K` re-quantization in `mergeGGUF` (matching

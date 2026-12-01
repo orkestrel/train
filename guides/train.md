@@ -12,7 +12,7 @@ its fit: each label's cross-validated AUC (the area under the receiver operating
 curve) and an operating table of caught against mistaken rows. The package publishes `src/core`
 through `@orkestrel/train`, the Node face `src/server` through `@orkestrel/train/server`, and the
 browser face `src/browser` through `@orkestrel/train/browser`. It imports `@orkestrel/learn`,
-`@orkestrel/agent`, `@orkestrel/contract`, and `@orkestrel/ndjson`. Source:
+`@orkestrel/agent`, `@orkestrel/contract`, `@orkestrel/ndjson`, and `@orkestrel/template`. Source:
 [`src/core`](../src/core), [`src/server`](../src/server), and [`src/browser`](../src/browser).
 
 ## The training law
@@ -185,8 +185,11 @@ isLearnError(refusal) && refusal.context // { label: 'true', rows: 6, folds: 7 }
 
 ## Rows and the faces
 
-A training row is a JSON object of exactly a string `state` and a string `label`, and the
-`isTrainerRow` guard checks one. The state is the text the judge reads for the same state, such as
+A training row is a JSON object of a string `state`, a string `label`, and an optional non-empty
+string `group`, and the `isTrainerRow` guard checks one. When rows carry a `group`, `assignFolds`
+and `Trainer` keep every row sharing that `group` in one fold, `checkFolds` refuses any cross-fold
+group leak, and `computeDatasetDigest` encodes `[state, label, group]` while leaving ungrouped rows
+bit-identical as `[state, label]`. The state is the text the judge reads for the same state, such as
 `user: Refund my order`. Without a `target`, the label is one of the question's candidate keys;
 with one, it names any category. Each face reads rows from where its host keeps them:
 
@@ -293,6 +296,23 @@ checked.answers.refund?.form // 'noul'
 
 A server that keeps conversations in a `DatabaseConversationStore` reads each snapshot through the
 store's `get` method and passes its `judgments` member, as the fence passes each snapshot's.
+
+### Trace heads, count flips, and enforce row provenance
+
+The `traceHead` function attributes a mean-pooled head's logits back to individual tokens by
+embedding each causal prefix through `BackboneInterface.embed`, reconstructing each token's
+normalized vector in double precision, and projecting onto standardized `HeadWeights` so each
+label's bias plus the sum of token shares matches its logit and calibrated probabilities match
+`Head.predict`. The `countFlips` function partitions baseline and candidate predictions against
+expected labels into `kept`, `negative`, `positive`, `wrong`, and `changed` counts with exact row
+indexes and a 95% one-sided upper bound (`Math.min(1, 3 / total)` at zero negative flips, and the
+Wilson 95% one-sided upper bound otherwise), while `countChanges` tracks label-free decision shifts.
+The `checkRowProvenance` function requires non-empty `source`, `licence`, `generator`, `date`, and
+`digest` fields and refuses hosted-model markers (`anthropic`, `openai`, `google`, `xai`, `claude`,
+`gpt-`, `gemini`, `grok`, and `chatgpt`) case-insensitively with `LearnError` `ARGUMENT`;
+`collectConversationRows` enforces that check first, validates each `ConversationSnapshot`, renders
+every turn prefix through `@orkestrel/template`, and groups emitted prompt-completion rows by
+`snapshot.id`.
 
 ### Train on Node
 
@@ -515,17 +535,17 @@ projection of the declaration.
 The trainer class and the types its options and result take, from
 [`Trainer.ts`](../src/core/trainers/Trainer.ts) and [`types.ts`](../src/core/types.ts):
 
-| Name               | Kind      | Signature                                                                               | Summary                                                                                                                                   |
-| ------------------ | --------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `Trainer`          | class     | `new (options: TrainerOptions) => TrainerInterface`                                     | Fits and calibrates a frozen-feature decision head over a learn backbone's features, and writes the head file learn's `createHead` loads. |
-| `TrainerInterface` | interface | `{ execute() }`                                                                         | Fits and calibrates a frozen-feature decision head over a learn backbone's features.                                                      |
-| `TrainerOptions`   | interface | `{ backbone, depth, question, target?, folds?, repeats?, seed?, penalties?, threads? }` | Configures a trainer: the backbone it reads features through, the depth, the question the head answers, and the cross-validation it runs. |
-| `TrainerSettings`  | interface | `{ depth, labels, target, folds, repeats, seed, penalties }`                            | Carries a trainer's options with every default applied and every value checked.                                                           |
-| `TrainerRow`       | interface | `{ state, label }`                                                                      | Carries one labelled training row: the state text a backbone reads and the label it carries.                                              |
-| `TrainerResult`    | interface | `{ bytes, record, weights, labels, selection, held }`                                   | Carries a trained head: its file, its record and weights, and the readings of its fit.                                                    |
-| `TrainerLabel`     | interface | `{ label, rows, auc, table }`                                                           | Carries one head label's readings: its row count, its cross-validated AUC, and its operating table.                                       |
-| `TrainerCut`       | interface | `{ cutoff, caught, mistaken }`                                                          | Carries one point of an operating table: a cutoff on a label's calibrated probability and the rows it flags.                              |
-| `TrainerSelection` | interface | `{ penalty, auc }`                                                                      | Carries one L2 strength's reading in the trainer's choice.                                                                                |
+| Name               | Kind      | Signature                                                                               | Summary                                                                                                                                             |
+| ------------------ | --------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Trainer`          | class     | `new (options: TrainerOptions) => TrainerInterface`                                     | Fits and calibrates a frozen-feature decision head over a learn backbone's features, and writes the head file learn's `createHead` loads.           |
+| `TrainerInterface` | interface | `{ execute() }`                                                                         | Fits and calibrates a frozen-feature decision head over a learn backbone's features.                                                                |
+| `TrainerOptions`   | interface | `{ backbone, depth, question, target?, folds?, repeats?, seed?, penalties?, threads? }` | Configures a trainer: the backbone it reads features through, the depth, the question the head answers, and the cross-validation it runs.           |
+| `TrainerSettings`  | interface | `{ depth, labels, target, folds, repeats, seed, penalties }`                            | Carries a trainer's options with every default applied and every value checked.                                                                     |
+| `TrainerRow`       | interface | `{ state, label, group? }`                                                              | Carries one labelled training row: the state text a backbone reads, its category label, and an optional group identifier kept together in one fold. |
+| `TrainerResult`    | interface | `{ bytes, record, weights, labels, selection, held }`                                   | Carries a trained head: its file, its record and weights, and the readings of its fit.                                                              |
+| `TrainerLabel`     | interface | `{ label, rows, auc, table }`                                                           | Carries one head label's readings: its row count, its cross-validated AUC, and its operating table.                                                 |
+| `TrainerCut`       | interface | `{ cutoff, caught, mistaken }`                                                          | Carries one point of an operating table: a cutoff on a label's calibrated probability and the rows it flags.                                        |
+| `TrainerSelection` | interface | `{ penalty, auc }`                                                                      | Carries one L2 strength's reading in the trainer's choice.                                                                                          |
 
 ### Fit types
 
@@ -568,17 +588,17 @@ The trainer's defaults, the optimizer's settings, and the row and file names, fr
 The functions that admit options and rows and digest a dataset, from
 [`helpers.ts`](../src/core/helpers.ts) and [`validators.ts`](../src/core/validators.ts):
 
-| Name                     | Kind     | Signature                                                                                                         | Summary                                                                                                              |
-| ------------------------ | -------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `resolveTrainerSettings` | function | `(options: TrainerOptions) => TrainerSettings`                                                                    | Resolves a trainer's options into its settings, applying each default and refusing each value it cannot run.         |
-| `isTrainerRow`           | function | `(value: unknown) => value is TrainerRow`                                                                         | Checks whether a value is a training row: a plain record of exactly a string `state` and a string `label`.           |
-| `admitRows`              | function | `(rows: readonly unknown[]) => readonly TrainerRow[]`                                                             | Admits a list of training rows, copying each one.                                                                    |
-| `renderRowRefusal`       | function | `(value: unknown, subject: string) => string`                                                                     | Renders the refusal of a value that is not a training row, naming each fault.                                        |
-| `readTrainerRows`        | function | `(chunks: AsyncIterable<string> \| Iterable<string>, signal?: AbortSignal) => Promise<readonly TrainerRow[]>`     | Reads training rows from NDJSON text chunks, each line one row.                                                      |
-| `encodeStates`           | function | `(rows: readonly TrainerRow[], tokenizer: TokenizerInterface, limit: number) => ReadonlyArray<readonly number[]>` | Encodes each row's state with a backbone's tokenizer, refusing a state the backbone cannot embed.                    |
-| `inferRowLabels`         | function | `(rows: readonly TrainerRow[], settings: TrainerSettings) => readonly number[]`                                   | Infers each row's head label index from its label and the trainer's settings.                                        |
-| `checkLabels`            | function | `(labels: readonly number[], settings: TrainerSettings) => void`                                                  | Refuses rows that do not cover a question's labels or that hold a label with fewer rows than folds.                  |
-| `computeDatasetDigest`   | function | `(rows: readonly TrainerRow[]) => Promise<Digest>`                                                                | Computes the digest of a list of rows: the SHA-256 of one JSON line per row, `[state, label]`, joined by line feeds. |
+| Name                     | Kind     | Signature                                                                                                         | Summary                                                                                                                                                                              |
+| ------------------------ | -------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `resolveTrainerSettings` | function | `(options: TrainerOptions) => TrainerSettings`                                                                    | Resolves a trainer's options into its settings, applying each default and refusing each value it cannot run.                                                                         |
+| `isTrainerRow`           | function | `(value: unknown) => value is TrainerRow`                                                                         | Checks whether a value is a training row: a plain record of a string `state`, a string `label`, and an optional non-empty string `group`.                                            |
+| `admitRows`              | function | `(rows: readonly unknown[]) => readonly TrainerRow[]`                                                             | Admits a list of training rows, copying each one.                                                                                                                                    |
+| `renderRowRefusal`       | function | `(value: unknown, subject: string) => string`                                                                     | Renders the refusal of a value that is not a training row, naming each fault.                                                                                                        |
+| `readTrainerRows`        | function | `(chunks: AsyncIterable<string> \| Iterable<string>, signal?: AbortSignal) => Promise<readonly TrainerRow[]>`     | Reads training rows from NDJSON text chunks, each line one row.                                                                                                                      |
+| `encodeStates`           | function | `(rows: readonly TrainerRow[], tokenizer: TokenizerInterface, limit: number) => ReadonlyArray<readonly number[]>` | Encodes each row's state with a backbone's tokenizer, refusing a state the backbone cannot embed.                                                                                    |
+| `inferRowLabels`         | function | `(rows: readonly TrainerRow[], settings: TrainerSettings) => readonly number[]`                                   | Infers each row's head label index from its label and the trainer's settings.                                                                                                        |
+| `checkLabels`            | function | `(labels: readonly number[], settings: TrainerSettings) => void`                                                  | Refuses rows that do not cover a question's labels or that hold a label with fewer rows than folds.                                                                                  |
+| `computeDatasetDigest`   | function | `(rows: readonly TrainerRow[]) => Promise<Digest>`                                                                | Computes the digest of a list of rows: the SHA-256 of one JSON line per row, `[state, label]` when `group` is absent and `[state, label, group]` when present, joined by line feeds. |
 
 ### Rows from judgments
 
@@ -596,14 +616,14 @@ The options, the result, and the functions that read training rows from recorded
 
 The stratified folds and their splits, from [`helpers.ts`](../src/core/helpers.ts):
 
-| Name           | Kind     | Signature                                                                                                                   | Summary                                                                                               |
-| -------------- | -------- | --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `inferStrata`  | function | `(rows: readonly TrainerRow[]) => readonly number[]`                                                                        | Infers each row's stratum: the position of its label among the labels in the order they first appear. |
-| `assignFolds`  | function | `(strata: readonly number[], folds: number, seed: number) => readonly number[]`                                             | Assigns each row a stratified fold under a seed.                                                      |
-| `checkFolds`   | function | `(assignment: readonly number[], labels: readonly number[], settings: TrainerSettings) => void`                             | Refuses a fold assignment that leaves a head label out of some fold.                                  |
-| `buildSplits`  | function | `(assignment: readonly number[], folds: number, skip: number \| undefined) => readonly FoldSplit[]`                         | Builds the fold splits of an assignment: each fold's rows to score and the other rows to fit.         |
-| `collectRows`  | function | `<T>(values: readonly T[], indexes: readonly number[]) => readonly T[]`                                                     | Collects the entries of a list at the given indexes, in index order.                                  |
-| `poolOutcomes` | function | `(splits: readonly FoldSplit[], outcomes: readonly Float64Array[], rows: readonly number[], width: number) => Float64Array` | Pools the folds' per-row values over a list of rows, each read from the split that scored it.         |
+| Name           | Kind     | Signature                                                                                                                                    | Summary                                                                                                             |
+| -------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `inferStrata`  | function | `(rows: readonly TrainerRow[]) => readonly number[]`                                                                                         | Infers each row's stratum: the position of its label among the labels in the order they first appear.               |
+| `assignFolds`  | function | `(strata: readonly number[], folds: number, seed: number, groups?: ReadonlyArray<string \| undefined>) => readonly number[]`                 | Assigns each row a stratified fold under a seed, keeping rows sharing a group in one fold when groups are supplied. |
+| `checkFolds`   | function | `(assignment: readonly number[], labels: readonly number[], settings: TrainerSettings, groups?: ReadonlyArray<string \| undefined>) => void` | Refuses a fold assignment that leaves a head label out of some fold or splits a row group across folds.             |
+| `buildSplits`  | function | `(assignment: readonly number[], folds: number, skip: number \| undefined) => readonly FoldSplit[]`                                          | Builds the fold splits of an assignment: each fold's rows to score and the other rows to fit.                       |
+| `collectRows`  | function | `<T>(values: readonly T[], indexes: readonly number[]) => readonly T[]`                                                                      | Collects the entries of a list at the given indexes, in index order.                                                |
+| `poolOutcomes` | function | `(splits: readonly FoldSplit[], outcomes: readonly Float64Array[], rows: readonly number[], width: number) => Float64Array`                  | Pools the folds' per-row values over a list of rows, each read from the split that scored it.                       |
 
 ### Fitting
 
@@ -676,6 +696,38 @@ The logits, the readings, the penalty choice, the calibration, and the head file
 | `fitCalibration`             | function | `(logits: Float64Array, labels: readonly number[], classes: number) => Calibration`                            | Fits a temperature and per-label biases to rows' logits and labels.                                                                  |
 | `computeHeadName`            | function | `(bytes: Uint8Array<ArrayBuffer>) => Promise<string>`                                                          | Computes a head file's name: its SHA-256 digest, which learn's `HeadInterface.digest` reports, followed by `HEAD_FILE_EXTENSION`.    |
 
+### Attribution and flip counts
+
+The per-token head tracer and the labelled and label-free decision comparison helpers, from
+[`types.ts`](../src/core/types.ts) and [`helpers.ts`](../src/core/helpers.ts):
+
+| Name                 | Kind      | Signature                                                                   | Summary                                                                                                                                                                                                |
+| -------------------- | --------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `HeadTraceOptions`   | interface | `{ backbone, record, weights, state, signal? }`                             | Configures a per-token head attribution trace over a backbone, a head record and weights, and a state text.                                                                                            |
+| `HeadTraceToken`     | interface | `{ token, text, vector, shares }`                                           | Carries one token's identifier, decoded text, reconstructed double-precision normalized vector, and per-label additive logit shares from a head trace.                                                 |
+| `HeadTraceResult`    | interface | `{ labels, tokens, embedding, logits, probabilities }`                      | Carries the result of tracing a head over a state: each token's attribution, the full embedding, the uncalibrated logits, and the calibrated label probabilities.                                      |
+| `traceHead`          | function  | `(options: HeadTraceOptions) => Promise<HeadTraceResult>`                   | Traces a mean-pooled decision head across every causal prefix of a state, reconstructing each token's normalized vector in double precision and projecting its additive share onto each label's logit. |
+| `FlipCountOptions`   | interface | `{ expected, before, after }`                                               | Configures a labelled flip comparison between baseline and candidate predictions against expected labels.                                                                                              |
+| `FlipIndexes`        | interface | `{ kept, negative, positive, wrong, changed }`                              | Carries the exact row indexes for each partition of a labelled flip comparison.                                                                                                                        |
+| `FlipCountResult`    | interface | `{ total, kept, negative, positive, wrong, changed, rate, bound, indexes }` | Carries the counts, observed negative flip rate, 95% one-sided upper bound, and exact row indexes of a labelled flip comparison.                                                                       |
+| `countFlips`         | function  | `<T = string>(options: FlipCountOptions<T>) => FlipCountResult`             | Counts labelled prediction flips between baseline and candidate outputs and computes the 95% one-sided upper bound on the negative flip rate.                                                          |
+| `ChangeCountOptions` | interface | `{ before, after }`                                                         | Configures a label-free decision shift comparison between baseline and candidate predictions.                                                                                                          |
+| `ChangeCountResult`  | interface | `{ total, unchanged, changed, rate, indexes }`                              | Carries the counts, observed change rate, and shifted row indexes of a label-free decision comparison.                                                                                                 |
+| `countChanges`       | function  | `<T = string>(options: ChangeCountOptions<T>) => ChangeCountResult`         | Counts label-free decision shifts between baseline and candidate outputs and lists each shifted row index.                                                                                             |
+
+### Provenance and conversation rows
+
+The row provenance gate and the grouped conversation-row collector, from
+[`types.ts`](../src/core/types.ts) and [`helpers.ts`](../src/core/helpers.ts):
+
+| Name                      | Kind      | Signature                                                                                                     | Summary                                                                                                                                                                                      |
+| ------------------------- | --------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RowProvenance`           | interface | `{ source, licence, generator, date, digest }`                                                                | Carries the provenance fields required for training rows admitted into a fit: origin, licence, local generator, date, and source digest.                                                     |
+| `ConversationRowOptions`  | interface | `{ template, provenance, context? }`                                                                          | Configures how conversation snapshots render into grouped prompt-completion training rows.                                                                                                   |
+| `ConversationRow`         | interface | `{ prompt, completion, group, provenance }`                                                                   | Carries one rendered prompt-completion training row collected from an `@orkestrel/agent` conversation snapshot, grouped by its source conversation identifier.                               |
+| `checkRowProvenance`      | function  | `(provenance: RowProvenance) => void`                                                                         | Refuses a provenance record that omits any required field or names a hosted-model service or family marker.                                                                                  |
+| `collectConversationRows` | function  | `(snapshots: readonly ConversationSnapshot[], options: ConversationRowOptions) => readonly ConversationRow[]` | Collects grouped prompt-completion training rows from `@orkestrel/agent` conversation snapshots, checking row provenance first and rendering each turn prefix through `@orkestrel/template`. |
+
 ### Node face
 
 The Node adapters, published through `@orkestrel/train/server`, from
@@ -743,15 +795,17 @@ The proofs behind this guide, by subject:
 - [`tests/src/core/trainers/Trainer.test.ts`](../tests/src/core/trainers/Trainer.test.ts): the
   fits, the held fold, the calibration on held rows alone, the penalty choice, the refusals, the
   cancel, and the round trip through learn's judge.
-- [`tests/src/core/helpers.test.ts`](../tests/src/core/helpers.test.ts): the settings, the folds,
-  the class weights, the gradients against their definitions, the AUC, the operating table, the
-  calibration, the digests, the NDJSON row reader, and the rows and the labels read from recorded
-  judgments, with their ties, refusals, filter, and refused answers.
+- [`tests/src/core/helpers.test.ts`](../tests/src/core/helpers.test.ts): the settings, the folds
+  and group-preserving fold checks, the class weights, the gradients against their definitions, the
+  AUC, the operating table, the calibration, the digests, the NDJSON row reader, the rows and the
+  labels read from recorded judgments, per-token head tracing, flip and change counts, provenance
+  checks, and conversation-row collection.
 - [`tests/src/core/integration.test.ts`](../tests/src/core/integration.test.ts): judgments that
   stored conversations recorded, a reviewer's corrections included, read as rows that train a head
-  learn's judge answers with; and a head on a two-block Qwen3.5 base at a depth ending on its
-  Gated DeltaNet block and one ending on its attention block, trained with folds and calibration,
-  written, loaded, refused by another base, and answering through learn's judge.
+  learn's judge answers with; a head on a two-block Qwen3.5 base at a depth ending on its Gated
+  DeltaNet block and one ending on its attention block; paired reason-record prefix tracing; and the
+  `provenance.md` decision matrix verified against `@orkestrel/reason` with planted negative
+  controls.
 - [`tests/src/core/fitters/SerialFitter.test.ts`](../tests/src/core/fitters/SerialFitter.test.ts):
   the serial fits against the one-sum baseline, the owned copy of the rows, and the refusals.
 - [`tests/src/core/fitters/ThreadFitter.test.ts`](../tests/src/core/fitters/ThreadFitter.test.ts):

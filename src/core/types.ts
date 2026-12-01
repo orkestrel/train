@@ -1,23 +1,28 @@
 import type { JudgeQuestion, Judgment } from '@orkestrel/agent'
 import type {
 	BackboneInterface,
+	Digest,
 	HeadRecord,
 	HeadWeights,
 	ThreadHostInterface,
 	ThreadSetup,
 } from '@orkestrel/learn'
+import type { TemplateFillValues, TemplateTreeInterface } from '@orkestrel/template'
 
 /**
- * Carries one labelled training row: the state text a backbone reads and the label it carries.
+ * Carries one labelled training row: the state text a backbone reads, its category label, and an
+ * optional group identifier kept together in one fold.
  *
  * @remarks
  * `state` is the text the judge would read for the same state, such as `user: Refund my order`.
  * `label` names the row's category. Without a trainer `target`, it is one of the question's candidate
  * keys; with one, it is any category, and the rows carrying `target` read the noul's `true`.
+ * `group`, when present, is a non-empty string whose rows are placed into one fold so turns from the
+ * same conversation or source never split across train and test folds.
  *
  * @example
  * ```ts
- * const row: TrainerRow = { state: 'user: That is not what I said', label: 'correction' }
+ * const row: TrainerRow = { state: 'user: That is not what I said', label: 'correction', group: 'conv-1' }
  * ```
  */
 export interface TrainerRow {
@@ -25,6 +30,8 @@ export interface TrainerRow {
 	readonly state: string
 	/** Holds the row's category. */
 	readonly label: string
+	/** Holds the optional group identifier kept together in one fold. */
+	readonly group?: string
 }
 
 /**
@@ -485,4 +492,284 @@ export interface FitSetup extends ThreadSetup {
 	readonly capacity: number
 	/** Holds the number of doubles one job's result takes. */
 	readonly stride: number
+}
+
+/**
+ * Configures a per-token head attribution trace over a backbone, a head record and weights, and a
+ * state text.
+ *
+ * @remarks
+ * `backbone` embeds every causal token prefix at `record.depth` and reconstructs each token's
+ * normalized vector in double precision. `signal` cancels the trace before any prefix forward and
+ * rejects with the `ABORT` code.
+ *
+ * @example
+ * ```ts
+ * const options: HeadTraceOptions = { backbone, record, weights, state: 'user: refund me' }
+ * ```
+ */
+export interface HeadTraceOptions {
+	/** Holds the backbone that tokenizes and embeds each prefix. */
+	readonly backbone: BackboneInterface
+	/** Holds the head's `orkestrel.*` record. */
+	readonly record: HeadRecord
+	/** Holds the head's weights. */
+	readonly weights: HeadWeights
+	/** Holds the state text to trace. */
+	readonly state: string
+	/** Cancels the trace; it then rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Carries one token's identifier, decoded text, reconstructed double-precision normalized vector,
+ * and per-label additive logit shares from a head trace.
+ *
+ * @example
+ * ```ts
+ * const token: HeadTraceToken = {
+ * 	token: 97,
+ * 	text: 'a',
+ * 	vector: Float64Array.of(0.5, -0.5),
+ * 	shares: Float64Array.of(0.2, 0),
+ * }
+ * ```
+ */
+export interface HeadTraceToken {
+	/** Holds the token identifier. */
+	readonly token: number
+	/** Holds the decoded text of the token. */
+	readonly text: string
+	/** Holds the reconstructed normalized token vector in double precision. */
+	readonly vector: Float64Array
+	/** Holds each label's additive logit share for this token, in label order. */
+	readonly shares: Float64Array
+}
+
+/**
+ * Carries the result of tracing a head over a state: each token's attribution, the full embedding,
+ * the uncalibrated logits, and the calibrated label probabilities.
+ *
+ * @remarks
+ * For every label index `k`, `weights.bias[k]` plus the sum of `token.shares[k]` across `tokens`
+ * equals `logits[k]`, and `probabilities` matches `Head.predict(embedding)`.
+ *
+ * @example
+ * ```ts
+ * const trace = await traceHead({ backbone, record, weights, state: 'user: refund me' })
+ * trace.labels.length === trace.probabilities.length // true
+ * ```
+ */
+export interface HeadTraceResult {
+	/** Holds the head's labels, in output order. */
+	readonly labels: readonly string[]
+	/** Holds each token's reconstructed vector and per-label logit shares, in token order. */
+	readonly tokens: readonly HeadTraceToken[]
+	/** Holds the full-sequence embedding pooled across all tokens. */
+	readonly embedding: Float32Array
+	/** Holds the head's uncalibrated logits over the full sequence, in label order. */
+	readonly logits: Float64Array
+	/** Holds the calibrated probabilities over the head's labels, in label order. */
+	readonly probabilities: readonly number[]
+}
+
+/**
+ * Configures a labelled flip comparison between baseline and candidate predictions against expected
+ * labels.
+ *
+ * @typeParam T - The label value type compared with strict equality
+ *
+ * @example
+ * ```ts
+ * const options: FlipCountOptions = { expected: ['a', 'b'], before: ['a', 'a'], after: ['a', 'b'] }
+ * ```
+ */
+export interface FlipCountOptions<T = string> {
+	/** Holds the expected label for each row. */
+	readonly expected: readonly T[]
+	/** Holds the baseline prediction for each row. */
+	readonly before: readonly T[]
+	/** Holds the candidate prediction for each row. */
+	readonly after: readonly T[]
+}
+
+/**
+ * Carries the exact row indexes for each partition of a labelled flip comparison.
+ *
+ * @remarks
+ * `kept`, `negative`, `positive`, and `wrong` form a disjoint partition of every row index; `changed`
+ * holds every index where `before` differs from `after`.
+ *
+ * @example
+ * ```ts
+ * const indexes: FlipIndexes = { kept: [0], negative: [], positive: [1], wrong: [], changed: [1] }
+ * ```
+ */
+export interface FlipIndexes {
+	/** Holds the indexes of rows that stayed right. */
+	readonly kept: readonly number[]
+	/** Holds the indexes of rows that flipped from right to wrong. */
+	readonly negative: readonly number[]
+	/** Holds the indexes of rows that flipped from wrong to right. */
+	readonly positive: readonly number[]
+	/** Holds the indexes of rows that stayed wrong. */
+	readonly wrong: readonly number[]
+	/** Holds the indexes of rows whose prediction changed. */
+	readonly changed: readonly number[]
+}
+
+/**
+ * Carries the counts, observed negative flip rate, 95% one-sided upper bound, and exact row indexes
+ * of a labelled flip comparison.
+ *
+ * @remarks
+ * When `negative` is 0, `bound` is `Math.min(1, 3 / total)` (the rule of three); when `negative` is
+ * positive, `bound` is the 95% one-sided Wilson score upper bound.
+ *
+ * @example
+ * ```ts
+ * countFlips({ expected: ['a', 'b'], before: ['a', 'a'], after: ['a', 'b'] }).positive // 1
+ * ```
+ */
+export interface FlipCountResult {
+	/** Holds the total number of compared rows. */
+	readonly total: number
+	/** Holds the number of rows that stayed right. */
+	readonly kept: number
+	/** Holds the number of rows that flipped from right to wrong. */
+	readonly negative: number
+	/** Holds the number of rows that flipped from wrong to right. */
+	readonly positive: number
+	/** Holds the number of rows that stayed wrong. */
+	readonly wrong: number
+	/** Holds the number of rows whose prediction changed. */
+	readonly changed: number
+	/** Holds the observed negative flip rate. */
+	readonly rate: number
+	/** Holds the 95% one-sided upper bound on the negative flip rate. */
+	readonly bound: number
+	/** Holds the row indexes for each flip partition. */
+	readonly indexes: FlipIndexes
+}
+
+/**
+ * Configures a label-free decision shift comparison between baseline and candidate predictions.
+ *
+ * @typeParam T - The decision value type compared with strict equality
+ *
+ * @example
+ * ```ts
+ * const options: ChangeCountOptions = { before: ['admit', 'refuse'], after: ['admit', 'admit'] }
+ * ```
+ */
+export interface ChangeCountOptions<T = string> {
+	/** Holds the baseline prediction for each row. */
+	readonly before: readonly T[]
+	/** Holds the candidate prediction for each row. */
+	readonly after: readonly T[]
+}
+
+/**
+ * Carries the counts, observed change rate, and shifted row indexes of a label-free decision
+ * comparison.
+ *
+ * @example
+ * ```ts
+ * countChanges({ before: ['admit', 'refuse'], after: ['admit', 'admit'] }).indexes // [1]
+ * ```
+ */
+export interface ChangeCountResult {
+	/** Holds the total number of compared rows. */
+	readonly total: number
+	/** Holds the number of rows whose prediction stayed unchanged. */
+	readonly unchanged: number
+	/** Holds the number of rows whose prediction changed. */
+	readonly changed: number
+	/** Holds the observed change rate. */
+	readonly rate: number
+	/** Holds the indexes of rows whose prediction changed. */
+	readonly indexes: readonly number[]
+}
+
+/**
+ * Carries the provenance fields required for training rows admitted into a fit: origin, licence,
+ * local generator, date, and source digest.
+ *
+ * @remarks
+ * Every field holds a non-empty string, and no field may name a hosted-model service or family
+ * marker (`anthropic`, `openai`, `google`, `xai`, `claude`, `gpt-`, `gemini`, `grok`, `chatgpt`).
+ *
+ * @example
+ * ```ts
+ * const provenance: RowProvenance = {
+ * 	source: 'local-reason-berth',
+ * 	licence: 'MIT',
+ * 	generator: 'orkestrel-reason-local',
+ * 	date: '2026-11-30',
+ * 	digest: '0'.repeat(64),
+ * }
+ * ```
+ */
+export interface RowProvenance {
+	/** Holds the origin of the row's text and labels. */
+	readonly source: string
+	/** Holds the licence under which the row is used. */
+	readonly licence: string
+	/** Holds the local generator or author that produced the row. */
+	readonly generator: string
+	/** Holds the recording date of the row. */
+	readonly date: string
+	/** Holds the SHA-256 digest of the source material. */
+	readonly digest: Digest
+}
+
+/**
+ * Configures how conversation snapshots render into grouped prompt-completion training rows.
+ *
+ * @remarks
+ * `template` is either a compiled `TemplateTreeInterface` or Jinja template source compiled with
+ * `@orkestrel/template`. `provenance` is verified through `checkRowProvenance` before any row is
+ * emitted. `context` supplies optional template variables such as `tools` or `enable_thinking`
+ * beneath `messages` and `add_generation_prompt`.
+ *
+ * @example
+ * ```ts
+ * const options: ConversationRowOptions = {
+ * 	template: '{% for m in messages %}{{ m.role }}: {{ m.content }}\n{% endfor %}assistant: ',
+ * 	provenance,
+ * }
+ * ```
+ */
+export interface ConversationRowOptions {
+	/** Holds the template tree or Jinja source that renders conversation prefixes. */
+	readonly template: TemplateTreeInterface | string
+	/** Holds the provenance record checked before any row is emitted. */
+	readonly provenance: RowProvenance
+	/** Holds optional extra template values merged beneath `messages` and `add_generation_prompt`. */
+	readonly context?: TemplateFillValues
+}
+
+/**
+ * Carries one rendered prompt-completion training row collected from an `@orkestrel/agent`
+ * conversation snapshot, grouped by its source conversation identifier.
+ *
+ * @example
+ * ```ts
+ * const row: ConversationRow = {
+ * 	prompt: 'user: Check berth A.\nassistant: ',
+ * 	completion: 'admit',
+ * 	group: 'conv-1',
+ * 	provenance,
+ * }
+ * ```
+ */
+export interface ConversationRow {
+	/** Holds the rendered prompt preceding the assistant turn. */
+	readonly prompt: string
+	/** Holds the assistant turn's completion text. */
+	readonly completion: string
+	/** Holds the source conversation's identifier. */
+	readonly group: string
+	/** Holds the checked provenance record for this row. */
+	readonly provenance: RowProvenance
 }

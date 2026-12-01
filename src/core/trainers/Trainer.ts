@@ -120,10 +120,13 @@ export class Trainer implements TrainerInterface {
 		const labels = inferRowLabels(admitted, settings)
 		checkLabels(labels, settings)
 		const strata = inferStrata(admitted)
+		const groups = admitted.some((row) => row.group !== undefined)
+			? admitted.map((row) => row.group)
+			: undefined
 		const assignments = Array.from({ length: settings.repeats }, (_, repeat) =>
-			assignFolds(strata, settings.folds, settings.seed + repeat),
+			assignFolds(strata, settings.folds, settings.seed + repeat, groups),
 		)
-		for (const assignment of assignments) checkFolds(assignment, labels, settings)
+		for (const assignment of assignments) checkFolds(assignment, labels, settings, groups)
 		const tokens = encodeStates(admitted, this.#backbone.tokenizer, this.#backbone.limit)
 		const fitter = await this.#createFitter()
 		try {

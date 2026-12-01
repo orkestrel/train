@@ -1,15 +1,26 @@
-import type { JudgeAnswer, Judgment } from '@orkestrel/agent'
+import type { ConversationSnapshot, JudgeAnswer, Judgment } from '@orkestrel/agent'
 import type { Calibration, Digest, HeadWeights, TokenizerInterface } from '@orkestrel/learn'
+import type { TemplateFillValues } from '@orkestrel/template'
 import type {
 	AdamState,
+	ChangeCountOptions,
+	ChangeCountResult,
+	ConversationRow,
+	ConversationRowOptions,
 	FeatureMatrix,
 	FeatureStandard,
 	FitJob,
 	FitSetup,
 	FitterContext,
+	FlipCountOptions,
+	FlipCountResult,
 	FoldSplit,
+	HeadTraceOptions,
+	HeadTraceResult,
+	HeadTraceToken,
 	JudgmentRowOptions,
 	JudgmentRowResult,
+	RowProvenance,
 	TrainerCut,
 	TrainerOptions,
 	TrainerRow,
@@ -18,12 +29,21 @@ import type {
 } from './types.js'
 import {
 	collectQuestionKeys,
+	isConversationSnapshot,
 	isJudgeQuestion,
 	matchesJSON,
 	measureAnswer,
 	scanJudgmentTies,
 } from '@orkestrel/agent'
-import { describeFaults, holds, isRecord, isString, seededRandom } from '@orkestrel/contract'
+import {
+	attempt,
+	describeFaults,
+	holds,
+	isObject,
+	isRecord,
+	isString,
+	seededRandom,
+} from '@orkestrel/contract'
 import {
 	checkSignal,
 	digestBytes,
@@ -35,6 +55,12 @@ import {
 	UTF8_ENCODER,
 } from '@orkestrel/learn'
 import { createNDJSONParser } from '@orkestrel/ndjson'
+import {
+	compileTemplate,
+	evaluateTemplate,
+	isTemplateDocument,
+	isTemplateError,
+} from '@orkestrel/template'
 import {
 	ADAM_EPSILON,
 	ADAM_FIRST,
@@ -164,7 +190,11 @@ export function admitRows(rows: readonly unknown[]): readonly TrainerRow[] {
 		})
 	}
 	return rows.map((row, index) => {
-		if (isTrainerRow(row)) return { state: row.state, label: row.label }
+		if (isTrainerRow(row)) {
+			return row.group === undefined
+				? { state: row.state, label: row.label }
+				: { state: row.state, label: row.label, group: row.group }
+		}
 		throw new LearnError(renderRowRefusal(row, `The row at index ${index}`), {
 			code: 'ARGUMENT',
 			context: { row: index },
@@ -186,23 +216,31 @@ export function admitRows(rows: readonly unknown[]): readonly TrainerRow[] {
  * @example
  * ```ts
  * renderRowRefusal({ state: 'user: hi' }, 'Record 3')
- * // 'Record 3 lacks "label"; a training row is a JSON object of exactly a string "state" and a string "label".'
+ * // 'Record 3 lacks "label"; a training row is a JSON object of a string "state", a string "label", and an optional non-empty string "group".'
  * ```
  */
 export function renderRowRefusal(value: unknown, subject: string): string {
-	const shape = 'a training row is a JSON object of exactly a string "state" and a string "label".'
+	const shape =
+		'a training row is a JSON object of a string "state", a string "label", and an optional non-empty string "group".'
 	if (!isRecord(value)) return `${subject} is not a JSON object; ${shape}`
 	const keys = Object.keys(value)
 	const missing = ROW_KEYS.filter((key) => !keys.includes(key)).map((key) => quoteFaultText(key))
-	const unexpected = keys.filter((key) => !ROW_KEYS.includes(key)).map((key) => quoteFaultText(key))
-	const mistyped = ROW_KEYS.filter((key) => keys.includes(key))
+	const unexpected = keys
+		.filter((key) => !ROW_KEYS.includes(key) && key !== 'group')
+		.map((key) => quoteFaultText(key))
+	const checked = [...ROW_KEYS, ...(keys.includes('group') ? ['group'] : [])]
+	const mistyped = checked
+		.filter((key) => keys.includes(key))
 		.filter((key) => !holds(() => isString(value[key])))
 		.map((key) => quoteFaultText(key))
+	const emptyGroup =
+		keys.includes('group') && holds(() => isString(value['group']) && value['group'].length === 0)
 	const extra = unexpected.length > 5 ? ` and ${unexpected.length - 5} more` : ''
 	const faults = [
 		missing.length > 0 ? `lacks ${missing.join(' and ')}` : '',
 		unexpected.length > 0 ? `carries ${unexpected.slice(0, 5).join(', ')}${extra}` : '',
 		mistyped.length > 0 ? `holds ${mistyped.join(' and ')} as a value that is not a string` : '',
+		emptyGroup ? 'holds "group" as an empty string' : '',
 	].filter((fault) => fault.length > 0)
 	const found = faults.length > 0 ? faults.join(', ') : 'carries a member a row does not declare'
 	return `${subject} ${found}; ${shape}`
@@ -341,18 +379,23 @@ export function inferStrata(rows: readonly TrainerRow[]): readonly number[] {
 }
 
 /**
- * Assigns each row a stratified fold under a seed.
+ * Assigns each row a stratified fold under a seed, keeping rows sharing a group in one fold when
+ * groups are supplied.
  *
  * @remarks
- * Each stratum's rows, in stratum order and then row order, take one draw each from one
- * `seededRandom(seed)` stream and sort by it; the strata are laid end to end, and the row at place `p`
- * of that sequence takes fold `p` modulo `folds`. Each stratum's rows then split across the folds with
- * counts that differ by at most one. This is the assignment of the rare-class and layer probes, whose
- * strata were the seven E1 categories in their order.
+ * Without `groups`, or when every entry in `groups` is `undefined`, each stratum's rows take one
+ * draw each from one `seededRandom(seed)` stream in stratum order and then row order, sort by it,
+ * lay end to end, and take fold `p` modulo `folds`, so each stratum splits across folds with counts
+ * differing by at most one. When `groups` carries at least one group identifier, rows sharing a
+ * group stay in one fold while groups stratify greedily across strata; ungrouped rows act as
+ * singleton groups. Thrown with the `ARGUMENT` code when `groups` length differs from `strata`, a
+ * defined group is empty, `folds` is not a positive integer, or fewer than `folds` distinct groups
+ * exist.
  *
  * @param strata - Each row's stratum, from 0
  * @param folds - The number of folds
  * @param seed - The seed of the draws
+ * @param groups - Optional per-row group identifiers kept together in one fold
  * @returns Each row's fold, in row order
  *
  * @example
@@ -364,30 +407,140 @@ export function assignFolds(
 	strata: readonly number[],
 	folds: number,
 	seed: number,
+	groups?: ReadonlyArray<string | undefined>,
 ): readonly number[] {
-	const random = seededRandom(seed)
-	const count = strata.reduce((top, stratum) => Math.max(top, stratum + 1), 0)
-	const sequence = Array.from({ length: count }, (_, stratum) => stratum).flatMap((stratum) =>
-		strata
-			.flatMap((value, row) => (value === stratum ? [row] : []))
-			.map((row) => ({ row, key: random() }))
-			.toSorted((one, two) => one.key - two.key)
-			.map((entry) => entry.row),
+	if (groups !== undefined && groups.length !== strata.length) {
+		throw new LearnError(
+			`The fold assignment received ${groups.length} groups for ${strata.length} rows; pass one group entry per row.`,
+			{ code: 'ARGUMENT', context: { groups: groups.length, rows: strata.length } },
+		)
+	}
+	if (groups !== undefined) {
+		const blank = groups.findIndex((group) => group !== undefined && group.length === 0)
+		if (blank >= 0) {
+			throw new LearnError(
+				`The group at index ${blank} is empty; a row group is a non-empty string or undefined.`,
+				{ code: 'ARGUMENT', context: { row: blank } },
+			)
+		}
+	}
+	if (groups === undefined || groups.every((group) => group === undefined)) {
+		const random = seededRandom(seed)
+		const count = strata.reduce((top, stratum) => Math.max(top, stratum + 1), 0)
+		const sequence = Array.from({ length: count }, (_, stratum) => stratum).flatMap((stratum) =>
+			strata
+				.flatMap((value, row) => (value === stratum ? [row] : []))
+				.map((row) => ({ row, key: random() }))
+				.toSorted((one, two) => one.key - two.key)
+				.map((entry) => entry.row),
+		)
+		const places = new Map(sequence.map((row, place) => [row, place % folds]))
+		return strata.map((_, row) => places.get(row) ?? 0)
+	}
+	if (!matchesCount(folds, 1)) {
+		throw new LearnError(`The fold count is ${folds}; pass a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { folds },
+		})
+	}
+	const grouped = Map.groupBy(
+		strata.map((_, row) => row),
+		(row) => {
+			const group = groups[row]
+			return group === undefined ? `r:${row}` : `g:${group}`
+		},
 	)
-	const places = new Map(sequence.map((row, place) => [row, place % folds]))
+	const distinct = grouped.size
+	if (distinct < folds) {
+		throw new LearnError(
+			`The rows hold ${distinct} distinct groups; ${folds} folds need at least ${folds} distinct groups.`,
+			{ code: 'ARGUMENT', context: { groups: distinct, folds } },
+		)
+	}
+	const stratumCount = strata.reduce((top, stratum) => Math.max(top, stratum + 1), 0)
+	const stratumTotals = Array.from(
+		{ length: stratumCount },
+		(_, stratum) => strata.filter((value) => value === stratum).length,
+	)
+	const random = seededRandom(seed)
+	const foldOrder = Array.from({ length: folds }, (_, fold) => ({ fold, key: random() }))
+		.toSorted((one, two) => one.key - two.key)
+		.map((entry) => entry.fold)
+	const entries = [...grouped.values()]
+		.map((rows) => {
+			const counts = Array.from(
+				{ length: stratumCount },
+				(_, stratum) => rows.filter((row) => strata[row] === stratum).length,
+			)
+			const rarest = counts.reduce(
+				(low, count, stratum) =>
+					count > 0 ? Math.min(low, stratumTotals[stratum] ?? Number.POSITIVE_INFINITY) : low,
+				Number.POSITIVE_INFINITY,
+			)
+			return { rows, counts, rarest, key: random() }
+		})
+		.toSorted(
+			(one, two) =>
+				one.rarest - two.rarest || two.rows.length - one.rows.length || one.key - two.key,
+		)
+	const emptyCounts = Array.from({ length: folds }, () =>
+		Array.from({ length: stratumCount }, () => 0),
+	)
+	const emptyTotals = Array.from({ length: folds }, () => 0)
+	const steps: Array<{
+		readonly rows: readonly number[]
+		readonly fold: number
+		readonly counts: ReadonlyArray<readonly number[]>
+		readonly totals: readonly number[]
+	}> = []
+	for (const entry of entries) {
+		const prior = steps.at(-1)
+		const currentCounts = prior?.counts ?? emptyCounts
+		const currentTotals = prior?.totals ?? emptyTotals
+		const chosen = foldOrder.reduce(
+			(best, fold) => {
+				const foldCounts = currentCounts[fold] ?? []
+				const delta = entry.counts.reduce((sum, add, stratum) => {
+					if (add === 0) return sum
+					const target = (stratumTotals[stratum] ?? 1) / folds
+					const before = foldCounts[stratum] ?? 0
+					return sum + (2 * before * add + add * add) / (target * target)
+				}, 0)
+				const total = currentTotals[fold] ?? 0
+				if (delta < best.delta || (delta === best.delta && total < best.total)) {
+					return { fold, delta, total }
+				}
+				return best
+			},
+			{ fold: foldOrder[0] ?? 0, delta: Number.POSITIVE_INFINITY, total: Number.POSITIVE_INFINITY },
+		).fold
+		const nextCounts = currentCounts.map((counts, fold) =>
+			fold === chosen
+				? counts.map((count, stratum) => count + (entry.counts[stratum] ?? 0))
+				: counts,
+		)
+		const nextTotals = currentTotals.map((total, fold) =>
+			fold === chosen ? total + entry.rows.length : total,
+		)
+		steps.push({ rows: entry.rows, fold: chosen, counts: nextCounts, totals: nextTotals })
+	}
+	const places = new Map(steps.flatMap((step) => step.rows.map((row) => [row, step.fold] as const)))
 	return strata.map((_, row) => places.get(row) ?? 0)
 }
 
 /**
- * Refuses a fold assignment that leaves a head label out of some fold.
+ * Refuses a fold assignment that leaves a head label out of some fold or splits a row group across
+ * folds.
  *
  * @remarks
- * A label whose rows span several strata can miss a fold even with as many rows as folds. Thrown
- * with the `ARGUMENT` code naming the label and the fold.
+ * A label whose rows span several strata or groups can miss a fold even with as many rows as folds.
+ * When `groups` is supplied, any defined group appearing in more than one fold is refused. Thrown
+ * with the `ARGUMENT` code naming the label and fold, or the leaked group and its folds.
  *
  * @param assignment - Each row's fold
  * @param labels - Each row's head label index
  * @param settings - The trainer's settings
+ * @param groups - Optional per-row group identifiers that must not span multiple folds
  *
  * @example
  * ```ts
@@ -398,7 +551,36 @@ export function checkFolds(
 	assignment: readonly number[],
 	labels: readonly number[],
 	settings: TrainerSettings,
+	groups?: ReadonlyArray<string | undefined>,
 ): void {
+	if (groups !== undefined) {
+		if (groups.length !== assignment.length) {
+			throw new LearnError(
+				`The fold check received ${groups.length} groups for ${assignment.length} rows; pass one group entry per row.`,
+				{ code: 'ARGUMENT', context: { groups: groups.length, rows: assignment.length } },
+			)
+		}
+		const lastFold = new Map(
+			groups.flatMap((group, row) =>
+				group === undefined ? [] : [[group, assignment[row] ?? -1] as const],
+			),
+		)
+		const leakedRow = groups.findIndex(
+			(group, row) => group !== undefined && assignment[row] !== lastFold.get(group),
+		)
+		if (leakedRow >= 0) {
+			const leaked = groups[leakedRow] ?? ''
+			const spanned = [
+				...new Set(
+					groups.flatMap((group, row) => (group === leaked ? [assignment[row] ?? -1] : [])),
+				),
+			].toSorted((one, two) => one - two)
+			throw new LearnError(
+				`The group ${quoteFaultText(leaked)} spans folds ${spanned.join(' and ')}; every row of one group must stay in one fold.`,
+				{ code: 'ARGUMENT', context: { group: leaked, folds: spanned } },
+			)
+		}
+	}
 	const gaps = settings.labels.flatMap((label, position) =>
 		Array.from({ length: settings.folds }, (_, fold) => fold)
 			.filter(
@@ -1487,12 +1669,12 @@ export function fitCalibration(
 }
 
 /**
- * Computes the digest of a list of rows: the SHA-256 of one JSON line per row, `[state, label]`,
- * joined by line feeds.
+ * Computes the digest of a list of rows: the SHA-256 of one JSON line per row, `[state, label]`
+ * when `group` is absent and `[state, label, group]` when present, joined by line feeds.
  *
  * @remarks
- * The order of the rows is part of the digest, because it fixes the folds. Rejects as learn's
- * `digestBytes` states.
+ * The order of the rows is part of the digest, because it fixes the folds. Ungrouped datasets encode
+ * identically to `[state, label]`. Rejects as learn's `digestBytes` states.
  *
  * @param rows - The rows
  * @returns The digest
@@ -1504,7 +1686,15 @@ export function fitCalibration(
  */
 export async function computeDatasetDigest(rows: readonly TrainerRow[]): Promise<Digest> {
 	return digestBytes(
-		UTF8_ENCODER.encode(rows.map((row) => JSON.stringify([row.state, row.label])).join('\n')),
+		UTF8_ENCODER.encode(
+			rows
+				.map((row) =>
+					row.group === undefined
+						? JSON.stringify([row.state, row.label])
+						: JSON.stringify([row.state, row.label, row.group]),
+				)
+				.join('\n'),
+		),
 	)
 }
 
@@ -1559,7 +1749,11 @@ export async function readTrainerRows(
 	}
 	const records = [...batches.flat(), ...parser.parse('\n')]
 	return records.map((record, index) => {
-		if (isTrainerRow(record)) return { state: record.state, label: record.label }
+		if (isTrainerRow(record)) {
+			return record.group === undefined
+				? { state: record.state, label: record.label }
+				: { state: record.state, label: record.label, group: record.group }
+		}
 		throw new LearnError(renderRowRefusal(record, `Record ${index + 1}`), {
 			code: 'FORMAT',
 			context: { record: index + 1 },
@@ -1659,4 +1853,423 @@ export function collectJudgmentRows(
 		label === undefined ? [] : [{ state, label }],
 	)
 	return { rows, refusals: kept.length - readings.length, ties: readings.length - rows.length }
+}
+
+/**
+ * Traces a mean-pooled decision head across every causal prefix of a state, reconstructing each
+ * token's normalized vector in double precision and projecting its additive share onto each label's
+ * logit.
+ *
+ * @remarks
+ * Tokenizes `state`, checks `1 <= tokens.length <= backbone.limit`, embeds every causal prefix
+ * `tokens.slice(0, t + 1)` at `record.depth`, reconstructs `u_0 = e_1` and
+ * `u_t = (t + 1) * e_{t + 1} - t * e_t` in `Float64`, and projects each token's share
+ * `s_{t,k} = (1 / L) * sum_c (matrix[k * D + c] / scale[c]) * (u_t[c] - mean[c])`. For every label
+ * `k`, `weights.bias[k] + sum_t s_{t,k}` equals `logits[k]`, and `probabilities` matches
+ * `Head.predict(embedding)`. Rejects with the `BINDING` code when `record.base` differs from
+ * `backbone.digest`, the `ABORT` code when `signal` aborts, and the `ARGUMENT` code for invalid
+ * depth, pooling, weight shapes, calibration, or token count.
+ *
+ * @param options - The backbone, head record, head weights, state text, and optional abort signal
+ * @returns Each token's attribution, the full embedding, the logits, and calibrated probabilities
+ *
+ * @example
+ * ```ts
+ * const trace = await traceHead({ backbone, record, weights, state: 'user: refund me' })
+ * trace.tokens.length // 15
+ * ```
+ */
+export async function traceHead(options: HeadTraceOptions): Promise<HeadTraceResult> {
+	const { backbone, record, weights, state, signal } = options
+	checkSignal(signal, 'The head trace')
+	if (record.base !== backbone.digest) {
+		throw new LearnError(
+			`The head binds base ${quoteFaultText(record.base)}, not backbone ${quoteFaultText(backbone.digest)}.`,
+			{ code: 'BINDING', context: { expected: record.base, actual: backbone.digest } },
+		)
+	}
+	if (record.pooling !== 'mean') {
+		throw new LearnError(
+			`The head pooling is ${quoteFaultText(record.pooling)}; tracing requires mean pooling.`,
+			{ code: 'ARGUMENT', context: { pooling: record.pooling } },
+		)
+	}
+	const { dimension, layers } = backbone.architecture
+	if (!matchesCount(record.depth, 1) || record.depth > layers) {
+		throw new LearnError(
+			`The head depth is ${record.depth}; the backbone embeds at an integer depth from 1 to ${layers}.`,
+			{ code: 'ARGUMENT', context: { depth: record.depth, layers } },
+		)
+	}
+	const classes = record.labels.length
+	if (classes < 2) {
+		throw new LearnError(`The head lists ${classes} labels; a head distributes over at least 2.`, {
+			code: 'ARGUMENT',
+			context: { labels: classes },
+		})
+	}
+	const { matrix, bias, mean, scale } = weights
+	if (
+		mean.length !== dimension ||
+		scale.length !== dimension ||
+		bias.length !== classes ||
+		matrix.length !== classes * dimension ||
+		!scale.every((value) => Number.isFinite(value) && value > 0)
+	) {
+		throw new LearnError(
+			`The head weights do not match ${classes} labels and width ${dimension} with positive scales.`,
+			{ code: 'ARGUMENT', context: { classes, dimension } },
+		)
+	}
+	if (
+		!Number.isFinite(record.calibration.temperature) ||
+		record.calibration.temperature <= 0 ||
+		record.calibration.bias.length !== classes
+	) {
+		throw new LearnError(
+			`The head calibration requires a positive temperature and ${classes} label biases.`,
+			{ code: 'ARGUMENT', context: { classes } },
+		)
+	}
+	if (!matchesTokenBound(backbone.tokenizer, state, backbone.limit)) {
+		throw new LearnError(
+			`The state holds more UTF-8 bytes than ${backbone.limit} tokens of at most ${backbone.tokenizer.span} bytes can cover; the backbone embeds a state of 1 to ${backbone.limit} tokens.`,
+			{ code: 'ARGUMENT', context: { limit: backbone.limit, span: backbone.tokenizer.span } },
+		)
+	}
+	const tokenIds = backbone.tokenizer.encode(state)
+	const length = tokenIds.length
+	if (length === 0 || length > backbone.limit) {
+		throw new LearnError(
+			`The state encodes to ${length} tokens; the backbone embeds a state of 1 to ${backbone.limit} tokens.`,
+			{ code: 'ARGUMENT', context: { tokens: length, limit: backbone.limit } },
+		)
+	}
+	const prefixes: Float32Array[] = []
+	for (let end = 1; end <= length; end += 1) {
+		checkSignal(signal, 'The head trace')
+		const prefix = await backbone.embed(tokenIds.slice(0, end), record.depth, signal)
+		if (prefix.length !== dimension) {
+			throw new LearnError(
+				`The backbone returned ${prefix.length} feature values for prefix length ${end}; expected ${dimension}.`,
+				{ code: 'ARGUMENT', context: { prefix: end, dimension, actual: prefix.length } },
+			)
+		}
+		prefixes.push(prefix)
+	}
+	const tokens: readonly HeadTraceToken[] = tokenIds.map((token, position) => {
+		const current = prefixes[position] ?? new Float32Array(dimension)
+		const previous = position > 0 ? prefixes[position - 1] : undefined
+		const vector = new Float64Array(dimension)
+		for (let column = 0; column < dimension; column += 1) {
+			vector[column] =
+				position === 0
+					? (current[column] ?? 0)
+					: (position + 1) * (current[column] ?? 0) - position * (previous?.[column] ?? 0)
+		}
+		const shares = new Float64Array(classes)
+		for (let label = 0; label < classes; label += 1) {
+			let sum = 0
+			for (let column = 0; column < dimension; column += 1) {
+				sum +=
+					((matrix[label * dimension + column] ?? 0) / (scale[column] ?? 1)) *
+					((vector[column] ?? 0) - (mean[column] ?? 0))
+			}
+			shares[label] = sum / length
+		}
+		return { token, text: backbone.tokenizer.decode([token]), vector, shares }
+	})
+	const embedding = Float32Array.from(prefixes[length - 1] ?? new Float32Array(dimension))
+	const logits = computeHeadLogits(weights, [embedding])
+	const probabilities = Array.from(
+		computeDistributions(logits, classes, record.calibration, backbone.strict),
+	)
+	return { labels: [...record.labels], tokens, embedding, logits, probabilities }
+}
+
+/**
+ * Counts labelled prediction flips between baseline and candidate outputs and computes the 95%
+ * one-sided upper bound on the negative flip rate.
+ *
+ * @remarks
+ * Partitions every index into `kept` (right to right), `negative` (right to wrong), `positive`
+ * (wrong to right), and `wrong` (wrong to wrong), and records every index where `before` differs
+ * from `after` in `changed`. When `negative` is 0, `bound` uses the rule of three
+ * (`Math.min(1, 3 / total)`); when `negative` is positive, `bound` uses the 95% one-sided Wilson
+ * score upper bound (`z = 1.6448536269514722`). Thrown with the `ARGUMENT` code when `expected` is
+ * empty or the three lists differ in length.
+ *
+ * @typeParam T - The label value type compared with strict equality
+ * @param options - The expected labels, baseline predictions, and candidate predictions
+ * @returns The partition counts, negative flip rate, 95% upper bound, and exact row indexes
+ *
+ * @example
+ * ```ts
+ * countFlips({ expected: ['a', 'b'], before: ['a', 'a'], after: ['a', 'b'] }).positive // 1
+ * ```
+ */
+export function countFlips<T = string>(options: FlipCountOptions<T>): FlipCountResult {
+	const { expected, before, after } = options
+	const total = expected.length
+	if (total === 0 || before.length !== total || after.length !== total) {
+		throw new LearnError(
+			`The flip comparison received ${total} expected, ${before.length} baseline, and ${after.length} candidate entries; pass three non-empty arrays of one length.`,
+			{
+				code: 'ARGUMENT',
+				context: { expected: total, before: before.length, after: after.length },
+			},
+		)
+	}
+	const kept = expected.flatMap((value, index) =>
+		before[index] === value && after[index] === value ? [index] : [],
+	)
+	const negative = expected.flatMap((value, index) =>
+		before[index] === value && after[index] !== value ? [index] : [],
+	)
+	const positive = expected.flatMap((value, index) =>
+		before[index] !== value && after[index] === value ? [index] : [],
+	)
+	const wrong = expected.flatMap((value, index) =>
+		before[index] !== value && after[index] !== value ? [index] : [],
+	)
+	const changed = before.flatMap((value, index) => (value === after[index] ? [] : [index]))
+	const rate = negative.length / total
+	const z = 1.6448536269514722
+	const z2 = z * z
+	const bound =
+		negative.length === 0
+			? Math.min(1, 3 / total)
+			: Math.min(
+					1,
+					(rate +
+						z2 / (2 * total) +
+						z * Math.sqrt((rate * (1 - rate)) / total + z2 / (4 * total * total))) /
+						(1 + z2 / total),
+				)
+	return {
+		total,
+		kept: kept.length,
+		negative: negative.length,
+		positive: positive.length,
+		wrong: wrong.length,
+		changed: changed.length,
+		rate,
+		bound,
+		indexes: { kept, negative, positive, wrong, changed },
+	}
+}
+
+/**
+ * Counts label-free decision shifts between baseline and candidate outputs and lists each shifted
+ * row index.
+ *
+ * @remarks
+ * Intended for comparing full and compressed model decisions without requiring ground-truth labels.
+ * Thrown with the `ARGUMENT` code when `before` is empty or differs in length from `after`.
+ *
+ * @typeParam T - The decision value type compared with strict equality
+ * @param options - The baseline and candidate predictions
+ * @returns The total, unchanged, and changed counts, the change rate, and shifted row indexes
+ *
+ * @example
+ * ```ts
+ * countChanges({ before: ['admit', 'refuse'], after: ['admit', 'admit'] }).indexes // [1]
+ * ```
+ */
+export function countChanges<T = string>(options: ChangeCountOptions<T>): ChangeCountResult {
+	const { before, after } = options
+	const total = before.length
+	if (total === 0 || after.length !== total) {
+		throw new LearnError(
+			`The change comparison received ${total} baseline and ${after.length} candidate entries; pass two non-empty arrays of one length.`,
+			{ code: 'ARGUMENT', context: { before: total, after: after.length } },
+		)
+	}
+	const indexes = before.flatMap((value, index) => (value === after[index] ? [] : [index]))
+	const changed = indexes.length
+	return { total, unchanged: total - changed, changed, rate: changed / total, indexes }
+}
+
+/**
+ * Refuses a provenance record that omits any required field or names a hosted-model service or
+ * family marker.
+ *
+ * @remarks
+ * Requires non-empty trimmed strings for `source`, `licence`, `generator`, `date`, and `digest`, and
+ * refuses any case-insensitive occurrence of `anthropic`, `openai`, `google`, `xai`, `claude`,
+ * `gpt-`, `gemini`, `grok`, or `chatgpt` in any field with the `ARGUMENT` code.
+ *
+ * @param provenance - The provenance record to check
+ *
+ * @example
+ * ```ts
+ * checkRowProvenance({
+ * 	source: 'local-reason-berth',
+ * 	licence: 'MIT',
+ * 	generator: 'orkestrel-reason-local',
+ * 	date: '2026-11-30',
+ * 	digest: '0'.repeat(64),
+ * })
+ * ```
+ */
+export function checkRowProvenance(provenance: RowProvenance): void {
+	if (!isRecord(provenance)) {
+		throw new LearnError(
+			'The provenance is not a plain object; every row carries source, licence, generator, date, and digest.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const fields = ['source', 'licence', 'generator', 'date', 'digest'] as const
+	const markers = [
+		'anthropic',
+		'openai',
+		'google',
+		'xai',
+		'claude',
+		'chatgpt',
+		'gpt-',
+		'gemini',
+		'grok',
+	] as const
+	for (const field of fields) {
+		const value = provenance[field]
+		if (!isString(value) || value.trim().length === 0) {
+			throw new LearnError(
+				`The provenance lacks a non-empty ${quoteFaultText(field)}; every row carries source, licence, generator, date, and digest.`,
+				{ code: 'ARGUMENT', context: { field } },
+			)
+		}
+		const lower = value.toLowerCase()
+		const marker = markers.find((candidate) => lower.includes(candidate))
+		if (marker !== undefined) {
+			throw new LearnError(
+				`The provenance ${field} ${quoteFaultText(value)} carries hosted-model marker ${quoteFaultText(marker)}; no row written or labelled by a hosted model may enter a fit.`,
+				{ code: 'ARGUMENT', context: { field, marker } },
+			)
+		}
+	}
+}
+
+/**
+ * Collects grouped prompt-completion training rows from `@orkestrel/agent` conversation snapshots,
+ * checking row provenance first and rendering each turn prefix through `@orkestrel/template`.
+ *
+ * @remarks
+ * Verifies `options.provenance` through `checkRowProvenance` before inspecting snapshots or emitting
+ * any row, validates every snapshot with `isConversationSnapshot` and a non-empty `id`, and emits
+ * one `{ prompt, completion, group, provenance }` row per non-empty assistant turn that follows at
+ * least one preceding message, with `group` set to `snapshot.id`. Template compilation or evaluation
+ * failures translate `TemplateError` into `LearnError` (`FORMAT` for syntax or subset refusals,
+ * `ARGUMENT` for evaluation refusals).
+ *
+ * @param snapshots - The conversation snapshots to collect from, in order
+ * @param options - The template tree or Jinja source, provenance record, and optional context values
+ * @returns The rendered prompt-completion rows grouped by conversation id
+ *
+ * @example
+ * ```ts
+ * const rows = collectConversationRows([conversation.snapshot()], {
+ * 	template: '{% for m in messages %}{{ m.role }}: {{ m.content }}\n{% endfor %}assistant: ',
+ * 	provenance,
+ * })
+ * rows[0]?.group === conversation.id // true
+ * ```
+ */
+export function collectConversationRows(
+	snapshots: readonly ConversationSnapshot[],
+	options: ConversationRowOptions,
+): readonly ConversationRow[] {
+	if (!isRecord(options)) {
+		throw new LearnError(
+			'The conversation row options must be a plain object carrying template and provenance.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	checkRowProvenance(options.provenance)
+	const provenance: RowProvenance = {
+		source: options.provenance.source,
+		licence: options.provenance.licence,
+		generator: options.provenance.generator,
+		date: options.provenance.date,
+		digest: options.provenance.digest,
+	}
+	if (options.context !== undefined && !isRecord(options.context)) {
+		throw new LearnError('The conversation row context option must be a plain object.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const source = isString(options.template) ? options.template : undefined
+	const compiled = source !== undefined ? attempt(() => compileTemplate(source)) : undefined
+	if (compiled !== undefined && !compiled.success) {
+		const code =
+			isTemplateError(compiled.error) && compiled.error.code === 'FORMAT' ? 'FORMAT' : 'ARGUMENT'
+		throw new LearnError(
+			`The conversation template failed to compile: ${compiled.error instanceof Error ? compiled.error.message : String(compiled.error)}`,
+			{ code, cause: compiled.error },
+		)
+	}
+	const tree = source === undefined ? options.template : undefined
+	if (
+		tree !== undefined &&
+		(!isObject(tree) ||
+			typeof Reflect.get(tree, 'evaluate') !== 'function' ||
+			!isTemplateDocument(Reflect.get(tree, 'document')))
+	) {
+		throw new LearnError(
+			'The conversation template must be a Jinja template string or a TemplateTreeInterface.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const checkedSnapshots = snapshots.map((snapshot, index) => {
+		if (!isConversationSnapshot(snapshot) || snapshot.id.length === 0) {
+			throw new LearnError(
+				`The conversation snapshot at index ${index} is not a valid ConversationSnapshot with a non-empty id.`,
+				{ code: 'ARGUMENT', context: { snapshot: index } },
+			)
+		}
+		return snapshot
+	})
+	return checkedSnapshots.flatMap((snapshot) =>
+		snapshot.messages.flatMap((message, turnIndex) => {
+			if (message.role !== 'assistant' || message.content.length === 0 || turnIndex === 0) return []
+			const messages = snapshot.messages.slice(0, turnIndex).map((entry) => ({
+				role: entry.role,
+				content: entry.content,
+				...(entry.thinking !== undefined ? { reasoning_content: entry.thinking } : {}),
+				...(entry.calls !== undefined
+					? {
+							tool_calls: entry.calls.map((call) => ({
+								id: call.id,
+								type: 'function',
+								function: { name: call.name, arguments: call.arguments },
+							})),
+						}
+					: {}),
+				...(entry.call !== undefined ? { tool_call_id: entry.call } : {}),
+			}))
+			const values: TemplateFillValues = {
+				...(options.context ?? {}),
+				messages,
+				add_generation_prompt: true,
+			}
+			const rendered = attempt(() =>
+				compiled !== undefined
+					? evaluateTemplate(compiled.value, values)
+					: (tree?.evaluate(values) ?? ''),
+			)
+			if (!rendered.success) {
+				const code =
+					isTemplateError(rendered.error) && rendered.error.code === 'FORMAT'
+						? 'FORMAT'
+						: 'ARGUMENT'
+				throw new LearnError(
+					`The conversation template failed on ${quoteFaultText(snapshot.id)} turn ${turnIndex}: ${rendered.error instanceof Error ? rendered.error.message : String(rendered.error)}`,
+					{ code, cause: rendered.error, context: { group: snapshot.id, turn: turnIndex } },
+				)
+			}
+			return [
+				{ prompt: rendered.value, completion: message.content, group: snapshot.id, provenance },
+			]
+		}),
+	)
 }

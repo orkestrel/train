@@ -327,6 +327,62 @@ describe('Trainer', () => {
 			expect(events.calls.map(([name]) => name)).toStrictEqual([...run, ...run])
 		})
 
+		it('keeps every row of each group in one fold and refuses fewer distinct groups than folds', async () => {
+			const grouped = clusters.map((entry, index) => ({
+				...entry,
+				row: { ...entry.row, group: `conv-${index % 6}` },
+			}))
+			const groupedRows = grouped.map((entry) => entry.row)
+			const backbone = createTableBackbone(listTableEntries(grouped))
+			const trainer = new Trainer({
+				backbone,
+				depth: 2,
+				question: CHOICE_QUESTION,
+				folds: 3,
+				penalties: [0.1],
+			})
+			const result = await trainer.execute(groupedRows)
+			const heldSet = new Set(result.held)
+			const heldGroups = new Set(
+				result.held.flatMap((row) => {
+					const group = groupedRows[row]?.group
+					return group === undefined ? [] : [group]
+				}),
+			)
+			const fittedGroups = new Set(
+				groupedRows.flatMap((row, index) =>
+					heldSet.has(index) || row.group === undefined ? [] : [row.group],
+				),
+			)
+			const overlap = [...heldGroups].filter((group) => fittedGroups.has(group))
+			expect(overlap).toStrictEqual([])
+			expect(result.record.dataset).toBe(await computeDatasetDigest(groupedRows))
+			expect(result.record.dataset).not.toBe(
+				await computeDatasetDigest(clusters.map((entry) => entry.row)),
+			)
+
+			const recorder = createRecorder<readonly [string]>()
+			const narrowBackbone = createTableBackbone(listTableEntries(grouped), {
+				record: recorder.handler,
+			})
+			const fewGroups = groupedRows.map((row, index) => ({
+				...row,
+				group: index % 2 === 0 ? 'g0' : 'g1',
+			}))
+			const refusal: unknown = await new Trainer({
+				backbone: narrowBackbone,
+				depth: 2,
+				question: CHOICE_QUESTION,
+				folds: 3,
+				penalties: [0.1],
+			})
+				.execute(fewGroups)
+				.catch((caught: unknown) => caught)
+			expect(isLearnError(refusal) && refusal.code).toBe('ARGUMENT')
+			expect(isLearnError(refusal) && refusal.context).toStrictEqual({ groups: 2, folds: 3 })
+			expect(recorder.count).toBe(0)
+		})
+
 		it('writes a head file learn loads against the same backbone, and the judge answers with it', async () => {
 			const source = new MemorySource(buildTinyBase())
 			const backbone = await createBackbone(source, { executor: createSerialExecutor() })

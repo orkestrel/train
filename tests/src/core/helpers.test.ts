@@ -1,16 +1,19 @@
 import type { JudgeAnswer, JudgeQuestion } from '@orkestrel/agent'
 import type { ThreadHostInterface } from '@orkestrel/learn'
 import type { AdamState, TrainerSettings } from '@src/core'
-import { isJudgeError } from '@orkestrel/agent'
+import { createConversation, isJudgeError } from '@orkestrel/agent'
 import {
 	buildHeadGGUF,
+	createBackbone,
 	createHead,
+	createSerialExecutor,
 	digestBytes,
 	isLearnError,
 	MemorySource,
 	UTF8_ENCODER,
 } from '@orkestrel/learn'
 import { isNDJSONError } from '@orkestrel/ndjson'
+import { createTemplateTree } from '@orkestrel/template'
 import { captureError, createRecorder } from '@orkestrel/test'
 import {
 	admitRows,
@@ -25,6 +28,8 @@ import {
 	checkFitterContext,
 	checkFolds,
 	checkLabels,
+	checkRowProvenance,
+	collectConversationRows,
 	collectJudgmentRows,
 	collectRows,
 	computeAccuracy,
@@ -42,6 +47,8 @@ import {
 	computeOutputs,
 	computeProbabilities,
 	computeStandard,
+	countChanges,
+	countFlips,
 	encodeStates,
 	extractScores,
 	FIT_MESSAGE,
@@ -59,6 +66,7 @@ import {
 	resolveTrainerSettings,
 	selectPenalty,
 	stepAdam,
+	traceHead,
 	TRAINER_PENALTIES,
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
@@ -66,6 +74,7 @@ import {
 	buildFitFixture,
 	buildJudgment,
 	buildSeededGradients,
+	buildTinyBase,
 	CHOICE_QUESTION,
 	computeBaselineGradient,
 	computeBaselineProbabilities,
@@ -177,11 +186,14 @@ describe('resolveTrainerSettings', () => {
 })
 
 describe('admitRows', () => {
-	it('copies each row', () => {
+	it('copies each row and preserves an optional group', () => {
 		const row = { state: 'user: hi', label: 'chatter' }
-		const [admitted] = admitRows([row])
+		const grouped = { state: 'user: bye', label: 'chatter', group: 'conv-1' }
+		const [admitted, admittedGrouped] = admitRows([row, grouped])
 		expect(admitted).toStrictEqual(row)
 		expect(admitted).not.toBe(row)
+		expect(admittedGrouped).toStrictEqual(grouped)
+		expect(admittedGrouped).not.toBe(grouped)
 	})
 
 	it('refuses an empty list and an entry that is not a row, naming its index', () => {
@@ -191,21 +203,31 @@ describe('admitRows', () => {
 			{ state: 's', label: 'l', id: 2 },
 		]
 		expect(() => admitRows(rows)).toThrow(/The row at index 1 carries "id"/)
+		expect(() => admitRows([{ state: 's', label: 'l', group: '' }])).toThrow(
+			/holds "group" as an empty string/,
+		)
 	})
 })
 
 describe('renderRowRefusal', () => {
-	const shape = 'a training row is a JSON object of exactly a string "state" and a string "label".'
+	const shape =
+		'a training row is a JSON object of a string "state", a string "label", and an optional non-empty string "group".'
 
 	it('names a missing member', () => {
 		const message = renderRowRefusal({ state: 'user: hi' }, 'Record 3')
 		expect(message).toBe(`Record 3 lacks "label"; ${shape}`)
 	})
 
-	it('names an extra member and a mistyped one, and refuses a value that is not an object', () => {
+	it('names an extra member, a mistyped one, an empty group, and refuses a non-object', () => {
 		const message = renderRowRefusal({ state: 1, label: 'l', id: 'x' }, 'Record 1')
 		const faults = 'carries "id", holds "state" as a value that is not a string'
 		expect(message).toBe(`Record 1 ${faults}; ${shape}`)
+		expect(renderRowRefusal({ state: 's', label: 'l', group: '' }, 'Record 4')).toBe(
+			`Record 4 holds "group" as an empty string; ${shape}`,
+		)
+		expect(renderRowRefusal({ state: 's', label: 'l', group: 9 }, 'Record 5')).toBe(
+			`Record 5 holds "group" as a value that is not a string; ${shape}`,
+		)
 		expect(renderRowRefusal([1], 'Record 2')).toBe(`Record 2 is not a JSON object; ${shape}`)
 	})
 
@@ -339,6 +361,52 @@ describe('assignFolds', () => {
 		expect(assignFolds(strata, 5, 3)).toStrictEqual(assignFolds(strata, 5, 3))
 		expect(assignFolds(strata, 5, 3)).not.toStrictEqual(assignFolds(strata, 5, 4))
 	})
+
+	it('keeps identical assignments when groups is undefined or all undefined', () => {
+		const strata = [0, 0, 0, 1, 1, 1, 2, 2, 2]
+		const ungrouped = assignFolds(strata, 3, 19)
+		expect(assignFolds(strata, 3, 19, undefined)).toStrictEqual(ungrouped)
+		expect(
+			assignFolds(
+				strata,
+				3,
+				19,
+				strata.map(() => undefined),
+			),
+		).toStrictEqual(ungrouped)
+	})
+
+	it('places every row sharing a group into one fold while stratifying across labels', () => {
+		const strata = [0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1]
+		const groups = ['g0', 'g0', 'g1', 'g1', 'g2', 'g2', 'g3', 'g3', 'g4', 'g4', 'g5', 'g5']
+		const assignment = assignFolds(strata, 3, 11, groups)
+		const foldsByGroup = new Map(
+			['g0', 'g1', 'g2', 'g3', 'g4', 'g5'].map((group) => [
+				group,
+				new Set(groups.flatMap((value, index) => (value === group ? [assignment[index]] : []))),
+			]),
+		)
+		expect([...foldsByGroup.values()].every((folds) => folds.size === 1)).toBe(true)
+		expect(
+			[0, 1, 2].every(
+				(fold) =>
+					assignment.some((value, row) => value === fold && strata[row] === 0) &&
+					assignment.some((value, row) => value === fold && strata[row] === 1),
+			),
+		).toBe(true)
+		expect(assignFolds(strata, 3, 11, groups)).toStrictEqual(assignment)
+		expect(assignFolds(strata, 3, 12, groups)).not.toStrictEqual(assignment)
+	})
+
+	it('refuses fewer distinct groups than folds, length mismatch, or an empty group', () => {
+		const few = captureError(() => assignFolds([0, 0, 1, 1], 3, 0, ['g0', 'g0', 'g1', 'g1']))
+		const length = captureError(() => assignFolds([0, 0, 1], 3, 0, ['g0', 'g1']))
+		const empty = captureError(() => assignFolds([0, 0, 1], 3, 0, ['g0', '', 'g2']))
+		expect(isLearnError(few) && few.code).toBe('ARGUMENT')
+		expect(isLearnError(few) && few.context).toStrictEqual({ groups: 2, folds: 3 })
+		expect(isLearnError(length) && length.code).toBe('ARGUMENT')
+		expect(isLearnError(empty) && empty.code).toBe('ARGUMENT')
+	})
 })
 
 describe('checkFolds', () => {
@@ -347,6 +415,21 @@ describe('checkFolds', () => {
 		expect(() => checkFolds([0, 1, 2, 0, 1, 2, 0, 1, 2], labels, settings)).not.toThrow()
 		const error = captureError(() => checkFolds([0, 1, 2, 0, 1, 1, 0, 1, 2], labels, settings))
 		expect(isLearnError(error) && error.context).toStrictEqual({ label: 'beta', fold: 2 })
+	})
+
+	it('admits intact grouped folds and refuses any cross-fold group leak', () => {
+		const labels = [0, 0, 0, 1, 1, 1, 2, 2, 2]
+		const groups = ['g0', 'g1', 'g2', 'g0', 'g1', 'g2', 'g0', 'g1', 'g2']
+		expect(() => checkFolds([0, 1, 2, 0, 1, 2, 0, 1, 2], labels, settings, groups)).not.toThrow()
+		const leaked = captureError(() =>
+			checkFolds([0, 1, 2, 1, 0, 2, 0, 1, 2], labels, settings, groups),
+		)
+		const mismatch = captureError(() =>
+			checkFolds([0, 1, 2, 0, 1, 2, 0, 1, 2], labels, settings, ['g0']),
+		)
+		expect(isLearnError(leaked) && leaked.code).toBe('ARGUMENT')
+		expect(isLearnError(leaked) && leaked.context).toStrictEqual({ group: 'g0', folds: [0, 1] })
+		expect(isLearnError(mismatch) && mismatch.code).toBe('ARGUMENT')
 	})
 })
 
@@ -900,7 +983,7 @@ describe('fitCalibration', () => {
 })
 
 describe('computeDatasetDigest', () => {
-	it('digests one JSON line per row, in row order', async () => {
+	it('digests one JSON line per row, in row order, encoding group only when present', async () => {
 		const rows = [
 			{ state: 'a', label: 'b' },
 			{ state: 'c', label: 'd' },
@@ -908,6 +991,13 @@ describe('computeDatasetDigest', () => {
 		const expected = await digestBytes(UTF8_ENCODER.encode('["a","b"]\n["c","d"]'))
 		expect(await computeDatasetDigest(rows)).toBe(expected)
 		expect(await computeDatasetDigest(rows.toReversed())).not.toBe(expected)
+		const grouped = [
+			{ state: 'a', label: 'b', group: 'g1' },
+			{ state: 'c', label: 'd' },
+		]
+		const expectedGrouped = await digestBytes(UTF8_ENCODER.encode('["a","b","g1"]\n["c","d"]'))
+		expect(await computeDatasetDigest(grouped)).toBe(expectedGrouped)
+		expect(await computeDatasetDigest(grouped)).not.toBe(expected)
 	})
 })
 
@@ -930,9 +1020,13 @@ describe('readTrainerRows', () => {
 
 	it('reads rows from one chunk, from split chunks, and from a last line with no line feed', async () => {
 		const split = iterateChunks([first.slice(0, 9), `${first.slice(9)}\n\n`, second])
+		const grouped = '{"state":"user: grouped","label":"chatter","group":"conv-9"}'
 		expect(await readTrainerRows([`${first}\n${second}\n`])).toStrictEqual(expected)
 		expect(await readTrainerRows(split)).toStrictEqual(expected)
 		expect(await readTrainerRows([`${first}\r\n${second}`])).toStrictEqual(expected)
+		expect(await readTrainerRows([`${grouped}\n`])).toStrictEqual([
+			{ state: 'user: grouped', label: 'chatter', group: 'conv-9' },
+		])
 		expect(await readTrainerRows([''])).toStrictEqual([])
 	})
 
@@ -1122,5 +1216,393 @@ describe('collectJudgmentRows', () => {
 			ties: 0,
 		})
 		expect(JSON.stringify(judgments)).toBe(before)
+	})
+})
+
+describe('traceHead', () => {
+	it('reconstructs token vectors in Float64, sums shares to logits, and matches Head.predict', async () => {
+		const realBackbone = await createBackbone(new MemorySource(buildTinyBase()), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const dimension = realBackbone.architecture.dimension
+			const weights = {
+				matrix: Float32Array.from({ length: 2 * dimension }, (_, index) => Math.sin(index + 1)),
+				bias: Float32Array.of(0.35, -0.2),
+				mean: Float32Array.from({ length: dimension }, (_, index) => 0.1 * Math.cos(index)),
+				scale: Float32Array.from({ length: dimension }, (_, index) => 1 + 0.2 * (index % 3)),
+			}
+			const record = {
+				base: realBackbone.digest,
+				depth: 2,
+				pooling: 'mean' as const,
+				signature: '1'.repeat(64),
+				labels: ['admit', 'refuse'],
+				calibration: { temperature: 1.25, bias: [0, -0.15] },
+				dataset: '2'.repeat(64),
+				seed: 0,
+				metrics: { auc: 1 },
+			}
+			const head = await createHead(new MemorySource(buildHeadGGUF(record, weights)), {
+				backbone: realBackbone,
+			})
+			const state = 'vessel=cargo; clearance=valid'
+			const trace = await traceHead({ backbone: realBackbone, record, weights, state })
+			const predicted = head.predict(trace.embedding)
+			const reconstructed = [0, 1].map(
+				(label) =>
+					(weights.bias[label] ?? 0) +
+					trace.tokens.reduce((sum, token) => sum + (token.shares[label] ?? 0), 0),
+			)
+			const maxGap = Math.max(
+				...reconstructed.map((value, label) => Math.abs(value - (trace.logits[label] ?? 0))),
+			)
+			expect(trace.labels).toStrictEqual(['admit', 'refuse'])
+			expect(trace.tokens).toHaveLength(realBackbone.tokenizer.encode(state).length)
+			expect(trace.tokens.map((token) => token.text).join('')).toBe(state)
+			expect(maxGap).toBeLessThanOrEqual(1e-4)
+			expect(trace.probabilities).toStrictEqual(predicted)
+		} finally {
+			await realBackbone.destroy()
+		}
+	})
+
+	it('reconstructs exact known token vectors and flags a corrupted prefix control', async () => {
+		const u0 = [1.5, -0.5]
+		const u1 = [-0.5, 2.5]
+		const u2 = [2.0, 1.0]
+		const e1 = Float32Array.of(u0[0] ?? 0, u0[1] ?? 0)
+		const e2 = Float32Array.of(((u0[0] ?? 0) + (u1[0] ?? 0)) / 2, ((u0[1] ?? 0) + (u1[1] ?? 0)) / 2)
+		const e3 = Float32Array.of(
+			((u0[0] ?? 0) + (u1[0] ?? 0) + (u2[0] ?? 0)) / 3,
+			((u0[1] ?? 0) + (u1[1] ?? 0) + (u2[1] ?? 0)) / 3,
+		)
+		const tableBackbone = createTableBackbone([
+			['a', e1],
+			['ab', e2],
+			['abc', e3],
+		])
+		const weights = {
+			matrix: Float32Array.of(1.2, -0.8, 0, 0),
+			bias: Float32Array.of(0.4, 0),
+			mean: Float32Array.of(0.5, 0.5),
+			scale: Float32Array.of(2, 4),
+		}
+		const record = {
+			base: TABLE_DIGEST,
+			depth: 1,
+			pooling: 'mean' as const,
+			signature: '1'.repeat(64),
+			labels: ['true', 'false'],
+			calibration: { temperature: 1, bias: [0, 0] },
+			dataset: '2'.repeat(64),
+			seed: 0,
+			metrics: { auc: 1 },
+		}
+		const trace = await traceHead({ backbone: tableBackbone, record, weights, state: 'abc' })
+		expect(Array.from(trace.tokens[0]?.vector ?? [])).toStrictEqual([1.5, -0.5])
+		expect(Array.from(trace.tokens[1]?.vector ?? [])).toStrictEqual([-0.5, 2.5])
+		expect(Array.from(trace.tokens[2]?.vector ?? [])).toStrictEqual([2.0, 1.0])
+		const sum0 =
+			(weights.bias[0] ?? 0) + trace.tokens.reduce((sum, token) => sum + (token.shares[0] ?? 0), 0)
+		expect(Math.abs(sum0 - (trace.logits[0] ?? 0))).toBeLessThan(1e-12)
+
+		// Planted negative control: corrupting prefix e3 breaks identity against the clean full embedding.
+		const corrupted = createTableBackbone([
+			['a', e1],
+			['ab', e2],
+			['abc', Float32Array.of(9.0, -9.0)],
+		])
+		const shifted = await traceHead({ backbone: corrupted, record, weights, state: 'abc' })
+		const shiftedSum0 =
+			(weights.bias[0] ?? 0) +
+			shifted.tokens.reduce((sum, token) => sum + (token.shares[0] ?? 0), 0)
+		expect(Math.abs(shiftedSum0 - (trace.logits[0] ?? 0))).toBeGreaterThan(1)
+	})
+
+	it('refuses mismatched base, empty or oversized state, bad shapes, and aborted signals', async () => {
+		const tableBackbone = createTableBackbone([['a', Float32Array.of(1, 2)]], {
+			layers: 2,
+			limit: 2,
+		})
+		const weights = {
+			matrix: Float32Array.of(1, 1, 0, 0),
+			bias: Float32Array.of(0, 0),
+			mean: Float32Array.of(0, 0),
+			scale: Float32Array.of(1, 1),
+		}
+		const record = {
+			base: TABLE_DIGEST,
+			depth: 1,
+			pooling: 'mean' as const,
+			signature: '1'.repeat(64),
+			labels: ['true', 'false'],
+			calibration: { temperature: 1, bias: [0, 0] },
+			dataset: '2'.repeat(64),
+			seed: 0,
+			metrics: { auc: 1 },
+		}
+		const binding: unknown = await traceHead({
+			backbone: tableBackbone,
+			record: { ...record, base: 'ff'.repeat(32) },
+			weights,
+			state: 'a',
+		}).catch((caught: unknown) => caught)
+		const empty: unknown = await traceHead({
+			backbone: tableBackbone,
+			record,
+			weights,
+			state: '',
+		}).catch((caught: unknown) => caught)
+		const over: unknown = await traceHead({
+			backbone: tableBackbone,
+			record,
+			weights,
+			state: 'abc',
+		}).catch((caught: unknown) => caught)
+		const aborted: unknown = await traceHead({
+			backbone: tableBackbone,
+			record,
+			weights,
+			state: 'a',
+			signal: AbortSignal.abort(),
+		}).catch((caught: unknown) => caught)
+		const badDepth: unknown = await traceHead({
+			backbone: tableBackbone,
+			record: { ...record, depth: 5 },
+			weights,
+			state: 'a',
+		}).catch((caught: unknown) => caught)
+		const badScale: unknown = await traceHead({
+			backbone: tableBackbone,
+			record,
+			weights: { ...weights, scale: Float32Array.of(0, 1) },
+			state: 'a',
+		}).catch((caught: unknown) => caught)
+		expect(isLearnError(binding) && binding.code).toBe('BINDING')
+		expect(isLearnError(empty) && empty.code).toBe('ARGUMENT')
+		expect(isLearnError(over) && over.code).toBe('ARGUMENT')
+		expect(isLearnError(aborted) && aborted.code).toBe('ABORT')
+		expect(isLearnError(badDepth) && badDepth.code).toBe('ARGUMENT')
+		expect(isLearnError(badScale) && badScale.code).toBe('ARGUMENT')
+	})
+})
+
+describe('countFlips', () => {
+	it('partitions kept, negative, positive, wrong, and changed with exact indexes', () => {
+		const result = countFlips({
+			expected: ['a', 'b', 'c', 'd', 'e'],
+			before: ['a', 'b', 'x', 'x', 'x'],
+			after: ['a', 'y', 'c', 'x', 'y'],
+		})
+		expect(result.total).toBe(5)
+		expect([
+			result.kept,
+			result.negative,
+			result.positive,
+			result.wrong,
+			result.changed,
+		]).toStrictEqual([1, 1, 1, 2, 3])
+		expect(result.indexes).toStrictEqual({
+			kept: [0],
+			negative: [1],
+			positive: [2],
+			wrong: [3, 4],
+			changed: [1, 2, 4],
+		})
+		expect(result.kept + result.negative + result.positive + result.wrong).toBe(result.total)
+		expect(result.rate).toBe(0.2)
+	})
+
+	it('computes the exact 95% one-sided rule-of-three bound at zero flips and Wilson bound when negative > 0', () => {
+		const expected = Array.from({ length: 160 }, (_, index) =>
+			index % 2 === 0 ? 'admit' : 'refuse',
+		)
+		const zero = countFlips({ expected, before: expected, after: expected })
+		expect(zero.negative).toBe(0)
+		expect(zero.rate).toBe(0)
+		expect(zero.bound).toBe(0.01875)
+
+		const small = countFlips({ expected: ['a', 'b'], before: ['a', 'b'], after: ['a', 'b'] })
+		expect(small.bound).toBe(1)
+
+		// Planted negative control: one right -> wrong flip shifts negative count and Wilson upper bound.
+		const plantedAfter = expected.map((label, index) =>
+			index === 0 ? (label === 'admit' ? 'refuse' : 'admit') : label,
+		)
+		const planted = countFlips({ expected, before: expected, after: plantedAfter })
+		expect(planted.negative).toBe(1)
+		expect(planted.indexes.negative).toStrictEqual([0])
+		expect(planted.rate).toBe(1 / 160)
+		expect(planted.bound).toBeGreaterThan(0.01875)
+		expect(planted.bound).toBeCloseTo(0.027525, 5)
+	})
+
+	it('refuses empty or mismatched-length arrays with the ARGUMENT code', () => {
+		const empty = captureError(() => countFlips({ expected: [], before: [], after: [] }))
+		const shortBefore = captureError(() =>
+			countFlips({ expected: ['a', 'b'], before: ['a'], after: ['a', 'b'] }),
+		)
+		const shortAfter = captureError(() =>
+			countFlips({ expected: ['a', 'b'], before: ['a', 'b'], after: ['a'] }),
+		)
+		expect(isLearnError(empty) && empty.code).toBe('ARGUMENT')
+		expect(isLearnError(shortBefore) && shortBefore.code).toBe('ARGUMENT')
+		expect(isLearnError(shortAfter) && shortAfter.code).toBe('ARGUMENT')
+	})
+})
+
+describe('countChanges', () => {
+	it('counts unchanged and changed decisions with exact shifted indexes and rate', () => {
+		const same = countChanges({ before: ['a', 'b', 'c'], after: ['a', 'b', 'c'] })
+		const shifted = countChanges({ before: ['a', 'b', 'c', 'd'], after: ['a', 'x', 'c', 'y'] })
+		expect(same).toStrictEqual({ total: 3, unchanged: 3, changed: 0, rate: 0, indexes: [] })
+		expect(shifted).toStrictEqual({
+			total: 4,
+			unchanged: 2,
+			changed: 2,
+			rate: 0.5,
+			indexes: [1, 3],
+		})
+	})
+
+	it('refuses empty or mismatched-length arrays with the ARGUMENT code', () => {
+		const empty = captureError(() => countChanges({ before: [], after: [] }))
+		const mismatch = captureError(() => countChanges({ before: ['a', 'b'], after: ['a'] }))
+		expect(isLearnError(empty) && empty.code).toBe('ARGUMENT')
+		expect(isLearnError(mismatch) && mismatch.code).toBe('ARGUMENT')
+	})
+})
+
+describe('checkRowProvenance', () => {
+	const localProvenance = {
+		source: 'local-reason-berth',
+		licence: 'MIT',
+		generator: 'orkestrel-reason-local',
+		date: '2026-11-30',
+		digest: 'a'.repeat(64),
+	}
+
+	it('admits complete local provenance carrying source, licence, generator, date, and digest', () => {
+		expect(() => checkRowProvenance(localProvenance)).not.toThrow()
+	})
+
+	it.each(['source', 'licence', 'generator', 'date', 'digest'] as const)(
+		'refuses blank or missing %s with the ARGUMENT code',
+		(field) => {
+			const blank = captureError(() => checkRowProvenance({ ...localProvenance, [field]: '   ' }))
+			const omitted = Object.fromEntries(
+				Object.entries(localProvenance).filter(([key]) => key !== field),
+			)
+			const missing = captureError(() => Reflect.apply(checkRowProvenance, undefined, [omitted]))
+			expect(isLearnError(blank) && blank.code).toBe('ARGUMENT')
+			expect(isLearnError(blank) && blank.context).toStrictEqual({ field })
+			expect(isLearnError(missing) && missing.code).toBe('ARGUMENT')
+			expect(isLearnError(missing) && missing.context).toStrictEqual({ field })
+		},
+	)
+
+	it.each([
+		['anthropic', 'Anthropic-API'],
+		['openai', 'OpenAI-batch'],
+		['google', 'Google-Vertex'],
+		['xai', 'xAI-api'],
+		['claude', 'Claude-Sonnet'],
+		['gpt-', 'GPT-4o'],
+		['gemini', 'Gemini-Pro'],
+		['grok', 'Grok-3'],
+		['chatgpt', 'ChatGPT-Export'],
+	])('refuses hosted marker %s case-insensitively across provenance fields', (marker, label) => {
+		const inGenerator = captureError(() =>
+			checkRowProvenance({ ...localProvenance, generator: label }),
+		)
+		const inSource = captureError(() => checkRowProvenance({ ...localProvenance, source: label }))
+		expect(isLearnError(inGenerator) && inGenerator.code).toBe('ARGUMENT')
+		expect(isLearnError(inGenerator) && inGenerator.context).toStrictEqual({
+			field: 'generator',
+			marker,
+		})
+		expect(isLearnError(inSource) && inSource.code).toBe('ARGUMENT')
+		expect(isLearnError(inSource) && inSource.context).toStrictEqual({ field: 'source', marker })
+	})
+})
+
+describe('collectConversationRows', () => {
+	const provenance = {
+		source: 'local-reason-berth',
+		licence: 'MIT',
+		generator: 'orkestrel-reason-local',
+		date: '2026-11-30',
+		digest: 'b'.repeat(64),
+	}
+	const templateSource =
+		'{% for m in messages %}{{ m.role }}: {{ m.content }}\n{% endfor %}{% if add_generation_prompt %}assistant: {% endif %}'
+
+	it('renders multi-turn ConversationSnapshot rows grouped by snapshot id with string and TemplateTree', () => {
+		const conversation = createConversation({ id: 'conv-berth-42' })
+		conversation.add({ role: 'user', content: 'Berth A clear.' })
+		conversation.add({ role: 'assistant', content: 'admit' })
+		conversation.add({ role: 'user', content: 'Draft exceeds limit.' })
+		conversation.add({ role: 'assistant', content: 'refuse' })
+		const snapshot = conversation.snapshot()
+
+		const fromSource = collectConversationRows([snapshot], { template: templateSource, provenance })
+		const fromTree = collectConversationRows([snapshot], {
+			template: createTemplateTree({ source: templateSource }),
+			provenance,
+		})
+		expect(fromSource).toStrictEqual(fromTree)
+		expect(fromSource).toStrictEqual([
+			{
+				prompt: 'user: Berth A clear.\nassistant: ',
+				completion: 'admit',
+				group: 'conv-berth-42',
+				provenance,
+			},
+			{
+				prompt: 'user: Berth A clear.\nassistant: admit\nuser: Draft exceeds limit.\nassistant: ',
+				completion: 'refuse',
+				group: 'conv-berth-42',
+				provenance,
+			},
+		])
+	})
+
+	it('refuses hosted provenance before compiling templates or emitting rows, and refuses invalid snapshots or templates', () => {
+		const conversation = createConversation({ id: 'conv-1' })
+		conversation.add({ role: 'user', content: 'Check.' })
+		conversation.add({ role: 'assistant', content: 'admit' })
+		const snapshot = conversation.snapshot()
+
+		const hosted = captureError(() =>
+			collectConversationRows([snapshot], {
+				template: '{% invalid',
+				provenance: { ...provenance, generator: 'Claude-3.7' },
+			}),
+		)
+		const badTemplate = captureError(() =>
+			collectConversationRows([snapshot], { template: '{% unknown_tag %}', provenance }),
+		)
+		const badSnapshot = captureError(() =>
+			Reflect.apply(collectConversationRows, undefined, [
+				[{ id: '', messages: 'bad' }],
+				{ template: templateSource, provenance },
+			]),
+		)
+		expect(isLearnError(hosted) && hosted.code).toBe('ARGUMENT')
+		expect(isLearnError(badTemplate) && badTemplate.code).toBe('FORMAT')
+		expect(isLearnError(badSnapshot) && badSnapshot.code).toBe('ARGUMENT')
+	})
+
+	it('skips leading or empty assistant turns and returns an empty array for no snapshots', () => {
+		const conversation = createConversation({ id: 'conv-skip' })
+		conversation.add({ role: 'assistant', content: 'opening' })
+		conversation.add({ role: 'user', content: 'Hello' })
+		conversation.add({ role: 'assistant', content: '' })
+		expect(
+			collectConversationRows([conversation.snapshot()], { template: templateSource, provenance }),
+		).toStrictEqual([])
+		expect(collectConversationRows([], { template: templateSource, provenance })).toStrictEqual([])
 	})
 })

@@ -38,6 +38,8 @@ describe('src core entry', () => {
 			'checkFitterContext',
 			'checkFolds',
 			'checkLabels',
+			'checkRowProvenance',
+			'collectConversationRows',
 			'collectJudgmentRows',
 			'collectRows',
 			'computeAUC',
@@ -55,6 +57,8 @@ describe('src core entry', () => {
 			'computeOutputs',
 			'computeProbabilities',
 			'computeStandard',
+			'countChanges',
+			'countFlips',
 			'encodeStates',
 			'extractScores',
 			'fitCalibration',
@@ -69,6 +73,7 @@ describe('src core entry', () => {
 			'resolveTrainerSettings',
 			'selectPenalty',
 			'stepAdam',
+			'traceHead',
 		])
 	})
 })

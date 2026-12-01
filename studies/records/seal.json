@@ -1,0 +1,96 @@
+{
+	"version": 1,
+	"seed": 20261130,
+	"date": "2026-11-30",
+	"generator": "orkestrel-train-records-v1",
+	"domains": {
+		"train": ["berth", "loan", "lease"],
+		"test": ["shipment"],
+		"keep": ["permit"]
+	},
+	"tasks": ["verdict", "reword"],
+	"counts": {
+		"totalRows": 640,
+		"prompts": 16,
+		"domains": {
+			"berth": {
+				"split": "train",
+				"total": 80,
+				"verdict": 40,
+				"reword": 40,
+				"met": 40,
+				"unmet": 40,
+				"groups": 40
+			},
+			"loan": {
+				"split": "train",
+				"total": 80,
+				"verdict": 40,
+				"reword": 40,
+				"met": 40,
+				"unmet": 40,
+				"groups": 40
+			},
+			"lease": {
+				"split": "train",
+				"total": 80,
+				"verdict": 40,
+				"reword": 40,
+				"met": 40,
+				"unmet": 40,
+				"groups": 40
+			},
+			"shipment": {
+				"split": "test",
+				"total": 80,
+				"verdict": 40,
+				"reword": 40,
+				"met": 40,
+				"unmet": 40,
+				"groups": 40
+			},
+			"permit": {
+				"split": "keep",
+				"total": 320,
+				"verdict": 160,
+				"reword": 160,
+				"met": 160,
+				"unmet": 160,
+				"groups": 160
+			}
+		}
+	},
+	"files": {
+		"berth.jsonl": {
+			"bytes": 99187,
+			"lines": 80,
+			"sha256": "54ec5bc5387aab427b2e17e3992f9222919d18d31409b2f84c949efd2f4e3288"
+		},
+		"loan.jsonl": {
+			"bytes": 101386,
+			"lines": 80,
+			"sha256": "c456c23dbc32f95165f7c37bed24592684676381c9e837625da72e0cbbc1f761"
+		},
+		"lease.jsonl": {
+			"bytes": 105494,
+			"lines": 80,
+			"sha256": "caf652307b6af9f5252eaa8d82f3c63e882614d9761ebf7e5285c8502c4be0ac"
+		},
+		"shipment.jsonl": {
+			"bytes": 109484,
+			"lines": 80,
+			"sha256": "d3bcf4ae43cea2237cff8099753ccd43eb31434ef51e26a26022dec777168f7e"
+		},
+		"permit.jsonl": {
+			"bytes": 476511,
+			"lines": 320,
+			"sha256": "d71e0196397d511a818f39be1d9118eae2ff22e7ea44ceb1595f0d3ccee7f4d3"
+		},
+		"prompts.jsonl": {
+			"bytes": 5153,
+			"lines": 16,
+			"sha256": "2872efe21113b009b3481f0289d0c12243b1ea9ca456e8cbe10b21774aa9c9a4"
+		}
+	},
+	"digest": "a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3"
+}

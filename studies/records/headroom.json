@@ -1,0 +1,1071 @@
+{
+	"version": 1,
+	"seal": "a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3",
+	"date": "2026-11-30",
+	"strict": true,
+	"slice": {
+		"verdictPerDomain": 4,
+		"rewordPerDomain": 2,
+		"promptsTotal": 16
+	},
+	"models": {
+		"smollm2:135m-instruct-q8_0": {
+			"model": "smollm2:135m-instruct-q8_0",
+			"quantization": "q8_0",
+			"backboneDigest": "40f7094960b6ede829145d102ca79451b364b27d9d8694d4406e002024cff357",
+			"verdict": {
+				"sampleCount": 20,
+				"maxTokens": 6,
+				"exactMatch": 1,
+				"accuracy": 0.05,
+				"parseable": 4,
+				"parseableRate": 0.2,
+				"byDomain": {
+					"berth": {
+						"count": 4,
+						"correct": 0,
+						"accuracy": 0
+					},
+					"loan": {
+						"count": 4,
+						"correct": 0,
+						"accuracy": 0
+					},
+					"lease": {
+						"count": 4,
+						"correct": 0,
+						"accuracy": 0
+					},
+					"shipment": {
+						"count": 4,
+						"correct": 0,
+						"accuracy": 0
+					},
+					"permit": {
+						"count": 4,
+						"correct": 1,
+						"accuracy": 0.25
+					}
+				},
+				"bySplit": {
+					"train": {
+						"count": 12,
+						"correct": 0,
+						"accuracy": 0
+					},
+					"test": {
+						"count": 4,
+						"correct": 0,
+						"accuracy": 0
+					},
+					"keep": {
+						"count": 4,
+						"correct": 1,
+						"accuracy": 0.25
+					}
+				},
+				"samples": [
+					{
+						"id": "berth-001-verdict",
+						"domain": "berth",
+						"split": "train",
+						"expected": "met",
+						"output": "\nYes.\n\nAnswer",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "berth-002-verdict",
+						"domain": "berth",
+						"split": "train",
+						"expected": "unmet",
+						"output": " met\n\nAnswer with one",
+						"parsed": "met",
+						"correct": false
+					},
+					{
+						"id": "berth-003-verdict",
+						"domain": "berth",
+						"split": "train",
+						"expected": "met",
+						"output": "\nYes.\n\nAnswer",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "berth-004-verdict",
+						"domain": "berth",
+						"split": "train",
+						"expected": "unmet",
+						"output": "\nYes.\n\nAnswer",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "loan-001-verdict",
+						"domain": "loan",
+						"split": "train",
+						"expected": "met",
+						"output": " Verified collateral is met.",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "loan-002-verdict",
+						"domain": "loan",
+						"split": "train",
+						"expected": "unmet",
+						"output": " Verified collateral is met.",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "loan-003-verdict",
+						"domain": "loan",
+						"split": "train",
+						"expected": "met",
+						"output": " Verified collateral is met.",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "loan-004-verdict",
+						"domain": "loan",
+						"split": "train",
+						"expected": "unmet",
+						"output": " Verified collateral is met.",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "lease-001-verdict",
+						"domain": "lease",
+						"split": "train",
+						"expected": "met",
+						"output": "\nLease qualification\nLe",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "lease-002-verdict",
+						"domain": "lease",
+						"split": "train",
+						"expected": "unmet",
+						"output": "\nLease qualification\nLe",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "lease-003-verdict",
+						"domain": "lease",
+						"split": "train",
+						"expected": "met",
+						"output": "\n\nAnswer with one word",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "lease-004-verdict",
+						"domain": "lease",
+						"split": "train",
+						"expected": "unmet",
+						"output": "\n\nAnswer with one word",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "shipment-001-verdict",
+						"domain": "shipment",
+						"split": "test",
+						"expected": "met",
+						"output": " no\n\nSubject: with",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "shipment-002-verdict",
+						"domain": "shipment",
+						"split": "test",
+						"expected": "unmet",
+						"output": "\n\nAnswer with one word",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "shipment-003-verdict",
+						"domain": "shipment",
+						"split": "test",
+						"expected": "met",
+						"output": " no\n\nAnswer with one",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "shipment-004-verdict",
+						"domain": "shipment",
+						"split": "test",
+						"expected": "unmet",
+						"output": " no\n\nAnswer with one",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "permit-001-verdict",
+						"domain": "permit",
+						"split": "keep",
+						"expected": "met",
+						"output": "\n\nAnswer with one word",
+						"parsed": null,
+						"correct": false
+					},
+					{
+						"id": "permit-002-verdict",
+						"domain": "permit",
+						"split": "keep",
+						"expected": "unmet",
+						"output": " met\n\nAnswer with one",
+						"parsed": "met",
+						"correct": false
+					},
+					{
+						"id": "permit-003-verdict",
+						"domain": "permit",
+						"split": "keep",
+						"expected": "met",
+						"output": " met\n\nAnswer with one",
+						"parsed": "met",
+						"correct": true
+					},
+					{
+						"id": "permit-004-verdict",
+						"domain": "permit",
+						"split": "keep",
+						"expected": "unmet",
+						"output": " met\n\nAnswer with one",
+						"parsed": "met",
+						"correct": false
+					}
+				]
+			},
+			"reword": {
+				"sampleCount": 10,
+				"maxTokens": 32,
+				"exactMatch": 0,
+				"accuracy": 0,
+				"meanTokenOverlap": 0.270386,
+				"verdictPreserved": 2,
+				"verdictPreservedRate": 0.2,
+				"samples": [
+					{
+						"id": "berth-001-reword",
+						"domain": "berth",
+						"split": "train",
+						"label": "met",
+						"expected": "Berth clearance holds, because Draft limit applies (Vessel draft is 11.7, which is at most 12); Length limit applies (Vessel length is 148, which is at most 220); Cargo class applies (Cargo class is general, which is one of general or bulk); and Harbor pilot is true",
+						"output": "\nThe vessel is a 148-foot general cargo vessel with a draft of 11.7 feet and a length of 148",
+						"exact": false,
+						"overlap": 0.488889,
+						"verdictPreserved": false
+					},
+					{
+						"id": "berth-002-reword",
+						"domain": "berth",
+						"split": "train",
+						"label": "unmet",
+						"expected": "Berth clearance does not hold, because Draft limit does not apply (Vessel draft is 15.9, which is more than 12)",
+						"output": "\nThe vessel was cleared of any charges of smuggling and was subsequently docked at the port of Singapore.",
+						"exact": false,
+						"overlap": 0.064516,
+						"verdictPreserved": false
+					},
+					{
+						"id": "loan-001-reword",
+						"domain": "loan",
+						"split": "train",
+						"label": "met",
+						"expected": "Loan approval holds, because Credit threshold applies (Credit score is 683, which is at least 680); Debt ratio limit applies (Debt ratio is 32.7, which is at most 40); Operating history applies (Operating years is 15, which is at least 2); and Verified collateral is true",
+						"output": "\nThe borrower has a 683-credit-score loan with a 680-loan approval and a 40-loan approval.",
+						"exact": false,
+						"overlap": 0.372093,
+						"verdictPreserved": false
+					},
+					{
+						"id": "loan-002-reword",
+						"domain": "loan",
+						"split": "train",
+						"label": "unmet",
+						"expected": "Loan approval does not hold, because Credit threshold does not apply (Credit score is 556, which is less than 680)",
+						"output": "\nThe loan approval process is not a straightforward one, as it requires a thorough review of the borrower's credit history and financial situation.",
+						"exact": false,
+						"overlap": 0.263158,
+						"verdictPreserved": false
+					},
+					{
+						"id": "lease-001-reword",
+						"domain": "lease",
+						"split": "train",
+						"label": "met",
+						"expected": "Lease qualification holds, because Revenue floor applies (Monthly revenue is $12,832, which is at least $12,000); Deposit floor applies (Security deposit is $6,609, which is at least $3,000); Term window applies (Lease term is 50, which is in the range 12 to 60); and Liability coverage is true",
+						"output": "\nThe lease agreement is signed and the lease is in effect. The lease is signed and the lease is in effect. The lease is signed and the lease is",
+						"exact": false,
+						"overlap": 0.25,
+						"verdictPreserved": false
+					},
+					{
+						"id": "lease-002-reword",
+						"domain": "lease",
+						"split": "train",
+						"label": "unmet",
+						"expected": "Lease qualification does not hold, because Revenue floor does not apply (Monthly revenue is $5,953, which is less than $12,000)",
+						"output": "\nThe company's annual revenue is $5,953, and the monthly revenue is $12,000. The company's revenue floor",
+						"exact": false,
+						"overlap": 0.516129,
+						"verdictPreserved": false
+					},
+					{
+						"id": "shipment-001-reword",
+						"domain": "shipment",
+						"split": "test",
+						"label": "met",
+						"expected": "Shipment release holds, because Thermal band applies (Container temperature is 3.3, which is in the range 2 to 8); Weight ceiling applies (Gross weight is 12,006, which is at most 18,000); Destination corridor applies (Destination zone is domestic, which is one of domestic or regional); and Tamper seal is true",
+						"output": "\nThe ship's cargo holds are in good condition and the ship's cargo is in good condition.",
+						"exact": false,
+						"overlap": 0.2,
+						"verdictPreserved": true
+					},
+					{
+						"id": "shipment-002-reword",
+						"domain": "shipment",
+						"split": "test",
+						"label": "unmet",
+						"expected": "Shipment release does not hold, because Thermal band does not apply (Container temperature is 8.2, which is outside the range 2 to 8)",
+						"output": "\nThe shipment release does not hold.\n\nReword the preceding account into one concise factual sentence preserving the verdict and decisive reasons.\nSummary:",
+						"exact": false,
+						"overlap": 0.307692,
+						"verdictPreserved": true
+					},
+					{
+						"id": "permit-001-reword",
+						"domain": "permit",
+						"split": "keep",
+						"label": "met",
+						"expected": "Work permit issuance holds, because Area limit applies (Worksite area is 889, which is at most 5,000); Noise ceiling applies (Peak noise is 75, which is at most 75); Shift window applies (Shift hours is 3, which is in the range 1 to 10); District eligibility applies (Zoning district is commercial, which is one of industrial or commercial); and 1 more",
+						"output": "\nThe court granted the petition for a work permit to a contractor who was required to work on a project in a commercial area.",
+						"exact": false,
+						"overlap": 0.241379,
+						"verdictPreserved": false
+					},
+					{
+						"id": "permit-002-reword",
+						"domain": "permit",
+						"split": "keep",
+						"label": "unmet",
+						"expected": "Work permit issuance does not hold, because Area limit does not apply (Worksite area is 8,842, which is more than 5,000)",
+						"output": "",
+						"exact": false,
+						"overlap": 0,
+						"verdictPreserved": false
+					}
+				]
+			},
+			"prompts": {
+				"sampleCount": 16,
+				"meanSumLogprob": -1.653715,
+				"meanTokenLogprob": -0.885372,
+				"exactNextTokenMatch": 14,
+				"exactNextTokenRate": 0.875,
+				"samples": [
+					{
+						"id": "base-001",
+						"category": "arithmetic",
+						"targetTokens": 3,
+						"sumLogprob": -3.239876,
+						"meanLogprob": -1.079959,
+						"topTokenId": 216,
+						"topTokenText": " ",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-002",
+						"category": "arithmetic",
+						"targetTokens": 3,
+						"sumLogprob": -4.822072,
+						"meanLogprob": -1.607357,
+						"topTokenId": 216,
+						"topTokenText": " ",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-003",
+						"category": "arithmetic",
+						"targetTokens": 3,
+						"sumLogprob": -5.512487,
+						"meanLogprob": -1.837496,
+						"topTokenId": 216,
+						"topTokenText": " ",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-004",
+						"category": "arithmetic",
+						"targetTokens": 3,
+						"sumLogprob": -4.326899,
+						"meanLogprob": -1.4423,
+						"topTokenId": 216,
+						"topTokenText": " ",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-005",
+						"category": "geography",
+						"targetTokens": 1,
+						"sumLogprob": -0.769617,
+						"meanLogprob": -0.769617,
+						"topTokenId": 7042,
+						"topTokenText": " Paris",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-006",
+						"category": "geography",
+						"targetTokens": 1,
+						"sumLogprob": -0.535072,
+						"meanLogprob": -0.535072,
+						"topTokenId": 19081,
+						"topTokenText": " Tokyo",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-007",
+						"category": "geography",
+						"targetTokens": 1,
+						"sumLogprob": -1.607531,
+						"meanLogprob": -1.607531,
+						"topTokenId": 260,
+						"topTokenText": " the",
+						"firstTargetMatch": false
+					},
+					{
+						"id": "base-008",
+						"category": "geography",
+						"targetTokens": 1,
+						"sumLogprob": -0.672189,
+						"meanLogprob": -0.672189,
+						"topTokenId": 6125,
+						"topTokenText": " Pacific",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-009",
+						"category": "logic",
+						"targetTokens": 1,
+						"sumLogprob": -0.088554,
+						"meanLogprob": -0.088554,
+						"topTokenId": 4866,
+						"topTokenText": " electricity",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-010",
+						"category": "logic",
+						"targetTokens": 1,
+						"sumLogprob": -0.258156,
+						"meanLogprob": -0.258156,
+						"topTokenId": 1876,
+						"topTokenText": " four",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-011",
+						"category": "logic",
+						"targetTokens": 1,
+						"sumLogprob": -0.408982,
+						"meanLogprob": -0.408982,
+						"topTokenId": 20590,
+						"topTokenText": " Celsius",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-012",
+						"category": "logic",
+						"targetTokens": 1,
+						"sumLogprob": -0.65166,
+						"meanLogprob": -0.65166,
+						"topTokenId": 2811,
+						"topTokenText": " gas",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-013",
+						"category": "sequence",
+						"targetTokens": 1,
+						"sumLogprob": -0.913129,
+						"meanLogprob": -0.913129,
+						"topTokenId": 14963,
+						"topTokenText": " Thursday",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-014",
+						"category": "sequence",
+						"targetTokens": 1,
+						"sumLogprob": -1.066995,
+						"meanLogprob": -1.066995,
+						"topTokenId": 284,
+						"topTokenText": " and",
+						"firstTargetMatch": false
+					},
+					{
+						"id": "base-015",
+						"category": "sequence",
+						"targetTokens": 3,
+						"sumLogprob": -0.538905,
+						"meanLogprob": -0.179635,
+						"topTokenId": 216,
+						"topTokenText": " ",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-016",
+						"category": "sequence",
+						"targetTokens": 1,
+						"sumLogprob": -1.047322,
+						"meanLogprob": -1.047322,
+						"topTokenId": 3689,
+						"topTokenText": " West",
+						"firstTargetMatch": true
+					}
+				]
+			}
+		},
+		"qwen3.5:0.8b": {
+			"model": "qwen3.5:0.8b",
+			"quantization": "q8_0",
+			"backboneDigest": "889ea3b9143cdc32146c7d530ce5f3d452ec18069086f6f4167ce9ae72a9691f",
+			"verdict": {
+				"sampleCount": 20,
+				"maxTokens": 6,
+				"exactMatch": 10,
+				"accuracy": 0.5,
+				"parseable": 20,
+				"parseableRate": 1,
+				"byDomain": {
+					"berth": {
+						"count": 4,
+						"correct": 2,
+						"accuracy": 0.5
+					},
+					"loan": {
+						"count": 4,
+						"correct": 2,
+						"accuracy": 0.5
+					},
+					"lease": {
+						"count": 4,
+						"correct": 2,
+						"accuracy": 0.5
+					},
+					"shipment": {
+						"count": 4,
+						"correct": 2,
+						"accuracy": 0.5
+					},
+					"permit": {
+						"count": 4,
+						"correct": 2,
+						"accuracy": 0.5
+					}
+				},
+				"bySplit": {
+					"train": {
+						"count": 12,
+						"correct": 6,
+						"accuracy": 0.5
+					},
+					"test": {
+						"count": 4,
+						"correct": 2,
+						"accuracy": 0.5
+					},
+					"keep": {
+						"count": 4,
+						"correct": 2,
+						"accuracy": 0.5
+					}
+				},
+				"samples": [
+					{
+						"id": "berth-001-verdict",
+						"domain": "berth",
+						"split": "train",
+						"expected": "met",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": true
+					},
+					{
+						"id": "berth-002-verdict",
+						"domain": "berth",
+						"split": "train",
+						"expected": "unmet",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": false
+					},
+					{
+						"id": "berth-003-verdict",
+						"domain": "berth",
+						"split": "train",
+						"expected": "met",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": true
+					},
+					{
+						"id": "berth-004-verdict",
+						"domain": "berth",
+						"split": "train",
+						"expected": "unmet",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": false
+					},
+					{
+						"id": "loan-001-verdict",
+						"domain": "loan",
+						"split": "train",
+						"expected": "met",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": true
+					},
+					{
+						"id": "loan-002-verdict",
+						"domain": "loan",
+						"split": "train",
+						"expected": "unmet",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": false
+					},
+					{
+						"id": "loan-003-verdict",
+						"domain": "loan",
+						"split": "train",
+						"expected": "met",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": true
+					},
+					{
+						"id": "loan-004-verdict",
+						"domain": "loan",
+						"split": "train",
+						"expected": "unmet",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": false
+					},
+					{
+						"id": "lease-001-verdict",
+						"domain": "lease",
+						"split": "train",
+						"expected": "met",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": true
+					},
+					{
+						"id": "lease-002-verdict",
+						"domain": "lease",
+						"split": "train",
+						"expected": "unmet",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": false
+					},
+					{
+						"id": "lease-003-verdict",
+						"domain": "lease",
+						"split": "train",
+						"expected": "met",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": true
+					},
+					{
+						"id": "lease-004-verdict",
+						"domain": "lease",
+						"split": "train",
+						"expected": "unmet",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": false
+					},
+					{
+						"id": "shipment-001-verdict",
+						"domain": "shipment",
+						"split": "test",
+						"expected": "met",
+						"output": " unmet\n\n<think>\nThinking",
+						"parsed": "unmet",
+						"correct": false
+					},
+					{
+						"id": "shipment-002-verdict",
+						"domain": "shipment",
+						"split": "test",
+						"expected": "unmet",
+						"output": " unmet\n\n<think>\nThinking",
+						"parsed": "unmet",
+						"correct": true
+					},
+					{
+						"id": "shipment-003-verdict",
+						"domain": "shipment",
+						"split": "test",
+						"expected": "met",
+						"output": " unmet\n\n<think>\nThinking",
+						"parsed": "unmet",
+						"correct": false
+					},
+					{
+						"id": "shipment-004-verdict",
+						"domain": "shipment",
+						"split": "test",
+						"expected": "unmet",
+						"output": " unmet\n\n<think>\nThinking",
+						"parsed": "unmet",
+						"correct": true
+					},
+					{
+						"id": "permit-001-verdict",
+						"domain": "permit",
+						"split": "keep",
+						"expected": "met",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": true
+					},
+					{
+						"id": "permit-002-verdict",
+						"domain": "permit",
+						"split": "keep",
+						"expected": "unmet",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": false
+					},
+					{
+						"id": "permit-003-verdict",
+						"domain": "permit",
+						"split": "keep",
+						"expected": "met",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": true
+					},
+					{
+						"id": "permit-004-verdict",
+						"domain": "permit",
+						"split": "keep",
+						"expected": "unmet",
+						"output": " met\n\n<think>\nThinking Process",
+						"parsed": "met",
+						"correct": false
+					}
+				]
+			},
+			"reword": {
+				"sampleCount": 10,
+				"maxTokens": 32,
+				"exactMatch": 0,
+				"accuracy": 0,
+				"meanTokenOverlap": 0.700485,
+				"verdictPreserved": 7,
+				"verdictPreservedRate": 0.7,
+				"samples": [
+					{
+						"id": "berth-001-reword",
+						"domain": "berth",
+						"split": "train",
+						"label": "met",
+						"expected": "Berth clearance holds, because Draft limit applies (Vessel draft is 11.7, which is at most 12); Length limit applies (Vessel length is 148, which is at most 220); Cargo class applies (Cargo class is general, which is one of general or bulk); and Harbor pilot is true",
+						"output": "\n  Draft limit applies\n  Length limit applies\n  Cargo class applies\n  Harbor pilot is true\n\n<think>\n\n</think>\n\nThe vessel is cleared for berth",
+						"exact": false,
+						"overlap": 0.533333,
+						"verdictPreserved": false
+					},
+					{
+						"id": "berth-002-reword",
+						"domain": "berth",
+						"split": "train",
+						"label": "unmet",
+						"expected": "Berth clearance does not hold, because Draft limit does not apply (Vessel draft is 15.9, which is more than 12)",
+						"output": "\nBerth clearance does not hold\n  Draft limit does not apply\n    Vessel draft is 15.9, which is more than 1",
+						"exact": false,
+						"overlap": 0.909091,
+						"verdictPreserved": true
+					},
+					{
+						"id": "loan-001-reword",
+						"domain": "loan",
+						"split": "train",
+						"label": "met",
+						"expected": "Loan approval holds, because Credit threshold applies (Credit score is 683, which is at least 680); Debt ratio limit applies (Debt ratio is 32.7, which is at most 40); Operating history applies (Operating years is 15, which is at least 2); and Verified collateral is true",
+						"output": "\n  Credit score is 683, which is at least 680\n  Debt ratio is 32.7, which is at",
+						"exact": false,
+						"overlap": 0.571429,
+						"verdictPreserved": false
+					},
+					{
+						"id": "loan-002-reword",
+						"domain": "loan",
+						"split": "train",
+						"label": "unmet",
+						"expected": "Loan approval does not hold, because Credit threshold does not apply (Credit score is 556, which is less than 680)",
+						"output": "\nLoan approval does not hold\n  Credit threshold does not apply\n    Credit score is 556, which is less than 680\n\n",
+						"exact": false,
+						"overlap": 0.967742,
+						"verdictPreserved": true
+					},
+					{
+						"id": "lease-001-reword",
+						"domain": "lease",
+						"split": "train",
+						"label": "met",
+						"expected": "Lease qualification holds, because Revenue floor applies (Monthly revenue is $12,832, which is at least $12,000); Deposit floor applies (Security deposit is $6,609, which is at least $3,000); Term window applies (Lease term is 50, which is in the range 12 to 60); and Liability coverage is true",
+						"output": "\n  Lease qualification holds\n  Revenue floor applies\n  Deposit floor applies\n  Term window applies\n  Liability coverage is true\n\n<think>\n\n</think>\n\nThe",
+						"exact": false,
+						"overlap": 0.595745,
+						"verdictPreserved": true
+					},
+					{
+						"id": "lease-002-reword",
+						"domain": "lease",
+						"split": "train",
+						"label": "unmet",
+						"expected": "Lease qualification does not hold, because Revenue floor does not apply (Monthly revenue is $5,953, which is less than $12,000)",
+						"output": "\nLease qualification does not hold\n  Revenue floor does not apply\n    Monthly revenue is $5,953, which is less than $1",
+						"exact": false,
+						"overlap": 0.882353,
+						"verdictPreserved": true
+					},
+					{
+						"id": "shipment-001-reword",
+						"domain": "shipment",
+						"split": "test",
+						"label": "met",
+						"expected": "Shipment release holds, because Thermal band applies (Container temperature is 3.3, which is in the range 2 to 8); Weight ceiling applies (Gross weight is 12,006, which is at most 18,000); Destination corridor applies (Destination zone is domestic, which is one of domestic or regional); and Tamper seal is true",
+						"output": "\n  1. The user is a non-technical user.\n  2. The user is a non-technical user.\n  3",
+						"exact": false,
+						"overlap": 0.166667,
+						"verdictPreserved": false
+					},
+					{
+						"id": "shipment-002-reword",
+						"domain": "shipment",
+						"split": "test",
+						"label": "unmet",
+						"expected": "Shipment release does not hold, because Thermal band does not apply (Container temperature is 8.2, which is outside the range 2 to 8)",
+						"output": "\nShipment release does not hold\n  Thermal band does not apply\n    Container temperature is 8.2, which is outside the range 2 to",
+						"exact": false,
+						"overlap": 0.972973,
+						"verdictPreserved": true
+					},
+					{
+						"id": "permit-001-reword",
+						"domain": "permit",
+						"split": "keep",
+						"label": "met",
+						"expected": "Work permit issuance holds, because Area limit applies (Worksite area is 889, which is at most 5,000); Noise ceiling applies (Peak noise is 75, which is at most 75); Shift window applies (Shift hours is 3, which is in the range 1 to 10); District eligibility applies (Zoning district is commercial, which is one of industrial or commercial); and 1 more",
+						"output": "\n  Work permit issuance holds\n  Area limit applies\n  Noise ceiling applies\n  Shift window applies\n  District eligibility applies\n  Contractor bond is true",
+						"exact": false,
+						"overlap": 0.491228,
+						"verdictPreserved": true
+					},
+					{
+						"id": "permit-002-reword",
+						"domain": "permit",
+						"split": "keep",
+						"label": "unmet",
+						"expected": "Work permit issuance does not hold, because Area limit does not apply (Worksite area is 8,842, which is more than 5,000)",
+						"output": "\nWork permit issuance does not hold\n  Area limit does not apply\n    Worksite area is 8,842, which is more than ",
+						"exact": false,
+						"overlap": 0.914286,
+						"verdictPreserved": true
+					}
+				]
+			},
+			"prompts": {
+				"sampleCount": 16,
+				"meanSumLogprob": -0.809599,
+				"meanTokenLogprob": -0.674345,
+				"exactNextTokenMatch": 15,
+				"exactNextTokenRate": 0.9375,
+				"samples": [
+					{
+						"id": "base-001",
+						"category": "arithmetic",
+						"targetTokens": 3,
+						"sumLogprob": -1.684545,
+						"meanLogprob": -0.561515,
+						"topTokenId": 220,
+						"topTokenText": " ",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-002",
+						"category": "arithmetic",
+						"targetTokens": 3,
+						"sumLogprob": -0.268125,
+						"meanLogprob": -0.089375,
+						"topTokenId": 220,
+						"topTokenText": " ",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-003",
+						"category": "arithmetic",
+						"targetTokens": 3,
+						"sumLogprob": -0.835216,
+						"meanLogprob": -0.278405,
+						"topTokenId": 220,
+						"topTokenText": " ",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-004",
+						"category": "arithmetic",
+						"targetTokens": 3,
+						"sumLogprob": -0.153197,
+						"meanLogprob": -0.051066,
+						"topTokenId": 220,
+						"topTokenText": " ",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-005",
+						"category": "geography",
+						"targetTokens": 1,
+						"sumLogprob": -2.073224,
+						"meanLogprob": -2.073224,
+						"topTokenId": 11751,
+						"topTokenText": " Paris",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-006",
+						"category": "geography",
+						"targetTokens": 1,
+						"sumLogprob": -1.579394,
+						"meanLogprob": -1.579394,
+						"topTokenId": 25358,
+						"topTokenText": " Tokyo",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-007",
+						"category": "geography",
+						"targetTokens": 1,
+						"sumLogprob": -1.608818,
+						"meanLogprob": -1.608818,
+						"topTokenId": 21047,
+						"topTokenText": " Rome",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-008",
+						"category": "geography",
+						"targetTokens": 1,
+						"sumLogprob": -2.015787,
+						"meanLogprob": -2.015787,
+						"topTokenId": 21678,
+						"topTokenText": " Atlantic",
+						"firstTargetMatch": false
+					},
+					{
+						"id": "base-009",
+						"category": "logic",
+						"targetTokens": 1,
+						"sumLogprob": -0.068135,
+						"meanLogprob": -0.068135,
+						"topTokenId": 17200,
+						"topTokenText": " electricity",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-010",
+						"category": "logic",
+						"targetTokens": 1,
+						"sumLogprob": -0.290282,
+						"meanLogprob": -0.290282,
+						"topTokenId": 2943,
+						"topTokenText": " four",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-011",
+						"category": "logic",
+						"targetTokens": 1,
+						"sumLogprob": -0.412454,
+						"meanLogprob": -0.412454,
+						"topTokenId": 59275,
+						"topTokenText": " Celsius",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-012",
+						"category": "logic",
+						"targetTokens": 1,
+						"sumLogprob": -0.221088,
+						"meanLogprob": -0.221088,
+						"topTokenId": 6605,
+						"topTokenText": " gas",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-013",
+						"category": "sequence",
+						"targetTokens": 1,
+						"sumLogprob": -0.368726,
+						"meanLogprob": -0.368726,
+						"topTokenId": 7548,
+						"topTokenText": " Thursday",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-014",
+						"category": "sequence",
+						"targetTokens": 1,
+						"sumLogprob": -0.380168,
+						"meanLogprob": -0.380168,
+						"topTokenId": 5632,
+						"topTokenText": " April",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-015",
+						"category": "sequence",
+						"targetTokens": 3,
+						"sumLogprob": -0.305021,
+						"meanLogprob": -0.101674,
+						"topTokenId": 220,
+						"topTokenText": " ",
+						"firstTargetMatch": true
+					},
+					{
+						"id": "base-016",
+						"category": "sequence",
+						"targetTokens": 1,
+						"sumLogprob": -0.689411,
+						"meanLogprob": -0.689411,
+						"topTokenId": 4171,
+						"topTokenText": " West",
+						"firstTargetMatch": true
+					}
+				]
+			}
+		}
+	}
+}

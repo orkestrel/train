@@ -176,6 +176,7 @@ describe('writeMergedSafetensorsFile', () => {
 			const result = await writeMergedSafetensorsFile(outPath, {
 				source: new MemorySource(baseBytes),
 				adapter,
+				architecture: TINY_ARCHITECTURE,
 				chunk: 32,
 				strip: 2,
 			})
@@ -191,6 +192,7 @@ describe('writeMergedSafetensorsFile', () => {
 				writeMergedSafetensorsFile(badPath, {
 					source: new MemorySource(baseBytes),
 					adapter,
+					architecture: TINY_ARCHITECTURE,
 					base: 'f'.repeat(64),
 				}),
 			)

@@ -85,17 +85,18 @@ import {
 	ADAPTER_TARGET_SPECS,
 	ADAPTER_TARGETS,
 	alignOffset,
+	ARCHITECTURE_FAMILIES,
+	buildChatMessages,
 	buildGGUF,
 	checkAdapterBinding,
 	checkAdapterOptions,
+	checkHeadWeights,
 	checkSignal,
 	computeTensorBytes,
 	digestBytes,
 	encodeGGUFBigInts,
 	encodeGGUFNumbers,
-	encodeGGUFString,
 	encodeGGUFTensor,
-	encodeGGUFValue,
 	exponentiate,
 	findTensorOverlap,
 	GGUF_ALIGNMENT,
@@ -103,6 +104,7 @@ import {
 	GGUF_KEYS,
 	GGUF_MAGIC,
 	GGUF_VERSION,
+	interleaveRotary,
 	joinBytes,
 	LearnError,
 	matchesCount,
@@ -2004,26 +2006,22 @@ export async function traceHead(options: HeadTraceOptions): Promise<HeadTraceRes
 			context: { labels: classes },
 		})
 	}
-	const { matrix, bias, mean, scale } = weights
-	if (
-		mean.length !== dimension ||
-		scale.length !== dimension ||
-		bias.length !== classes ||
-		matrix.length !== classes * dimension ||
-		!scale.every((value) => Number.isFinite(value) && value > 0)
-	) {
+	checkHeadWeights(weights, classes)
+	const { matrix, mean, scale } = weights
+	if (mean.length !== dimension) {
 		throw new LearnError(
-			`The head weights do not match ${classes} labels and width ${dimension} with positive scales.`,
-			{ code: 'ARGUMENT', context: { classes, dimension } },
+			`The head weights have width ${mean.length}; the backbone embeds width ${dimension}.`,
+			{ code: 'ARGUMENT', context: { classes, dimension, width: mean.length } },
 		)
 	}
 	if (
 		!Number.isFinite(record.calibration.temperature) ||
 		record.calibration.temperature <= 0 ||
-		record.calibration.bias.length !== classes
+		record.calibration.bias.length !== classes ||
+		!record.calibration.bias.every(Number.isFinite)
 	) {
 		throw new LearnError(
-			`The head calibration requires a positive temperature and ${classes} label biases.`,
+			`The head calibration requires a positive finite temperature and ${classes} finite label biases.`,
 			{ code: 'ARGUMENT', context: { classes } },
 		)
 	}
@@ -2191,9 +2189,11 @@ export function countChanges<T = string>(options: ChangeCountOptions<T>): Change
  * family marker.
  *
  * @remarks
- * Requires non-empty trimmed strings for `source`, `licence`, `generator`, `date`, and `digest`, and
- * refuses any case-insensitive occurrence of `anthropic`, `openai`, `google`, `xai`, `claude`,
- * `gpt-`, `gemini`, `grok`, or `chatgpt` in any field with the `ARGUMENT` code.
+ * Requires non-empty trimmed strings for `source`, `licence`, `generator`, `date`, and `digest`.
+ * Normalizes each field with NFKC, strips format and combining characters, folds Cyrillic and
+ * Greek visual confusables to ASCII Latin, normalizes Unicode dashes to `-`, lower-cases the
+ * result, and refuses token-bounded hosted-model markers (`anthropic`, `openai`, `google`, `xai`,
+ * `claude`, `gpt-`, `gemini`, `grok`, or `chatgpt`) with the `ARGUMENT` code.
  *
  * @param provenance - The provenance record to check
  *
@@ -2216,17 +2216,72 @@ export function checkRowProvenance(provenance: RowProvenance): void {
 		)
 	}
 	const fields = ['source', 'licence', 'generator', 'date', 'digest'] as const
-	const markers = [
-		'anthropic',
-		'openai',
-		'google',
-		'xai',
-		'claude',
-		'chatgpt',
-		'gpt-',
-		'gemini',
-		'grok',
-	] as const
+	const confusables: Readonly<Record<string, string>> = {
+		'\u0410': 'a',
+		'\u0430': 'a',
+		'\u0412': 'b',
+		'\u0432': 'b',
+		'\u0421': 'c',
+		'\u0441': 'c',
+		'\u0415': 'e',
+		'\u0435': 'e',
+		'\u041D': 'h',
+		'\u043D': 'h',
+		'\u0406': 'i',
+		'\u0456': 'i',
+		'\u0408': 'j',
+		'\u0458': 'j',
+		'\u041A': 'k',
+		'\u043A': 'k',
+		'\u041C': 'm',
+		'\u043C': 'm',
+		'\u041E': 'o',
+		'\u043E': 'o',
+		'\u0420': 'p',
+		'\u0440': 'p',
+		'\u0405': 's',
+		'\u0455': 's',
+		'\u0422': 't',
+		'\u0442': 't',
+		'\u0423': 'y',
+		'\u0443': 'y',
+		'\u0425': 'x',
+		'\u0445': 'x',
+		'\u0391': 'a',
+		'\u03B1': 'a',
+		'\u0392': 'b',
+		'\u0395': 'e',
+		'\u03B5': 'e',
+		'\u0397': 'h',
+		'\u0399': 'i',
+		'\u03B9': 'i',
+		'\u039A': 'k',
+		'\u03BA': 'k',
+		'\u039C': 'm',
+		'\u039D': 'n',
+		'\u03BD': 'v',
+		'\u039F': 'o',
+		'\u03BF': 'o',
+		'\u03A1': 'p',
+		'\u03C1': 'p',
+		'\u03A4': 't',
+		'\u03C4': 't',
+		'\u03A5': 'y',
+		'\u03C5': 'u',
+		'\u03A7': 'x',
+		'\u03C7': 'x',
+	}
+	const markers: ReadonlyArray<readonly [marker: string, pattern: RegExp]> = [
+		['anthropic', /anthropic/u],
+		['openai', /(?<![a-z0-9])open[\s\-_.]*ai(?![a-z])/u],
+		['google', /google/u],
+		['xai', /(?<![a-z0-9])x[\s\-_.]*ai(?![a-z0-9])/u],
+		['claude', /claude/u],
+		['chatgpt', /(?<![a-z0-9])chat[\s\-_.]*gpt(?![a-z])/u],
+		['gpt-', /(?<![a-z0-9])gpt(?:[\s\-_.]*(?:\d|4o)|(?![a-z0-9]))/u],
+		['gemini', /gemini/u],
+		['grok', /grok/u],
+	]
 	for (const field of fields) {
 		const value = provenance[field]
 		if (!isString(value) || value.trim().length === 0) {
@@ -2235,9 +2290,24 @@ export function checkRowProvenance(provenance: RowProvenance): void {
 				{ code: 'ARGUMENT', context: { field } },
 			)
 		}
-		const lower = value.toLowerCase()
-		const marker = markers.find((candidate) => lower.includes(candidate))
-		if (marker !== undefined) {
+		const normalized = Array.from(
+			value
+				.normalize('NFKC')
+				.replace(/\p{Cf}|\p{Mn}/gu, '')
+				.replace(/\p{Pd}/gu, '-'),
+			(character) => confusables[character] ?? character,
+		)
+			.join('')
+			.toLowerCase()
+		if (normalized.trim().length === 0) {
+			throw new LearnError(
+				`The provenance lacks a non-empty ${quoteFaultText(field)}; every row carries source, licence, generator, date, and digest.`,
+				{ code: 'ARGUMENT', context: { field } },
+			)
+		}
+		const matched = markers.find(([, pattern]) => pattern.test(normalized))
+		if (matched !== undefined) {
+			const [marker] = matched
 			throw new LearnError(
 				`The provenance ${field} ${quoteFaultText(value)} carries hosted-model marker ${quoteFaultText(marker)}; no row written or labelled by a hosted model may enter a fit.`,
 				{ code: 'ARGUMENT', context: { field, marker } },
@@ -2316,6 +2386,12 @@ export function collectConversationRows(
 			{ code: 'ARGUMENT' },
 		)
 	}
+	if (!isArray(snapshots)) {
+		throw new LearnError(
+			'The conversation snapshots must be an array of ConversationSnapshot values.',
+			{ code: 'ARGUMENT' },
+		)
+	}
 	const checkedSnapshots = snapshots.map((snapshot, index) => {
 		if (!isConversationSnapshot(snapshot) || snapshot.id.length === 0) {
 			throw new LearnError(
@@ -2328,21 +2404,7 @@ export function collectConversationRows(
 	return checkedSnapshots.flatMap((snapshot) =>
 		snapshot.messages.flatMap((message, turnIndex) => {
 			if (message.role !== 'assistant' || message.content.length === 0 || turnIndex === 0) return []
-			const messages = snapshot.messages.slice(0, turnIndex).map((entry) => ({
-				role: entry.role,
-				content: entry.content,
-				...(entry.thinking !== undefined ? { reasoning_content: entry.thinking } : {}),
-				...(entry.calls !== undefined
-					? {
-							tool_calls: entry.calls.map((call) => ({
-								id: call.id,
-								type: 'function',
-								function: { name: call.name, arguments: call.arguments },
-							})),
-						}
-					: {}),
-				...(entry.call !== undefined ? { tool_call_id: entry.call } : {}),
-			}))
+			const messages = buildChatMessages(snapshot.messages.slice(0, turnIndex))
 			const values: TemplateFillValues = {
 				...(options.context ?? {}),
 				messages,
@@ -3204,6 +3266,145 @@ export function permuteDeltaPair(
 }
 
 /**
+ * Reorders rows of a GGUF adjacent-pair rotary projection back into Hugging Face split-half
+ * order, inverting `@orkestrel/learn`'s `interleaveRotary`.
+ *
+ * @remarks
+ * Maps GGUF row `2j` and `2j + 1` inside each head of size `head` back to split-half rows `j` and
+ * `j + head / 2`. Thrown with the `ARGUMENT` code when `heads`, `row`, or `bytes.length` do not
+ * split cleanly into `heads` heads of an even row count.
+ *
+ * @param bytes - The row-major GGUF projection bytes
+ * @param heads - The number of heads the rows split into
+ * @param row - The byte length of one row
+ * @returns A fresh array of the deinterleaved rows
+ *
+ * @example
+ * ```ts
+ * Array.from(deinterleaveRotary(Uint8Array.of(0, 2, 1, 3), 1, 1)) // [0, 1, 2, 3]
+ * ```
+ */
+export function deinterleaveRotary(
+	bytes: Uint8Array,
+	heads: number,
+	row: number,
+): Uint8Array<ArrayBuffer> {
+	if (!isSafeInteger(heads) || heads < 1 || !isSafeInteger(row) || row < 1) {
+		throw new LearnError(
+			`A rotary projection requires positive integer heads (${heads}) and row byte width (${row}).`,
+			{ code: 'ARGUMENT', context: { bytes: bytes.length, heads, row } },
+		)
+	}
+	const rows = bytes.length / row
+	const head = rows / heads
+	if (!Number.isInteger(rows) || !Number.isInteger(head) || head < 2 || head % 2 !== 0) {
+		throw new LearnError(
+			`A rotary projection of ${bytes.length} bytes in rows of ${row} does not split into ${heads} heads of an even size.`,
+			{ code: 'ARGUMENT', context: { bytes: bytes.length, heads, row } },
+		)
+	}
+	const half = head / 2
+	const reordered = new Uint8Array(bytes.length)
+	for (let index = 0; index < rows; index += 1) {
+		const within = index % head
+		const destination = index - within + (within % 2) * half + Math.floor(within / 2)
+		reordered.set(bytes.subarray(index * row, (index + 1) * row), destination * row)
+	}
+	return reordered
+}
+
+/**
+ * Permutes `up` output rows of one rotary-interleaved `attn_q` or `attn_k` `AdapterPair` between
+ * Hugging Face split-half order and GGUF adjacent-pair order.
+ *
+ * @remarks
+ * Uses `@orkestrel/learn`'s `interleaveRotary` when `interleaved` is `true` (PEFT to GGUF) and
+ * `deinterleaveRotary` when `interleaved` is `false` (GGUF to PEFT or safetensors merge), with
+ * `architecture.queries` heads on `attn_q` and `architecture.groups` heads on `attn_k`. Returns
+ * `pair` unchanged when `architecture` is absent, when the family is non-interleaved (`qwen35`),
+ * or when `pair.target` is neither `attn_q` nor `attn_k`. Thrown with the `BINDING` code when
+ * `pair.rows` disagrees with `heads * architecture.head`.
+ *
+ * @param pair - The LoRA adapter pair
+ * @param architecture - Optional base architecture carrying rotary head counts
+ * @param interleaved - If `true`, converts Hugging Face split-half to GGUF interleaved order; if `false`, the inverse
+ * @returns The permuted pair, or `pair` unchanged when no rotary permutation applies
+ *
+ * @example
+ * ```ts
+ * permuteRotaryPair(pair, undefined, true) === pair // true
+ * ```
+ */
+export function permuteRotaryPair(
+	pair: AdapterPair,
+	architecture: Architecture | undefined,
+	interleaved: boolean,
+): AdapterPair {
+	if (architecture === undefined || !ARCHITECTURE_FAMILIES[architecture.family].interleaved) {
+		return pair
+	}
+	if (pair.target !== 'attn_q' && pair.target !== 'attn_k') return pair
+	const heads = pair.target === 'attn_q' ? architecture.queries : architecture.groups
+	const expectedRows = heads * architecture.head
+	if (pair.rows !== expectedRows) {
+		throw new LearnError(
+			`The ${pair.target} pair ${quoteFaultText(pair.name)} has ${pair.rows} rows; expected ${expectedRows}.`,
+			{ code: 'BINDING', context: { name: pair.name, rows: pair.rows, expected: expectedRows } },
+		)
+	}
+	const upBytes = new Uint8Array(pair.up.buffer, pair.up.byteOffset, pair.up.byteLength)
+	const rowBytes = pair.rank * 4
+	const reordered = interleaved
+		? interleaveRotary(upBytes, heads, rowBytes)
+		: deinterleaveRotary(upBytes, heads, rowBytes)
+	return { ...pair, up: new Float32Array(reordered.buffer) }
+}
+
+/**
+ * Refuses omitting `architecture` when an adapter targets layout-sensitive projections requiring
+ * head counts: `llama` rotary projections (`attn_q`, `attn_k`) or `qwen35` DeltaNet projections
+ * (`attn_qkv`, `attn_gate`, `ssm_alpha`, `ssm_beta`, `ssm_out`).
+ *
+ * @remarks
+ * Prevents silent row-order corruption when converting between GGUF and Hugging Face PEFT or
+ * merging into Hugging Face safetensors. Thrown with the `ARGUMENT` code when `architecture` is
+ * absent and any target in `targets` requires head-layout metadata.
+ *
+ * @param family - The decoder architecture family
+ * @param targets - The LoRA targets present in the adapter
+ * @param architecture - Optional base architecture supplied by the caller
+ *
+ * @example
+ * ```ts
+ * checkAdapterArchitecture('llama', ['ffn_down'], undefined)
+ * ```
+ */
+export function checkAdapterArchitecture(
+	family: ArchitectureFamily,
+	targets: readonly AdapterTarget[],
+	architecture: Architecture | undefined,
+): void {
+	if (architecture !== undefined) return
+	const requiredTarget =
+		family === 'llama'
+			? targets.find((target) => target === 'attn_q' || target === 'attn_k')
+			: targets.find(
+					(target) =>
+						target === 'attn_qkv' ||
+						target === 'attn_gate' ||
+						target === 'ssm_alpha' ||
+						target === 'ssm_beta' ||
+						target === 'ssm_out',
+				)
+	if (requiredTarget !== undefined) {
+		throw new LearnError(
+			`Converting or merging ${quoteFaultText(family)} target ${quoteFaultText(requiredTarget)} requires the base architecture option to preserve head layout.`,
+			{ code: 'ARGUMENT', context: { family, target: requiredTarget } },
+		)
+	}
+}
+
+/**
  * Adds a scaled LoRA delta `factor * (up[rowStart..rowStart+rowCount) @ down)` into one row strip
  * of a widened base weight matrix, accumulating in double precision and rounding each element with
  * `Math.fround`.
@@ -3478,17 +3679,19 @@ export function buildAdapterGGUF(
  * @remarks
  * Uses `PEFT_LAYERS_PREFIX` for `llama` and `PEFT_QWEN35_PREFIX` for `qwen35`, reverses each
  * 2-element GGUF dimension tuple to safetensors row-major shape (`[rank, columns]` and `[rows, rank]`),
+ * deinterleaves `llama` `attn_q` and `attn_k` rotary `up` rows to Hugging Face split-half order,
  * and applies the inverse 4B value-head permutation when `conversion.architecture.delta` has
- * `values !== keys`. Refuses mixed ranks or per-pair alpha drift with `UNSUPPORTED`, and family or
- * target mismatches with `BINDING`.
+ * `values !== keys`. Refuses omitting `conversion.architecture` with `ARGUMENT` whenever `llama`
+ * targets `attn_q`/`attn_k` or `qwen35` targets DeltaNet projections, refuses mixed ranks or
+ * per-pair alpha drift with `UNSUPPORTED`, and refuses family or target mismatches with `BINDING`.
  *
  * @param options - The validated adapter options or live adapter
- * @param conversion - Optional conversion context carrying `architecture` or `family`
+ * @param conversion - Conversion context carrying `architecture` or `family`
  * @returns The serialized `PEFTBundle`
  *
  * @example
  * ```ts
- * const bundle = buildAdapterPEFT(adapter)
+ * const bundle = buildAdapterPEFT(adapter, { architecture })
  * bundle.config.peft_type // 'LORA'
  * ```
  */
@@ -3503,6 +3706,11 @@ export function buildAdapterPEFT(
 			{ code: 'BINDING', context: { expected: conversion.family, actual: options.family } },
 		)
 	}
+	checkAdapterArchitecture(
+		options.family,
+		options.pairs.map((pair) => pair.target),
+		conversion.architecture,
+	)
 	if (conversion.architecture !== undefined) {
 		checkAdapterBinding(new Adapter(options), conversion.architecture)
 	}
@@ -3551,7 +3759,11 @@ export function buildAdapterPEFT(
 				{ code: 'BINDING', context: { target: rawPair.target, family: options.family } },
 			)
 		}
-		const pair = permuteDeltaPair(rawPair, conversion.architecture, false)
+		const pair = permuteRotaryPair(
+			permuteDeltaPair(rawPair, conversion.architecture, false),
+			conversion.architecture,
+			false,
+		)
 		if (!leafOrder.includes(spec.leaf)) leafOrder.push(spec.leaf)
 		const stem = `${prefix}${pair.layer}.${spec.module}`
 		entries.push(
@@ -3589,17 +3801,20 @@ export function buildAdapterPEFT(
  * @remarks
  * Admits canonical `PEFT_LAYERS_PREFIX` for `llama` and both `PEFT_QWEN35_PREFIX` and the
  * `PEFT_LAYERS_PREFIX` alias for `qwen35`. Widens `F32`, `F16`, and `BF16` tensors to single
- * precision, applies the 4B value-head permutation when `options.architecture.delta` has
- * `values !== keys`, refuses unsupported PEFT options (`use_rslora`, `use_dora`, `bias !== 'none'`,
- * `peft_type !== 'LORA'`) with `UNSUPPORTED`, and refuses malformed tensors with `FORMAT`.
+ * precision, interleaves `llama` `attn_q` and `attn_k` rotary `up` rows to GGUF order, applies
+ * the 4B value-head permutation when `options.architecture.delta` has `values !== keys`, refuses
+ * omitting `options.architecture` with `ARGUMENT` whenever `llama` targets `attn_q`/`attn_k` or
+ * `qwen35` targets DeltaNet projections, refuses unsupported PEFT options (`use_rslora`,
+ * `use_dora`, `bias !== 'none'`, `peft_type !== 'LORA'`) with `UNSUPPORTED`, and refuses malformed
+ * tensors with `FORMAT`.
  *
  * @param bundle - The PEFT configuration and safetensors weights
- * @param options - Optional conversion family, architecture, base digest, and abort signal
+ * @param options - Conversion family, architecture, base digest, and abort signal
  * @returns The validated `AdapterOptions`
  *
  * @example
  * ```ts
- * const adapterOptions = await readAdapterPEFT(bundle, { family: 'llama' })
+ * const adapterOptions = await readAdapterPEFT(bundle, { architecture })
  * ```
  */
 export async function readAdapterPEFT(
@@ -3733,6 +3948,11 @@ export async function readAdapterPEFT(
 			left.layer - right.layer ||
 			ADAPTER_TARGETS.indexOf(left.target) - ADAPTER_TARGETS.indexOf(right.target),
 	)
+	checkAdapterArchitecture(
+		family,
+		ordered.map(([, entry]) => entry.target),
+		options.architecture,
+	)
 	const pairs: AdapterPair[] = []
 	for (const [name, entry] of ordered) {
 		if (entry.a === undefined || entry.b === undefined) {
@@ -3790,7 +4010,13 @@ export async function readAdapterPEFT(
 			down,
 			up,
 		}
-		pairs.push(permuteDeltaPair(rawPair, options.architecture, true))
+		pairs.push(
+			permuteRotaryPair(
+				permuteDeltaPair(rawPair, options.architecture, true),
+				options.architecture,
+				true,
+			),
+		)
 	}
 	const ownedBytes = new Uint8Array(weights)
 	const digest = await digestBytes(ownedBytes)
@@ -3813,17 +4039,18 @@ export async function readAdapterPEFT(
  *
  * @remarks
  * Reads the GGUF adapter through `@orkestrel/learn`'s `readAdapter`, checks optional family and
- * architecture binding, applies the inverse 4B value-head permutation when `options.architecture`
- * has `delta.values !== delta.keys`, and serializes `adapter_config.json` and
- * `adapter_model.safetensors`.
+ * architecture binding, deinterleaves `llama` `attn_q` and `attn_k` rotary `up` rows, applies the
+ * inverse 4B value-head permutation when `options.architecture` has `delta.values !== delta.keys`,
+ * refuses omitting `options.architecture` with `ARGUMENT` for `llama` `attn_q`/`attn_k` or
+ * `qwen35` DeltaNet targets, and serializes `adapter_config.json` and `adapter_model.safetensors`.
  *
  * @param source - The GGUF v3 LoRA adapter byte source or byte array
- * @param options - Optional conversion family, architecture, and abort signal
+ * @param options - Conversion family, architecture, and abort signal
  * @returns The converted `PEFTBundle`
  *
  * @example
  * ```ts
- * const bundle = await ggufToPEFT(ggufBytes)
+ * const bundle = await ggufToPEFT(ggufBytes, { architecture })
  * ```
  */
 export async function ggufToPEFT(
@@ -3842,17 +4069,19 @@ export async function ggufToPEFT(
  * Converts a Hugging Face `PEFTBundle` into GGUF v3 LoRA adapter bytes.
  *
  * @remarks
- * Validates `bundle.config` and `bundle.weights` through `readAdapterPEFT`, applies the 4B
- * value-head permutation when `options.architecture` has `delta.values !== delta.keys`, and
- * serializes canonical `F32` GGUF v3 LoRA bytes through `buildAdapterGGUF`.
+ * Validates `bundle.config` and `bundle.weights` through `readAdapterPEFT`, interleaves `llama`
+ * `attn_q` and `attn_k` rotary `up` rows, applies the 4B value-head permutation when
+ * `options.architecture` has `delta.values !== delta.keys`, refuses omitting `options.architecture`
+ * with `ARGUMENT` for `llama` `attn_q`/`attn_k` or `qwen35` DeltaNet targets, and serializes
+ * canonical `F32` GGUF v3 LoRA bytes through `buildAdapterGGUF`.
  *
  * @param bundle - The PEFT configuration and safetensors weights
- * @param options - Optional conversion family, architecture, base digest, and abort signal
+ * @param options - Conversion family, architecture, base digest, and abort signal
  * @returns The serialized GGUF v3 LoRA adapter bytes
  *
  * @example
  * ```ts
- * const ggufBytes = await peftToGGUF(bundle, { family: 'llama' })
+ * const ggufBytes = await peftToGGUF(bundle, { architecture })
  * ```
  */
 export async function peftToGGUF(
@@ -4003,18 +4232,20 @@ export async function readSafetensorsHeader(
  * `AdapterInterface`, never holding the base file in memory.
  *
  * @remarks
- * Reads only the base header, checks all adapter bindings before yielding any byte, emits the
- * output safetensors header upfront, copies untargeted tensors (and all tensors when effective
- * scale is `0`) in `chunk`-byte slices, and widens and merges targeted tensors in `strip`-row
- * strips preserving each tensor's base dtype (`F32`, `F16`, or `BF16`). Checks `signal` between
- * slices and strips.
+ * Reads only the base header, checks all adapter bindings before yielding any byte, requires
+ * `options.architecture` (`ARGUMENT`) whenever `llama` targets `attn_q`/`attn_k` or `qwen35`
+ * targets DeltaNet projections, deinterleaves `llama` `attn_q`/`attn_k` rotary rows and permutes
+ * 4B DeltaNet value heads into Hugging Face layout, emits the output safetensors header upfront,
+ * copies untargeted tensors (and all tensors when effective scale is `0`) in `chunk`-byte slices,
+ * and widens and merges targeted tensors in `strip`-row strips preserving each tensor's base dtype
+ * (`F32`, `F16`, or `BF16`). Checks `signal` between slices and strips.
  *
- * @param options - The base byte source, adapter, optional architecture/base/scale, slice sizes, and signal
+ * @param options - The base byte source, adapter, architecture, optional base/scale, slice sizes, and signal
  * @returns An async generator yielding merged safetensors file chunks
  *
  * @example
  * ```ts
- * for await (const chunk of mergeSafetensors({ source, adapter })) {
+ * for await (const chunk of mergeSafetensors({ source, adapter, architecture })) {
  * 	await sink.write(chunk)
  * }
  * ```
@@ -4051,6 +4282,11 @@ export async function* mergeSafetensors(
 			{ code: 'BINDING', context: { base: adapter.base, expected: base } },
 		)
 	}
+	checkAdapterArchitecture(
+		adapter.family,
+		adapter.pairs.map((pair) => pair.target),
+		architecture,
+	)
 	if (architecture !== undefined) {
 		checkAdapterBinding(adapter, architecture, base)
 	}
@@ -4094,7 +4330,10 @@ export async function* mergeSafetensors(
 				},
 			)
 		}
-		targeted.set(matched.name, permuteDeltaPair(rawPair, architecture, false))
+		targeted.set(
+			matched.name,
+			permuteRotaryPair(permuteDeltaPair(rawPair, architecture, false), architecture, false),
+		)
 	}
 	const headerEntries: Array<readonly [string, unknown]> = []
 	if (header.metadata !== undefined && Object.keys(header.metadata).length > 0) {
@@ -4211,11 +4450,19 @@ export async function* mergeGGUF(
 			context: { strip: stripRows },
 		})
 	}
-	const header = await readGGUF(source, signal)
-	const architecture = readArchitecture(header.metadata)
-	checkAdapterBinding(adapter, architecture, base)
-	const alignment = resolveAlignment(header.metadata.get(GGUF_KEYS.alignment)) ?? GGUF_ALIGNMENT
-	const byName = new Map<string, GGUFTensor>(header.tensors.map((tensor) => [tensor.name, tensor]))
+	const headerSummary = await readGGUF(source, signal).then((header) => {
+		const architecture = readArchitecture(header.metadata)
+		checkAdapterBinding(adapter, architecture, base)
+		const alignment = resolveAlignment(header.metadata.get(GGUF_KEYS.alignment)) ?? GGUF_ALIGNMENT
+		return {
+			alignment,
+			metadataCount: header.metadata.size,
+			offset: header.offset,
+			tensors: header.tensors,
+		}
+	})
+	const { alignment, metadataCount, offset: srcOffset, tensors: srcTensors } = headerSummary
+	const byName = new Map<string, GGUFTensor>(srcTensors.map((tensor) => [tensor.name, tensor]))
 	const targeted = new Map<string, AdapterPair>()
 	for (const pair of adapter.pairs) {
 		const baseTensor = byName.get(pair.name)
@@ -4262,8 +4509,8 @@ export async function* mergeGGUF(
 	}
 	const outTensors: GGUFTensor[] = []
 	let outOffset = 0
-	for (let index = 0; index < header.tensors.length; index += 1) {
-		const tensor = header.tensors[index]
+	for (let index = 0; index < srcTensors.length; index += 1) {
+		const tensor = srcTensors[index]
 		if (tensor === undefined) continue
 		const nextFormat = scale !== 0 && targeted.has(tensor.name) ? format : tensor.format
 		const next: GGUFTensor = {
@@ -4275,25 +4522,58 @@ export async function* mergeGGUF(
 		outTensors.push(next)
 		outOffset = alignOffset(outOffset + computeTensorBytes(next), alignment)
 	}
-	const headerRaw = joinBytes([
-		encodeGGUFNumbers('uint32', [GGUF_MAGIC, GGUF_VERSION]),
-		encodeGGUFBigInts('uint64', [BigInt(outTensors.length), BigInt(header.metadata.size)]),
-		...Array.from(header.metadata, ([key, value]) =>
-			joinBytes([encodeGGUFString(key), encodeGGUFValue(value)]),
-		),
-		...outTensors.map((tensor) => encodeGGUFTensor(tensor)),
-	])
-	const headerPadded = alignOffset(headerRaw.length, alignment)
-	yield headerRaw
-	if (headerPadded > headerRaw.length) {
-		yield new Uint8Array(headerPadded - headerRaw.length)
+	const srcTensorSection = joinBytes(srcTensors.map((tensor) => encodeGGUFTensor(tensor)))
+	const tailStart = Math.max(24, srcOffset - srcTensorSection.byteLength - alignment)
+	const tail = await source.read(tailStart, srcOffset - tailStart, signal)
+	const maxCandidate = tail.byteLength - srcTensorSection.byteLength
+	const matchedOffset = Array.from({ length: maxCandidate + 1 }, (_, index) => index).find(
+		(candidate) => {
+			if (
+				alignOffset(tailStart + candidate + srcTensorSection.byteLength, alignment) !== srcOffset
+			) {
+				return false
+			}
+			for (let byteIndex = 0; byteIndex < srcTensorSection.byteLength; byteIndex += 1) {
+				if (tail[candidate + byteIndex] !== srcTensorSection[byteIndex]) return false
+			}
+			for (
+				let padIndex = candidate + srcTensorSection.byteLength;
+				padIndex < tail.byteLength;
+				padIndex += 1
+			) {
+				if (tail[padIndex] !== 0) return false
+			}
+			return true
+		},
+	)
+	if (matchedOffset === undefined) {
+		throw new LearnError('The base GGUF header tensor table could not be located verbatim.', {
+			code: 'FORMAT',
+		})
 	}
-	for (let index = 0; index < header.tensors.length; index += 1) {
+	const metadataEnd = tailStart + matchedOffset
+	yield joinBytes([
+		encodeGGUFNumbers('uint32', [GGUF_MAGIC, GGUF_VERSION]),
+		encodeGGUFBigInts('uint64', [BigInt(outTensors.length), BigInt(metadataCount)]),
+	])
+	for (let pos = 24; pos < metadataEnd; pos += chunkBytes) {
 		checkSignal(signal, 'The GGUF merge')
-		const srcTensor = header.tensors[index]
+		const sliceLength = Math.min(chunkBytes, metadataEnd - pos)
+		yield await source.read(pos, sliceLength, signal)
+	}
+	const outTensorSection = joinBytes(outTensors.map((tensor) => encodeGGUFTensor(tensor)))
+	yield outTensorSection
+	const headerLength = metadataEnd + outTensorSection.byteLength
+	const headerPadded = alignOffset(headerLength, alignment)
+	if (headerPadded > headerLength) {
+		yield new Uint8Array(headerPadded - headerLength)
+	}
+	for (let index = 0; index < srcTensors.length; index += 1) {
+		checkSignal(signal, 'The GGUF merge')
+		const srcTensor = srcTensors[index]
 		const outTensor = outTensors[index]
 		if (srcTensor === undefined || outTensor === undefined) continue
-		const srcStart = header.offset + srcTensor.offset
+		const srcStart = srcOffset + srcTensor.offset
 		const pair = scale === 0 ? undefined : targeted.get(srcTensor.name)
 		const outBytes = computeTensorBytes(outTensor)
 		if (pair === undefined) {

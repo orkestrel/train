@@ -45,8 +45,14 @@ import {
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
+	buildSampleCheckpoint,
 	buildTinyBase,
+	CHECKPOINT_MATRIX_EVENTS,
+	CHECKPOINT_MATRIX_ID_STATES,
+	CHECKPOINT_MATRIX_PRESENCES,
+	CHECKPOINT_MATRIX_SIGNALS,
 	CHOICE_QUESTION,
+	cloneProvenanceCaseWithObserved,
 	createTableBackbone,
 	extractCode,
 	JUDGE_MODEL,
@@ -71,20 +77,14 @@ import {
 	ADAPTER_FORMAT_SURFACES,
 	buildCheckpointStoreGuards,
 	buildPairedReasonRecords,
-	buildSampleCheckpoint,
 	buildSampleSnapshot,
 	CHECKPOINT_MATRIX_BACKENDS,
 	CHECKPOINT_MATRIX_BINDINGS,
-	CHECKPOINT_MATRIX_EVENTS,
 	CHECKPOINT_MATRIX_FOLDS,
 	CHECKPOINT_MATRIX_FORMATS,
-	CHECKPOINT_MATRIX_ID_STATES,
 	CHECKPOINT_MATRIX_MODES,
-	CHECKPOINT_MATRIX_PRESENCES,
-	CHECKPOINT_MATRIX_SIGNALS,
 	CHECKPOINT_MATRIX_SURFACES,
 	CHECKPOINT_SPOKEN_RULES,
-	cloneProvenanceCaseWithObserved,
 	cloneProvenanceMatrixWithConflict,
 	cloneProvenanceMatrixWithoutRow,
 	cloneProvenanceMatrixWithWhy,
@@ -555,23 +555,6 @@ describe('src core checkpoint resume and matrix', () => {
 	it('passes structural, conflict, catalog, transition, codec case, silent, idle, spoken, and @orkestrel/reason parity scans', async () => {
 		const codecCases = await collectCheckpointCodecMatrixCases()
 		const codecSubjects = codecCases.map((entry) => entry.subject)
-		const storeSubjects = CHECKPOINT_MATRIX_BACKENDS.flatMap((backend) =>
-			CHECKPOINT_MATRIX_PRESENCES.flatMap((from) =>
-				CHECKPOINT_MATRIX_EVENTS.flatMap((event) =>
-					CHECKPOINT_MATRIX_ID_STATES.flatMap((idState) =>
-						CHECKPOINT_MATRIX_SIGNALS.map((signal) => ({
-							surface: 'store',
-							backend,
-							from,
-							event,
-							idState,
-							signal,
-						})),
-					),
-				),
-			),
-		)
-		const allSubjects = [...codecSubjects, ...storeSubjects]
 		const engine = createProvenanceReasonEngine()
 
 		expect(CHECKPOINT_MATRIX.rows).toHaveLength(18)
@@ -617,12 +600,16 @@ describe('src core checkpoint resume and matrix', () => {
 				time: 'today',
 			}),
 		).toStrictEqual([])
-		expect(scanMatrixSilent(CHECKPOINT_MATRIX, allSubjects, 'outcome', 'today')).toStrictEqual([])
-		expect(scanMatrixIdle(CHECKPOINT_MATRIX, allSubjects, 'today')).toStrictEqual([])
+		expect(scanMatrixSilent(CHECKPOINT_MATRIX, codecSubjects, 'outcome', 'today')).toStrictEqual([])
+		const idleInCore = scanMatrixIdle(CHECKPOINT_MATRIX, codecSubjects, 'today')
+		// Only store rows (checkpoint-6..18) remain idle in core; server and browser suites execute all 120 live store cells each.
+		expect(idleInCore.map((finding) => finding.id)).toStrictEqual(
+			Array.from({ length: 13 }, (_, index) => `checkpoint-${index + 6}`),
+		)
 		expect(scanMatrixSpoken(CHECKPOINT_MATRIX, CHECKPOINT_SPOKEN_RULES)).toStrictEqual([])
 		expect(engine.validate(buildMatrixDefinition(CHECKPOINT_MATRIX, 'today')).valid).toBe(true)
-		expect(scanMatrixReason(CHECKPOINT_MATRIX, allSubjects, engine, 'today')).toStrictEqual([])
-		expect(scanMatrixReason(CHECKPOINT_MATRIX, allSubjects, engine, 'ruled')).toStrictEqual([])
+		expect(scanMatrixReason(CHECKPOINT_MATRIX, codecSubjects, engine, 'today')).toStrictEqual([])
+		expect(scanMatrixReason(CHECKPOINT_MATRIX, codecSubjects, engine, 'ruled')).toStrictEqual([])
 	})
 
 	it('catches planted negative controls on checkpoint matrix', async () => {

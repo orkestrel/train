@@ -6,6 +6,7 @@ import type {
 	Architecture,
 	ARCHITECTURE_KEYS,
 	BackboneInterface,
+	ByteSourceInterface,
 	Calibration,
 	Digest,
 	GenerationResult,
@@ -16,8 +17,13 @@ import type {
 	ThreadHostInterface,
 	ThreadSetup,
 } from '@orkestrel/learn'
+import type { MatrixCase, MatrixValue } from '@orkestrel/test'
 import type {
 	AdamState,
+	Checkpoint,
+	CheckpointMode,
+	CheckpointStoreInterface,
+	CheckpointTarget,
 	FeatureMatrix,
 	FitJob,
 	FitterContext,
@@ -36,22 +42,34 @@ import {
 	buildGGUF,
 	computeElements,
 	computeMixers,
+	computeTensorBytes,
 	computeTensorDimensions,
+	encodeGGUFBigInts,
+	encodeGGUFNumbers,
+	encodeGGUFString,
+	encodeGGUFTensor,
+	encodeGGUFValue,
 	GGUF_ALIGNMENT,
 	GGUF_KEYS,
+	GGUF_MAGIC,
+	GGUF_VERSION,
 	isLearnError,
 	joinBytes,
 	LearnError,
 	narrowHalf,
 	readGGUFHeader,
+	readSafetensors,
 	renderArchitectureKey,
+	UTF8_ENCODER,
 	widenHalf,
 	widenTensor,
 } from '@orkestrel/learn'
+import { captureProduction, filterMatrixDistinct } from '@orkestrel/test'
 import {
 	ADAM_EPSILON,
 	ADAM_FIRST,
 	ADAM_SECOND,
+	buildCheckpointGGUF,
 	buildFeatureMatrix,
 	buildHeadWeights,
 	buildSafetensors,
@@ -1445,4 +1463,452 @@ export async function collectAsyncBytes(
 	const collected: Uint8Array[] = []
 	for await (const chunk of chunks) collected.push(chunk)
 	return joinBytes(collected)
+}
+
+/** Holds one complete Hugging Face Llama checkpoint fixture ready for `@orkestrel/learn`'s `importBase`. */
+export interface SampleLlamaHFCheckpoint {
+	/** Holds the matching Llama architecture with `vocabulary = 257`. */
+	readonly architecture: Architecture
+	/** Holds the serialized `config.json` text. */
+	readonly config: string
+	/** Holds the serialized `tokenizer.json` text. */
+	readonly tokenizer: string
+	/** Holds the ordered safetensors entries in Hugging Face split-half layout. */
+	readonly entries: readonly SafetensorsWriteEntry[]
+	/** Holds the serialized `model.safetensors` bytes. */
+	readonly weights: Uint8Array<ArrayBuffer>
+}
+
+/**
+ * Builds a complete Hugging Face Llama checkpoint (`model.safetensors`, `config.json`, and
+ * `tokenizer.json`) accepted by `@orkestrel/learn`'s `importBase` for semantic rotary equivalence
+ * proofs.
+ */
+export function buildSampleLlamaHFCheckpoint(
+	architecture: Architecture = TINY_ARCHITECTURE,
+	format: SafetensorsFormat = 'F32',
+	seed = 6101,
+): SampleLlamaHFCheckpoint {
+	const random = seededRandom(seed)
+	const vocabTokens = ['<|endoftext|>', ...buildByteTable()]
+	const vocabulary = vocabTokens.length
+	const resolved: Architecture = { ...architecture, vocabulary }
+	const { dimension, layers, queries, groups, head, width, theta, epsilon } = resolved
+	const entries: SafetensorsWriteEntry[] = [
+		{
+			name: 'model.embed_tokens.weight',
+			format,
+			shape: [vocabulary, dimension],
+			bytes: encodeSafetensorsValues(
+				Float32Array.from({ length: vocabulary * dimension }, () =>
+					Math.fround((random() - 0.5) * 0.5),
+				),
+				format,
+			),
+		},
+	]
+	for (let layer = 0; layer < layers; layer += 1) {
+		const layerSpecs: ReadonlyArray<readonly [string, readonly number[], boolean]> = [
+			[`model.layers.${layer}.input_layernorm.weight`, [dimension], true],
+			[`model.layers.${layer}.self_attn.q_proj.weight`, [queries * head, dimension], false],
+			[`model.layers.${layer}.self_attn.k_proj.weight`, [groups * head, dimension], false],
+			[`model.layers.${layer}.self_attn.v_proj.weight`, [groups * head, dimension], false],
+			[`model.layers.${layer}.self_attn.o_proj.weight`, [dimension, queries * head], false],
+			[`model.layers.${layer}.post_attention_layernorm.weight`, [dimension], true],
+			[`model.layers.${layer}.mlp.gate_proj.weight`, [width, dimension], false],
+			[`model.layers.${layer}.mlp.up_proj.weight`, [width, dimension], false],
+			[`model.layers.${layer}.mlp.down_proj.weight`, [dimension, width], false],
+		]
+		for (const [name, shape, isNorm] of layerSpecs) {
+			const count = computeElements(shape)
+			const values = Float32Array.from({ length: count }, (_, index) =>
+				isNorm
+					? Math.fround(1 + 0.1 * Math.sin(index + layer))
+					: Math.fround((random() - 0.5) * 0.5),
+			)
+			entries.push({
+				name,
+				format: isNorm ? 'F32' : format,
+				shape,
+				bytes: encodeSafetensorsValues(values, isNorm ? 'F32' : format),
+			})
+		}
+	}
+	entries.push({
+		name: 'model.norm.weight',
+		format: 'F32',
+		shape: [dimension],
+		bytes: encodeSafetensorsValues(
+			Float32Array.from({ length: dimension }, (_, index) =>
+				Math.fround(1 + 0.05 * Math.cos(index)),
+			),
+			'F32',
+		),
+	})
+	const config = JSON.stringify({
+		architectures: ['LlamaForCausalLM'],
+		model_type: 'llama',
+		hidden_act: 'silu',
+		hidden_size: dimension,
+		intermediate_size: width,
+		num_attention_heads: queries,
+		num_key_value_heads: groups,
+		num_hidden_layers: layers,
+		vocab_size: vocabulary,
+		rope_theta: theta,
+		rms_norm_eps: epsilon,
+		max_position_embeddings: 64,
+		bos_token_id: 0,
+		eos_token_id: 0,
+		rope_scaling: null,
+		attention_bias: false,
+		tie_word_embeddings: true,
+	})
+	const tokenizer = JSON.stringify({
+		version: '1.0',
+		truncation: null,
+		padding: null,
+		added_tokens: [
+			{
+				id: 0,
+				content: '<|endoftext|>',
+				single_word: false,
+				lstrip: false,
+				rstrip: false,
+				normalized: false,
+				special: true,
+			},
+		],
+		normalizer: null,
+		pre_tokenizer: {
+			type: 'Sequence',
+			pretokenizers: [
+				{ type: 'Digits', individual_digits: true },
+				{ type: 'ByteLevel', add_prefix_space: false, trim_offsets: true, use_regex: true },
+			],
+		},
+		post_processor: null,
+		decoder: { type: 'ByteLevel', add_prefix_space: true, trim_offsets: true, use_regex: true },
+		model: {
+			type: 'BPE',
+			dropout: null,
+			unk_token: null,
+			continuing_subword_prefix: null,
+			end_of_word_suffix: null,
+			fuse_unk: false,
+			byte_fallback: false,
+			ignore_merges: false,
+			vocab: Object.fromEntries(vocabTokens.map((token, id) => [token, id])),
+			merges: [],
+		},
+	})
+	return {
+		architecture: resolved,
+		config,
+		tokenizer,
+		entries,
+		weights: buildSafetensors(entries, { format: 'pt' }),
+	}
+}
+
+/**
+ * Builds a virtual 0.8B-scale GGUF `ByteSourceInterface` whose header declares real tiny tensors
+ * followed by one large untargeted `F32` bulk tensor served from a single reusable 1 MiB slab.
+ */
+export function buildVirtualStreamingGGUFSource(
+	architecture: Architecture = TINY_ARCHITECTURE,
+	fillerRows = 200_000,
+): ByteSourceInterface {
+	const smallBytes = buildTinyBase(architecture)
+	const header = readGGUFHeader(smallBytes)
+	const smallData = smallBytes.subarray(header.offset)
+	const lastTensor = header.tensors.at(-1)
+	const bulkOffset =
+		lastTensor === undefined
+			? 0
+			: alignOffset(lastTensor.offset + computeTensorBytes(lastTensor), GGUF_ALIGNMENT)
+	const bulkTensor: GGUFTensor = {
+		name: 'untargeted.bulk.weight',
+		dimensions: [1024, fillerRows],
+		format: 'F32',
+		offset: bulkOffset,
+	}
+	const allTensors: readonly GGUFTensor[] = [...header.tensors, bulkTensor]
+	const headerRaw = joinBytes([
+		encodeGGUFNumbers('uint32', [GGUF_MAGIC, GGUF_VERSION]),
+		encodeGGUFBigInts('uint64', [BigInt(allTensors.length), BigInt(header.metadata.size)]),
+		...Array.from(header.metadata, ([key, value]) =>
+			joinBytes([encodeGGUFString(key), encodeGGUFValue(value)]),
+		),
+		...allTensors.map((tensor) => encodeGGUFTensor(tensor)),
+	])
+	const headerPadded = alignOffset(headerRaw.length, GGUF_ALIGNMENT)
+	const headerPad = new Uint8Array(headerPadded - headerRaw.length)
+	const bulkLeadPad = new Uint8Array(Math.max(0, bulkOffset - smallData.byteLength))
+	const prefix = joinBytes([headerRaw, headerPad, smallData, bulkLeadPad])
+	const bulkBytes = computeTensorBytes(bulkTensor)
+	const slab = new Uint8Array(1_048_576)
+	return {
+		size: prefix.byteLength + bulkBytes,
+		async read(offset: number, length: number): Promise<Uint8Array<ArrayBuffer>> {
+			if (offset + length <= prefix.byteLength) {
+				return new Uint8Array(prefix.subarray(offset, offset + length))
+			}
+			if (offset >= prefix.byteLength && length <= slab.byteLength) {
+				return slab.subarray(0, length)
+			}
+			const out = new Uint8Array(length)
+			if (offset < prefix.byteLength) {
+				const slice = prefix.subarray(offset, Math.min(prefix.byteLength, offset + length))
+				out.set(slice, 0)
+			}
+			return out
+		},
+	}
+}
+
+/**
+ * Builds a virtual 0.8B-scale safetensors `ByteSourceInterface` whose header declares real tiny
+ * layer tensors followed by one large untargeted `model.embed_tokens.weight` tensor served from a
+ * single reusable 1 MiB slab.
+ */
+export function buildVirtualStreamingSafetensorsSource(
+	architecture: Architecture = TINY_ARCHITECTURE,
+	fillerRows = 200_000,
+): ByteSourceInterface {
+	const smallBytes = buildSampleSafetensorsBase(architecture, 'F32')
+	const [tensors, dataStart] = readSafetensors(smallBytes)
+	const layerTensors = tensors.filter((tensor) => tensor.name !== 'model.embed_tokens.weight')
+	const smallChunks: Uint8Array[] = []
+	const headerEntries: Array<readonly [string, unknown]> = [['__metadata__', { format: 'pt' }]]
+	let offset = 0
+	for (let index = 0; index < layerTensors.length; index += 1) {
+		const tensor = layerTensors[index]
+		if (tensor === undefined) continue
+		const byteLength = computeTensorBytes(tensor)
+		smallChunks.push(
+			smallBytes.subarray(dataStart + tensor.offset, dataStart + tensor.offset + byteLength),
+		)
+		headerEntries.push([
+			tensor.name,
+			{
+				dtype: tensor.format,
+				shape: tensor.dimensions.toReversed(),
+				data_offsets: [offset, offset + byteLength],
+			},
+		])
+		offset += byteLength
+	}
+	const bulkBytes = fillerRows * 1024 * 4
+	headerEntries.push([
+		'model.embed_tokens.weight',
+		{ dtype: 'F32', shape: [fillerRows, 1024], data_offsets: [offset, offset + bulkBytes] },
+	])
+	const headerBytes = UTF8_ENCODER.encode(JSON.stringify(Object.fromEntries(headerEntries)))
+	const lengthPrefix = new Uint8Array(8)
+	new DataView(lengthPrefix.buffer).setBigUint64(0, BigInt(headerBytes.byteLength), true)
+	const prefix = joinBytes([lengthPrefix, headerBytes, ...smallChunks])
+	const slab = new Uint8Array(1_048_576)
+	return {
+		size: prefix.byteLength + bulkBytes,
+		async read(readOffset: number, length: number): Promise<Uint8Array<ArrayBuffer>> {
+			if (readOffset + length <= prefix.byteLength) {
+				return new Uint8Array(prefix.subarray(readOffset, readOffset + length))
+			}
+			if (readOffset >= prefix.byteLength && length <= slab.byteLength) {
+				return slab.subarray(0, length)
+			}
+			const out = new Uint8Array(length)
+			if (readOffset < prefix.byteLength) {
+				const slice = prefix.subarray(readOffset, Math.min(prefix.byteLength, readOffset + length))
+				out.set(slice, 0)
+			}
+			return out
+		},
+	}
+}
+
+/** Clones a `MatrixCase` with one observed outcome overwritten for negative-control testing. */
+export function cloneProvenanceCaseWithObserved(
+	entry: MatrixCase,
+	key: string,
+	value: MatrixValue,
+): MatrixCase {
+	return {
+		...entry,
+		observed: { ...entry.observed, [key]: value },
+	}
+}
+
+/** Lists every `from` and `to` store presence state modeled in the checkpoint matrix. */
+export const CHECKPOINT_MATRIX_PRESENCES: ReadonlyArray<'absent' | 'stored'> = Object.freeze([
+	'absent',
+	'stored',
+])
+
+/** Lists every store `event` modeled in the checkpoint matrix. */
+export const CHECKPOINT_MATRIX_EVENTS: ReadonlyArray<
+	'save' | 'load' | 'has' | 'list' | 'remove' | 'clear'
+> = Object.freeze(['save', 'load', 'has', 'list', 'remove', 'clear'])
+
+/** Lists every `idState` condition value modeled in the checkpoint matrix. */
+export const CHECKPOINT_MATRIX_ID_STATES: ReadonlyArray<
+	'valid' | 'empty' | 'traversal' | 'slash' | 'unsafe'
+> = Object.freeze(['valid', 'empty', 'traversal', 'slash', 'unsafe'])
+
+/** Lists every `signal` condition value modeled in the checkpoint matrix. */
+export const CHECKPOINT_MATRIX_SIGNALS: ReadonlyArray<'active' | 'aborted'> = Object.freeze([
+	'active',
+	'aborted',
+])
+
+/** Builds a valid sample training checkpoint for adapter or section mode with optional fold. */
+export function buildSampleCheckpoint(
+	options: {
+		readonly mode?: CheckpointMode
+		readonly fold?: number
+		readonly step?: number
+		readonly seed?: number
+	} = {},
+): Checkpoint {
+	const mode = options.mode ?? 'adapter'
+	const step = options.step ?? 0
+	const seed = options.seed ?? 17
+	const targetNames =
+		mode === 'adapter'
+			? ['blk.0.attn_q.lora_a', 'blk.0.attn_q.lora_b']
+			: ['blk.1.ffn_gate.weight', 'blk.1.ffn_down.weight']
+	const targets: readonly CheckpointTarget[] = targetNames.map((name, targetIndex) => {
+		const rows = 2
+		const columns = 3
+		const length = rows * columns
+		return {
+			name,
+			rows,
+			columns,
+			parameters: Float32Array.from({ length }, (_, index) =>
+				Math.fround(0.1 * (targetIndex + 1) * (index + 1)),
+			),
+			first: new Float32Array(length),
+			second: new Float32Array(length),
+		}
+	})
+	return {
+		mode,
+		base: 'a'.repeat(64),
+		dataset: 'b'.repeat(64),
+		step,
+		epoch: 0,
+		cursor: step * 2,
+		seed,
+		rng: seed >>> 0,
+		...(options.fold === undefined ? {} : { fold: options.fold }),
+		config: { rate: 0.01, rank: mode === 'adapter' ? 2 : 0, beta1: 0.9, beta2: 0.999 },
+		targets,
+	}
+}
+
+/** Runs one store lifecycle matrix case against a freshly seeded `CheckpointStoreInterface`. */
+export async function runCheckpointStoreMatrixCase(
+	backend: 'file' | 'indexeddb',
+	createStore: () => {
+		readonly store: CheckpointStoreInterface
+		readonly cleanup: () => Promise<void> | void
+	},
+	options: {
+		readonly from: 'absent' | 'stored'
+		readonly event: 'save' | 'load' | 'has' | 'list' | 'remove' | 'clear'
+		readonly idState: 'valid' | 'empty' | 'traversal' | 'slash' | 'unsafe'
+		readonly signal: 'active' | 'aborted'
+	},
+): Promise<MatrixCase> {
+	const idByState: Readonly<Record<string, string>> = {
+		valid: 'ckpt-run-1',
+		empty: '',
+		traversal: '../escape',
+		slash: 'nested/ckpt',
+		unsafe: 'bad:id',
+	}
+	const targetId = idByState[options.idState] ?? 'ckpt-run-1'
+	const validId = 'ckpt-run-1'
+	const bytes = buildCheckpointGGUF(buildSampleCheckpoint({ mode: 'adapter', step: 1 }))
+	const handle = createStore()
+	try {
+		if (options.from === 'stored') {
+			await handle.store.save({ id: validId, bytes })
+		}
+		const signal = options.signal === 'aborted' ? AbortSignal.abort() : undefined
+		const settled = await captureProduction(async (): Promise<string> => {
+			if (options.event === 'save') {
+				await handle.store.save({ id: targetId, bytes }, signal)
+				return 'saved'
+			}
+			if (options.event === 'load') {
+				const loaded = await handle.store.load(targetId, signal)
+				return loaded === undefined ? 'missing' : 'loaded'
+			}
+			if (options.event === 'has') {
+				const present = await handle.store.has(targetId, signal)
+				return present ? 'present' : 'absent'
+			}
+			if (options.event === 'remove') {
+				await handle.store.remove(targetId, signal)
+				return 'removed'
+			}
+			if (options.event === 'list') {
+				await handle.store.list(signal)
+				return 'listed'
+			}
+			await handle.store.clear(signal)
+			return 'cleared'
+		})
+		const outcome =
+			settled.status === 'fulfilled'
+				? settled.value
+				: isLearnError(settled.reason)
+					? settled.reason.code
+					: 'unexpected'
+		const to = (await handle.store.has(validId)) ? 'stored' : 'absent'
+		return {
+			label: `store/${backend}/${options.from}/${options.event}/${options.idState}/${options.signal}`,
+			subject: {
+				surface: 'store',
+				backend,
+				from: options.from,
+				event: options.event,
+				idState: options.idState,
+				signal: options.signal,
+			},
+			observed: { to, outcome },
+		}
+	} finally {
+		await handle.cleanup()
+	}
+}
+
+/** Collects deduplicated `MatrixCase` records across every store lifecycle combination. */
+export async function collectCheckpointStoreMatrixCases(
+	backend: 'file' | 'indexeddb',
+	createStore: () => {
+		readonly store: CheckpointStoreInterface
+		readonly cleanup: () => Promise<void> | void
+	},
+): Promise<readonly MatrixCase[]> {
+	const combinations = CHECKPOINT_MATRIX_PRESENCES.flatMap((from) =>
+		CHECKPOINT_MATRIX_EVENTS.flatMap((event) =>
+			CHECKPOINT_MATRIX_ID_STATES.flatMap((idState) =>
+				CHECKPOINT_MATRIX_SIGNALS.map((signal) => ({
+					from,
+					event,
+					idState,
+					signal,
+				})),
+			),
+		),
+	)
+	const cases: MatrixCase[] = []
+	for (const entry of combinations) {
+		cases.push(await runCheckpointStoreMatrixCase(backend, createStore, entry))
+	}
+	return filterMatrixDistinct(cases)
 }

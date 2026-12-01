@@ -238,7 +238,7 @@ export function buildByteStream(
  *
  * @example
  * ```ts
- * const stream = streamMergedSafetensors({ source, adapter })
+ * const stream = streamMergedSafetensors({ source, adapter, architecture })
  * ```
  */
 export function streamMergedSafetensors(
@@ -281,7 +281,7 @@ export function streamMergedGGUF(
  *
  * @example
  * ```ts
- * const file = await buildMergedSafetensorsFile({ source, adapter })
+ * const file = await buildMergedSafetensorsFile({ source, adapter, architecture })
  * file.name // 'model.safetensors'
  * ```
  */

@@ -4,8 +4,10 @@ import type { AdamState, Checkpoint, CheckpointTarget, TrainerSettings } from '@
 import { createConversation, isJudgeError } from '@orkestrel/agent'
 import { seededRandom } from '@orkestrel/contract'
 import {
+	Adapter,
 	buildGGUF,
 	buildHeadGGUF,
+	ChatTemplate,
 	computeTensorBytes,
 	createBackbone,
 	createHead,
@@ -13,6 +15,8 @@ import {
 	digestBytes,
 	GGUF_ALIGNMENT,
 	GGUF_KEYS,
+	importBase,
+	interleaveRotary,
 	isLearnError,
 	MemorySource,
 	readAdapter,
@@ -38,6 +42,7 @@ import {
 	buildSafetensors,
 	buildSplits,
 	CALIBRATION_PRIOR,
+	checkAdapterArchitecture,
 	checkCheckpointId,
 	checkFitJobs,
 	checkFitterContext,
@@ -69,6 +74,7 @@ import {
 	computeStandard,
 	countChanges,
 	countFlips,
+	deinterleaveRotary,
 	encodeSafetensorsValues,
 	encodeStates,
 	extractScores,
@@ -88,6 +94,7 @@ import {
 	peftToGGUF,
 	permuteDeltaPair,
 	permuteHeadBlocks,
+	permuteRotaryPair,
 	poolOutcomes,
 	readAdapterPEFT,
 	readCheckpointGGUF,
@@ -110,9 +117,12 @@ import {
 	buildJudgment,
 	buildQ80TinyBase,
 	buildSampleAdapter,
+	buildSampleLlamaHFCheckpoint,
 	buildSampleSafetensorsBase,
 	buildSeededGradients,
 	buildTinyBase,
+	buildVirtualStreamingGGUFSource,
+	buildVirtualStreamingSafetensorsSource,
 	CHOICE_QUESTION,
 	collectAsyncBytes,
 	computeBaselineGradient,
@@ -1432,6 +1442,53 @@ describe('traceHead', () => {
 		expect(isLearnError(badDepth) && badDepth.code).toBe('ARGUMENT')
 		expect(isLearnError(badScale) && badScale.code).toBe('ARGUMENT')
 	})
+
+	it('refuses non-finite matrix, bias, mean, scale, and calibration biases before running embeds', async () => {
+		const embeds = createRecorder<readonly [string]>()
+		const tableBackbone = createTableBackbone([['a', Float32Array.of(1, 2)]], {
+			layers: 2,
+			limit: 2,
+			record: embeds.handler,
+		})
+		const weights = {
+			matrix: Float32Array.of(1, 1, 0, 0),
+			bias: Float32Array.of(0, 0),
+			mean: Float32Array.of(0, 0),
+			scale: Float32Array.of(1, 1),
+		}
+		const record = {
+			base: TABLE_DIGEST,
+			depth: 1,
+			pooling: 'mean' as const,
+			signature: '1'.repeat(64),
+			labels: ['true', 'false'],
+			calibration: { temperature: 1, bias: [0, 0] },
+			dataset: '2'.repeat(64),
+			seed: 0,
+			metrics: { auc: 1 },
+		}
+		const invalidCases = [
+			{ record, weights: { ...weights, matrix: Float32Array.of(Number.NaN, 1, 0, 0) } },
+			{ record, weights: { ...weights, bias: Float32Array.of(Number.POSITIVE_INFINITY, 0) } },
+			{ record, weights: { ...weights, mean: Float32Array.of(Number.NEGATIVE_INFINITY, 0) } },
+			{ record, weights: { ...weights, scale: Float32Array.of(Number.NaN, 1) } },
+			{
+				record: { ...record, calibration: { temperature: 1, bias: [0, Number.NaN] } },
+				weights,
+			},
+			{
+				record: { ...record, calibration: { temperature: 1, bias: [Number.POSITIVE_INFINITY, 0] } },
+				weights,
+			},
+		]
+		for (const candidate of invalidCases) {
+			const outcome = await captureProduction(() =>
+				traceHead({ backbone: tableBackbone, ...candidate, state: 'a' }),
+			)
+			expect(extractCode(outcome)).toBe('ARGUMENT')
+		}
+		expect(embeds.count).toBe(0)
+	})
 })
 
 describe('countFlips', () => {
@@ -1571,6 +1628,26 @@ describe('checkRowProvenance', () => {
 		expect(isLearnError(inSource) && inSource.code).toBe('ARGUMENT')
 		expect(isLearnError(inSource) && inSource.context).toStrictEqual({ field: 'source', marker })
 	})
+
+	it.for([
+		'Open AI o3',
+		'GPT4o',
+		'gpt 4o-mini',
+		'GPT\u20114o',
+		'\uFF23\uFF4C\uFF41\uFF55\uFF44\uFF45',
+		'Clau\u200Bde',
+		'Gem\u00ADini',
+		'g\u0440t-4o',
+	])('refuses obfuscated or spaced hosted generator %o with the ARGUMENT code', (generator) => {
+		const error = captureError(() => checkRowProvenance({ ...localProvenance, generator }))
+		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+	})
+
+	it('admits local names containing non-token xai substrings such as taxaid-local', () => {
+		expect(() =>
+			checkRowProvenance({ ...localProvenance, generator: 'taxaid-local' }),
+		).not.toThrow()
+	})
 })
 
 describe('collectConversationRows', () => {
@@ -1635,9 +1712,38 @@ describe('collectConversationRows', () => {
 				{ template: templateSource, provenance },
 			]),
 		)
+		const nonArray = captureError(() =>
+			Reflect.apply(collectConversationRows, undefined, [
+				null,
+				{ template: templateSource, provenance },
+			]),
+		)
 		expect(isLearnError(hosted) && hosted.code).toBe('ARGUMENT')
 		expect(isLearnError(badTemplate) && badTemplate.code).toBe('FORMAT')
 		expect(isLearnError(badSnapshot) && badSnapshot.code).toBe('ARGUMENT')
+		expect(isLearnError(nonArray) && nonArray.code).toBe('ARGUMENT')
+	})
+
+	it('preserves multimodal image attachments matching ChatTemplate.render byte-for-byte', () => {
+		const multimodalTemplate =
+			'{% for m in messages %}{{ m.role }}:{% if m.content is string %}{{ m.content }}{% else %}{% for p in m.content %}[{{ p.type }}]{% endfor %}{% endif %}\n{% endfor %}{% if add_generation_prompt %}assistant:{% endif %}'
+		const conversation = createConversation({ id: 'conv-mm-1' })
+		conversation.add({ role: 'user', content: 'Look at chart', images: ['aW1hZ2U='] })
+		conversation.add({ role: 'assistant', content: 'Trend rises.' })
+		const snapshot = conversation.snapshot()
+
+		const rows = collectConversationRows([snapshot], {
+			template: multimodalTemplate,
+			provenance,
+		})
+		const chatTemplate = new ChatTemplate({ source: multimodalTemplate })
+		const expectedPrompt = chatTemplate.render(snapshot.messages.slice(0, 1), {
+			addGenerationPrompt: true,
+		})
+		expect(rows).toHaveLength(1)
+		expect(rows[0]?.prompt).toBe(expectedPrompt)
+		expect(rows[0]?.prompt).toBe('user:[image][text]assistant:')
+		expect(rows[0]?.completion).toBe('Trend rises.')
 	})
 
 	it('skips leading or empty assistant turns and returns an empty array for no snapshots', () => {
@@ -1657,13 +1763,24 @@ describe('checkCheckpointId', () => {
 		expect(() => checkCheckpointId('run-1.step_10')).not.toThrow()
 	})
 
-	it.for(['', '.hidden', '..', 'a/b', 'a\\b', 'a\0b'])(
-		'refuses invalid checkpoint identifier %o with ARGUMENT',
-		(id) => {
-			const error = captureError(() => checkCheckpointId(id))
-			expect(isLearnError(error) && error.code).toBe('ARGUMENT')
-		},
-	)
+	it.for([
+		'',
+		'.hidden',
+		'..',
+		'a/b',
+		'a\\b',
+		'a\0b',
+		'NUL',
+		'AUX',
+		'PRN',
+		'COM1',
+		'LPT1',
+		'nul.step1',
+		'con.2',
+	])('refuses invalid checkpoint identifier %o with ARGUMENT', (id) => {
+		const error = captureError(() => checkCheckpointId(id))
+		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+	})
 })
 
 describe('buildCheckpointGGUF', () => {
@@ -2135,6 +2252,84 @@ describe('permuteDeltaPair', () => {
 	})
 })
 
+describe('deinterleaveRotary', () => {
+	it('inverts interleaveRotary across even head widths, multiple heads, and multi-byte rows', () => {
+		for (const [heads, head, row] of [
+			[1, 4, 1],
+			[2, 6, 4],
+			[3, 8, 8],
+		] as const) {
+			const original = Uint8Array.from(
+				{ length: heads * head * row },
+				(_, index) => (index * 17 + 3) & 0xff,
+			)
+			const interleaved = interleaveRotary(original, heads, row)
+			expect(interleaved).not.toStrictEqual(original)
+			expect(deinterleaveRotary(interleaved, heads, row)).toStrictEqual(original)
+		}
+		const oddHead = captureError(() => deinterleaveRotary(new Uint8Array(6), 2, 1))
+		const badHeads = captureError(() => deinterleaveRotary(new Uint8Array(4), 0, 1))
+		expect(isLearnError(oddHead) && oddHead.code).toBe('ARGUMENT')
+		expect(isLearnError(badHeads) && badHeads.code).toBe('ARGUMENT')
+	})
+})
+
+describe('permuteRotaryPair', () => {
+	it('permutes llama attn_q and attn_k up rows invertibly while leaving ffn and qwen35 unchanged', () => {
+		const llamaAdapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q', 'attn_k', 'ffn_down'],
+		})
+		for (const target of ['attn_q', 'attn_k'] as const) {
+			const pair = requireValue(llamaAdapter.pairs.find((candidate) => candidate.target === target))
+			const toPeft = permuteRotaryPair(pair, TINY_ARCHITECTURE, false)
+			const backToGguf = permuteRotaryPair(toPeft, TINY_ARCHITECTURE, true)
+			expect(viewBytes(toPeft.up)).not.toStrictEqual(viewBytes(pair.up))
+			expect(viewBytes(backToGguf.up)).toStrictEqual(viewBytes(pair.up))
+		}
+		const ffn = requireValue(
+			llamaAdapter.pairs.find((candidate) => candidate.target === 'ffn_down'),
+		)
+		expect(permuteRotaryPair(ffn, TINY_ARCHITECTURE, false)).toBe(ffn)
+
+		const qwenAdapter = buildSampleAdapter(TINY_HYBRID_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q', 'attn_k'],
+		})
+		const qwenQ = requireValue(qwenAdapter.pairs.find((candidate) => candidate.target === 'attn_q'))
+		expect(permuteRotaryPair(qwenQ, TINY_HYBRID_ARCHITECTURE, false)).toBe(qwenQ)
+		expect(permuteRotaryPair(qwenQ, TINY_HYBRID_ARCHITECTURE, true)).toBe(qwenQ)
+
+		const mismatchedRows = captureError(() =>
+			permuteRotaryPair(
+				requireValue(llamaAdapter.pairs.find((candidate) => candidate.target === 'attn_q')),
+				{ ...TINY_ARCHITECTURE, queries: 4 },
+				false,
+			),
+		)
+		expect(isLearnError(mismatchedRows) && mismatchedRows.code).toBe('BINDING')
+	})
+})
+
+describe('checkAdapterArchitecture', () => {
+	it('refuses omitted architecture on llama attn_q/attn_k and qwen35 DeltaNet targets while admitting others', () => {
+		expect(() => checkAdapterArchitecture('llama', ['ffn_down', 'attn_v'], undefined)).not.toThrow()
+		expect(() =>
+			checkAdapterArchitecture('qwen35', ['attn_q', 'ffn_down'], undefined),
+		).not.toThrow()
+		for (const target of ['attn_q', 'attn_k'] as const) {
+			const error = captureError(() => checkAdapterArchitecture('llama', [target], undefined))
+			expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+		}
+		for (const target of ['attn_qkv', 'attn_gate', 'ssm_alpha', 'ssm_beta', 'ssm_out'] as const) {
+			const error = captureError(() => checkAdapterArchitecture('qwen35', [target], undefined))
+			expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+		}
+	})
+})
+
 describe('addLoRAStrip', () => {
 	it('adds scaled low-rank deltas in Float64 with Math.fround stores across strips', () => {
 		const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
@@ -2230,9 +2425,39 @@ describe('buildAdapterGGUF, buildAdapterPEFT, readAdapterPEFT, ggufToPEFT, and p
 		)
 		expect(fromAlias).toStrictEqual(gguf)
 
-		// Planted negative control 1: skipping the 4B value-head permutation on import breaks bit-identity.
-		const skippedPermutation = await peftToGGUF(peft, { family: 'qwen35' })
-		expect(skippedPermutation).not.toStrictEqual(gguf)
+		// Planted negative control 1: omitting architecture on qwen35 DeltaNet or llama attn_q/attn_k fails ARGUMENT across all 5 entry points.
+		const llamaAdapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q', 'attn_k'],
+		})
+		const llamaGguf = buildAdapterGGUF(llamaAdapter)
+		const llamaPeft = buildAdapterPEFT(llamaAdapter, { architecture: TINY_ARCHITECTURE })
+		const llamaStBase = buildSampleSafetensorsBase(TINY_ARCHITECTURE, 'F32')
+		const qwenStBase = buildSampleSafetensorsBase(QWEN35_4B_SAMPLE_ARCHITECTURE, 'F32')
+
+		for (const outcome of [
+			await captureProduction(() => Promise.resolve(buildAdapterPEFT(adapter4b))),
+			await captureProduction(() => readAdapterPEFT(peft, { family: 'qwen35' })),
+			await captureProduction(() => ggufToPEFT(gguf, { family: 'qwen35' })),
+			await captureProduction(() => peftToGGUF(peft, { family: 'qwen35' })),
+			await captureProduction(() =>
+				collectAsyncBytes(
+					mergeSafetensors({ source: new MemorySource(qwenStBase), adapter: adapter4b }),
+				),
+			),
+			await captureProduction(() => Promise.resolve(buildAdapterPEFT(llamaAdapter))),
+			await captureProduction(() => readAdapterPEFT(llamaPeft, { family: 'llama' })),
+			await captureProduction(() => ggufToPEFT(llamaGguf, { family: 'llama' })),
+			await captureProduction(() => peftToGGUF(llamaPeft, { family: 'llama' })),
+			await captureProduction(() =>
+				collectAsyncBytes(
+					mergeSafetensors({ source: new MemorySource(llamaStBase), adapter: llamaAdapter }),
+				),
+			),
+		]) {
+			expect(extractCode(outcome)).toBe('ARGUMENT')
+		}
 
 		// Planted negative control 2: swapping shape reversal on rectangular rank-4 lora_A fails FORMAT.
 		const firstA = requireValue(tensors.find((tensor) => tensor.name.endsWith('.lora_A.weight')))
@@ -2256,6 +2481,198 @@ describe('buildAdapterGGUF, buildAdapterPEFT, readAdapterPEFT, ggufToPEFT, and p
 			),
 		)
 		expect(extractCode(swappedOutcome)).toBe('FORMAT')
+	})
+
+	it('proves external Hugging Face split-half semantic equivalence on head=4 llama for peftToGGUF and mergeSafetensors', async () => {
+		const hf = buildSampleLlamaHFCheckpoint({ ...TINY_ARCHITECTURE, layers: 1 }, 'F32', 8101)
+		const rank = 2
+		const alpha = 4
+		const factor = alpha / rank
+		// Construct external HF PEFT lora_A and lora_B directly in split-half NeoX coordinates with distinct rotary rows 1 and 2.
+		const qDown = Float32Array.from({ length: rank * hf.architecture.dimension }, (_, i) =>
+			Math.fround(0.3 * Math.sin(i * 1.3 + 0.5)),
+		)
+		const qUpHF = Float32Array.of(
+			0.2,
+			-0.3,
+			0.9,
+			0.4,
+			-0.7,
+			0.3,
+			0.1,
+			-0.5,
+			-0.4,
+			0.6,
+			0.8,
+			-0.2,
+			-0.6,
+			0.5,
+			0.3,
+			-0.1,
+		)
+		const kDown = Float32Array.from({ length: rank * hf.architecture.dimension }, (_, i) =>
+			Math.fround(0.25 * Math.cos(i * 1.1 + 0.2)),
+		)
+		const kUpHF = Float32Array.of(0.5, -0.2, -0.8, 0.6, 0.7, 0.4, -0.3, 0.9)
+		const peftBundle = {
+			config: {
+				peft_type: 'LORA' as const,
+				r: rank,
+				lora_alpha: alpha,
+				target_modules: ['q_proj', 'k_proj'],
+				bias: 'none' as const,
+				use_rslora: false as const,
+				use_dora: false as const,
+			},
+			weights: buildSafetensors(
+				[
+					{
+						name: `${PEFT_LAYERS_PREFIX}0.self_attn.q_proj.lora_A.weight`,
+						format: 'F32',
+						shape: [rank, hf.architecture.dimension],
+						bytes: encodeSafetensorsValues(qDown, 'F32'),
+					},
+					{
+						name: `${PEFT_LAYERS_PREFIX}0.self_attn.q_proj.lora_B.weight`,
+						format: 'F32',
+						shape: [hf.architecture.queries * hf.architecture.head, rank],
+						bytes: encodeSafetensorsValues(qUpHF, 'F32'),
+					},
+					{
+						name: `${PEFT_LAYERS_PREFIX}0.self_attn.k_proj.lora_A.weight`,
+						format: 'F32',
+						shape: [rank, hf.architecture.dimension],
+						bytes: encodeSafetensorsValues(kDown, 'F32'),
+					},
+					{
+						name: `${PEFT_LAYERS_PREFIX}0.self_attn.k_proj.lora_B.weight`,
+						format: 'F32',
+						shape: [hf.architecture.groups * hf.architecture.head, rank],
+						bytes: encodeSafetensorsValues(kUpHF, 'F32'),
+					},
+				],
+				{ format: 'pt' },
+			),
+		}
+
+		// Reference path: merge W_hf + (alpha / r) * (B_hf @ A_hf) in HF split-half layout, then importBase.
+		const mergedHFEntries = hf.entries.map((entry) => {
+			if (entry.name === 'model.layers.0.self_attn.q_proj.weight') {
+				const merged = addLoRAStrip(
+					widenTensor(entry.bytes, entry.format),
+					{
+						name: 'blk.0.attn_q.weight',
+						layer: 0,
+						group: 'attention',
+						slot: 'query',
+						target: 'attn_q',
+						columns: hf.architecture.dimension,
+						rows: hf.architecture.queries * hf.architecture.head,
+						rank,
+						alpha,
+						down: qDown,
+						up: qUpHF,
+					},
+					0,
+					hf.architecture.queries * hf.architecture.head,
+					factor,
+				)
+				return { ...entry, bytes: encodeSafetensorsValues(merged, entry.format) }
+			}
+			if (entry.name === 'model.layers.0.self_attn.k_proj.weight') {
+				const merged = addLoRAStrip(
+					widenTensor(entry.bytes, entry.format),
+					{
+						name: 'blk.0.attn_k.weight',
+						layer: 0,
+						group: 'attention',
+						slot: 'key',
+						target: 'attn_k',
+						columns: hf.architecture.dimension,
+						rows: hf.architecture.groups * hf.architecture.head,
+						rank,
+						alpha,
+						down: kDown,
+						up: kUpHF,
+					},
+					0,
+					hf.architecture.groups * hf.architecture.head,
+					factor,
+				)
+				return { ...entry, bytes: encodeSafetensorsValues(merged, entry.format) }
+			}
+			return entry
+		})
+		const baseGGUF = importBase(hf.weights, hf.tokenizer, hf.config)
+		const refGGUF = importBase(
+			buildSafetensors(mergedHFEntries, { format: 'pt' }),
+			hf.tokenizer,
+			hf.config,
+		)
+		const convertedGGUF = await peftToGGUF(peftBundle, { architecture: hf.architecture })
+		const adapter = new Adapter(await readAdapter(new MemorySource(convertedGGUF)))
+		const mergedSafetensors = await collectAsyncBytes(
+			mergeSafetensors({
+				source: new MemorySource(hf.weights),
+				adapter,
+				architecture: hf.architecture,
+			}),
+		)
+		const reimportedMergedGGUF = importBase(mergedSafetensors, hf.tokenizer, hf.config)
+		const mergedGGUF = await collectAsyncBytes(
+			mergeGGUF({ source: new MemorySource(baseGGUF), adapter, format: 'F32' }),
+		)
+
+		const baseBackbone = await createBackbone(new MemorySource(baseGGUF), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		const refBackbone = await createBackbone(new MemorySource(refGGUF), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		const dynamicBackbone = await createBackbone(new MemorySource(baseGGUF), {
+			executor: createSerialExecutor(),
+			strict: true,
+			adapter,
+		})
+		const stMergedBackbone = await createBackbone(new MemorySource(reimportedMergedGGUF), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		const ggufMergedBackbone = await createBackbone(new MemorySource(mergedGGUF), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const tokens = [1, 45, 90, 120]
+			const baseLogits = await baseBackbone.predict(tokens)
+			const refLogits = await refBackbone.predict(tokens)
+			const dynamicLogits = await dynamicBackbone.predict(tokens)
+			const stMergedLogits = await stMergedBackbone.predict(tokens)
+			const ggufMergedLogits = await ggufMergedBackbone.predict(tokens)
+
+			const peftGap = Math.max(
+				...Array.from(refLogits, (value, index) => Math.abs(value - (dynamicLogits[index] ?? 0))),
+			)
+			const mergeGap = Math.max(
+				...Array.from(ggufMergedLogits, (value, index) =>
+					Math.abs(value - (stMergedLogits[index] ?? 0)),
+				),
+			)
+			const shiftFromBase = Math.max(
+				...Array.from(baseLogits, (value, index) => Math.abs(value - (refLogits[index] ?? 0))),
+			)
+			expect(shiftFromBase).toBeGreaterThan(1e-2)
+			expect(peftGap).toBeLessThan(1e-5)
+			expect(mergeGap).toBeLessThan(1e-5)
+		} finally {
+			await baseBackbone.destroy()
+			await refBackbone.destroy()
+			await dynamicBackbone.destroy()
+			await stMergedBackbone.destroy()
+			await ggufMergedBackbone.destroy()
+		}
 	})
 })
 
@@ -2311,6 +2728,7 @@ describe('mergeSafetensors', () => {
 				mergeSafetensors({
 					source: new MemorySource(baseBytes),
 					adapter,
+					architecture: TINY_ARCHITECTURE,
 					scale: 0,
 					chunk: 16,
 					strip: 2,
@@ -2322,6 +2740,7 @@ describe('mergeSafetensors', () => {
 				mergeSafetensors({
 					source: new MemorySource(baseBytes),
 					adapter,
+					architecture: TINY_ARCHITECTURE,
 					scale: 1,
 					chunk: 16,
 					strip: 2,
@@ -2366,6 +2785,36 @@ describe('mergeSafetensors', () => {
 			)
 		},
 	)
+
+	it('bounds peak RSS delta under 250 MiB across a 0.8B-scale streaming safetensors merge sink', async () => {
+		const source = buildVirtualStreamingSafetensorsSource(TINY_ARCHITECTURE, 200_000)
+		const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q', 'ffn_down'],
+		})
+		const startRss = process.memoryUsage().rss
+		const metrics = { peakRss: startRss, writes: 0 }
+		const written = await writeByteSink(
+			mergeSafetensors({
+				source,
+				adapter,
+				architecture: TINY_ARCHITECTURE,
+				chunk: 1_048_576,
+			}),
+			{
+				write() {
+					metrics.writes += 1
+					metrics.peakRss = Math.max(metrics.peakRss, process.memoryUsage().rss)
+				},
+				close() {},
+			},
+		)
+		const peakDelta = metrics.peakRss - startRss
+		expect(metrics.writes).toBeGreaterThan(700)
+		expect(written).toBeGreaterThan(750 * 1024 * 1024)
+		expect(peakDelta).toBeLessThan(250 * 1024 * 1024)
+	})
 })
 
 describe('mergeGGUF', () => {
@@ -2448,5 +2897,36 @@ describe('mergeGGUF', () => {
 				await mergedBackbone.destroy()
 			}
 		}
+	})
+
+	it('bounds peak RSS delta under 150 MiB and total RSS under 512 MiB across a 0.8B-scale streaming GGUF merge sink', async () => {
+		const source = buildVirtualStreamingGGUFSource(TINY_ARCHITECTURE, 200_000)
+		const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q', 'ffn_down'],
+		})
+		const startRss = process.memoryUsage().rss
+		const metrics = { peakRss: startRss, writes: 0 }
+		const written = await writeByteSink(
+			mergeGGUF({
+				source,
+				adapter,
+				format: 'F32',
+				chunk: 1_048_576,
+			}),
+			{
+				write() {
+					metrics.writes += 1
+					metrics.peakRss = Math.max(metrics.peakRss, process.memoryUsage().rss)
+				},
+				close() {},
+			},
+		)
+		const peakDelta = metrics.peakRss - startRss
+		expect(metrics.writes).toBeGreaterThan(700)
+		expect(written).toBeGreaterThan(750 * 1024 * 1024)
+		expect(peakDelta).toBeLessThan(150 * 1024 * 1024)
+		expect(metrics.peakRss).toBeLessThan(512 * 1024 * 1024)
 	})
 })

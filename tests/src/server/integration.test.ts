@@ -6,6 +6,7 @@ import {
 	createRecorder,
 	requireValue,
 	scanMatrixCases,
+	scanMatrixIdle,
 	scanMatrixSilent,
 } from '@orkestrel/test'
 import { createScratch, readMatrix } from '@orkestrel/test/server'
@@ -26,7 +27,10 @@ import {
 	buildClusterRows,
 	buildFitContext,
 	buildFoldJobs,
+	buildSampleCheckpoint,
 	buildTinyBase,
+	cloneProvenanceCaseWithObserved,
+	collectCheckpointStoreMatrixCases,
 	createTableBackbone,
 	extractCode,
 	FITTER_CASES,
@@ -44,13 +48,7 @@ import {
 	viewHeadBytes,
 	viewWeightBytes,
 } from '../../setup.js'
-import {
-	buildSampleCheckpoint,
-	cloneProvenanceCaseWithObserved,
-	collectCheckpointStoreMatrixCases,
-	PROVENANCE_MATRIX_DIRECTORY,
-	runCheckpointAdamSchedule,
-} from '../../setupServer.js'
+import { PROVENANCE_MATRIX_DIRECTORY, runCheckpointAdamSchedule } from '../../setupServer.js'
 
 const BASE = buildTinyBase()
 const CASES = FITTER_CASES.map((fitterCase) => [fitterCase.classes, fitterCase] as const)
@@ -345,6 +343,7 @@ describe('FileCheckpointStore persistence, resume, and matrix lifecycle', () => 
 					cleanup: () => runScratch.destroy(),
 				}
 			})
+			expect(cases).toHaveLength(120)
 			expect(scanMatrixCases(CHECKPOINT_MATRIX, cases, 'today')).toStrictEqual([])
 			expect(scanMatrixCases(CHECKPOINT_MATRIX, cases, 'ruled')).toStrictEqual([])
 			expect(
@@ -355,6 +354,19 @@ describe('FileCheckpointStore persistence, resume, and matrix lifecycle', () => 
 					'today',
 				),
 			).toStrictEqual([])
+			expect(
+				scanMatrixIdle(
+					CHECKPOINT_MATRIX,
+					cases.map((entry) => entry.subject),
+					'today',
+				).map((finding) => finding.id),
+			).toStrictEqual([
+				'checkpoint-1',
+				'checkpoint-2',
+				'checkpoint-3',
+				'checkpoint-4',
+				'checkpoint-5',
+			])
 
 			const missingCase = requireValue(
 				cases.find((entry) => entry.label === 'store/file/absent/load/valid/active'),

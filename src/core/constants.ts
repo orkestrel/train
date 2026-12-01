@@ -579,16 +579,19 @@ export const CHECKPOINT_TENSOR_PREFIXES = Object.freeze({
  *
  * @remarks
  * Admits 1 to 128 ASCII letters, digits, underscores, hyphens, and interior single periods, while
- * refusing empty strings, `.`, `..`, path separators, NUL bytes, and trailing or repeated periods.
+ * refusing empty strings, `.`, `..`, path separators, NUL bytes, trailing or repeated periods, and
+ * case-insensitive Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`,
+ * `LPT1`–`LPT9`, bare or before `.`).
  *
  * @example
  * ```ts
  * CHECKPOINT_ID_PATTERN.test('run-1.step_10') // true
  * CHECKPOINT_ID_PATTERN.test('../escape') // false
+ * CHECKPOINT_ID_PATTERN.test('nul.step1') // false
  * ```
  */
 export const CHECKPOINT_ID_PATTERN: RegExp = Object.freeze(
-	/^[A-Za-z0-9](?:[A-Za-z0-9_-]|\.(?=[A-Za-z0-9_-])){0,127}$/u,
+	/^(?!(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])(?:\.|$))[A-Za-z0-9](?:[A-Za-z0-9_-]|\.(?=[A-Za-z0-9_-])){0,127}$/u,
 )
 
 /**

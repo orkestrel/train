@@ -10,7 +10,6 @@ import type {
 import type {
 	Checkpoint,
 	CheckpointMode,
-	CheckpointStoreInterface,
 	CheckpointTarget,
 	RowProvenance,
 	SafetensorsWriteEntry,
@@ -18,14 +17,20 @@ import type {
 } from '@src/core'
 import { createConversation } from '@orkestrel/agent'
 import {
+	Adapter,
 	alignOffset,
 	buildGGUF,
 	computeTensorBytes,
+	createBackbone,
+	createSerialExecutor,
 	GGUF_ALIGNMENT,
+	importBase,
 	isLearnError,
 	MemorySource,
+	readAdapter,
 	readGGUFHeader,
 	readSafetensors,
+	widenTensor,
 } from '@orkestrel/learn'
 import {
 	createAtom,
@@ -40,6 +45,7 @@ import {
 	requireValue,
 } from '@orkestrel/test'
 import {
+	addLoRAStrip,
 	admitRows,
 	assignFolds,
 	buildAdapterGGUF,
@@ -50,6 +56,8 @@ import {
 	CHECKPOINT_VERSION,
 	checkFolds,
 	collectConversationRows,
+	deinterleaveRotary,
+	encodeSafetensorsValues,
 	ggufToPEFT,
 	inferRowLabels,
 	inferStrata,
@@ -65,8 +73,11 @@ import {
 } from '@src/core'
 import {
 	buildSampleAdapter,
-	buildSampleSafetensorsBase,
+	buildSampleCheckpoint,
+	buildSampleLlamaHFCheckpoint,
 	buildTinyBase,
+	CHECKPOINT_MATRIX_ID_STATES,
+	CHECKPOINT_MATRIX_SIGNALS,
 	CHOICE_QUESTION,
 	collectAsyncBytes,
 	createTableBackbone,
@@ -386,18 +397,6 @@ export function cloneProvenanceMatrixWithConflict(
 	}
 }
 
-/** Clones a `MatrixCase` with one observed outcome overwritten for negative-control testing. */
-export function cloneProvenanceCaseWithObserved(
-	entry: MatrixCase,
-	key: string,
-	value: MatrixValue,
-): MatrixCase {
-	return {
-		...entry,
-		observed: { ...entry.observed, [key]: value },
-	}
-}
-
 /** Clones a matrix with one row's `why` prose rewritten for ungrounded-prose negative controls. */
 export function cloneProvenanceMatrixWithWhy(matrix: Matrix, id: string, why: string): Matrix {
 	return {
@@ -441,28 +440,6 @@ export const CHECKPOINT_MATRIX_BACKENDS: ReadonlyArray<'file' | 'indexeddb'> = O
 	'indexeddb',
 ])
 
-/** Lists every `from` and `to` store presence state modeled in the checkpoint matrix. */
-export const CHECKPOINT_MATRIX_PRESENCES: ReadonlyArray<'absent' | 'stored'> = Object.freeze([
-	'absent',
-	'stored',
-])
-
-/** Lists every store `event` modeled in the checkpoint matrix. */
-export const CHECKPOINT_MATRIX_EVENTS: ReadonlyArray<
-	'save' | 'load' | 'has' | 'list' | 'remove' | 'clear'
-> = Object.freeze(['save', 'load', 'has', 'list', 'remove', 'clear'])
-
-/** Lists every `idState` condition value modeled in the checkpoint matrix. */
-export const CHECKPOINT_MATRIX_ID_STATES: ReadonlyArray<
-	'valid' | 'empty' | 'traversal' | 'slash' | 'unsafe'
-> = Object.freeze(['valid', 'empty', 'traversal', 'slash', 'unsafe'])
-
-/** Lists every `signal` condition value modeled in the checkpoint matrix. */
-export const CHECKPOINT_MATRIX_SIGNALS: ReadonlyArray<'active' | 'aborted'> = Object.freeze([
-	'active',
-	'aborted',
-])
-
 /** Maps checkpoint matrix `why` prose concepts to the condition columns that must ground them. */
 export const CHECKPOINT_SPOKEN_RULES: ReadonlyArray<
 	readonly [pattern: RegExp, fields: readonly string[]]
@@ -482,52 +459,6 @@ export const CHECKPOINT_SPOKEN_RULES: ReadonlyArray<
 		['event'],
 	],
 ])
-
-/** Builds a valid sample training checkpoint for adapter or section mode with optional fold. */
-export function buildSampleCheckpoint(
-	options: {
-		readonly mode?: CheckpointMode
-		readonly fold?: number
-		readonly step?: number
-		readonly seed?: number
-	} = {},
-): Checkpoint {
-	const mode = options.mode ?? 'adapter'
-	const step = options.step ?? 0
-	const seed = options.seed ?? 17
-	const targetNames =
-		mode === 'adapter'
-			? ['blk.0.attn_q.lora_a', 'blk.0.attn_q.lora_b']
-			: ['blk.1.ffn_gate.weight', 'blk.1.ffn_down.weight']
-	const targets: readonly CheckpointTarget[] = targetNames.map((name, targetIndex) => {
-		const rows = 2
-		const columns = 3
-		const length = rows * columns
-		return {
-			name,
-			rows,
-			columns,
-			parameters: Float32Array.from({ length }, (_, index) =>
-				Math.fround(0.1 * (targetIndex + 1) * (index + 1)),
-			),
-			first: new Float32Array(length),
-			second: new Float32Array(length),
-		}
-	})
-	return {
-		mode,
-		base: 'a'.repeat(64),
-		dataset: 'b'.repeat(64),
-		step,
-		epoch: 0,
-		cursor: step * 2,
-		seed,
-		rng: seed >>> 0,
-		...(options.fold === undefined ? {} : { fold: options.fold }),
-		config: { rate: 0.01, rank: mode === 'adapter' ? 2 : 0, beta1: 0.9, beta2: 0.999 },
-		targets,
-	}
-}
 
 /** Builds GGUF checkpoint bytes matching a declared `format` condition for codec matrix proofs. */
 export function buildCorruptCheckpointBytes(options: {
@@ -710,111 +641,6 @@ export function buildCheckpointStoreGuards(): readonly MatrixSubject[] {
 	)
 }
 
-/** Runs one store lifecycle matrix case against a freshly seeded `CheckpointStoreInterface`. */
-export async function runCheckpointStoreMatrixCase(
-	backend: 'file' | 'indexeddb',
-	createStore: () => {
-		readonly store: CheckpointStoreInterface
-		readonly cleanup: () => Promise<void> | void
-	},
-	options: {
-		readonly from: 'absent' | 'stored'
-		readonly event: 'save' | 'load' | 'has' | 'list' | 'remove' | 'clear'
-		readonly idState: 'valid' | 'empty' | 'traversal' | 'slash' | 'unsafe'
-		readonly signal: 'active' | 'aborted'
-	},
-): Promise<MatrixCase> {
-	const idByState: Readonly<Record<string, string>> = {
-		valid: 'ckpt-run-1',
-		empty: '',
-		traversal: '../escape',
-		slash: 'nested/ckpt',
-		unsafe: 'bad:id',
-	}
-	const targetId = idByState[options.idState] ?? 'ckpt-run-1'
-	const validId = 'ckpt-run-1'
-	const bytes = buildCheckpointGGUF(buildSampleCheckpoint({ mode: 'adapter', step: 1 }))
-	const handle = createStore()
-	try {
-		if (options.from === 'stored') {
-			await handle.store.save({ id: validId, bytes })
-		}
-		const signal = options.signal === 'aborted' ? AbortSignal.abort() : undefined
-		const settled = await captureProduction(async (): Promise<string> => {
-			if (options.event === 'save') {
-				await handle.store.save({ id: targetId, bytes }, signal)
-				return 'saved'
-			}
-			if (options.event === 'load') {
-				const loaded = await handle.store.load(targetId, signal)
-				return loaded === undefined ? 'missing' : 'loaded'
-			}
-			if (options.event === 'has') {
-				const present = await handle.store.has(targetId, signal)
-				return present ? 'present' : 'absent'
-			}
-			if (options.event === 'remove') {
-				await handle.store.remove(targetId, signal)
-				return 'removed'
-			}
-			if (options.event === 'list') {
-				await handle.store.list(signal)
-				return 'listed'
-			}
-			await handle.store.clear(signal)
-			return 'cleared'
-		})
-		const outcome =
-			settled.status === 'fulfilled'
-				? settled.value
-				: isLearnError(settled.reason)
-					? settled.reason.code
-					: 'unexpected'
-		const to = (await handle.store.has(validId)) ? 'stored' : 'absent'
-		return {
-			label: `store/${backend}/${options.from}/${options.event}/${options.idState}/${options.signal}`,
-			subject: {
-				surface: 'store',
-				backend,
-				from: options.from,
-				event: options.event,
-				idState: options.idState,
-				signal: options.signal,
-			},
-			observed: { to, outcome },
-		}
-	} finally {
-		await handle.cleanup()
-	}
-}
-
-/** Collects deduplicated `MatrixCase` records across every store lifecycle combination. */
-export async function collectCheckpointStoreMatrixCases(
-	backend: 'file' | 'indexeddb',
-	createStore: () => {
-		readonly store: CheckpointStoreInterface
-		readonly cleanup: () => Promise<void> | void
-	},
-): Promise<readonly MatrixCase[]> {
-	const combinations = CHECKPOINT_MATRIX_PRESENCES.flatMap((from) =>
-		CHECKPOINT_MATRIX_EVENTS.flatMap((event) =>
-			CHECKPOINT_MATRIX_ID_STATES.flatMap((idState) =>
-				CHECKPOINT_MATRIX_SIGNALS.map((signal) => ({
-					from,
-					event,
-					idState,
-					signal,
-				})),
-			),
-		),
-	)
-	const cases: MatrixCase[] = []
-	for (const entry of combinations) {
-		cases.push(await runCheckpointStoreMatrixCase(backend, createStore, entry))
-	}
-	return filterMatrixDistinct(cases)
-}
-
 /**
  * Runs `steps` deterministic Adam + Mulberry32 RNG + cursor updates on a checkpoint, returning
  * the advanced checkpoint state.
@@ -966,6 +792,102 @@ export async function runAdapterBijectionMatrixCase(options: {
 		settled.status === 'fulfilled' &&
 		settled.value.byteLength === ggufBytes.byteLength &&
 		settled.value.every((byte, index) => byte === ggufBytes[index])
+	if (settled.status === 'fulfilled' && sameBytes && options.family === 'llama') {
+		const hf = buildSampleLlamaHFCheckpoint({ ...TINY_ARCHITECTURE, layers: 1 }, 'F32', 7101)
+		const llamaAdapter = buildSampleAdapter(hf.architecture, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q', 'attn_k'],
+		})
+		const llamaBundle = await ggufToPEFT(buildAdapterGGUF(llamaAdapter), {
+			architecture: hf.architecture,
+		})
+		const [peftTensors, peftOffset] = readSafetensors(llamaBundle.weights)
+		const qPair = requireValue(llamaAdapter.pairs.find((pair) => pair.target === 'attn_q'))
+		const kPair = requireValue(llamaAdapter.pairs.find((pair) => pair.target === 'attn_k'))
+		const qB = requireValue(
+			peftTensors.find((tensor) => tensor.name.endsWith('self_attn.q_proj.lora_B.weight')),
+		)
+		const kB = requireValue(
+			peftTensors.find((tensor) => tensor.name.endsWith('self_attn.k_proj.lora_B.weight')),
+		)
+		const qPeftBytes = llamaBundle.weights.subarray(
+			peftOffset + qB.offset,
+			peftOffset + qB.offset + computeTensorBytes(qB),
+		)
+		const kPeftBytes = llamaBundle.weights.subarray(
+			peftOffset + kB.offset,
+			peftOffset + kB.offset + computeTensorBytes(kB),
+		)
+		const qExpected = deinterleaveRotary(
+			new Uint8Array(qPair.up.buffer, qPair.up.byteOffset, qPair.up.byteLength),
+			hf.architecture.queries,
+			qPair.rank * 4,
+		)
+		const kExpected = deinterleaveRotary(
+			new Uint8Array(kPair.up.buffer, kPair.up.byteOffset, kPair.up.byteLength),
+			hf.architecture.groups,
+			kPair.rank * 4,
+		)
+		const layoutMatches =
+			qPeftBytes.every((byte, index) => byte === qExpected[index]) &&
+			kPeftBytes.every((byte, index) => byte === kExpected[index]) &&
+			!qPeftBytes.every(
+				(byte, index) =>
+					byte === new Uint8Array(qPair.up.buffer, qPair.up.byteOffset, qPair.up.byteLength)[index],
+			)
+		// Prove external Hugging Face split-half forward equivalence through importBase + Backbone.
+		const mergedEntries: readonly SafetensorsWriteEntry[] = hf.entries.map((entry) => {
+			const match =
+				entry.name === 'model.layers.0.self_attn.q_proj.weight'
+					? { pair: qPair, up: new Float32Array(qExpected.buffer) }
+					: entry.name === 'model.layers.0.self_attn.k_proj.weight'
+						? { pair: kPair, up: new Float32Array(kExpected.buffer) }
+						: undefined
+			if (match === undefined) return entry
+			const merged = addLoRAStrip(
+				widenTensor(entry.bytes, entry.format),
+				{ ...match.pair, up: match.up },
+				0,
+				match.pair.rows,
+				match.pair.alpha / match.pair.rank,
+			)
+			return { ...entry, bytes: encodeSafetensorsValues(merged, entry.format) }
+		})
+		const convertedGGUF = await peftToGGUF(llamaBundle, { architecture: hf.architecture })
+		const dynamicAdapter = new Adapter(await readAdapter(new MemorySource(convertedGGUF)))
+		const refBackbone = await createBackbone(
+			new MemorySource(
+				importBase(buildSafetensors(mergedEntries, { format: 'pt' }), hf.tokenizer, hf.config),
+			),
+			{ executor: createSerialExecutor(), strict: true },
+		)
+		const dynamicBackbone = await createBackbone(
+			new MemorySource(importBase(hf.weights, hf.tokenizer, hf.config)),
+			{ executor: createSerialExecutor(), strict: true, adapter: dynamicAdapter },
+		)
+		try {
+			const tokens = [1, 45, 90, 120]
+			const refLogits = await refBackbone.predict(tokens)
+			const dynLogits = await dynamicBackbone.predict(tokens)
+			const maxDiff = Math.max(
+				...Array.from(refLogits, (value, index) => Math.abs(value - (dynLogits[index] ?? 0))),
+			)
+			return {
+				label: `bijection/${options.family}/${options.prefix}/${options.option}`,
+				subject: {
+					surface: 'bijection',
+					family: options.family,
+					prefix: options.prefix,
+					option: options.option,
+				},
+				observed: { outcome: layoutMatches && maxDiff < 1e-5 ? 'roundTrip' : 'drifted' },
+			}
+		} finally {
+			await refBackbone.destroy()
+			await dynamicBackbone.destroy()
+		}
+	}
 	const outcome =
 		settled.status === 'rejected'
 			? isLearnError(settled.reason)
@@ -1004,35 +926,96 @@ export async function runAdapterMergeMatrixCase(options: {
 	})
 	const signal = options.signal === 'aborted' ? AbortSignal.abort() : undefined
 	if (options.format === 'safetensors') {
-		const baseBytes = buildSampleSafetensorsBase(TINY_ARCHITECTURE, 'F32')
+		const hf = buildSampleLlamaHFCheckpoint({ ...TINY_ARCHITECTURE, layers: 1 }, 'F32', 7109)
+		const hfAdapterArchitecture =
+			options.binding === 'mismatched' ? TINY_HYBRID_ARCHITECTURE : hf.architecture
+		const hfAdapter = buildSampleAdapter(hfAdapterArchitecture, {
+			rank: 2,
+			alpha: 4,
+			scale: options.scale === 'zero' ? 0 : 1,
+		})
 		const settled = await captureProduction(() =>
 			collectAsyncBytes(
 				mergeSafetensors({
-					source: new MemorySource(baseBytes),
-					adapter,
+					source: new MemorySource(hf.weights),
+					adapter: hfAdapter,
+					architecture: hf.architecture,
 					...(signal === undefined ? {} : { signal }),
 				}),
 			),
 		)
-		const outcome =
-			settled.status === 'rejected'
-				? isLearnError(settled.reason)
-					? settled.reason.code
-					: 'unexpected'
-				: settled.value.every((byte, index) => byte === baseBytes[index]) &&
-					  settled.value.byteLength === baseBytes.byteLength
-					? 'identical'
-					: 'merged'
-		return {
-			label: `merge/safetensors/${options.scale}/${options.binding}/${options.signal}`,
-			subject: {
-				surface: 'merge',
-				format: 'safetensors',
-				scale: options.scale,
-				binding: options.binding,
-				signal: options.signal,
-			},
-			observed: { outcome },
+		if (settled.status === 'rejected') {
+			return {
+				label: `merge/safetensors/${options.scale}/${options.binding}/${options.signal}`,
+				subject: {
+					surface: 'merge',
+					format: 'safetensors',
+					scale: options.scale,
+					binding: options.binding,
+					signal: options.signal,
+				},
+				observed: { outcome: isLearnError(settled.reason) ? settled.reason.code : 'unexpected' },
+			}
+		}
+		if (
+			settled.value.byteLength === hf.weights.byteLength &&
+			settled.value.every((byte, index) => byte === hf.weights[index])
+		) {
+			return {
+				label: `merge/safetensors/${options.scale}/${options.binding}/${options.signal}`,
+				subject: {
+					surface: 'merge',
+					format: 'safetensors',
+					scale: options.scale,
+					binding: options.binding,
+					signal: options.signal,
+				},
+				observed: { outcome: 'identical' },
+			}
+		}
+		const baseGGUF = importBase(hf.weights, hf.tokenizer, hf.config)
+		const mergedGGUF = await collectAsyncBytes(
+			mergeGGUF({ source: new MemorySource(baseGGUF), adapter: hfAdapter, format: 'F32' }),
+		)
+		const reimportedGGUF = importBase(settled.value, hf.tokenizer, hf.config)
+		const ggufBackbone = await createBackbone(new MemorySource(mergedGGUF), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		const stBackbone = await createBackbone(new MemorySource(reimportedGGUF), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		const baseBackbone = await createBackbone(new MemorySource(baseGGUF), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const tokens = [1, 45, 90, 120]
+			const ggufLogits = await ggufBackbone.predict(tokens)
+			const stLogits = await stBackbone.predict(tokens)
+			const baseLogits = await baseBackbone.predict(tokens)
+			const maxDiff = Math.max(
+				...Array.from(ggufLogits, (value, index) => Math.abs(value - (stLogits[index] ?? 0))),
+			)
+			const shiftFromBase = Math.max(
+				...Array.from(baseLogits, (value, index) => Math.abs(value - (stLogits[index] ?? 0))),
+			)
+			return {
+				label: `merge/safetensors/${options.scale}/${options.binding}/${options.signal}`,
+				subject: {
+					surface: 'merge',
+					format: 'safetensors',
+					scale: options.scale,
+					binding: options.binding,
+					signal: options.signal,
+				},
+				observed: { outcome: maxDiff < 1e-5 && shiftFromBase > 1e-3 ? 'merged' : 'drifted' },
+			}
+		} finally {
+			await ggufBackbone.destroy()
+			await stBackbone.destroy()
+			await baseBackbone.destroy()
 		}
 	}
 	const baseBytes = buildTinyBase(TINY_ARCHITECTURE)

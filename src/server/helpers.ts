@@ -165,7 +165,7 @@ export async function writeMergedFile(
  *
  * @example
  * ```ts
- * await writeMergedSafetensorsFile('model.safetensors', { source, adapter })
+ * await writeMergedSafetensorsFile('model.safetensors', { source, adapter, architecture })
  * ```
  */
 export async function writeMergedSafetensorsFile(

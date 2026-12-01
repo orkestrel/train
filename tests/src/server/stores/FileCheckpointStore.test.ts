@@ -6,8 +6,7 @@ import { createFileCheckpointStore, FileCheckpointStore } from '@src/server'
 import { readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { extractCode } from '../../../setup.js'
-import { buildSampleCheckpoint } from '../../../setupServer.js'
+import { buildSampleCheckpoint, extractCode } from '../../../setup.js'
 
 describe('FileCheckpointStore', () => {
 	it('refuses a blank directory option with ARGUMENT', () => {

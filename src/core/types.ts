@@ -983,7 +983,7 @@ export interface PEFTConfig {
  *
  * @example
  * ```ts
- * const bundle: PEFTBundle = buildAdapterPEFT(adapter)
+ * const bundle: PEFTBundle = buildAdapterPEFT(adapter, { architecture })
  * bundle.config.peft_type // 'LORA'
  * ```
  */
@@ -1017,9 +1017,9 @@ export interface PEFTTargetSpec {
  * Configures bidirectional conversion between GGUF v3 LoRA adapters and Hugging Face PEFT bundles.
  *
  * @remarks
- * When `architecture` describes a `qwen35` model whose `delta.values` differs from `delta.keys`
- * (such as Qwen3.5-4B with 16 key heads and 32 value heads), conversion applies the invertible
- * value-head permutation between Hugging Face grouped order and GGUF tiled order.
+ * Required (`architecture`) whenever converting a `llama` adapter targeting `attn_q`/`attn_k`
+ * (rotary row interleaving) or a `qwen35` adapter targeting DeltaNet projections (value-head
+ * permutation when `delta.values !== delta.keys`).
  *
  * @example
  * ```ts
@@ -1110,10 +1110,12 @@ export type MergeGGUFFormat = 'F32' | 'BF16'
  * @remarks
  * Reads only the safetensors header upfront, copies untargeted tensors in `chunk`-byte slices, and
  * widens and merges targeted tensors in strips of `strip` rows without buffering the base file.
+ * Pass `architecture` whenever `llama` targets `attn_q`/`attn_k` or `qwen35` targets DeltaNet
+ * projections.
  *
  * @example
  * ```ts
- * const options: MergeSafetensorsOptions = { source, adapter, scale: 1 }
+ * const options: MergeSafetensorsOptions = { source, adapter, architecture, scale: 1 }
  * ```
  */
 export interface MergeSafetensorsOptions {

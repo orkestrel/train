@@ -6,25 +6,27 @@ import { isCheckpoint } from '@src/core'
 import { createFileCheckpointStore } from '@src/server'
 import { describe, expect, it } from 'vitest'
 import {
+	buildSampleCheckpoint,
+	cloneProvenanceCaseWithObserved,
+	collectCheckpointStoreMatrixCases,
+	runCheckpointStoreMatrixCase,
+} from './setup.js'
+import {
 	buildCheckpointStoreGuards,
 	buildCorruptCheckpointBytes,
 	buildPairedReasonRecords,
-	buildSampleCheckpoint,
 	buildSampleSnapshot,
-	cloneProvenanceCaseWithObserved,
 	cloneProvenanceMatrixWithConflict,
 	cloneProvenanceMatrixWithoutRow,
 	cloneProvenanceMatrixWithWhy,
 	collectAdapterFormatMatrixCases,
 	collectCheckpointCodecMatrixCases,
-	collectCheckpointStoreMatrixCases,
 	collectProvenanceMatrixCases,
 	createProvenanceReasonEngine,
 	runAdapterBijectionMatrixCase,
 	runAdapterMergeMatrixCase,
 	runCheckpointAdamSchedule,
 	runCheckpointCodecMatrixCase,
-	runCheckpointStoreMatrixCase,
 	runGroupFoldAdmissionCase,
 	runProvenanceAdmissionCase,
 } from './setupServer.js'

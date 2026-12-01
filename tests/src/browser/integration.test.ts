@@ -10,7 +10,15 @@ import {
 	MemorySource,
 } from '@orkestrel/learn'
 import { createWebThreadHost } from '@orkestrel/learn/browser'
-import { captureProduction, createRecorder, requireValue } from '@orkestrel/test'
+import {
+	captureProduction,
+	createRecorder,
+	parseMatrix,
+	requireValue,
+	scanMatrixCases,
+	scanMatrixIdle,
+	scanMatrixSilent,
+} from '@orkestrel/test'
 import type { Checkpoint, CheckpointTarget } from '@src/core'
 import {
 	buildCheckpointFile,
@@ -29,10 +37,13 @@ import {
 	Trainer,
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
+import checkpointMatrixSource from '../../fixtures/matrices/checkpoint.md?raw'
 import {
 	buildClusterRows,
 	buildFitContext,
 	buildTinyBase,
+	cloneProvenanceCaseWithObserved,
+	collectCheckpointStoreMatrixCases,
 	createTableBackbone,
 	extractCode,
 	FITTER_CASES,
@@ -329,56 +340,53 @@ describe('IndexedDBCheckpointStore resume and browser persistence in Chromium', 
 		},
 	)
 
-	it('enforces absent, stored, abort, and invalid identifier lifecycle transitions in real IndexedDB', async () => {
-		const store = createIndexedDBCheckpointStore({
-			name: `train-idb-life-${crypto.randomUUID()}`,
-		})
-		try {
-			const bytes = buildCheckpointGGUF({
-				mode: 'adapter',
-				base: 'a'.repeat(64),
-				dataset: 'b'.repeat(64),
-				step: 1,
-				epoch: 0,
-				cursor: 1,
-				seed: 7,
-				rng: 7,
-				config: { rate: 0.01 },
-				targets: [
-					{
-						name: 'blk.0.attn_q.lora_a',
-						rows: 1,
-						columns: 2,
-						parameters: Float32Array.of(0.1, 0.2),
-						first: Float32Array.of(0, 0),
-						second: Float32Array.of(0, 0),
-					},
-				],
+	it('passes all 120 live IndexedDBCheckpointStore checkpoint matrix lifecycle cells in Chromium and catches planted drift', async () => {
+		const checkpointMatrix = parseMatrix('checkpoint', checkpointMatrixSource)
+		const cases = await collectCheckpointStoreMatrixCases('indexeddb', () => {
+			const store = createIndexedDBCheckpointStore({
+				name: `train-idb-matrix-${crypto.randomUUID()}`,
 			})
-			expect(await store.has('ckpt-1')).toBe(false)
-			expect(await store.load('ckpt-1')).toBeUndefined()
-			await store.save({ id: 'ckpt-1', bytes })
-			expect(await store.has('ckpt-1')).toBe(true)
-			expect((await store.load('ckpt-1'))?.id).toBe('ckpt-1')
-			expect(await store.list()).toStrictEqual(['ckpt-1'])
+			return {
+				store,
+				cleanup: async () => {
+					await store.clear()
+				},
+			}
+		})
+		expect(cases).toHaveLength(120)
+		expect(scanMatrixCases(checkpointMatrix, cases, 'today')).toStrictEqual([])
+		expect(scanMatrixCases(checkpointMatrix, cases, 'ruled')).toStrictEqual([])
+		expect(
+			scanMatrixSilent(
+				checkpointMatrix,
+				cases.map((entry) => entry.subject),
+				'outcome',
+				'today',
+			),
+		).toStrictEqual([])
+		// Every store row (checkpoint-6..18) fires live in Chromium IndexedDB; only codec rows stay idle here.
+		expect(
+			scanMatrixIdle(
+				checkpointMatrix,
+				cases.map((entry) => entry.subject),
+				'today',
+			).map((finding) => finding.id),
+		).toStrictEqual([
+			'checkpoint-1',
+			'checkpoint-2',
+			'checkpoint-3',
+			'checkpoint-4',
+			'checkpoint-5',
+		])
 
-			const badSave = await captureProduction(() => store.save({ id: '../bad', bytes }))
-			expect(extractCode(badSave)).toBe('ARGUMENT')
-			expect(await store.has('ckpt-1')).toBe(true)
-
-			const abortedSave = await captureProduction(() =>
-				store.save({ id: 'ckpt-2', bytes }, AbortSignal.abort()),
-			)
-			expect(extractCode(abortedSave)).toBe('ABORT')
-			expect(await store.list()).toStrictEqual(['ckpt-1'])
-
-			await store.remove('ckpt-1')
-			expect(await store.has('ckpt-1')).toBe(false)
-			await store.save({ id: 'ckpt-1', bytes })
-			await store.clear()
-			expect(await store.list()).toStrictEqual([])
-		} finally {
-			await store.clear()
-		}
-	})
+		const missingCase = requireValue(
+			cases.find((entry) => entry.label === 'store/indexeddb/absent/load/valid/active'),
+		)
+		const drifted = scanMatrixCases(
+			checkpointMatrix,
+			[cloneProvenanceCaseWithObserved(missingCase, 'outcome', 'loaded')],
+			'today',
+		)
+		expect(drifted.some((finding) => finding.rule === 'outcome')).toBe(true)
+	}, 60_000)
 })

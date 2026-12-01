@@ -3,14 +3,16 @@ import {
 	computeMixers,
 	createBackbone,
 	createSerialExecutor,
+	importBase,
 	isLearnError,
 	LearnError,
 	MemorySource,
 	readArchitecture,
+	readGGUF,
 	readGGUFHeader,
 } from '@orkestrel/learn'
 import { captureProduction, createRecorder } from '@orkestrel/test'
-import { buildFeatureMatrix, FIT_RATE } from '@src/core'
+import { buildFeatureMatrix, FIT_RATE, isCheckpoint, readSafetensorsHeader } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
 	buildClusterRows,
@@ -21,11 +23,17 @@ import {
 	buildJudgment,
 	buildQ80TinyBase,
 	buildSampleAdapter,
+	buildSampleCheckpoint,
+	buildSampleLlamaHFCheckpoint,
 	buildSampleSafetensorsBase,
 	buildSeededGradients,
 	buildTinyBase,
 	buildUnitMatrix,
+	buildVirtualStreamingGGUFSource,
+	buildVirtualStreamingSafetensorsSource,
+	cloneProvenanceCaseWithObserved,
 	collectAsyncBytes,
+	collectCheckpointStoreMatrixCases,
 	computeBaselineGradient,
 	computeBaselineProbabilities,
 	computeCalibrationLoss,
@@ -46,6 +54,7 @@ import {
 	REFUND_QUESTION,
 	reverseFitColumns,
 	reverseFitRows,
+	runCheckpointStoreMatrixCase,
 	SEVERITY_QUESTION,
 	stepBaselineAdam,
 	TABLE_DIGEST,
@@ -554,5 +563,61 @@ describe('buildTinyBase', () => {
 		expect(encodeQ80GGUF(new Float32Array(32)).byteLength).toBe(34)
 		const joined = await collectAsyncBytes(iterateChunks([Uint8Array.of(1, 2), Uint8Array.of(3)]))
 		expect(joined).toStrictEqual(Uint8Array.of(1, 2, 3))
+
+		const hf = buildSampleLlamaHFCheckpoint({ ...TINY_ARCHITECTURE, layers: 1 })
+		const imported = importBase(hf.weights, hf.tokenizer, hf.config)
+		expect(readArchitecture(readGGUFHeader(imported).metadata)).toStrictEqual(hf.architecture)
+
+		const virtualGguf = buildVirtualStreamingGGUFSource(TINY_ARCHITECTURE, 16)
+		expect(
+			(await readGGUF(virtualGguf)).tensors.some(
+				(tensor) => tensor.name === 'untargeted.bulk.weight',
+			),
+		).toBe(true)
+		const virtualSt = buildVirtualStreamingSafetensorsSource(TINY_ARCHITECTURE, 16)
+		expect(
+			(await readSafetensorsHeader(virtualSt)).tensors.some(
+				(tensor) => tensor.name === 'model.embed_tokens.weight',
+			),
+		).toBe(true)
+
+		const sample = buildSampleCheckpoint({ mode: 'adapter', fold: 1, step: 2 })
+		expect(isCheckpoint(sample)).toBe(true)
+		const memoryStore = new Map<string, Uint8Array<ArrayBuffer>>()
+		const storeCase = await runCheckpointStoreMatrixCase(
+			'file',
+			() => ({
+				store: {
+					async save(entry) {
+						memoryStore.set(entry.id, entry.bytes)
+					},
+					async load(id) {
+						const found = memoryStore.get(id)
+						return found === undefined ? undefined : { id, bytes: found }
+					},
+					async has(id) {
+						return memoryStore.has(id)
+					},
+					async list() {
+						return [...memoryStore.keys()].toSorted()
+					},
+					async remove(id) {
+						memoryStore.delete(id)
+					},
+					async clear() {
+						memoryStore.clear()
+					},
+				},
+				cleanup: () => {
+					memoryStore.clear()
+				},
+			}),
+			{ from: 'absent', event: 'save', idState: 'valid', signal: 'active' },
+		)
+		expect(storeCase.observed).toStrictEqual({ to: 'stored', outcome: 'saved' })
+		expect(cloneProvenanceCaseWithObserved(storeCase, 'outcome', 'ABORT').observed.outcome).toBe(
+			'ABORT',
+		)
+		expect(typeof collectCheckpointStoreMatrixCases).toBe('function')
 	})
 })

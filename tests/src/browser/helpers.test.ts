@@ -197,6 +197,7 @@ describe('streamMergedSafetensors', () => {
 			streamMergedSafetensors({
 				source: new MemorySource(baseBytes),
 				adapter,
+				architecture: TINY_ARCHITECTURE,
 				scale: 0,
 				chunk: 32,
 			}),
@@ -205,6 +206,7 @@ describe('streamMergedSafetensors', () => {
 			streamMergedSafetensors({
 				source: new MemorySource(baseBytes),
 				adapter,
+				architecture: TINY_ARCHITECTURE,
 				scale: 1,
 				chunk: 32,
 				strip: 2,
@@ -262,9 +264,10 @@ describe('buildMergedSafetensorsFile', () => {
 		const defaultFile = await buildMergedSafetensorsFile({
 			source: new MemorySource(baseBytes),
 			adapter,
+			architecture: TINY_ARCHITECTURE,
 		})
 		const namedFile = await buildMergedSafetensorsFile(
-			{ source: new MemorySource(baseBytes), adapter, scale: 0 },
+			{ source: new MemorySource(baseBytes), adapter, architecture: TINY_ARCHITECTURE, scale: 0 },
 			'custom.safetensors',
 		)
 		expect(defaultFile.name).toBe(SAFETENSORS_FILE_NAME)

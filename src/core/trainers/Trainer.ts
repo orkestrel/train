@@ -212,6 +212,7 @@ export class Trainer implements TrainerInterface {
 			computeHeadLogits(deployed.weights, collectRows(features, held)),
 			collectRows(labels, held),
 			classes,
+			backbone.strict,
 		)
 		const operating = computeDistributions(
 			pooled[0] ?? new Float64Array(0),

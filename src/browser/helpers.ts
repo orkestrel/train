@@ -252,7 +252,7 @@ export function streamMergedSafetensors(
  *
  * @remarks
  * Delegates to `mergeGGUF` and `buildByteStream`, pulling bounded slices without holding the full
- * base checkpoint in memory.
+ * base checkpoint in memory, supporting `F32`, `BF16`, `Q8_0`, and `Q4_K` targeted tensor formats.
  *
  * @param options - The streaming GGUF merge options
  * @returns A `ReadableStream` yielding merged GGUF v3 bytes

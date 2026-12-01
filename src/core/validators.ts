@@ -274,19 +274,20 @@ export function isPEFTBundle(value: unknown): value is PEFTBundle {
 }
 
 /**
- * Checks whether a value is an admitted output tensor format for `mergeGGUF` (`'F32'` or `'BF16'`).
+ * Checks whether a value is an admitted output tensor format for `mergeGGUF` (`'F32'`, `'BF16'`,
+ * `'Q8_0'`, or `'Q4_K'`).
  *
  * @param value - The value to inspect
- * @returns True if the value is `'F32'` or `'BF16'`; false otherwise
+ * @returns True if the value is an admitted merge GGUF format; false otherwise
  *
  * @example
  * ```ts
- * isMergeGGUFFormat('BF16') // true
- * isMergeGGUFFormat('Q8_0') // false
+ * isMergeGGUFFormat('Q8_0') // true
+ * isMergeGGUFFormat('F16') // false
  * ```
  */
 export function isMergeGGUFFormat(value: unknown): value is MergeGGUFFormat {
-	return value === 'F32' || value === 'BF16'
+	return value === 'F32' || value === 'BF16' || value === 'Q8_0' || value === 'Q4_K'
 }
 
 /**

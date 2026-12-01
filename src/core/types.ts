@@ -41,6 +41,43 @@ export interface TrainerRow {
 }
 
 /**
+ * Maps CSV header column names to the fields of a {@link TrainerRow}.
+ *
+ * @example
+ * ```ts
+ * const columns: TrainerCSVColumns = { state: 'prompt', label: 'category', group: 'conversation' }
+ * ```
+ */
+export interface TrainerCSVColumns {
+	/** Holds the header column name mapped to `state`. Default: `'state'`. */
+	readonly state?: string
+	/** Holds the header column name mapped to `label`. Default: `'label'`. */
+	readonly label?: string
+	/** Holds the optional header column name mapped to `group`. Default: `'group'`. */
+	readonly group?: string
+}
+
+/**
+ * Configures CSV training row parsing through `@orkestrel/csv`.
+ *
+ * @remarks
+ * Without `columns`, the CSV header must contain `state` and `label`, may contain `group`, and may
+ * contain no extra columns. With `columns`, only the configured columns are projected from the
+ * table.
+ *
+ * @example
+ * ```ts
+ * const options: TrainerCSVOptions = { columns: { state: 'prompt', label: 'category' }, delimiter: ';' }
+ * ```
+ */
+export interface TrainerCSVOptions {
+	/** Holds custom column names mapped to `state`, `label`, and optional `group`. */
+	readonly columns?: TrainerCSVColumns
+	/** Holds the single-character field delimiter forwarded to `@orkestrel/csv`. Default: `','`. */
+	readonly delimiter?: string
+}
+
+/**
  * Configures which recorded judgments become training rows: the question they answer and the
  * records to keep.
  *
@@ -1099,10 +1136,10 @@ export interface ByteSinkInterface {
  *
  * @example
  * ```ts
- * const format: MergeGGUFFormat = 'F32'
+ * const format: MergeGGUFFormat = 'Q8_0'
  * ```
  */
-export type MergeGGUFFormat = 'F32' | 'BF16'
+export type MergeGGUFFormat = 'F32' | 'BF16' | 'Q8_0' | 'Q4_K'
 
 /**
  * Configures streaming LoRA merge over a base safetensors `ByteSourceInterface`.
@@ -1143,7 +1180,7 @@ export interface MergeSafetensorsOptions {
  * @remarks
  * Copies base metadata verbatim, streams untargeted quantized tensors byte-for-byte unchanged in
  * `chunk`-byte slices, and widens and merges targeted tensors row-strip by row-strip into `format`
- * (`'F32'` or `'BF16'`), aligned to the file's GGUF alignment.
+ * (`'F32'`, `'BF16'`, `'Q8_0'`, or `'Q4_K'`), aligned to the file's GGUF alignment.
  *
  * @example
  * ```ts

@@ -75,6 +75,9 @@ import {
 	countChanges,
 	countFlips,
 	deinterleaveRotary,
+	encodeGGUFValues,
+	encodeQ4KValues,
+	encodeQ80Values,
 	encodeSafetensorsValues,
 	encodeStates,
 	extractScores,
@@ -100,6 +103,7 @@ import {
 	readCheckpointGGUF,
 	readFitWeights,
 	readSafetensorsHeader,
+	readTrainerCSV,
 	readTrainerRows,
 	renderRowRefusal,
 	resolveTrainerSettings,
@@ -128,6 +132,7 @@ import {
 	computeBaselineGradient,
 	computeBaselineProbabilities,
 	computeCalibrationLoss,
+	computeCosine,
 	computeWeightedLoss,
 	createInertHost,
 	createTableBackbone,
@@ -146,6 +151,7 @@ import {
 	TABLE_DIGEST,
 	TINY_ARCHITECTURE,
 	TINY_HYBRID_ARCHITECTURE,
+	TINY_Q4K_ARCHITECTURE,
 	TINY_Q80_ARCHITECTURE,
 	TINY_QWEN35_EQUAL_ARCHITECTURE,
 	TOPIC_QUESTION,
@@ -1007,6 +1013,18 @@ describe('computeCalibrationGradient', () => {
 		const gaps = numeric.map((value, index) => Math.abs(value - (gradient[index] ?? 0)))
 		expect(Math.max(...gaps)).toBeLessThan(1e-7)
 	})
+
+	it('matches finite differences under strict arithmetic exponentiate', () => {
+		const logits = Float64Array.of(2, -1, 0.5, 0.3, 1.2, -0.7, -2, 0.1, 0.4)
+		const labels = [0, 2, 1]
+		const parameters = Float64Array.of(0.3, -0.2, 0.6)
+		const hostGradient = computeCalibrationGradient(parameters, logits, labels, 3, false)
+		const strictGradient = computeCalibrationGradient(parameters, logits, labels, 3, true)
+		const maxGap = Math.max(
+			...Array.from(hostGradient, (value, index) => Math.abs(value - (strictGradient[index] ?? 0))),
+		)
+		expect(maxGap).toBeLessThan(1e-13)
+	})
 })
 
 describe('fitCalibration', () => {
@@ -1023,9 +1041,19 @@ describe('fitCalibration', () => {
 			pairs.map((pair) => pair.label),
 			2,
 		)
+		const strictCalibration = fitCalibration(
+			logits,
+			pairs.map((pair) => pair.label),
+			2,
+			true,
+		)
 		expect(Math.abs(calibration.temperature - 2)).toBeLessThan(0.1)
 		expect(calibration.bias[0]).toBe(0)
 		expect(Math.abs(calibration.bias[1] ?? 1)).toBeLessThan(0.05)
+		expect(Math.abs(strictCalibration.temperature - calibration.temperature)).toBeLessThan(1e-7)
+		expect(Math.abs((strictCalibration.bias[1] ?? 0) - (calibration.bias[1] ?? 0))).toBeLessThan(
+			1e-7,
+		)
 	})
 
 	it('recovers the label frequency from flat logits and keeps a temperature of 1', () => {
@@ -1108,6 +1136,78 @@ describe('readTrainerRows', () => {
 			(caught: unknown) => caught,
 		)
 		expect(isLearnError(late) && late.code).toBe('ABORT')
+	})
+})
+
+describe('readTrainerCSV', () => {
+	it('reads state, label, and optional group columns with BOM, CRLF, quoted commas, blank lines, and empty input', () => {
+		const csv = `${String.fromCodePoint(0xfeff)}state,label,group\r\n"user: hi, there",chatter,conv-1\r\n\r\n"user: ""refund""\nnow",refund,\r\n`
+		expect(readTrainerCSV(csv)).toStrictEqual([
+			{ state: 'user: hi, there', label: 'chatter', group: 'conv-1' },
+			{ state: 'user: "refund"\nnow', label: 'refund' },
+		])
+		expect(readTrainerCSV('state,label\nuser: ok,fact')).toStrictEqual([
+			{ state: 'user: ok', label: 'fact' },
+		])
+		expect(readTrainerCSV('state,label\n')).toStrictEqual([])
+		expect(readTrainerCSV('')).toStrictEqual([])
+	})
+
+	it('maps custom columns and delimiters while ignoring unmapped columns', () => {
+		const csv = 'id;prompt;category;thread\n1;user: hi;chatter;t-1\n2;user: pay;refund;\n'
+		expect(
+			readTrainerCSV(csv, {
+				columns: { state: 'prompt', label: 'category', group: 'thread' },
+				delimiter: ';',
+			}),
+		).toStrictEqual([
+			{ state: 'user: hi', label: 'chatter', group: 't-1' },
+			{ state: 'user: pay', label: 'refund' },
+		])
+		expect(
+			readTrainerCSV('id,prompt,category\n1,user: ok,fact\n', {
+				columns: { state: 'prompt', label: 'category' },
+			}),
+		).toStrictEqual([{ state: 'user: ok', label: 'fact' }])
+	})
+
+	it('refuses malformed CSV syntax, ragged rows, missing required headers, and extra default columns with FORMAT', () => {
+		const cases = [
+			'state,label\n"unterminated,chatter',
+			'state,label\n"bad"quote,chatter',
+			'state,label\nonly-one-cell',
+			'state,state\na,b',
+			'state,\na,b',
+			'text,label\na,b',
+			'state,label,extra\na,b,c',
+		]
+		for (const sample of cases) {
+			const error = captureError(() => readTrainerCSV(sample))
+			expect(isLearnError(error) && error.code).toBe('FORMAT')
+		}
+		const missingGroup = captureError(() =>
+			readTrainerCSV('state,label\na,b', { columns: { group: 'thread' } }),
+		)
+		expect(isLearnError(missingGroup) && missingGroup.code).toBe('FORMAT')
+	})
+
+	it('refuses invalid delimiters, duplicate or empty column mappings, and non-string input with ARGUMENT', () => {
+		const badDelimiter = captureError(() => readTrainerCSV('state,label\na,b', { delimiter: ',,' }))
+		expect(isLearnError(badDelimiter) && badDelimiter.code).toBe('ARGUMENT')
+		const duplicateColumns = captureError(() =>
+			readTrainerCSV('a,b\n1,2', { columns: { state: 'a', label: 'a' } }),
+		)
+		expect(isLearnError(duplicateColumns) && duplicateColumns.code).toBe('ARGUMENT')
+		const emptyColumn = captureError(() =>
+			readTrainerCSV('state,label\na,b', { columns: { state: '' } }),
+		)
+		expect(isLearnError(emptyColumn) && emptyColumn.code).toBe('ARGUMENT')
+		const extraOptionKey = captureError(() =>
+			readTrainerCSV('state,label\na,b', {
+				columns: Object.assign({ state: 'state', label: 'label' }, { unknown: 'x' }),
+			}),
+		)
+		expect(isLearnError(extraOptionKey) && extraOptionKey.code).toBe('ARGUMENT')
 	})
 })
 
@@ -2226,6 +2326,104 @@ describe('encodeSafetensorsValues', () => {
 	})
 })
 
+describe('encodeQ80Values, encodeQ4KValues, and encodeGGUFValues', () => {
+	it('round-trips Q8_0 weights through widenTensor with cosine similarity at least 0.9999 and catches corrupted f16 scales', () => {
+		const random = seededRandom(4101)
+		const weights = Float32Array.from({ length: 128 }, () => Math.fround((random() - 0.5) * 0.4))
+		const encoded = encodeQ80Values(weights)
+		expect(encoded.byteLength).toBe(4 * 34)
+		const decoded = widenTensor(encoded, 'Q8_0')
+		expect(computeCosine(weights, decoded)).toBeGreaterThanOrEqual(0.9999)
+
+		const zeros = widenTensor(encodeQ80Values(new Float32Array(32)), 'Q8_0')
+		expect(Array.from(zeros)).toStrictEqual(new Array<number>(32).fill(0))
+
+		// Planted bad-scale rounding control: corrupting the f16 scale byte degrades accuracy sharply.
+		const corrupted = new Uint8Array(encoded)
+		for (let block = 0; block < 4; block += 1) {
+			corrupted[block * 34 + 1] = ((corrupted[block * 34 + 1] ?? 0) ^ 0x40) & 0xff
+		}
+		const badDecoded = widenTensor(corrupted, 'Q8_0')
+		const maxGoodError = Math.max(
+			...Array.from(weights, (value, index) => Math.abs(value - (decoded[index] ?? 0))),
+		)
+		const maxBadError = Math.max(
+			...Array.from(weights, (value, index) => Math.abs(value - (badDecoded[index] ?? 0))),
+		)
+		expect(maxGoodError).toBeLessThan(0.005)
+		expect(maxBadError).toBeGreaterThan(1)
+
+		const badLength = captureError(() => encodeQ80Values(new Float32Array(30)))
+		expect(isLearnError(badLength) && badLength.code).toBe('ARGUMENT')
+		const nonFinite = captureError(() =>
+			encodeQ80Values(
+				Float32Array.from({ length: 32 }, (_, index) => (index === 5 ? Number.NaN : 0)),
+			),
+		)
+		expect(isLearnError(nonFinite) && nonFinite.code).toBe('ARGUMENT')
+	})
+
+	it('round-trips Q4_K superblocks through widenTensor across mixed, zero, constant-positive, and constant-negative inputs', () => {
+		const random = seededRandom(4102)
+		const mixed = Float32Array.from({ length: 512 }, () => Math.fround((random() - 0.5) * 0.6))
+		const encoded = encodeQ4KValues(mixed)
+		expect(encoded.byteLength).toBe(2 * 144)
+		const decoded = widenTensor(encoded, 'Q4_K')
+		expect(computeCosine(mixed, decoded)).toBeGreaterThanOrEqual(0.995)
+
+		const zeros = widenTensor(encodeQ4KValues(new Float32Array(256)), 'Q4_K')
+		expect(Array.from(zeros)).toStrictEqual(new Array<number>(256).fill(0))
+
+		const constantNegative = new Float32Array(256).fill(-2)
+		const decodedNegative = widenTensor(encodeQ4KValues(constantNegative), 'Q4_K')
+		expect(
+			Math.max(
+				...Array.from(constantNegative, (value, index) =>
+					Math.abs(value - (decodedNegative[index] ?? 0)),
+				),
+			),
+		).toBeLessThan(1e-2)
+
+		const constantPositive = new Float32Array(256).fill(2)
+		const decodedPositive = widenTensor(encodeQ4KValues(constantPositive), 'Q4_K')
+		expect(
+			Math.max(
+				...Array.from(constantPositive, (value, index) =>
+					Math.abs(value - (decodedPositive[index] ?? 0)),
+				),
+			),
+		).toBeLessThan(1e-2)
+
+		// Planted bad-scale rounding control on Q4_K superblock scale d.
+		const corrupted = new Uint8Array(encoded)
+		corrupted[0] = 0
+		corrupted[1] = 0
+		const corruptedDecoded = widenTensor(corrupted, 'Q4_K')
+		expect(computeCosine(mixed, corruptedDecoded)).toBeLessThan(0.5)
+
+		const badLength = captureError(() => encodeQ4KValues(new Float32Array(128)))
+		expect(isLearnError(badLength) && badLength.code).toBe('ARGUMENT')
+		const nonFinite = captureError(() =>
+			encodeQ4KValues(
+				Float32Array.from({ length: 256 }, (_, index) =>
+					index === 17 ? Number.POSITIVE_INFINITY : 0,
+				),
+			),
+		)
+		expect(isLearnError(nonFinite) && nonFinite.code).toBe('ARGUMENT')
+	})
+
+	it('dispatches encodeGGUFValues across F32, BF16, Q8_0, and Q4_K identically to each encoder', () => {
+		const values = Float32Array.from({ length: 256 }, (_, index) =>
+			Math.fround((index - 128) * 0.01),
+		)
+		expect(encodeGGUFValues(values, 'F32')).toStrictEqual(encodeSafetensorsValues(values, 'F32'))
+		expect(encodeGGUFValues(values, 'BF16')).toStrictEqual(encodeSafetensorsValues(values, 'BF16'))
+		expect(encodeGGUFValues(values, 'Q8_0')).toStrictEqual(encodeQ80Values(values))
+		expect(encodeGGUFValues(values, 'Q4_K')).toStrictEqual(encodeQ4KValues(values))
+	})
+})
+
 describe('permuteHeadBlocks', () => {
 	it('inverts grouped-to-tiled value-head permutation bit-for-bit and preserves identity when keys equal heads', () => {
 		const input = Float32Array.from({ length: 2 * 32 * 4 }, (_, index) => index + 1)
@@ -2842,7 +3040,7 @@ describe('mergeGGUF', () => {
 		)
 		expect(zeroMerged).toStrictEqual(q80Bytes)
 
-		for (const format of ['F32', 'BF16'] as const) {
+		for (const format of ['F32', 'BF16', 'Q8_0'] as const) {
 			const mergedQ80 = await collectAsyncBytes(
 				mergeGGUF({
 					source: new MemorySource(q80Bytes),
@@ -2876,6 +3074,7 @@ describe('mergeGGUF', () => {
 					srcHeader.offset + untargetedSrc.offset + computeTensorBytes(untargetedSrc),
 				),
 			)
+			expect(mergedQ80.byteLength === q80Bytes.byteLength).toBe(format === 'Q8_0')
 		}
 
 		// Verify exact logit parity on both llama and qwen35 hybrid (including Gated DeltaNet targets).
@@ -2940,5 +3139,93 @@ describe('mergeGGUF', () => {
 		expect(written).toBeGreaterThan(750 * 1024 * 1024)
 		expect(peakDelta).toBeLessThan(150 * 1024 * 1024)
 		expect(metrics.peakRss).toBeLessThan(512 * 1024 * 1024)
+	})
+
+	it('re-quantizes targeted tensors to Q8_0 and Q4_K with high logit cosine, compact size, and width refusal', async () => {
+		const q80Bytes = buildQ80TinyBase(TINY_Q80_ARCHITECTURE)
+		const q80Adapter = buildSampleAdapter(TINY_Q80_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q', 'ffn_down'],
+		})
+		const mergedQ80 = await collectAsyncBytes(
+			mergeGGUF({
+				source: new MemorySource(q80Bytes),
+				adapter: q80Adapter,
+				format: 'Q8_0',
+				strip: 8,
+			}),
+		)
+		expect(mergedQ80.byteLength).toBeLessThanOrEqual(Math.ceil(q80Bytes.byteLength * 1.02))
+		const q80Dynamic = await createBackbone(new MemorySource(q80Bytes), {
+			executor: createSerialExecutor(),
+			strict: true,
+			adapter: q80Adapter,
+		})
+		const q80Merged = await createBackbone(new MemorySource(mergedQ80), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const tokens = q80Dynamic.tokenizer.encode('hello')
+			const dynamicLogits = await q80Dynamic.predict(tokens)
+			const mergedLogits = await q80Merged.predict(tokens)
+			expect(computeCosine(dynamicLogits, mergedLogits)).toBeGreaterThanOrEqual(0.999)
+		} finally {
+			await q80Dynamic.destroy()
+			await q80Merged.destroy()
+		}
+
+		// Refuses Q4_K when targeted tensor columns are not divisible by 256.
+		const badWidth = await captureProduction(() =>
+			collectAsyncBytes(
+				mergeGGUF({
+					source: new MemorySource(q80Bytes),
+					adapter: q80Adapter,
+					format: 'Q4_K',
+				}),
+			),
+		)
+		expect(extractCode(badWidth)).toBe('FORMAT')
+
+		// Re-quantizes 256-wide tensors to Q4_K cleanly and stays smaller than Q8_0.
+		const q4kBase = buildQ80TinyBase(TINY_Q4K_ARCHITECTURE)
+		const q4kAdapter = buildSampleAdapter(TINY_Q4K_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q', 'ffn_down'],
+		})
+		const mergedQ4K = await collectAsyncBytes(
+			mergeGGUF({
+				source: new MemorySource(q4kBase),
+				adapter: q4kAdapter,
+				format: 'Q4_K',
+				strip: 32,
+			}),
+		)
+		expect(mergedQ4K.byteLength).toBeLessThan(q4kBase.byteLength)
+		const q4kHeader = readGGUFHeader(mergedQ4K)
+		expect(
+			requireValue(q4kHeader.tensors.find((tensor) => tensor.name === 'blk.0.attn_q.weight'))
+				.format,
+		).toBe('Q4_K')
+		const q4kDynamic = await createBackbone(new MemorySource(q4kBase), {
+			executor: createSerialExecutor(),
+			strict: true,
+			adapter: q4kAdapter,
+		})
+		const q4kMerged = await createBackbone(new MemorySource(mergedQ4K), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const tokens = q4kDynamic.tokenizer.encode('hello')
+			const dynamicLogits = await q4kDynamic.predict(tokens)
+			const mergedLogits = await q4kMerged.predict(tokens)
+			expect(computeCosine(dynamicLogits, mergedLogits)).toBeGreaterThanOrEqual(0.99)
+		} finally {
+			await q4kDynamic.destroy()
+			await q4kMerged.destroy()
+		}
 	})
 })

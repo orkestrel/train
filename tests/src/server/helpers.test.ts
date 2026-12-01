@@ -22,12 +22,15 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
+	buildQ80TinyBase,
 	buildSampleAdapter,
 	buildSampleSafetensorsBase,
 	buildTinyBase,
+	computeCosine,
 	extractCode,
 	iterateChunks,
 	TINY_ARCHITECTURE,
+	TINY_Q80_ARCHITECTURE,
 } from '../../setup.js'
 
 const text = '{"state":"user: hi","label":"chatter"}\n{"state":"user: no","label":"correction"}\n'
@@ -239,6 +242,49 @@ describe('writeMergedGGUFFile', () => {
 					),
 				)
 				expect(maxDiff).toBeLessThan(1e-4)
+			} finally {
+				await dynamicBackbone.destroy()
+				await mergedBackbone.destroy()
+			}
+		} finally {
+			scratch.destroy()
+		}
+	})
+
+	it('propagates Q8_0 format through writeMergedGGUFFile with compact size and cosine at least 0.999', async () => {
+		const scratch = createScratch()
+		try {
+			const baseBytes = buildQ80TinyBase(TINY_Q80_ARCHITECTURE)
+			const adapter = buildSampleAdapter(TINY_Q80_ARCHITECTURE, {
+				rank: 2,
+				alpha: 4,
+				targets: ['attn_q', 'ffn_down'],
+			})
+			const outPath = join(scratch.path, 'merged-q80.gguf')
+			await writeMergedGGUFFile(outPath, {
+				source: new MemorySource(baseBytes),
+				adapter,
+				format: 'Q8_0',
+				chunk: 64,
+				strip: 8,
+			})
+			const written = new Uint8Array(await readFile(outPath))
+			expect(written.byteLength).toBe(baseBytes.byteLength)
+
+			const dynamicBackbone = await createBackbone(new MemorySource(baseBytes), {
+				executor: createSerialExecutor(),
+				strict: true,
+				adapter,
+			})
+			const mergedBackbone = await createBackbone(await createFileSource(outPath), {
+				executor: createSerialExecutor(),
+				strict: true,
+			})
+			try {
+				const tokens = dynamicBackbone.tokenizer.encode('hello')
+				const dynamicLogits = await dynamicBackbone.predict(tokens)
+				const mergedLogits = await mergedBackbone.predict(tokens)
+				expect(computeCosine(dynamicLogits, mergedLogits)).toBeGreaterThanOrEqual(0.999)
 			} finally {
 				await dynamicBackbone.destroy()
 				await mergedBackbone.destroy()

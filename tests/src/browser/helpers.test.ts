@@ -23,15 +23,18 @@ import {
 	streamMergedGGUF,
 	streamMergedSafetensors,
 } from '@src/browser'
-import { buildCheckpointGGUF } from '@src/core'
+import { buildCheckpointGGUF, readTrainerCSV } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
+	buildQ80TinyBase,
 	buildSampleAdapter,
 	buildSampleSafetensorsBase,
 	buildTinyBase,
+	computeCosine,
 	extractCode,
 	iterateChunks,
 	TINY_ARCHITECTURE,
+	TINY_Q80_ARCHITECTURE,
 } from '../../setup.js'
 
 const text = '{"state":"user: hi","label":"chatter"}\n{"state":"user: no","label":"correction"}\n'
@@ -82,6 +85,17 @@ describe('readRowStream', () => {
 			(caught: unknown) => caught,
 		)
 		expect(isLearnError(aborted) && aborted.code).toBe('ABORT')
+	})
+
+	it('reads CSV training rows uniformly in Chromium through readTrainerCSV', async () => {
+		const csvBlob = new Blob([
+			'state,label,group\n"user: hi, world",chatter,g1\n"user: no",refund,\n',
+		])
+		const rows = readTrainerCSV(await readStreamText(csvBlob.stream()))
+		expect(rows).toStrictEqual([
+			{ state: 'user: hi, world', label: 'chatter', group: 'g1' },
+			{ state: 'user: no', label: 'refund' },
+		])
 	})
 })
 
@@ -250,6 +264,43 @@ describe('streamMergedGGUF', () => {
 				),
 			)
 			expect(maxDiff).toBeLessThan(1e-4)
+		} finally {
+			await dynamicBackbone.destroy()
+			await mergedBackbone.destroy()
+		}
+	})
+
+	it('streams a Q8_0 merged GGUF in Chromium preserving compact size and cosine at least 0.999', async () => {
+		const baseBytes = buildQ80TinyBase(TINY_Q80_ARCHITECTURE)
+		const adapter = buildSampleAdapter(TINY_Q80_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q', 'ffn_down'],
+		})
+		const mergedBytes = await readStreamBytes(
+			streamMergedGGUF({
+				source: new MemorySource(baseBytes),
+				adapter,
+				format: 'Q8_0',
+				chunk: 64,
+				strip: 8,
+			}),
+		)
+		expect(mergedBytes.byteLength).toBe(baseBytes.byteLength)
+		const dynamicBackbone = await createBackbone(new MemorySource(baseBytes), {
+			executor: createSerialExecutor(),
+			strict: true,
+			adapter,
+		})
+		const mergedBackbone = await createBackbone(new MemorySource(mergedBytes), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const tokens = dynamicBackbone.tokenizer.encode('hi')
+			const dynamicLogits = await dynamicBackbone.predict(tokens)
+			const mergedLogits = await mergedBackbone.predict(tokens)
+			expect(computeCosine(dynamicLogits, mergedLogits)).toBeGreaterThanOrEqual(0.999)
 		} finally {
 			await dynamicBackbone.destroy()
 			await mergedBackbone.destroy()

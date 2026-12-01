@@ -390,14 +390,14 @@ function computeGradient(errors, matrix, outputs, model, penalty) {
 	const stride = columns + 1
 	const blocked = columns - (columns % 4)
 	const gradient = new Float64Array(outputs * stride)
-	for (let output = 0; output < outputs; output += 1) {
-		const error = output * rows
-		const weight = output * stride
-		for (let column = 0; column < blocked; column += 4) {
-			const one = column * rows
-			const two = one + rows
-			const three = two + rows
-			const four = three + rows
+	for (let column = 0; column < blocked; column += 4) {
+		const one = column * rows
+		const two = one + rows
+		const three = two + rows
+		const four = three + rows
+		for (let output = 0; output < outputs; output += 1) {
+			const error = output * rows
+			const weight = output * stride
 			let first = 0
 			let second = 0
 			let third = 0
@@ -414,15 +414,22 @@ function computeGradient(errors, matrix, outputs, model, penalty) {
 			gradient[weight + column + 2] = third + penalty * model[weight + column + 2]
 			gradient[weight + column + 3] = fourth + penalty * model[weight + column + 3]
 		}
-		for (let column = blocked; column < columns; column += 1) {
+	}
+	for (let column = blocked; column < columns; column += 1) {
+		const base = column * rows
+		for (let output = 0; output < outputs; output += 1) {
+			const error = output * rows
 			let sum = 0
 			for (let row = 0; row < rows; row += 1) {
-				sum += errors[output * rows + row] * transpose[column * rows + row]
+				sum += errors[error + row] * transpose[base + row]
 			}
 			gradient[output * stride + column] = sum + penalty * model[output * stride + column]
 		}
+	}
+	for (let output = 0; output < outputs; output += 1) {
+		const error = output * rows
 		let bias = 0
-		for (let row = 0; row < rows; row += 1) bias += errors[output * rows + row]
+		for (let row = 0; row < rows; row += 1) bias += errors[error + row]
 		gradient[output * stride + columns] = bias
 	}
 	return gradient
@@ -735,10 +742,15 @@ export const PEFT_TENSOR_PATTERN: RegExp = Object.freeze(
  *
  * @example
  * ```ts
- * MERGE_GGUF_FORMATS // ['F32', 'BF16']
+ * MERGE_GGUF_FORMATS // ['F32', 'BF16', 'Q8_0', 'Q4_K']
  * ```
  */
-export const MERGE_GGUF_FORMATS: readonly MergeGGUFFormat[] = Object.freeze(['F32', 'BF16'])
+export const MERGE_GGUF_FORMATS: readonly MergeGGUFFormat[] = Object.freeze([
+	'F32',
+	'BF16',
+	'Q8_0',
+	'Q4_K',
+])
 
 /**
  * Lists the base GGUF tensor formats that `mergeGGUF` widens when a LoRA pair targets the tensor.

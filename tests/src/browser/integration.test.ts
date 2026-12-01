@@ -69,7 +69,7 @@ describe('heads on the tiny hybrid base in Chromium', () => {
 				'delta',
 				'attention',
 			])
-			for (const { depth, features, weights } of TINY_HYBRID_HEADS) {
+			for (const { depth, features, weights, file } of TINY_HYBRID_HEADS) {
 				const embedded = []
 				for (const row of TOPIC_ROWS) {
 					embedded.push(await backbone.embed(backbone.tokenizer.encode(row.state), depth))
@@ -86,6 +86,7 @@ describe('heads on the tiny hybrid base in Chromium', () => {
 				const fitted = joinBytes(viewWeightBytes(result.weights))
 				expect(await digestBytes(joinBytes(embedded.map((row) => viewBytes(row))))).toBe(features)
 				expect(await digestBytes(fitted)).toBe(weights)
+				expect(await digestBytes(result.bytes)).toBe(file)
 				const head = await createHead(new MemorySource(result.bytes), { backbone })
 				expect(head.record).toEqual(result.record)
 				const judge = createLearnJudge({ backbone, heads: [head] })

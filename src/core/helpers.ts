@@ -1,4 +1,5 @@
 import type { ConversationSnapshot, JudgeAnswer, Judgment } from '@orkestrel/agent'
+import type { CSVParseResult, ParseOptions } from '@orkestrel/csv'
 import type {
 	AdapterInterface,
 	AdapterOptions,
@@ -48,6 +49,7 @@ import type {
 	PEFTConversionOptions,
 	RowProvenance,
 	SafetensorsWriteEntry,
+	TrainerCSVOptions,
 	TrainerCut,
 	TrainerOptions,
 	TrainerRow,
@@ -79,6 +81,7 @@ import {
 	parseJSON,
 	seededRandom,
 } from '@orkestrel/contract'
+import { isCSVError, parseCSV } from '@orkestrel/csv'
 import {
 	Adapter,
 	ADAPTER_KEYS,
@@ -125,10 +128,12 @@ import {
 	readSafetensors,
 	readSafetensorsEntry,
 	resolveAlignment,
+	roundAway,
 	SAFETENSORS_FORMATS,
 	SAFETENSORS_HEADER_LIMIT,
 	SHA256_PATTERN,
 	UTF8_ENCODER,
+	widenHalf,
 	widenTensor,
 } from '@orkestrel/learn'
 import { createNDJSONParser } from '@orkestrel/ndjson'
@@ -1048,15 +1053,15 @@ export function computeGradient(
 	const stride = columns + 1
 	const blocked = columns - (columns % 4)
 	const gradient = new Float64Array(outputs * stride)
-	for (let output = 0; output < outputs; output += 1) {
-		const error = output * rows
-		const weight = output * stride
-		// Four columns share each error read, and each column keeps its own sum in row order.
-		for (let column = 0; column < blocked; column += 4) {
-			const one = column * rows
-			const two = one + rows
-			const three = two + rows
-			const four = three + rows
+	// Keep columns outside outputs so each step streams transpose once while preserving row-order sums.
+	for (let column = 0; column < blocked; column += 4) {
+		const one = column * rows
+		const two = one + rows
+		const three = two + rows
+		const four = three + rows
+		for (let output = 0; output < outputs; output += 1) {
+			const error = output * rows
+			const weight = output * stride
 			let first = 0
 			let second = 0
 			let third = 0
@@ -1073,15 +1078,22 @@ export function computeGradient(
 			gradient[weight + column + 2] = third + penalty * (model[weight + column + 2] ?? 0)
 			gradient[weight + column + 3] = fourth + penalty * (model[weight + column + 3] ?? 0)
 		}
-		for (let column = blocked; column < columns; column += 1) {
+	}
+	for (let column = blocked; column < columns; column += 1) {
+		const base = column * rows
+		for (let output = 0; output < outputs; output += 1) {
+			const error = output * rows
 			let sum = 0
 			for (let row = 0; row < rows; row += 1) {
-				sum += (errors[output * rows + row] ?? 0) * (transpose[column * rows + row] ?? 0)
+				sum += (errors[error + row] ?? 0) * (transpose[base + row] ?? 0)
 			}
 			gradient[output * stride + column] = sum + penalty * (model[output * stride + column] ?? 0)
 		}
+	}
+	for (let output = 0; output < outputs; output += 1) {
+		const error = output * rows
 		let bias = 0
-		for (let row = 0; row < rows; row += 1) bias += errors[output * rows + row] ?? 0
+		for (let row = 0; row < rows; row += 1) bias += errors[error + row] ?? 0
 		gradient[output * stride + columns] = bias
 	}
 	return gradient
@@ -1670,6 +1682,7 @@ export function buildOperatingTable(
  * @param logits - The rows' logits, row by row
  * @param labels - Each row's label index
  * @param classes - The number of labels
+ * @param strict - If `true`, uses `@orkestrel/learn`'s arithmetic `exponentiate`; if `false`, uses `Math.exp`
  * @returns The gradient, laid out as the parameters
  *
  * @example
@@ -1682,9 +1695,11 @@ export function computeCalibrationGradient(
 	logits: Float64Array,
 	labels: readonly number[],
 	classes: number,
+	strict = false,
 ): Float64Array {
 	const rows = labels.length
-	const temperature = Math.exp(parameters[0] ?? 0)
+	const logTemperature = parameters[0] ?? 0
+	const temperature = strict ? exponentiate(logTemperature) : Math.exp(logTemperature)
 	const scaled = Float64Array.from(logits, (logit, index) => {
 		const label = index % classes
 		return logit / temperature + (label === 0 ? 0 : (parameters[label] ?? 0))
@@ -1697,12 +1712,13 @@ export function computeCalibrationGradient(
 		}
 		let mass = 0
 		for (let label = 0; label < classes; label += 1) {
-			mass += Math.exp((scaled[row * classes + label] ?? 0) - peak)
+			const shifted = (scaled[row * classes + label] ?? 0) - peak
+			mass += strict ? exponentiate(shifted) : Math.exp(shifted)
 		}
 		for (let label = 0; label < classes; label += 1) {
-			residuals[row * classes + label] =
-				Math.exp((scaled[row * classes + label] ?? 0) - peak) / mass -
-				(labels[row] === label ? 1 : 0)
+			const shifted = (scaled[row * classes + label] ?? 0) - peak
+			const weight = strict ? exponentiate(shifted) : Math.exp(shifted)
+			residuals[row * classes + label] = weight / mass - (labels[row] === label ? 1 : 0)
 		}
 	}
 	return Float64Array.from({ length: classes }, (_, parameter) => {
@@ -1726,11 +1742,14 @@ export function computeCalibrationGradient(
  * @remarks
  * Runs `CALIBRATION_STEPS` Adam steps at `CALIBRATION_RATE` from a temperature of 1 and zero biases
  * on the objective `computeCalibrationGradient` states. The rows are the held rows a head's fit never
- * read. Label 0's bias is 0.
+ * read. Label 0's bias is 0. When `strict` is `true`, every exponential runs through
+ * `@orkestrel/learn`'s `exponentiate` so calibrated head files stay bit-equal across Node and
+ * Chromium.
  *
  * @param logits - The rows' logits, row by row
  * @param labels - Each row's label index
  * @param classes - The number of labels
+ * @param strict - If `true`, uses `@orkestrel/learn`'s arithmetic `exponentiate`; if `false`, uses `Math.exp`
  * @returns The calibration
  *
  * @example
@@ -1742,6 +1761,7 @@ export function fitCalibration(
 	logits: Float64Array,
 	labels: readonly number[],
 	classes: number,
+	strict = false,
 ): Calibration {
 	const initial: AdamState = {
 		model: new Float64Array(classes),
@@ -1752,14 +1772,15 @@ export function fitCalibration(
 		(state, step) =>
 			stepAdam(
 				state,
-				computeCalibrationGradient(state.model, logits, labels, classes),
+				computeCalibrationGradient(state.model, logits, labels, classes, strict),
 				step,
 				CALIBRATION_RATE,
 			),
 		initial,
 	)
+	const logTemperature = fitted.model[0] ?? 0
 	return {
-		temperature: Math.exp(fitted.model[0] ?? 0),
+		temperature: strict ? exponentiate(logTemperature) : Math.exp(logTemperature),
 		bias: Array.from({ length: classes }, (_, label) =>
 			label === 0 ? 0 : (fitted.model[label] ?? 0),
 		),
@@ -1855,6 +1876,156 @@ export async function readTrainerRows(
 		throw new LearnError(renderRowRefusal(record, `Record ${index + 1}`), {
 			code: 'FORMAT',
 			context: { record: index + 1 },
+		})
+	})
+}
+
+/**
+ * Reads training rows from CSV text through `@orkestrel/csv`, validating every row against
+ * `isTrainerRow`.
+ *
+ * @remarks
+ * Parses with `header: true`, `blanks: false`, `ragged: 'error'`, and `strict: true`, admitting
+ * `(state, label)` or `(state, label, group)` headers by default, or custom header mappings through
+ * `options.columns`. An empty `group` cell omits `group` on that row so mixed grouped and ungrouped
+ * CSVs produce valid `TrainerRow` values. Throws `LearnError` with code `ARGUMENT` for invalid
+ * arguments, column mappings, or delimiters, and code `FORMAT` for malformed CSV syntax, missing
+ * required headers, unexpected default columns, or rows failing `isTrainerRow`.
+ *
+ * @param text - The UTF-8 CSV text (leading BOM optional)
+ * @param options - Optional column mapping and field delimiter
+ * @returns The validated rows, in source order
+ *
+ * @example
+ * ```ts
+ * readTrainerCSV('state,label\n"user: hi",chatter\n') // [{ state: 'user: hi', label: 'chatter' }]
+ * ```
+ */
+export function readTrainerCSV(text: string, options?: TrainerCSVOptions): readonly TrainerRow[] {
+	if (!isString(text)) {
+		throw new LearnError('The CSV input must be a string.', { code: 'ARGUMENT' })
+	}
+	if (options !== undefined && !isRecord(options)) {
+		throw new LearnError('The CSV options must be a plain object.', { code: 'ARGUMENT' })
+	}
+	const columnsOption = options?.columns
+	if (columnsOption !== undefined) {
+		if (!isRecord(columnsOption)) {
+			throw new LearnError('The CSV columns mapping must be a plain object.', { code: 'ARGUMENT' })
+		}
+		const allowedKeys = ['state', 'label', 'group']
+		const extraKeys = Object.keys(columnsOption).filter((key) => !allowedKeys.includes(key))
+		if (extraKeys.length > 0) {
+			throw new LearnError(
+				`The CSV columns mapping carries unsupported keys: ${extraKeys.map(quoteFaultText).join(', ')}.`,
+				{ code: 'ARGUMENT', context: { keys: extraKeys } },
+			)
+		}
+		for (const key of allowedKeys) {
+			if (Object.hasOwn(columnsOption, key)) {
+				const mapped = columnsOption[key]
+				if (!isString(mapped) || mapped.length === 0) {
+					throw new LearnError(`The CSV ${key} column mapping must be a non-empty string.`, {
+						code: 'ARGUMENT',
+						context: { key },
+					})
+				}
+			}
+		}
+	}
+	const stateColumn = isString(columnsOption?.state) ? columnsOption.state : 'state'
+	const labelColumn = isString(columnsOption?.label) ? columnsOption.label : 'label'
+	const explicitGroup = isString(columnsOption?.group) ? columnsOption.group : undefined
+	if (
+		stateColumn === labelColumn ||
+		(explicitGroup !== undefined &&
+			(explicitGroup === stateColumn || explicitGroup === labelColumn))
+	) {
+		throw new LearnError('The CSV column mappings for state, label, and group must be distinct.', {
+			code: 'ARGUMENT',
+			context: {
+				state: stateColumn,
+				label: labelColumn,
+				...(explicitGroup === undefined ? {} : { group: explicitGroup }),
+			},
+		})
+	}
+	const delimiter = options?.delimiter
+	if (delimiter !== undefined && !isString(delimiter)) {
+		throw new LearnError('The CSV delimiter must be a single-character string.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const parseOptions: ParseOptions = {
+		header: true,
+		blanks: false,
+		ragged: 'error',
+		strict: true,
+		...(delimiter === undefined ? {} : { delimiter }),
+	}
+	const parsedOutcome = attempt<CSVParseResult>(() => parseCSV(text, parseOptions))
+	if (!parsedOutcome.success) {
+		const caught = parsedOutcome.error
+		if (isCSVError(caught)) {
+			throw new LearnError(caught.message, {
+				code: caught.code === 'INVALID_OPTION' ? 'ARGUMENT' : 'FORMAT',
+				cause: caught,
+				context: {
+					code: caught.code,
+					...(caught.line === undefined ? {} : { line: caught.line }),
+					...(caught.column === undefined ? {} : { column: caught.column }),
+				},
+			})
+		}
+		throw caught
+	}
+	const { columns, rows } = parsedOutcome.value.table
+	if (columns.length === 0 && rows.length === 0) return []
+	const requiredColumns =
+		explicitGroup === undefined
+			? [stateColumn, labelColumn]
+			: [stateColumn, labelColumn, explicitGroup]
+	const missingColumns = requiredColumns.filter((column) => !columns.includes(column))
+	if (missingColumns.length > 0) {
+		throw new LearnError(
+			`The CSV header lacks required column ${missingColumns.map(quoteFaultText).join(', ')}.`,
+			{ code: 'FORMAT', context: { missing: missingColumns } },
+		)
+	}
+	const groupColumn =
+		explicitGroup ??
+		(stateColumn !== 'group' && labelColumn !== 'group' && columns.includes('group')
+			? 'group'
+			: undefined)
+	if (columnsOption === undefined) {
+		const admitted =
+			groupColumn === undefined
+				? [stateColumn, labelColumn]
+				: [stateColumn, labelColumn, groupColumn]
+		const unexpected = columns.filter((column) => !admitted.includes(column))
+		if (unexpected.length > 0) {
+			throw new LearnError(
+				`The CSV header carries unsupported column ${unexpected.map(quoteFaultText).join(', ')}.`,
+				{ code: 'FORMAT', context: { columns: unexpected } },
+			)
+		}
+	}
+	return rows.map((record, index) => {
+		const stateValue = record[stateColumn]
+		const labelValue = record[labelColumn]
+		const groupValue = groupColumn === undefined ? undefined : record[groupColumn]
+		const candidate =
+			groupColumn === undefined || groupValue === ''
+				? { state: stateValue, label: labelValue }
+				: { state: stateValue, label: labelValue, group: groupValue }
+		if (isTrainerRow(candidate)) {
+			return candidate.group === undefined
+				? { state: candidate.state, label: candidate.label }
+				: { state: candidate.state, label: candidate.label, group: candidate.group }
+		}
+		throw new LearnError(renderRowRefusal(candidate, `Row ${index + 1}`), {
+			code: 'FORMAT',
+			context: { row: index + 1 },
 		})
 	})
 }
@@ -3083,6 +3254,235 @@ export function encodeSafetensorsValues(
 		view.setUint16(2 * index, encoded, true)
 	}
 	return out
+}
+
+/**
+ * Encodes single-precision weights into GGUF `Q8_0` blocks (34 bytes per 32-element block: a
+ * little-endian IEEE 754 binary16 scale followed by 32 signed 8-bit quants).
+ *
+ * @remarks
+ * Uses `@orkestrel/learn`'s `narrowHalf`, `widenHalf`, and `roundAway` so blocks match `GGUF_BLOCKS.Q8_0`
+ * and decode identically through `widenTensor(bytes, 'Q8_0')` and llama.cpp's `dequantize_row_q8_0`.
+ * Throws `LearnError` with code `ARGUMENT` when `values.length` is not divisible by 32 or any value
+ * is non-finite.
+ *
+ * @param values - The finite single-precision weights (length divisible by 32)
+ * @returns The encoded `Q8_0` bytes
+ *
+ * @example
+ * ```ts
+ * encodeQ80Values(new Float32Array(32).fill(1)).length // 34
+ * ```
+ */
+export function encodeQ80Values(values: Float32Array): Uint8Array<ArrayBuffer> {
+	const { elements, bytes: blockBytes } = GGUF_BLOCKS.Q8_0
+	if (values.length % elements !== 0) {
+		throw new LearnError(
+			`A Q8_0 tensor holds a multiple of ${elements} values; it received ${values.length}.`,
+			{ code: 'ARGUMENT', context: { format: 'Q8_0', values: values.length, block: elements } },
+		)
+	}
+	const blocks = values.length / elements
+	const out = new Uint8Array(blocks * blockBytes)
+	const view = new DataView(out.buffer)
+	const scratch = new Float32Array(1)
+	const scratchBits = new Uint32Array(scratch.buffer)
+	for (let block = 0; block < blocks; block += 1) {
+		const valueOffset = block * elements
+		let amax = 0
+		for (let index = 0; index < elements; index += 1) {
+			const value = values[valueOffset + index] ?? 0
+			if (!Number.isFinite(value)) {
+				throw new LearnError(
+					`The Q8_0 value at index ${valueOffset + index} must be finite; it received ${String(value)}.`,
+					{ code: 'ARGUMENT', context: { format: 'Q8_0', index: valueOffset + index } },
+				)
+			}
+			const magnitude = Math.abs(value)
+			if (magnitude > amax) amax = magnitude
+		}
+		const rawScale = Math.fround(amax / 127)
+		scratch[0] = rawScale > 65_504 ? 65_504 : rawScale
+		const dBits = narrowHalf(scratchBits[0] ?? 0)
+		const halfScale = widenHalf(dBits)
+		const inverse = halfScale === 0 ? 0 : Math.fround(1 / halfScale)
+		const outOffset = block * blockBytes
+		view.setUint16(outOffset, dBits, true)
+		for (let index = 0; index < elements; index += 1) {
+			const value = values[valueOffset + index] ?? 0
+			const quantized =
+				inverse === 0 ? 0 : Math.max(-128, Math.min(127, roundAway(Math.fround(value * inverse))))
+			view.setInt8(outOffset + 2 + index, quantized)
+		}
+	}
+	return out
+}
+
+/**
+ * Encodes single-precision weights into GGUF `Q4_K` superblocks (144 bytes per 256-element block:
+ * binary16 superblock scale `d`, binary16 minimum scale `dmin`, 12 packed bytes of 6-bit sub-block
+ * scales and minimums, and 128 bytes of 4-bit nibbles).
+ *
+ * @remarks
+ * Uses 1-step least-squares scale and minimum refinement per 32-element sub-block and packs scales
+ * and nibbles to match `@orkestrel/learn`'s `decodeQ4K` and llama.cpp's `dequantize_row_q4_K`.
+ * Throws `LearnError` with code `ARGUMENT` when `values.length` is not divisible by 256 or any value
+ * is non-finite.
+ *
+ * @param values - The finite single-precision weights (length divisible by 256)
+ * @returns The encoded `Q4_K` bytes
+ *
+ * @example
+ * ```ts
+ * encodeQ4KValues(new Float32Array(256).fill(1)).length // 144
+ * ```
+ */
+export function encodeQ4KValues(values: Float32Array): Uint8Array<ArrayBuffer> {
+	const { elements, bytes: blockBytes } = GGUF_BLOCKS.Q4_K
+	if (values.length % elements !== 0) {
+		throw new LearnError(
+			`A Q4_K tensor holds a multiple of ${elements} values; it received ${values.length}.`,
+			{ code: 'ARGUMENT', context: { format: 'Q4_K', values: values.length, block: elements } },
+		)
+	}
+	const blocks = values.length / elements
+	const out = new Uint8Array(blocks * blockBytes)
+	const view = new DataView(out.buffer)
+	const rawScales = new Float64Array(8)
+	const rawMins = new Float64Array(8)
+	const quantizedScales = new Uint8Array(8)
+	const quantizedMins = new Uint8Array(8)
+	const quants = new Uint8Array(elements)
+	const scratch = new Float32Array(1)
+	const scratchBits = new Uint32Array(scratch.buffer)
+	for (let block = 0; block < blocks; block += 1) {
+		const valueOffset = block * elements
+		let maxScale = 0
+		let maxMin = 0
+		for (let sub = 0; sub < 8; sub += 1) {
+			const subOffset = valueOffset + sub * 32
+			let actualMin = Number.POSITIVE_INFINITY
+			let actualMax = Number.NEGATIVE_INFINITY
+			for (let lane = 0; lane < 32; lane += 1) {
+				const value = values[subOffset + lane] ?? 0
+				if (!Number.isFinite(value)) {
+					throw new LearnError(
+						`The Q4_K value at index ${subOffset + lane} must be finite; it received ${String(value)}.`,
+						{ code: 'ARGUMENT', context: { format: 'Q4_K', index: subOffset + lane } },
+					)
+				}
+				if (value < actualMin) actualMin = value
+				if (value > actualMax) actualMax = value
+			}
+			const low = actualMin < 0 ? actualMin : 0
+			const span = actualMax - low
+			if (span <= 0) {
+				rawScales[sub] = 0
+				rawMins[sub] = -low
+			} else {
+				const baseScale = span / 15
+				const baseMin = -low
+				let sumX = 0
+				let sumQ = 0
+				let sumQ2 = 0
+				let sumXQ = 0
+				for (let lane = 0; lane < 32; lane += 1) {
+					const value = values[subOffset + lane] ?? 0
+					const nibble = Math.max(0, Math.min(15, roundAway((value + baseMin) / baseScale)))
+					sumX += value
+					sumQ += nibble
+					sumQ2 += nibble * nibble
+					sumXQ += value * nibble
+				}
+				const denom = 32 * sumQ2 - sumQ * sumQ
+				if (denom > 0) {
+					const candidateScale = (32 * sumXQ - sumX * sumQ) / denom
+					const candidateMin = (candidateScale * sumQ - sumX) / 32
+					if (candidateScale > 0 && candidateMin >= 0) {
+						rawScales[sub] = candidateScale
+						rawMins[sub] = candidateMin
+					} else if (candidateMin < 0 && sumQ2 > 0 && sumXQ > 0) {
+						rawScales[sub] = sumXQ / sumQ2
+						rawMins[sub] = 0
+					} else {
+						rawScales[sub] = baseScale
+						rawMins[sub] = baseMin
+					}
+				} else {
+					rawScales[sub] = baseScale
+					rawMins[sub] = baseMin
+				}
+			}
+			const subScale = rawScales[sub] ?? 0
+			const subMin = rawMins[sub] ?? 0
+			if (subScale > maxScale) maxScale = subScale
+			if (subMin > maxMin) maxMin = subMin
+		}
+		const dRaw = Math.fround(maxScale / 63)
+		scratch[0] = dRaw > 65_504 ? 65_504 : dRaw
+		const dBits = narrowHalf(scratchBits[0] ?? 0)
+		const d = widenHalf(dBits)
+		const dminRaw = Math.fround(maxMin / 63)
+		scratch[0] = dminRaw > 65_504 ? 65_504 : dminRaw
+		const dminBits = narrowHalf(scratchBits[0] ?? 0)
+		const dmin = widenHalf(dminBits)
+		for (let sub = 0; sub < 8; sub += 1) {
+			const sc = d > 0 ? Math.max(0, Math.min(63, roundAway((rawScales[sub] ?? 0) / d))) : 0
+			const mn = dmin > 0 ? Math.max(0, Math.min(63, roundAway((rawMins[sub] ?? 0) / dmin))) : 0
+			quantizedScales[sub] = sc
+			quantizedMins[sub] = mn
+			const step = Math.fround(d * sc)
+			const shift = Math.fround(dmin * mn)
+			const subOffset = valueOffset + sub * 32
+			for (let lane = 0; lane < 32; lane += 1) {
+				const value = values[subOffset + lane] ?? 0
+				quants[sub * 32 + lane] =
+					step > 0 ? Math.max(0, Math.min(15, roundAway((value + shift) / step))) : 0
+			}
+		}
+		const outOffset = block * blockBytes
+		view.setUint16(outOffset, dBits, true)
+		view.setUint16(outOffset + 2, dminBits, true)
+		for (let group = 0; group < 4; group += 1) {
+			const scLo = quantizedScales[group] ?? 0
+			const scHi = quantizedScales[group + 4] ?? 0
+			const minLo = quantizedMins[group] ?? 0
+			const minHi = quantizedMins[group + 4] ?? 0
+			out[outOffset + 4 + group] = (scLo & 63) | ((scHi >>> 4) << 6)
+			out[outOffset + 8 + group] = (minLo & 63) | ((minHi >>> 4) << 6)
+			out[outOffset + 12 + group] = (scHi & 0xf) | ((minHi & 0xf) << 4)
+		}
+		for (let run = 0; run < 4; run += 1) {
+			for (let lane = 0; lane < 32; lane += 1) {
+				const low = quants[run * 64 + lane] ?? 0
+				const high = quants[run * 64 + 32 + lane] ?? 0
+				out[outOffset + 16 + run * 32 + lane] = (low & 0xf) | ((high & 0xf) << 4)
+			}
+		}
+	}
+	return out
+}
+
+/**
+ * Encodes a single-precision tensor strip into an admitted `mergeGGUF` output format (`'F32'`,
+ * `'BF16'`, `'Q8_0'`, or `'Q4_K'`).
+ *
+ * @param values - The single-precision values to encode
+ * @param format - The target merged GGUF format
+ * @returns The encoded little-endian tensor bytes
+ *
+ * @example
+ * ```ts
+ * encodeGGUFValues(new Float32Array(32).fill(1), 'Q8_0').length // 34
+ * ```
+ */
+export function encodeGGUFValues(
+	values: Float32Array,
+	format: MergeGGUFFormat,
+): Uint8Array<ArrayBuffer> {
+	if (format === 'Q8_0') return encodeQ80Values(values)
+	if (format === 'Q4_K') return encodeQ4KValues(values)
+	return encodeSafetensorsValues(values, format)
 }
 
 /**
@@ -4404,15 +4804,16 @@ export async function* mergeSafetensors(
  * and adapter binding through `checkAdapterBinding` before yielding any byte, copies all metadata
  * verbatim, streams untargeted quantized tensors (`Q8_0`, `Q4_K`, `Q6_K`, `Q5_0`, and float
  * formats) byte-for-byte unchanged in `chunk`-byte slices, and widens and merges targeted tensors
- * row-strip by row-strip into `format` (`'F32'` default, or `'BF16'`) aligned to the file's GGUF
- * alignment. When effective scale is `0`, every tensor streams verbatim with its original format.
+ * row-strip by row-strip into `format` (`'F32'` default, `'BF16'`, `'Q8_0'`, or `'Q4_K'`) aligned
+ * to the file's GGUF alignment. When effective scale is `0`, every tensor streams verbatim with its
+ * original format.
  *
  * @param options - The base byte source, adapter, output format, optional base/scale, slice sizes, and signal
  * @returns An async generator yielding merged GGUF v3 file chunks
  *
  * @example
  * ```ts
- * for await (const chunk of mergeGGUF({ source, adapter, format: 'F32' })) {
+ * for await (const chunk of mergeGGUF({ source, adapter, format: 'Q8_0' })) {
  * 	await sink.write(chunk)
  * }
  * ```
@@ -4425,7 +4826,7 @@ export async function* mergeGGUF(
 	const format: MergeGGUFFormat = options.format ?? 'F32'
 	if (!isMergeGGUFFormat(format)) {
 		throw new LearnError(
-			`The GGUF merge format ${quoteFaultText(String(format))} must be "F32" or "BF16".`,
+			`The GGUF merge format ${quoteFaultText(String(format))} must be "F32", "BF16", "Q8_0", or "Q4_K".`,
 			{ code: 'ARGUMENT', context: { format } },
 		)
 	}
@@ -4502,6 +4903,16 @@ export async function* mergeGGUF(
 				{
 					code: 'FORMAT',
 					context: { name: pair.name, columns: pair.columns, block: block.elements },
+				},
+			)
+		}
+		const outBlock = GGUF_BLOCKS[format]
+		if (scale !== 0 && pair.columns % outBlock.elements !== 0) {
+			throw new LearnError(
+				`The merged ${format} tensor ${quoteFaultText(pair.name)} has width ${pair.columns}, not divisible by ${outBlock.elements}.`,
+				{
+					code: 'FORMAT',
+					context: { name: pair.name, columns: pair.columns, format, block: outBlock.elements },
 				},
 			)
 		}
@@ -4597,7 +5008,7 @@ export async function* mergeGGUF(
 				)
 				const widened = widenTensor(rawStrip, srcTensor.format)
 				const merged = addLoRAStrip(widened, pair, rowStart, rowCount, factor)
-				yield encodeSafetensorsValues(merged, format)
+				yield encodeGGUFValues(merged, format)
 			}
 		}
 		const pad = alignOffset(outBytes, alignment) - outBytes

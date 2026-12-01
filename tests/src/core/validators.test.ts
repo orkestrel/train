@@ -340,11 +340,15 @@ describe('isPEFTBundle', () => {
 })
 
 describe('isMergeGGUFFormat', () => {
-	it('accepts F32 and BF16 and refuses other formats', () => {
+	it('accepts F32, BF16, Q8_0, and Q4_K and refuses other formats', () => {
 		expect(isMergeGGUFFormat('F32')).toBe(true)
 		expect(isMergeGGUFFormat('BF16')).toBe(true)
+		expect(isMergeGGUFFormat('Q8_0')).toBe(true)
+		expect(isMergeGGUFFormat('Q4_K')).toBe(true)
 		expect(isMergeGGUFFormat('F16')).toBe(false)
-		expect(isMergeGGUFFormat('Q8_0')).toBe(false)
+		expect(isMergeGGUFFormat('Q5_0')).toBe(false)
+		expect(isMergeGGUFFormat('Q6_K')).toBe(false)
+		expect(isMergeGGUFFormat(null)).toBe(false)
 	})
 })
 

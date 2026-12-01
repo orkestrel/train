@@ -180,8 +180,8 @@ export async function writeMergedSafetensorsFile(
  *
  * @remarks
  * Uses `mergeGGUF` so base metadata copies verbatim, untargeted quantized tensors stream
- * byte-for-byte unchanged, and targeted tensors merge strip-by-strip into `F32` or `BF16`. Unlinks
- * `<path>.<uuid>.part` on error or `AbortSignal`.
+ * byte-for-byte unchanged, and targeted tensors merge strip-by-strip into `F32`, `BF16`, `Q8_0`, or
+ * `Q4_K`. Unlinks `<path>.<uuid>.part` on error or `AbortSignal`.
  *
  * @param path - The destination GGUF file path
  * @param options - The streaming merge options

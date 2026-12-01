@@ -310,13 +310,13 @@ export const TINY_HYBRID_HEADS: readonly HybridHead[] = Object.freeze([
 		depth: 1,
 		features: '9f29745f31eca72d900f190de534a55cd61ad2e4479a3d7faafdef90c9491ba9',
 		weights: '786d0e3afcbf70122302999dda61738e864fda5ff1ffa53de6479e2dcfe28b7d',
-		file: '7404d10d327fbd36508b462cb23a4aaa990dc3aaa949074bad184953d530cba7',
+		file: 'c1fce7cdd4946be7dd8b0838d390e2fac30254e5fc2300dcbb3604f49ce044a6',
 	},
 	{
 		depth: 2,
 		features: '031a233d9eb0257dd42a671cb2245782fbda117a5cf98f2cfced9090b1af404e',
 		weights: '5d8fa42e4acc7dd7f330b9642790a61e9a0078e8dc6690d1cb2a2aa0856df9eb',
-		file: '5d55ee3be270b5c5a3c59e96efe0c193ef36bdab4e7bd027f14b6b2e29c5a472',
+		file: '5c9f837acd1ebb747b029944d19096664bc190c26631ee6ec40ee912560bfd3d',
 	},
 ])
 
@@ -1263,6 +1263,40 @@ export const TINY_Q80_ARCHITECTURE: Architecture = Object.freeze({
 	theta: 10_000,
 	epsilon: Math.fround(1e-5),
 })
+
+/**
+ * Holds a tiny Llama architecture whose matrix columns are divisible by 256 so `Q4_K` superblock
+ * re-quantization runs end to end in unit tests.
+ */
+export const TINY_Q4K_ARCHITECTURE: Architecture = Object.freeze({
+	family: 'llama',
+	dimension: 256,
+	layers: 1,
+	queries: 4,
+	groups: 2,
+	head: 64,
+	rotary: 64,
+	width: 256,
+	vocabulary: 256,
+	theta: 10_000,
+	epsilon: Math.fround(1e-5),
+})
+
+/** Computes the cosine similarity between two equal-length numeric vectors in double precision. */
+export function computeCosine(left: ArrayLike<number>, right: ArrayLike<number>): number {
+	let dot = 0
+	let normLeft = 0
+	let normRight = 0
+	for (let index = 0; index < left.length; index += 1) {
+		const a = left[index] ?? 0
+		const b = right[index] ?? 0
+		dot += a * b
+		normLeft += a * a
+		normRight += b * b
+	}
+	const denominator = Math.sqrt(normLeft) * Math.sqrt(normRight)
+	return denominator === 0 ? 0 : dot / denominator
+}
 
 /**
  * Builds a deterministic seeded `Adapter` matching every eligible target (or a requested subset)

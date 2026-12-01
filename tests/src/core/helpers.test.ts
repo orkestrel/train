@@ -1,34 +1,45 @@
 import type { JudgeAnswer, JudgeQuestion } from '@orkestrel/agent'
 import type { ThreadHostInterface } from '@orkestrel/learn'
-import type { AdamState, TrainerSettings } from '@src/core'
+import type { AdamState, Checkpoint, CheckpointTarget, TrainerSettings } from '@src/core'
 import { createConversation, isJudgeError } from '@orkestrel/agent'
+import { seededRandom } from '@orkestrel/contract'
 import {
+	buildGGUF,
 	buildHeadGGUF,
 	createBackbone,
 	createHead,
 	createSerialExecutor,
 	digestBytes,
+	GGUF_ALIGNMENT,
+	GGUF_KEYS,
 	isLearnError,
 	MemorySource,
+	readGGUFHeader,
 	UTF8_ENCODER,
 } from '@orkestrel/learn'
 import { isNDJSONError } from '@orkestrel/ndjson'
 import { createTemplateTree } from '@orkestrel/template'
-import { captureError, createRecorder } from '@orkestrel/test'
+import { captureError, captureProduction, createRecorder } from '@orkestrel/test'
 import {
 	admitRows,
 	assignFolds,
+	buildCheckpointGGUF,
 	buildFeatureMatrix,
 	buildFitSetup,
 	buildHeadWeights,
 	buildOperatingTable,
 	buildSplits,
 	CALIBRATION_PRIOR,
+	checkCheckpointId,
 	checkFitJobs,
 	checkFitterContext,
 	checkFolds,
 	checkLabels,
 	checkRowProvenance,
+	CHECKPOINT_KEYS,
+	CHECKPOINT_TENSOR_PREFIXES,
+	CHECKPOINT_TYPE,
+	CHECKPOINT_VERSION,
 	collectConversationRows,
 	collectJudgmentRows,
 	collectRows,
@@ -60,12 +71,15 @@ import {
 	inferRowLabels,
 	inferStrata,
 	poolOutcomes,
+	readCheckpointGGUF,
 	readFitWeights,
 	readTrainerRows,
 	renderRowRefusal,
 	resolveTrainerSettings,
 	selectPenalty,
 	stepAdam,
+	stepCheckpointAdam,
+	stepRandom,
 	traceHead,
 	TRAINER_PENALTIES,
 } from '@src/core'
@@ -82,6 +96,7 @@ import {
 	computeWeightedLoss,
 	createInertHost,
 	createTableBackbone,
+	extractCode,
 	FIT_CASES,
 	FIT_CONTROL_CASE,
 	iterateChunks,
@@ -1604,5 +1619,408 @@ describe('collectConversationRows', () => {
 			collectConversationRows([conversation.snapshot()], { template: templateSource, provenance }),
 		).toStrictEqual([])
 		expect(collectConversationRows([], { template: templateSource, provenance })).toStrictEqual([])
+	})
+})
+
+describe('checkCheckpointId', () => {
+	it('accepts valid identifiers matching CHECKPOINT_ID_PATTERN', () => {
+		expect(() => checkCheckpointId('run-1.step_10')).not.toThrow()
+	})
+
+	it.for(['', '.hidden', '..', 'a/b', 'a\\b', 'a\0b'])(
+		'refuses invalid checkpoint identifier %o with ARGUMENT',
+		(id) => {
+			const error = captureError(() => checkCheckpointId(id))
+			expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+		},
+	)
+})
+
+describe('buildCheckpointGGUF', () => {
+	const sampleTarget: CheckpointTarget = {
+		name: 'blk.0.attn_q.lora_a',
+		rows: 2,
+		columns: 2,
+		parameters: Float32Array.of(0.5, -0.25, 1.25, -0.75),
+		first: Float32Array.of(0.01, -0.02, 0.03, -0.04),
+		second: Float32Array.of(0.001, 0.002, 0.003, 0.004),
+	}
+
+	const sampleCheckpoint: Checkpoint = {
+		mode: 'adapter',
+		base: 'a'.repeat(64),
+		dataset: 'b'.repeat(64),
+		step: 4,
+		epoch: 1,
+		cursor: 8,
+		seed: 42,
+		rng: 987654321,
+		config: { rate: 0.01, alpha: 8 },
+		targets: [sampleTarget],
+	}
+
+	it('encodes self-describing GGUF v3 metadata and omits fold when undefined', () => {
+		const bytes = buildCheckpointGGUF(sampleCheckpoint)
+		const header = readGGUFHeader(bytes)
+		expect(header.metadata.get(CHECKPOINT_KEYS.type)).toStrictEqual({
+			encoding: 'string',
+			value: CHECKPOINT_TYPE,
+		})
+		expect(header.metadata.get(CHECKPOINT_KEYS.version)).toStrictEqual({
+			encoding: 'uint32',
+			value: CHECKPOINT_VERSION,
+		})
+		expect(header.metadata.get(CHECKPOINT_KEYS.mode)).toStrictEqual({
+			encoding: 'string',
+			value: 'adapter',
+		})
+		expect(header.metadata.has(CHECKPOINT_KEYS.fold)).toBe(false)
+		expect(header.metadata.get(CHECKPOINT_KEYS.config)).toStrictEqual({
+			encoding: 'string',
+			value: '{"alpha":8,"rate":0.01}',
+		})
+		expect(header.metadata.get(CHECKPOINT_KEYS.targets)).toStrictEqual({
+			encoding: 'array',
+			element: 'string',
+			value: ['blk.0.attn_q.lora_a'],
+		})
+		expect(header.tensors.map((tensor) => tensor.name)).toStrictEqual([
+			`${CHECKPOINT_TENSOR_PREFIXES.parameters}blk.0.attn_q.lora_a`,
+			`${CHECKPOINT_TENSOR_PREFIXES.first}blk.0.attn_q.lora_a`,
+			`${CHECKPOINT_TENSOR_PREFIXES.second}blk.0.attn_q.lora_a`,
+		])
+	})
+
+	it('includes fold metadata when defined as a non-negative integer', () => {
+		const bytes = buildCheckpointGGUF({ ...sampleCheckpoint, mode: 'section', fold: 2 })
+		const header = readGGUFHeader(bytes)
+		expect(header.metadata.get(CHECKPOINT_KEYS.fold)).toStrictEqual({
+			encoding: 'uint32',
+			value: 2,
+		})
+	})
+
+	it('refuses invalid checkpoint structures with ARGUMENT', () => {
+		const invalid = { ...sampleCheckpoint, step: -1 }
+		const error = captureError(() => buildCheckpointGGUF(invalid))
+		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+	})
+})
+
+describe('readCheckpointGGUF', () => {
+	const target: CheckpointTarget = {
+		name: 'blk.0.attn_v.lora_b',
+		rows: 1,
+		columns: 2,
+		parameters: Float32Array.of(0.125, -0.375),
+		first: Float32Array.of(0.01, 0.02),
+		second: Float32Array.of(0.001, 0.004),
+	}
+
+	const baseCheckpoint: Checkpoint = {
+		mode: 'adapter',
+		base: 'c'.repeat(64),
+		dataset: 'd'.repeat(64),
+		step: 5,
+		epoch: 2,
+		cursor: 10,
+		seed: 13,
+		rng: 777,
+		config: { zeta: 1, alpha: 2 },
+		targets: [target],
+	}
+
+	it('round-trips both omitted and defined fold values and canonicalizes config keys', async () => {
+		const withoutFold = await readCheckpointGGUF(
+			new MemorySource(buildCheckpointGGUF(baseCheckpoint)),
+			{ base: baseCheckpoint.base, dataset: baseCheckpoint.dataset },
+		)
+		expect(Object.hasOwn(withoutFold, 'fold')).toBe(false)
+		expect(Object.keys(withoutFold.config)).toStrictEqual(['alpha', 'zeta'])
+		expect(withoutFold.targets[0]?.parameters).toStrictEqual(target.parameters)
+		expect(withoutFold.targets[0]?.first).toStrictEqual(target.first)
+		expect(withoutFold.targets[0]?.second).toStrictEqual(target.second)
+
+		const withFold = await readCheckpointGGUF(
+			new MemorySource(buildCheckpointGGUF({ ...baseCheckpoint, mode: 'section', fold: 3 })),
+		)
+		expect(withFold.mode).toBe('section')
+		expect(withFold.fold).toBe(3)
+	})
+
+	it('refuses mismatched base or dataset bindings with BINDING', async () => {
+		const source = new MemorySource(buildCheckpointGGUF(baseCheckpoint))
+		const baseMismatch = await captureProduction(() =>
+			readCheckpointGGUF(source, { base: 'e'.repeat(64) }),
+		)
+		const datasetMismatch = await captureProduction(() =>
+			readCheckpointGGUF(source, { dataset: 'f'.repeat(64) }),
+		)
+		expect([extractCode(baseMismatch), extractCode(datasetMismatch)]).toStrictEqual([
+			'BINDING',
+			'BINDING',
+		])
+	})
+
+	it('refuses an aborted signal with ABORT', async () => {
+		const controller = new AbortController()
+		controller.abort('stop')
+		const error = await captureProduction(() =>
+			readCheckpointGGUF(new MemorySource(buildCheckpointGGUF(baseCheckpoint)), {
+				signal: controller.signal,
+			}),
+		)
+		expect(extractCode(error)).toBe('ABORT')
+	})
+
+	it('refuses malformed headers, wrong types, non-F32 tensors, shape mismatches, missing triples, and non-finite values with FORMAT', async () => {
+		const malformedBytes = UTF8_ENCODER.encode('not-gguf')
+		const wrongTypeBytes = buildGGUF(
+			new Map([
+				[CHECKPOINT_KEYS.type, { encoding: 'string', value: 'head' }],
+				[GGUF_KEYS.alignment, { encoding: 'uint32', value: GGUF_ALIGNMENT }],
+				[CHECKPOINT_KEYS.version, { encoding: 'uint32', value: CHECKPOINT_VERSION }],
+			]),
+			[],
+			new Uint8Array(0),
+		)
+		const wrongVersionBytes = buildGGUF(
+			new Map([
+				[CHECKPOINT_KEYS.type, { encoding: 'string', value: CHECKPOINT_TYPE }],
+				[GGUF_KEYS.alignment, { encoding: 'uint32', value: GGUF_ALIGNMENT }],
+				[CHECKPOINT_KEYS.version, { encoding: 'uint32', value: 99 }],
+			]),
+			[],
+			new Uint8Array(0),
+		)
+		const nonF32Data = new Uint8Array(96)
+		const nonF32Bytes = buildGGUF(
+			new Map([
+				[CHECKPOINT_KEYS.type, { encoding: 'string', value: CHECKPOINT_TYPE }],
+				[GGUF_KEYS.alignment, { encoding: 'uint32', value: GGUF_ALIGNMENT }],
+				[CHECKPOINT_KEYS.version, { encoding: 'uint32', value: CHECKPOINT_VERSION }],
+				[CHECKPOINT_KEYS.mode, { encoding: 'string', value: 'adapter' }],
+				[CHECKPOINT_KEYS.base, { encoding: 'string', value: 'a'.repeat(64) }],
+				[CHECKPOINT_KEYS.dataset, { encoding: 'string', value: 'b'.repeat(64) }],
+				[CHECKPOINT_KEYS.step, { encoding: 'uint32', value: 1 }],
+				[CHECKPOINT_KEYS.epoch, { encoding: 'uint32', value: 0 }],
+				[CHECKPOINT_KEYS.cursor, { encoding: 'uint32', value: 1 }],
+				[CHECKPOINT_KEYS.seed, { encoding: 'float64', value: 7 }],
+				[CHECKPOINT_KEYS.rng, { encoding: 'uint32', value: 7 }],
+				[CHECKPOINT_KEYS.config, { encoding: 'string', value: '{}' }],
+				[CHECKPOINT_KEYS.targets, { encoding: 'array', element: 'string', value: ['t'] }],
+			]),
+			[
+				{
+					name: `${CHECKPOINT_TENSOR_PREFIXES.parameters}t`,
+					dimensions: [2, 1],
+					format: 'F16',
+					offset: 0,
+				},
+				{
+					name: `${CHECKPOINT_TENSOR_PREFIXES.first}t`,
+					dimensions: [2, 1],
+					format: 'F32',
+					offset: 32,
+				},
+				{
+					name: `${CHECKPOINT_TENSOR_PREFIXES.second}t`,
+					dimensions: [2, 1],
+					format: 'F32',
+					offset: 64,
+				},
+			],
+			nonF32Data,
+		)
+		const shapeMismatchBytes = buildGGUF(
+			new Map([
+				[CHECKPOINT_KEYS.type, { encoding: 'string', value: CHECKPOINT_TYPE }],
+				[GGUF_KEYS.alignment, { encoding: 'uint32', value: GGUF_ALIGNMENT }],
+				[CHECKPOINT_KEYS.version, { encoding: 'uint32', value: CHECKPOINT_VERSION }],
+				[CHECKPOINT_KEYS.mode, { encoding: 'string', value: 'adapter' }],
+				[CHECKPOINT_KEYS.base, { encoding: 'string', value: 'a'.repeat(64) }],
+				[CHECKPOINT_KEYS.dataset, { encoding: 'string', value: 'b'.repeat(64) }],
+				[CHECKPOINT_KEYS.step, { encoding: 'uint32', value: 1 }],
+				[CHECKPOINT_KEYS.epoch, { encoding: 'uint32', value: 0 }],
+				[CHECKPOINT_KEYS.cursor, { encoding: 'uint32', value: 1 }],
+				[CHECKPOINT_KEYS.seed, { encoding: 'float64', value: 7 }],
+				[CHECKPOINT_KEYS.rng, { encoding: 'uint32', value: 7 }],
+				[CHECKPOINT_KEYS.config, { encoding: 'string', value: '{}' }],
+				[CHECKPOINT_KEYS.targets, { encoding: 'array', element: 'string', value: ['t'] }],
+			]),
+			[
+				{
+					name: `${CHECKPOINT_TENSOR_PREFIXES.parameters}t`,
+					dimensions: [2, 1],
+					format: 'F32',
+					offset: 0,
+				},
+				{
+					name: `${CHECKPOINT_TENSOR_PREFIXES.first}t`,
+					dimensions: [1, 2],
+					format: 'F32',
+					offset: 32,
+				},
+				{
+					name: `${CHECKPOINT_TENSOR_PREFIXES.second}t`,
+					dimensions: [2, 1],
+					format: 'F32',
+					offset: 64,
+				},
+			],
+			nonF32Data,
+		)
+		const nanData = new Uint8Array(96)
+		new DataView(nanData.buffer).setFloat32(0, Number.NaN, true)
+		const nanBytes = buildGGUF(
+			new Map([
+				[CHECKPOINT_KEYS.type, { encoding: 'string', value: CHECKPOINT_TYPE }],
+				[GGUF_KEYS.alignment, { encoding: 'uint32', value: GGUF_ALIGNMENT }],
+				[CHECKPOINT_KEYS.version, { encoding: 'uint32', value: CHECKPOINT_VERSION }],
+				[CHECKPOINT_KEYS.mode, { encoding: 'string', value: 'adapter' }],
+				[CHECKPOINT_KEYS.base, { encoding: 'string', value: 'a'.repeat(64) }],
+				[CHECKPOINT_KEYS.dataset, { encoding: 'string', value: 'b'.repeat(64) }],
+				[CHECKPOINT_KEYS.step, { encoding: 'uint32', value: 1 }],
+				[CHECKPOINT_KEYS.epoch, { encoding: 'uint32', value: 0 }],
+				[CHECKPOINT_KEYS.cursor, { encoding: 'uint32', value: 1 }],
+				[CHECKPOINT_KEYS.seed, { encoding: 'float64', value: 7 }],
+				[CHECKPOINT_KEYS.rng, { encoding: 'uint32', value: 7 }],
+				[CHECKPOINT_KEYS.config, { encoding: 'string', value: '{}' }],
+				[CHECKPOINT_KEYS.targets, { encoding: 'array', element: 'string', value: ['t'] }],
+			]),
+			[
+				{
+					name: `${CHECKPOINT_TENSOR_PREFIXES.parameters}t`,
+					dimensions: [2, 1],
+					format: 'F32',
+					offset: 0,
+				},
+				{
+					name: `${CHECKPOINT_TENSOR_PREFIXES.first}t`,
+					dimensions: [2, 1],
+					format: 'F32',
+					offset: 32,
+				},
+				{
+					name: `${CHECKPOINT_TENSOR_PREFIXES.second}t`,
+					dimensions: [2, 1],
+					format: 'F32',
+					offset: 64,
+				},
+			],
+			nanData,
+		)
+		const missingTripleBytes = buildGGUF(
+			new Map([
+				[CHECKPOINT_KEYS.type, { encoding: 'string', value: CHECKPOINT_TYPE }],
+				[GGUF_KEYS.alignment, { encoding: 'uint32', value: GGUF_ALIGNMENT }],
+				[CHECKPOINT_KEYS.version, { encoding: 'uint32', value: CHECKPOINT_VERSION }],
+				[CHECKPOINT_KEYS.mode, { encoding: 'string', value: 'adapter' }],
+				[CHECKPOINT_KEYS.base, { encoding: 'string', value: 'a'.repeat(64) }],
+				[CHECKPOINT_KEYS.dataset, { encoding: 'string', value: 'b'.repeat(64) }],
+				[CHECKPOINT_KEYS.step, { encoding: 'uint32', value: 1 }],
+				[CHECKPOINT_KEYS.epoch, { encoding: 'uint32', value: 0 }],
+				[CHECKPOINT_KEYS.cursor, { encoding: 'uint32', value: 1 }],
+				[CHECKPOINT_KEYS.seed, { encoding: 'float64', value: 7 }],
+				[CHECKPOINT_KEYS.rng, { encoding: 'uint32', value: 7 }],
+				[CHECKPOINT_KEYS.config, { encoding: 'string', value: '{}' }],
+				[CHECKPOINT_KEYS.targets, { encoding: 'array', element: 'string', value: ['t'] }],
+			]),
+			[
+				{
+					name: `${CHECKPOINT_TENSOR_PREFIXES.parameters}t`,
+					dimensions: [2, 1],
+					format: 'F32',
+					offset: 0,
+				},
+				{
+					name: `${CHECKPOINT_TENSOR_PREFIXES.second}t`,
+					dimensions: [2, 1],
+					format: 'F32',
+					offset: 32,
+				},
+			],
+			nonF32Data,
+		)
+		const results = await Promise.all(
+			[
+				malformedBytes,
+				wrongTypeBytes,
+				wrongVersionBytes,
+				nonF32Bytes,
+				shapeMismatchBytes,
+				nanBytes,
+				missingTripleBytes,
+			].map((bytes) => captureProduction(() => readCheckpointGGUF(new MemorySource(bytes)))),
+		)
+		expect(results.map(extractCode)).toStrictEqual([
+			'FORMAT',
+			'FORMAT',
+			'FORMAT',
+			'FORMAT',
+			'FORMAT',
+			'FORMAT',
+			'FORMAT',
+		])
+	})
+})
+
+describe('stepCheckpointAdam', () => {
+	it('advances target parameters and moments in single precision', () => {
+		const target: CheckpointTarget = {
+			name: 'w',
+			rows: 1,
+			columns: 2,
+			parameters: Float32Array.of(1, -1),
+			first: Float32Array.of(0, 0),
+			second: Float32Array.of(0, 0),
+		}
+		const next = stepCheckpointAdam(target, Float32Array.of(0.5, -0.5), 1, 0.1)
+		expect(next.first).toStrictEqual(Float32Array.of(0.05, -0.05))
+		expect(next.second).toStrictEqual(Float32Array.of(0.00025, 0.00025))
+		expect(next.parameters[0]).toBeLessThan(1)
+		expect(next.parameters[1]).toBeGreaterThan(-1)
+	})
+
+	it('refuses invalid targets, gradients, step counts, and rates with ARGUMENT', () => {
+		const valid: CheckpointTarget = {
+			name: 'w',
+			rows: 1,
+			columns: 2,
+			parameters: Float32Array.of(1, 2),
+			first: Float32Array.of(0, 0),
+			second: Float32Array.of(0, 0),
+		}
+		const badTarget = captureError(() =>
+			stepCheckpointAdam({ ...valid, rows: 0 }, Float32Array.of(1, 2), 1, 0.1),
+		)
+		const badGradient = captureError(() => stepCheckpointAdam(valid, Float32Array.of(1), 1, 0.1))
+		const badStep = captureError(() => stepCheckpointAdam(valid, Float32Array.of(1, 2), 0, 0.1))
+		const badRate = captureError(() => stepCheckpointAdam(valid, Float32Array.of(1, 2), 1, -0.1))
+		expect([
+			isLearnError(badTarget) && badTarget.code,
+			isLearnError(badGradient) && badGradient.code,
+			isLearnError(badStep) && badStep.code,
+			isLearnError(badRate) && badRate.code,
+		]).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'ARGUMENT', 'ARGUMENT'])
+	})
+})
+
+describe('stepRandom', () => {
+	it('matches seededRandom draws bit-for-bit across sequential state transitions', () => {
+		const draw = seededRandom(42)
+		const [firstValue, firstState] = stepRandom(42)
+		const [secondValue, secondState] = stepRandom(firstState)
+		const [thirdValue] = stepRandom(secondState)
+		expect([firstValue, secondValue, thirdValue]).toStrictEqual([draw(), draw(), draw()])
+	})
+
+	it('refuses out-of-range states with ARGUMENT', () => {
+		const negative = captureError(() => stepRandom(-1))
+		const overflow = captureError(() => stepRandom(0x1_0000_0000))
+		expect([
+			isLearnError(negative) && negative.code,
+			isLearnError(overflow) && overflow.code,
+		]).toStrictEqual(['ARGUMENT', 'ARGUMENT'])
 	})
 })

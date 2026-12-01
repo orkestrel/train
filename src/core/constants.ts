@@ -501,3 +501,101 @@ export const ROW_KEYS: readonly string[] = Object.freeze(['state', 'label'])
  * ```
  */
 export const HEAD_FILE_EXTENSION = '.gguf'
+
+/**
+ * Holds the `general.type` value written into every GGUF v3 training checkpoint.
+ *
+ * @example
+ * ```ts
+ * CHECKPOINT_TYPE // 'checkpoint'
+ * ```
+ */
+export const CHECKPOINT_TYPE = 'checkpoint'
+
+/**
+ * Holds the schema version written to `orkestrel.checkpoint.version`.
+ *
+ * @example
+ * ```ts
+ * CHECKPOINT_VERSION // 1
+ * ```
+ */
+export const CHECKPOINT_VERSION = 1
+
+/**
+ * Lists the admitted training checkpoint modes.
+ *
+ * @example
+ * ```ts
+ * CHECKPOINT_MODES // ['adapter', 'section']
+ * ```
+ */
+export const CHECKPOINT_MODES: readonly ['adapter', 'section'] = Object.freeze([
+	'adapter',
+	'section',
+])
+
+/**
+ * Maps each GGUF metadata key of a training checkpoint to its canonical key name.
+ *
+ * @example
+ * ```ts
+ * CHECKPOINT_KEYS.version // 'orkestrel.checkpoint.version'
+ * ```
+ */
+export const CHECKPOINT_KEYS = Object.freeze({
+	type: 'general.type',
+	version: 'orkestrel.checkpoint.version',
+	mode: 'orkestrel.checkpoint.mode',
+	base: 'orkestrel.checkpoint.base',
+	dataset: 'orkestrel.checkpoint.dataset',
+	step: 'orkestrel.checkpoint.step',
+	epoch: 'orkestrel.checkpoint.epoch',
+	cursor: 'orkestrel.checkpoint.cursor',
+	seed: 'orkestrel.checkpoint.seed',
+	rng: 'orkestrel.checkpoint.rng',
+	fold: 'orkestrel.checkpoint.fold',
+	config: 'orkestrel.checkpoint.config',
+	targets: 'orkestrel.checkpoint.targets',
+} as const)
+
+/**
+ * Maps each tensor role in a target triple to its GGUF tensor name prefix.
+ *
+ * @example
+ * ```ts
+ * CHECKPOINT_TENSOR_PREFIXES.first // 'adam.m.'
+ * ```
+ */
+export const CHECKPOINT_TENSOR_PREFIXES = Object.freeze({
+	parameters: 'param.',
+	first: 'adam.m.',
+	second: 'adam.v.',
+} as const)
+
+/**
+ * Holds the frozen pattern that every valid checkpoint store identifier matches.
+ *
+ * @remarks
+ * Admits 1 to 128 ASCII letters, digits, underscores, hyphens, and interior single periods, while
+ * refusing empty strings, `.`, `..`, path separators, NUL bytes, and trailing or repeated periods.
+ *
+ * @example
+ * ```ts
+ * CHECKPOINT_ID_PATTERN.test('run-1.step_10') // true
+ * CHECKPOINT_ID_PATTERN.test('../escape') // false
+ * ```
+ */
+export const CHECKPOINT_ID_PATTERN: RegExp = Object.freeze(
+	/^[A-Za-z0-9](?:[A-Za-z0-9_-]|\.(?=[A-Za-z0-9_-])){0,127}$/u,
+)
+
+/**
+ * Holds the extension appended to stored checkpoint GGUF files.
+ *
+ * @example
+ * ```ts
+ * CHECKPOINT_FILE_EXTENSION // '.gguf'
+ * ```
+ */
+export const CHECKPOINT_FILE_EXTENSION = '.gguf'

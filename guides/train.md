@@ -314,6 +314,74 @@ The `checkRowProvenance` function requires non-empty `source`, `licence`, `gener
 every turn prefix through `@orkestrel/template`, and groups emitted prompt-completion rows by
 `snapshot.id`.
 
+### Save and resume checkpoints
+
+Self-describing GGUF v3 checkpoints capture `mode` (`'adapter'` or `'section'`), `base` and `dataset`
+digests, counters (`step`, `epoch`, `cursor`), explicit `seed` and unsigned 32-bit `rng` state,
+canonicalized `config`, optional `fold` (omitted from GGUF metadata when `undefined`), and `F32`
+tensor triples `param.<k>`, `adam.m.<k>`, and `adam.v.<k>` per trainable target so interrupted runs
+resume bit-for-bit across Node and Chromium hosts:
+
+```ts
+import { MemorySource } from '@orkestrel/learn'
+import {
+	buildCheckpointGGUF,
+	checkCheckpointId,
+	isCheckpoint,
+	isCheckpointId,
+	isCheckpointMode,
+	isCheckpointTarget,
+	readCheckpointGGUF,
+	stepCheckpointAdam,
+	stepRandom,
+} from '@orkestrel/train'
+import {
+	buildCheckpointFile,
+	createIndexedDBCheckpointStore,
+	readCheckpointStream,
+	readStreamBytes,
+} from '@orkestrel/train/browser'
+import { createFileCheckpointStore } from '@orkestrel/train/server'
+
+const [draw, nextRng] = stepRandom(42)
+const nextTarget = stepCheckpointAdam(target, Float32Array.of(draw, -draw), 1, 0.01)
+const checkpoint = {
+	mode: 'adapter' as const,
+	base: '0'.repeat(64),
+	dataset: '1'.repeat(64),
+	step: 1,
+	epoch: 0,
+	cursor: 1,
+	seed: 42,
+	rng: nextRng,
+	config: { rate: 0.01 },
+	targets: [nextTarget],
+}
+isCheckpointMode(checkpoint.mode) && isCheckpointTarget(nextTarget) && isCheckpoint(checkpoint)
+isCheckpointId('step-1') && checkCheckpointId('step-1')
+const bytes = buildCheckpointGGUF(checkpoint)
+const decoded = await readCheckpointGGUF(new MemorySource(bytes), { base: checkpoint.base })
+
+const fileStore = createFileCheckpointStore({ directory: 'checkpoints' })
+await fileStore.save({ id: 'step-1', bytes })
+await fileStore.has('step-1')
+await fileStore.list()
+const loaded = await fileStore.load('step-1')
+await fileStore.remove('step-1')
+await fileStore.clear()
+
+const idbStore = createIndexedDBCheckpointStore({ name: 'checkpoints' })
+const file = await buildCheckpointFile(bytes, 'step-1')
+const rawBytes = await readStreamBytes(file.stream())
+await readCheckpointStream(new Blob([rawBytes]), { base: checkpoint.base })
+await idbStore.save({ id: 'step-1', bytes: rawBytes })
+await idbStore.load('step-1')
+await idbStore.has('step-1')
+await idbStore.list()
+await idbStore.remove('step-1')
+await idbStore.clear()
+```
+
 ### Train on Node
 
 The following fence trains across Node worker threads, reads the rows from a file, and writes the
@@ -728,33 +796,83 @@ The row provenance gate and the grouped conversation-row collector, from
 | `checkRowProvenance`      | function  | `(provenance: RowProvenance) => void`                                                                         | Refuses a provenance record that omits any required field or names a hosted-model service or family marker.                                                                                  |
 | `collectConversationRows` | function  | `(snapshots: readonly ConversationSnapshot[], options: ConversationRowOptions) => readonly ConversationRow[]` | Collects grouped prompt-completion training rows from `@orkestrel/agent` conversation snapshots, checking row provenance first and rendering each turn prefix through `@orkestrel/template`. |
 
+### Checkpoints
+
+The GGUF v3 checkpoint contract, codec, validators, optimizer step, and explicit generator helpers,
+from [`types.ts`](../src/core/types.ts), [`constants.ts`](../src/core/constants.ts),
+[`validators.ts`](../src/core/validators.ts), and [`helpers.ts`](../src/core/helpers.ts):
+
+| Name                         | Kind      | Signature                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Summary                                                                                                                                                       |
+| ---------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CheckpointMode`             | type      | `'adapter' \| 'section'`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Names the training mode a resumable checkpoint records, either adapter or section retraining.                                                                 |
+| `CheckpointTarget`           | interface | `{ name, rows, columns, parameters, first, second }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Carries one trainable target's shape, parameters, and Adam first and second moments in single precision.                                                      |
+| `Checkpoint`                 | interface | `{ mode, base, dataset, step, epoch, cursor, seed, rng, fold?, config, targets }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Carries a resumable training checkpoint: its mode, bindings, counters, generator state, hyperparameters, and ordered trainable targets.                       |
+| `CheckpointReadOptions`      | interface | `{ base?, dataset?, signal? }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Configures expected bindings and cancellation when reading a GGUF v3 training checkpoint.                                                                     |
+| `CheckpointEntry`            | interface | `{ id, bytes }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Carries a stored checkpoint's identifier alongside its serialized GGUF v3 bytes.                                                                              |
+| `CheckpointStoreInterface`   | interface | `{ save(), load(), has(), list(), remove(), clear() }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Persists serialized training checkpoints across host storage backends by validated identifier.                                                                |
+| `CHECKPOINT_TYPE`            | const     | `"checkpoint"`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Holds the `general.type` value written into every GGUF v3 training checkpoint.                                                                                |
+| `CHECKPOINT_VERSION`         | const     | `1`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Holds the schema version written to `orkestrel.checkpoint.version`.                                                                                           |
+| `CHECKPOINT_MODES`           | const     | `readonly ['adapter', 'section']`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Lists the admitted training checkpoint modes.                                                                                                                 |
+| `CHECKPOINT_KEYS`            | const     | `Readonly<{ readonly type: 'general.type'; readonly version: 'orkestrel.checkpoint.version'; readonly mode: 'orkestrel.checkpoint.mode'; readonly base: 'orkestrel.checkpoint.base'; readonly dataset: 'orkestrel.checkpoint.dataset'; readonly step: 'orkestrel.checkpoint.step'; readonly epoch: 'orkestrel.checkpoint.epoch'; readonly cursor: 'orkestrel.checkpoint.cursor'; readonly seed: 'orkestrel.checkpoint.seed'; readonly rng: 'orkestrel.checkpoint.rng'; readonly fold: 'orkestrel.checkpoint.fold'; readonly config: 'orkestrel.checkpoint.config'; readonly targets: 'orkestrel.checkpoint.targets'; }>` | Maps each GGUF metadata key of a training checkpoint to its canonical key name.                                                                               |
+| `CHECKPOINT_TENSOR_PREFIXES` | const     | `Readonly<{ readonly parameters: 'param.'; readonly first: 'adam.m.'; readonly second: 'adam.v.'; }>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Maps each tensor role in a target triple to its GGUF tensor name prefix.                                                                                      |
+| `CHECKPOINT_ID_PATTERN`      | const     | `RegExp`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Holds the frozen pattern that every valid checkpoint store identifier matches.                                                                                |
+| `CHECKPOINT_FILE_EXTENSION`  | const     | `".gguf"`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Holds the extension appended to stored checkpoint GGUF files.                                                                                                 |
+| `isCheckpointId`             | function  | `(value: unknown) => value is string`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Checks whether a value is a valid checkpoint store identifier matching `CHECKPOINT_ID_PATTERN`.                                                               |
+| `isCheckpointMode`           | function  | `(value: unknown) => value is CheckpointMode`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Checks whether a value is an admitted checkpoint training mode (`'adapter'` or `'section'`).                                                                  |
+| `isCheckpointTarget`         | function  | `(value: unknown) => value is CheckpointTarget`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Checks whether a value is a valid checkpoint target with positive dimensions and finite single-precision parameter and Adam moment arrays of matching length. |
+| `isCheckpoint`               | function  | `(value: unknown) => value is Checkpoint`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Checks whether a value is a valid resumable training checkpoint record.                                                                                       |
+| `checkCheckpointId`          | function  | `(id: string) => void`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Checks that a checkpoint identifier satisfies `CHECKPOINT_ID_PATTERN` and refuses malformed, empty, or path-escaping identifiers.                             |
+| `buildCheckpointGGUF`        | function  | `(checkpoint: Checkpoint) => Uint8Array<ArrayBuffer>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Builds the bytes of a self-describing GGUF v3 training checkpoint file from its metadata and single-precision parameter and Adam moment triples.              |
+| `readCheckpointGGUF`         | function  | `(source: ByteSourceInterface, options?: CheckpointReadOptions) => Promise<Checkpoint>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Reads and validates a self-describing GGUF v3 training checkpoint from a byte source, verifying optional base and dataset bindings.                           |
+| `stepCheckpointAdam`         | function  | `(target: CheckpointTarget, gradient: Float32Array, step: number, rate: number) => CheckpointTarget`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Advances one single-precision checkpoint target by one Adam optimizer step, returning new `Float32Array` parameters and moments.                              |
+| `stepRandom`                 | function  | `(state: number) => readonly [value: number, next: number]`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Advances an explicit unsigned 32-bit Mulberry32 generator state by one draw, matching `@orkestrel/contract`'s `seededRandom` sequence bit-for-bit.            |
+
 ### Node face
 
 The Node adapters, published through `@orkestrel/train/server`, from
-[`helpers.ts`](../src/server/helpers.ts):
+[`helpers.ts`](../src/server/helpers.ts), [`types.ts`](../src/server/types.ts),
+[`factories.ts`](../src/server/factories.ts), and
+[`FileCheckpointStore.ts`](../src/server/stores/FileCheckpointStore.ts):
 
-| Name            | Kind     | Signature                                                                       | Summary                                                                           |
-| --------------- | -------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `readRowFile`   | function | `(path: string \| URL, signal?: AbortSignal) => Promise<readonly TrainerRow[]>` | Reads training rows from an NDJSON file, one row per line.                        |
-| `writeHeadFile` | function | `(directory: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string>`        | Writes a head file into a directory under its content name, and returns its path. |
+| Name                         | Kind      | Signature                                                                       | Summary                                                                           |
+| ---------------------------- | --------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `readRowFile`                | function  | `(path: string \| URL, signal?: AbortSignal) => Promise<readonly TrainerRow[]>` | Reads training rows from an NDJSON file, one row per line.                        |
+| `writeHeadFile`              | function  | `(directory: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string>`        | Writes a head file into a directory under its content name, and returns its path. |
+| `FileCheckpointStoreOptions` | interface | `{ directory }`                                                                 | Configures a filesystem-backed checkpoint store.                                  |
+| `FileCheckpointStore`        | class     | `new (options: FileCheckpointStoreOptions) => CheckpointStoreInterface`         | Persists training checkpoints as atomic GGUF v3 files in a local directory.       |
+| `createFileCheckpointStore`  | function  | `(options: FileCheckpointStoreOptions) => CheckpointStoreInterface`             | Creates a filesystem-backed checkpoint store over a local directory.              |
 
 ### Browser face
 
 The browser adapters, published through `@orkestrel/train/browser`, from
-[`helpers.ts`](../src/browser/helpers.ts) and [`constants.ts`](../src/browser/constants.ts):
+[`helpers.ts`](../src/browser/helpers.ts), [`constants.ts`](../src/browser/constants.ts),
+[`types.ts`](../src/browser/types.ts), [`factories.ts`](../src/browser/factories.ts), and
+[`IndexedDBCheckpointStore.ts`](../src/browser/stores/IndexedDBCheckpointStore.ts):
 
-| Name             | Kind     | Signature                                                                                              | Summary                                                                                                                               |
-| ---------------- | -------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `readRowStream`  | function | `(source: Blob \| ReadableStream<Uint8Array>, signal?: AbortSignal) => Promise<readonly TrainerRow[]>` | Reads training rows from NDJSON bytes a page holds: a `Blob`, such as a `File` from an input, or a byte stream, such as a fetch body. |
-| `readStreamText` | function | `(stream: ReadableStream<Uint8Array>, signal?: AbortSignal) => Promise<string>`                        | Reads a byte stream to the end as UTF-8 text.                                                                                         |
-| `buildHeadFile`  | function | `(bytes: Uint8Array<ArrayBuffer>) => Promise<File>`                                                    | Builds the `File` a page hands back for a head file, named by its content.                                                            |
-| `HEAD_FILE_TYPE` | const    | `"application/octet-stream"`                                                                           | Holds the media type of a head file a page receives.                                                                                  |
+| Name                              | Kind      | Signature                                                                                              | Summary                                                                                                                               |
+| --------------------------------- | --------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `readRowStream`                   | function  | `(source: Blob \| ReadableStream<Uint8Array>, signal?: AbortSignal) => Promise<readonly TrainerRow[]>` | Reads training rows from NDJSON bytes a page holds: a `Blob`, such as a `File` from an input, or a byte stream, such as a fetch body. |
+| `readStreamText`                  | function  | `(stream: ReadableStream<Uint8Array>, signal?: AbortSignal) => Promise<string>`                        | Reads a byte stream to the end as UTF-8 text.                                                                                         |
+| `readStreamBytes`                 | function  | `(stream: ReadableStream<Uint8Array>, signal?: AbortSignal) => Promise<Uint8Array<ArrayBuffer>>`       | Reads a byte stream to the end as raw bytes.                                                                                          |
+| `readCheckpointStream`            | function  | `(source: Blob \| ReadableStream<Uint8Array>, options?: CheckpointReadOptions) => Promise<Checkpoint>` | Reads and validates a GGUF v3 training checkpoint from a browser `Blob`, `File`, or `ReadableStream`.                                 |
+| `buildHeadFile`                   | function  | `(bytes: Uint8Array<ArrayBuffer>) => Promise<File>`                                                    | Builds the `File` a page hands back for a head file, named by its content.                                                            |
+| `buildCheckpointFile`             | function  | `(bytes: Uint8Array<ArrayBuffer>, id?: string) => Promise<File>`                                       | Builds the `File` a page hands back for a checkpoint GGUF file, named by an explicit identifier or its SHA-256 content digest.        |
+| `HEAD_FILE_TYPE`                  | const     | `"application/octet-stream"`                                                                           | Holds the media type of a head file a page receives.                                                                                  |
+| `CHECKPOINT_FILE_TYPE`            | const     | `"application/octet-stream"`                                                                           | Holds the media type of a checkpoint file a page receives.                                                                            |
+| `CHECKPOINT_DATABASE_NAME`        | const     | `"orkestrel-train-checkpoints"`                                                                        | Holds the default IndexedDB database name used by `IndexedDBCheckpointStore`.                                                         |
+| `CHECKPOINT_STORE_NAME`           | const     | `"checkpoints"`                                                                                        | Holds the IndexedDB object store name holding checkpoint records.                                                                     |
+| `CHECKPOINT_STORES`               | const     | `Readonly<{ checkpoints: Readonly<{ path: "id"; }>; }>`                                                | Holds the `@orkestrel/indexeddb` store schema for browser checkpoint persistence.                                                     |
+| `IndexedDBCheckpointStoreOptions` | interface | `{ name? }`                                                                                            | Configures an IndexedDB-backed checkpoint store.                                                                                      |
+| `IndexedDBCheckpointStore`        | class     | `new (options?: IndexedDBCheckpointStoreOptions) => CheckpointStoreInterface`                          | Persists training checkpoints in browser IndexedDB through `@orkestrel/indexeddb`.                                                    |
+| `createIndexedDBCheckpointStore`  | function  | `(options?: IndexedDBCheckpointStoreOptions) => CheckpointStoreInterface`                              | Creates an IndexedDB-backed checkpoint store for browser persistence.                                                                 |
 
 ## Methods
 
 The public methods of each behavioral interface, one table per type. The `Trainer` class implements
 `TrainerInterface` and exposes exactly its method. The `SerialFitter` and `ThreadFitter` classes
-implement `FitterInterface`, expose exactly its methods, and each carries its own table.
+implement `FitterInterface`, expose exactly its methods, and each carries its own table. The
+`FileCheckpointStore` and `IndexedDBCheckpointStore` classes implement `CheckpointStoreInterface` and
+expose exactly its methods.
 
 #### `TrainerInterface`
 
@@ -786,6 +904,39 @@ implement `FitterInterface`, expose exactly its methods, and each carries its ow
 | `fit`     | `Promise<readonly HeadWeights[]>` | Fits one head per job across the workers and returns the heads in job order. |
 | `destroy` | `Promise<void>`                   | Halts the workers and destroys the host; a second call does nothing.         |
 
+#### `CheckpointStoreInterface`
+
+| Method   | Returns                                 | Summary                                                                    |
+| -------- | --------------------------------------- | -------------------------------------------------------------------------- |
+| `save`   | `Promise<void>`                         | Writes a checkpoint entry under its own identifier.                        |
+| `load`   | `Promise<CheckpointEntry \| undefined>` | Loads a stored checkpoint entry by identifier, or `undefined` when absent. |
+| `has`    | `Promise<boolean>`                      | Checks whether a checkpoint identifier is present in the store.            |
+| `list`   | `Promise<readonly string[]>`            | Lists the stored checkpoint identifiers in ascending order.                |
+| `remove` | `Promise<void>`                         | Deletes a checkpoint entry by identifier; a missing identifier is a no-op. |
+| `clear`  | `Promise<void>`                         | Deletes every stored checkpoint entry.                                     |
+
+#### `FileCheckpointStore`
+
+| Method   | Returns                                 | Summary                                                                     |
+| -------- | --------------------------------------- | --------------------------------------------------------------------------- |
+| `save`   | `Promise<void>`                         | Writes a checkpoint entry atomically under its validated identifier.        |
+| `load`   | `Promise<CheckpointEntry \| undefined>` | Loads a stored checkpoint entry by identifier, or `undefined` when absent.  |
+| `has`    | `Promise<boolean>`                      | Checks whether a checkpoint identifier is present in the store.             |
+| `list`   | `Promise<readonly string[]>`            | Lists the stored checkpoint identifiers in ascending order.                 |
+| `remove` | `Promise<void>`                         | Deletes a stored checkpoint by identifier; a missing identifier is a no-op. |
+| `clear`  | `Promise<void>`                         | Deletes every stored checkpoint in the store directory.                     |
+
+#### `IndexedDBCheckpointStore`
+
+| Method   | Returns                                 | Summary                                                                     |
+| -------- | --------------------------------------- | --------------------------------------------------------------------------- |
+| `save`   | `Promise<void>`                         | Writes a checkpoint entry into IndexedDB under its validated identifier.    |
+| `load`   | `Promise<CheckpointEntry \| undefined>` | Loads a stored checkpoint entry by identifier, or `undefined` when absent.  |
+| `has`    | `Promise<boolean>`                      | Checks whether a checkpoint identifier is present in the store.             |
+| `list`   | `Promise<readonly string[]>`            | Lists the stored checkpoint identifiers in ascending order.                 |
+| `remove` | `Promise<void>`                         | Deletes a stored checkpoint by identifier; a missing identifier is a no-op. |
+| `clear`  | `Promise<void>`                         | Deletes every stored checkpoint from IndexedDB.                             |
+
 ## Tests
 
 The proofs behind this guide, by subject:
@@ -799,12 +950,14 @@ The proofs behind this guide, by subject:
   and group-preserving fold checks, the class weights, the gradients against their definitions, the
   AUC, the operating table, the calibration, the digests, the NDJSON row reader, the rows and the
   labels read from recorded judgments, per-token head tracing, flip and change counts, provenance
-  checks, and conversation-row collection.
+  checks, conversation-row collection, and the GGUF v3 checkpoint codec, Adam steps, and explicit
+  generator steps.
 - [`tests/src/core/integration.test.ts`](../tests/src/core/integration.test.ts): judgments that
   stored conversations recorded, a reviewer's corrections included, read as rows that train a head
   learn's judge answers with; a head on a two-block Qwen3.5 base at a depth ending on its Gated
-  DeltaNet block and one ending on its attention block; paired reason-record prefix tracing; and the
-  `provenance.md` decision matrix verified against `@orkestrel/reason` with planted negative
+  DeltaNet block and one ending on its attention block; paired reason-record prefix tracing;
+  bit-exact Adam resume after GGUF v3 checkpoint serialization; and the `provenance.md` and
+  `checkpoint.md` decision matrices verified against `@orkestrel/reason` with planted negative
   controls.
 - [`tests/src/core/fitters/SerialFitter.test.ts`](../tests/src/core/fitters/SerialFitter.test.ts):
   the serial fits against the one-sum baseline, the owned copy of the rows, and the refusals.
@@ -813,17 +966,24 @@ The proofs behind this guide, by subject:
 - [`tests/src/server/integration.test.ts`](../tests/src/server/integration.test.ts): the threaded
   fits and the threaded trainer byte-identical to the serial ones at 1, 2, 3, and 7 Node workers,
   on the Llama base and on the Qwen3.5 base, the completion-order control, the abort mid-batch,
-  and a refused host start.
+  a refused host start, bit-exact Adam resume through `FileCheckpointStore`, and the full Node
+  `checkpoint.md` lifecycle matrix.
 - [`tests/src/browser/integration.test.ts`](../tests/src/browser/integration.test.ts): the `HOST`
   refusal on a page that is not cross-origin isolated, and a head on the Qwen3.5 base in Chromium
   whose features and fitted weights equal Node's bit for bit, loaded and answering through learn's
-  judge. Its calibration can differ from Node's in the last bits, so the head file's digest can
-  too.
-- [`tests/src/core/validators.test.ts`](../tests/src/core/validators.test.ts): the row guard.
+  judge, alongside bit-exact Adam resume through `IndexedDBCheckpointStore` and browser streams. Its
+  calibration can differ from Node's in the last bits, so the head file's digest can too.
+- [`tests/src/core/validators.test.ts`](../tests/src/core/validators.test.ts): the row, checkpoint identifier, mode, target, and checkpoint guards.
 - [`tests/src/server/helpers.test.ts`](../tests/src/server/helpers.test.ts): NDJSON files and
   head-file writes.
+- [`tests/src/server/stores/FileCheckpointStore.test.ts`](../tests/src/server/stores/FileCheckpointStore.test.ts):
+  atomic `.part` writes, lifecycle operations, identifier validation, and abort cleanup on Node.
+- [`tests/src/server/factories.test.ts`](../tests/src/server/factories.test.ts): `createFileCheckpointStore`.
 - [`tests/src/browser/helpers.test.ts`](../tests/src/browser/helpers.test.ts): Blobs, byte
-  streams, and the head `File`.
+  streams, raw byte reads, checkpoint streams, and the head and checkpoint `File` builders.
+- [`tests/src/browser/stores/IndexedDBCheckpointStore.test.ts`](../tests/src/browser/stores/IndexedDBCheckpointStore.test.ts):
+  `HOST` availability refusal, lifecycle operations, identifier validation, and abort handling in Chromium IndexedDB.
+- [`tests/src/browser/factories.test.ts`](../tests/src/browser/factories.test.ts): `createIndexedDBCheckpointStore`.
 
 ## See also
 

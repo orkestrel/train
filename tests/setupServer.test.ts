@@ -1,15 +1,27 @@
 import { isConversationSnapshot } from '@orkestrel/agent'
+import { isLearnError } from '@orkestrel/learn'
 import { parseMatrix } from '@orkestrel/test'
+import { createScratch } from '@orkestrel/test/server'
+import { isCheckpoint } from '@src/core'
+import { createFileCheckpointStore } from '@src/server'
 import { describe, expect, it } from 'vitest'
 import {
+	buildCheckpointStoreGuards,
+	buildCorruptCheckpointBytes,
 	buildPairedReasonRecords,
+	buildSampleCheckpoint,
 	buildSampleSnapshot,
 	cloneProvenanceCaseWithObserved,
 	cloneProvenanceMatrixWithConflict,
 	cloneProvenanceMatrixWithoutRow,
 	cloneProvenanceMatrixWithWhy,
+	collectCheckpointCodecMatrixCases,
+	collectCheckpointStoreMatrixCases,
 	collectProvenanceMatrixCases,
 	createProvenanceReasonEngine,
+	runCheckpointAdamSchedule,
+	runCheckpointCodecMatrixCase,
+	runCheckpointStoreMatrixCase,
 	runGroupFoldAdmissionCase,
 	runProvenanceAdmissionCase,
 } from './setupServer.js'
@@ -101,5 +113,60 @@ describe('setupServer', () => {
 		expect(SAMPLE_MATRIX.rows[0]?.why).toBe('Local is clean.')
 		expect(diverged.observed.outcome).toBe('ARGUMENT')
 		expect(sampleCase.observed.outcome).toBe('admitted')
+	})
+
+	it('builds sample checkpoints, corrupt GGUF variants, matrix cases, store guards, and Adam schedules', async () => {
+		const adapter = buildSampleCheckpoint({ mode: 'adapter', fold: 2, step: 1, seed: 9 })
+		const section = buildSampleCheckpoint({ mode: 'section', step: 0, seed: 9 })
+		expect(isCheckpoint(adapter)).toBe(true)
+		expect(isCheckpoint(section)).toBe(true)
+		expect(adapter.fold).toBe(2)
+		expect(Object.hasOwn(section, 'fold')).toBe(false)
+
+		const badBytes = buildCorruptCheckpointBytes({
+			mode: 'adapter',
+			fold: 'omitted',
+			format: 'badHeader',
+		})
+		expect(badBytes.subarray(0, 4)).toStrictEqual(Uint8Array.of(0x42, 0x41, 0x44, 0x00))
+
+		const codecCase = await runCheckpointCodecMatrixCase({
+			mode: 'adapter',
+			fold: 'present',
+			format: 'valid',
+			binding: 'matched',
+		})
+		const codecCases = await collectCheckpointCodecMatrixCases()
+		expect(codecCase.observed.outcome).toBe('admitted')
+		expect(codecCases).toHaveLength(108)
+		expect(buildCheckpointStoreGuards()).toHaveLength(20)
+
+		const scratch = createScratch()
+		try {
+			const storeCase = await runCheckpointStoreMatrixCase(
+				'file',
+				() => ({
+					store: createFileCheckpointStore({ directory: scratch.path }),
+					cleanup: () => undefined,
+				}),
+				{ from: 'absent', event: 'save', idState: 'valid', signal: 'active' },
+			)
+			expect(storeCase.observed).toStrictEqual({ to: 'stored', outcome: 'saved' })
+			const storeCases = await collectCheckpointStoreMatrixCases('file', () => {
+				const nested = createScratch()
+				return {
+					store: createFileCheckpointStore({ directory: nested.path }),
+					cleanup: () => nested.destroy(),
+				}
+			})
+			expect(storeCases).toHaveLength(120)
+		} finally {
+			scratch.destroy()
+		}
+
+		const advanced = runCheckpointAdamSchedule({ initial: adapter, steps: 4, rate: 0.01 })
+		expect(advanced.step).toBe(5)
+		expect(isCheckpoint(advanced)).toBe(true)
+		expect(isLearnError(new Error('plain'))).toBe(false)
 	})
 })

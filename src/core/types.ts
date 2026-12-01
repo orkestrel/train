@@ -1,4 +1,5 @@
 import type { JudgeQuestion, Judgment } from '@orkestrel/agent'
+import type { JSONRecord } from '@orkestrel/contract'
 import type {
 	BackboneInterface,
 	Digest,
@@ -772,4 +773,161 @@ export interface ConversationRow {
 	readonly group: string
 	/** Holds the checked provenance record for this row. */
 	readonly provenance: RowProvenance
+}
+
+/**
+ * Names the training mode a resumable checkpoint records, either adapter or section retraining.
+ *
+ * @example
+ * ```ts
+ * const mode: CheckpointMode = 'adapter'
+ * ```
+ */
+export type CheckpointMode = 'adapter' | 'section'
+
+/**
+ * Carries one trainable target's shape, parameters, and Adam first and second moments in single
+ * precision.
+ *
+ * @remarks
+ * Every float array holds `rows * columns` finite values in row-major order, matching the GGUF v3
+ * `F32` tensor triple `param.<name>`, `adam.m.<name>`, and `adam.v.<name>` with extents
+ * `[columns, rows]`.
+ *
+ * @example
+ * ```ts
+ * const target: CheckpointTarget = {
+ * 	name: 'blk.0.attn_q.lora_a',
+ * 	rows: 4,
+ * 	columns: 8,
+ * 	parameters: new Float32Array(32),
+ * 	first: new Float32Array(32),
+ * 	second: new Float32Array(32),
+ * }
+ * ```
+ */
+export interface CheckpointTarget {
+	/** Holds the unique target identifier, such as `blk.0.attn_q.lora_a`. */
+	readonly name: string
+	/** Holds the number of rows in the target matrix. */
+	readonly rows: number
+	/** Holds the number of columns in the target matrix. */
+	readonly columns: number
+	/** Holds the trainable parameters in row-major single precision. */
+	readonly parameters: Float32Array
+	/** Holds the Adam first-moment estimates in row-major single precision. */
+	readonly first: Float32Array
+	/** Holds the Adam second-moment estimates in row-major single precision. */
+	readonly second: Float32Array
+}
+
+/**
+ * Carries a resumable training checkpoint: its mode, bindings, counters, generator state,
+ * hyperparameters, and ordered trainable targets.
+ *
+ * @remarks
+ * Serialized into one self-describing GGUF v3 file with `general.type = "checkpoint"` and
+ * `orkestrel.checkpoint.version = 1`. When `fold` is undefined, the GGUF metadata omits
+ * `orkestrel.checkpoint.fold` completely.
+ *
+ * @example
+ * ```ts
+ * const checkpoint: Checkpoint = {
+ * 	mode: 'adapter',
+ * 	base: '0'.repeat(64),
+ * 	dataset: '1'.repeat(64),
+ * 	step: 10,
+ * 	epoch: 1,
+ * 	cursor: 4,
+ * 	seed: 42,
+ * 	rng: 123456,
+ * 	config: { rate: 0.001, rank: 4 },
+ * 	targets: [target],
+ * }
+ * ```
+ */
+export interface Checkpoint {
+	/** Holds the training mode: adapter or section. */
+	readonly mode: CheckpointMode
+	/** Holds the SHA-256 digest of the base model file. */
+	readonly base: Digest
+	/** Holds the SHA-256 digest of the training dataset. */
+	readonly dataset: Digest
+	/** Holds the completed optimizer step count. */
+	readonly step: number
+	/** Holds the completed epoch count. */
+	readonly epoch: number
+	/** Holds the dataset cursor position. */
+	readonly cursor: number
+	/** Holds the initial generator seed. */
+	readonly seed: number
+	/** Holds the unsigned 32-bit generator state. */
+	readonly rng: number
+	/** Holds the optional cross-validation fold index, omitted when absent. */
+	readonly fold?: number
+	/** Holds the canonicalizable hyperparameter configuration record. */
+	readonly config: JSONRecord
+	/** Holds the ordered trainable targets and their optimizer moments. */
+	readonly targets: readonly CheckpointTarget[]
+}
+
+/**
+ * Configures expected bindings and cancellation when reading a GGUF v3 training checkpoint.
+ *
+ * @example
+ * ```ts
+ * const options: CheckpointReadOptions = { base: backbone.digest, dataset: datasetDigest }
+ * ```
+ */
+export interface CheckpointReadOptions {
+	/** Holds the expected base model digest checked on resume. */
+	readonly base?: Digest
+	/** Holds the expected dataset digest checked on resume. */
+	readonly dataset?: Digest
+	/** Cancels the read; it then rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Carries a stored checkpoint's identifier alongside its serialized GGUF v3 bytes.
+ *
+ * @example
+ * ```ts
+ * const entry: CheckpointEntry = { id: 'run-1-step-10', bytes }
+ * ```
+ */
+export interface CheckpointEntry {
+	/** Holds the validated checkpoint identifier. */
+	readonly id: string
+	/** Holds the serialized GGUF v3 checkpoint bytes. */
+	readonly bytes: Uint8Array<ArrayBuffer>
+}
+
+/**
+ * Persists serialized training checkpoints across host storage backends by validated identifier.
+ *
+ * @remarks
+ * Every operation is async and validates identifiers against `CHECKPOINT_ID_PATTERN`. Removing a
+ * missing identifier is a no-op, and loading one resolves to `undefined`.
+ *
+ * @example
+ * ```ts
+ * await store.save({ id: 'step-10', bytes })
+ * const loaded = await store.load('step-10')
+ * loaded?.id // 'step-10'
+ * ```
+ */
+export interface CheckpointStoreInterface {
+	/** Writes a checkpoint entry under its own identifier. */
+	save(entry: CheckpointEntry, signal?: AbortSignal): Promise<void>
+	/** Loads a stored checkpoint entry by identifier, or `undefined` when absent. */
+	load(id: string, signal?: AbortSignal): Promise<CheckpointEntry | undefined>
+	/** Checks whether a checkpoint identifier is present in the store. */
+	has(id: string, signal?: AbortSignal): Promise<boolean>
+	/** Lists the stored checkpoint identifiers in ascending order. */
+	list(signal?: AbortSignal): Promise<readonly string[]>
+	/** Deletes a checkpoint entry by identifier; a missing identifier is a no-op. */
+	remove(id: string, signal?: AbortSignal): Promise<void>
+	/** Deletes every stored checkpoint entry. */
+	clear(signal?: AbortSignal): Promise<void>
 }

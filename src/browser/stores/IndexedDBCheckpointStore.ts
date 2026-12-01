@@ -1,0 +1,196 @@
+import type { IndexedDBDatabaseInterface } from '@orkestrel/indexeddb'
+import type { CheckpointEntry, CheckpointStoreInterface } from '@src/core'
+import type { IndexedDBCheckpointStoreOptions } from '../types.js'
+import { isRecord, isString, isUint8Array } from '@orkestrel/contract'
+import { createIndexedDBDatabase, supportsIndexedDB } from '@orkestrel/indexeddb'
+import {
+	buildSourceError,
+	checkSignal,
+	isLearnError,
+	LearnError,
+	quoteFaultText,
+} from '@orkestrel/learn'
+import { checkCheckpointId, isCheckpointId } from '@src/core'
+import { CHECKPOINT_DATABASE_NAME, CHECKPOINT_STORE_NAME, CHECKPOINT_STORES } from '../constants.js'
+
+/**
+ * Persists training checkpoints in browser IndexedDB through `@orkestrel/indexeddb`.
+ *
+ * @remarks
+ * Refuses construction with the `HOST` code when the page provides no `indexedDB` capability.
+ * Validates every checkpoint identifier against `CHECKPOINT_ID_PATTERN` before issuing database
+ * requests, and surfaces IndexedDB faults as `LearnError` (`SOURCE` code) or `ABORT` when
+ * cancelled.
+ *
+ * @example
+ * ```ts
+ * import { createIndexedDBCheckpointStore } from '@orkestrel/train/browser'
+ *
+ * const store = createIndexedDBCheckpointStore({ name: 'checkpoints' })
+ * await store.save({ id: 'step-10', bytes })
+ * await store.has('step-10') // true
+ * ```
+ */
+export class IndexedDBCheckpointStore implements CheckpointStoreInterface {
+	readonly #database: IndexedDBDatabaseInterface<typeof CHECKPOINT_STORES>
+
+	/**
+	 * Creates an IndexedDB-backed checkpoint store over the named database.
+	 *
+	 * @param options - Optional IndexedDB database name
+	 */
+	constructor(options: IndexedDBCheckpointStoreOptions = {}) {
+		if (!isRecord(options)) {
+			throw new LearnError('The IndexedDB checkpoint store options must be a plain object.', {
+				code: 'ARGUMENT',
+			})
+		}
+		const { name = CHECKPOINT_DATABASE_NAME } = options
+		if (!isString(name) || name.trim().length === 0) {
+			throw new LearnError('An IndexedDB checkpoint store requires a non-empty database name.', {
+				code: 'ARGUMENT',
+			})
+		}
+		if (!supportsIndexedDB()) {
+			throw new LearnError('The page offers no IndexedDB, which a checkpoint store persists in.', {
+				code: 'HOST',
+				context: { capability: 'indexedDB' },
+			})
+		}
+		this.#database = createIndexedDBDatabase({ name, stores: CHECKPOINT_STORES })
+	}
+
+	/**
+	 * Writes a checkpoint entry into IndexedDB under its validated identifier.
+	 *
+	 * @param entry - The identifier and serialized GGUF v3 checkpoint bytes
+	 * @param signal - Cancels the write before committing to IndexedDB
+	 */
+	async save(entry: CheckpointEntry, signal?: AbortSignal): Promise<void> {
+		checkSignal(signal, 'The checkpoint save')
+		if (!isRecord(entry) || !isUint8Array(entry['bytes'])) {
+			throw new LearnError('A checkpoint entry requires a valid id and Uint8Array bytes.', {
+				code: 'ARGUMENT',
+			})
+		}
+		checkCheckpointId(entry.id)
+		await this.#database
+			.store(CHECKPOINT_STORE_NAME)
+			.set({ id: entry.id, bytes: new Uint8Array(entry.bytes) })
+			.catch((cause: unknown) => {
+				throw this.#fail(cause, 'save', signal)
+			})
+		checkSignal(signal, 'The checkpoint save')
+	}
+
+	/**
+	 * Loads a stored checkpoint entry by identifier, or `undefined` when absent.
+	 *
+	 * @param id - The validated checkpoint identifier
+	 * @param signal - Cancels the read
+	 * @returns The stored entry, or `undefined` when missing
+	 */
+	async load(id: string, signal?: AbortSignal): Promise<CheckpointEntry | undefined> {
+		checkSignal(signal, 'The checkpoint load')
+		checkCheckpointId(id)
+		const record = await this.#database
+			.store(CHECKPOINT_STORE_NAME)
+			.get(id)
+			.catch((cause: unknown) => {
+				throw this.#fail(cause, 'load', signal)
+			})
+		checkSignal(signal, 'The checkpoint load')
+		if (record === undefined) return undefined
+		const bytes = record['bytes']
+		if (!isUint8Array(bytes)) {
+			throw new LearnError(`The stored checkpoint ${quoteFaultText(id)} holds malformed bytes.`, {
+				code: 'FORMAT',
+				context: { id },
+			})
+		}
+		return { id, bytes: new Uint8Array(bytes) }
+	}
+
+	/**
+	 * Checks whether a checkpoint identifier is present in the store.
+	 *
+	 * @param id - The validated checkpoint identifier
+	 * @param signal - Cancels the presence check
+	 * @returns True if the checkpoint exists; false otherwise
+	 */
+	async has(id: string, signal?: AbortSignal): Promise<boolean> {
+		checkSignal(signal, 'The checkpoint check')
+		checkCheckpointId(id)
+		const present = await this.#database
+			.store(CHECKPOINT_STORE_NAME)
+			.has(id)
+			.catch((cause: unknown) => {
+				throw this.#fail(cause, 'check', signal)
+			})
+		checkSignal(signal, 'The checkpoint check')
+		return present
+	}
+
+	/**
+	 * Lists the stored checkpoint identifiers in ascending order.
+	 *
+	 * @param signal - Cancels the key listing
+	 * @returns The sorted checkpoint identifiers
+	 */
+	async list(signal?: AbortSignal): Promise<readonly string[]> {
+		checkSignal(signal, 'The checkpoint list')
+		const keys = await this.#database
+			.store(CHECKPOINT_STORE_NAME)
+			.keys()
+			.catch((cause: unknown) => {
+				throw this.#fail(cause, 'list', signal)
+			})
+		checkSignal(signal, 'The checkpoint list')
+		return keys.filter(isCheckpointId).toSorted()
+	}
+
+	/**
+	 * Deletes a stored checkpoint by identifier; a missing identifier is a no-op.
+	 *
+	 * @param id - The validated checkpoint identifier
+	 * @param signal - Cancels the removal
+	 */
+	async remove(id: string, signal?: AbortSignal): Promise<void> {
+		checkSignal(signal, 'The checkpoint removal')
+		checkCheckpointId(id)
+		await this.#database
+			.store(CHECKPOINT_STORE_NAME)
+			.remove(id)
+			.catch((cause: unknown) => {
+				throw this.#fail(cause, 'remove', signal)
+			})
+		checkSignal(signal, 'The checkpoint removal')
+	}
+
+	/**
+	 * Deletes every stored checkpoint from IndexedDB.
+	 *
+	 * @param signal - Cancels the clear operation
+	 */
+	async clear(signal?: AbortSignal): Promise<void> {
+		checkSignal(signal, 'The checkpoint clear')
+		await this.#database
+			.store(CHECKPOINT_STORE_NAME)
+			.clear()
+			.catch((cause: unknown) => {
+				throw this.#fail(cause, 'clear', signal)
+			})
+		checkSignal(signal, 'The checkpoint clear')
+	}
+
+	// Translates an IndexedDB failure into a typed LearnError, preserving abort priority.
+	#fail(cause: unknown, step: string, signal: AbortSignal | undefined): LearnError {
+		checkSignal(signal, `The checkpoint ${step}`)
+		if (isLearnError(cause)) return cause
+		return buildSourceError(
+			cause,
+			`The IndexedDB checkpoint store failed to ${step}: ${cause instanceof Error ? cause.message : String(cause)}`,
+			signal,
+		)
+	}
+}

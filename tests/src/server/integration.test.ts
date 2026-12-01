@@ -1,8 +1,25 @@
 import type { ThreadHostInterface } from '@orkestrel/learn'
 import { createBackbone, createSerialExecutor, digestBytes, MemorySource } from '@orkestrel/learn'
 import { createNodeThreadHost } from '@orkestrel/learn/server'
-import { captureProduction, createRecorder, requireValue } from '@orkestrel/test'
-import { FIT_BATCH, FIT_PROGRAM, SerialFitter, ThreadFitter, Trainer } from '@src/core'
+import {
+	captureProduction,
+	createRecorder,
+	requireValue,
+	scanMatrixCases,
+	scanMatrixSilent,
+} from '@orkestrel/test'
+import { createScratch, readMatrix } from '@orkestrel/test/server'
+import {
+	buildCheckpointGGUF,
+	FIT_BATCH,
+	FIT_PROGRAM,
+	readCheckpointGGUF,
+	SerialFitter,
+	ThreadFitter,
+	Trainer,
+} from '@src/core'
+import { createFileCheckpointStore } from '@src/server'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
 	ABORT_FITTER_CASE,
@@ -23,9 +40,17 @@ import {
 	TINY_HYBRID_HEADS,
 	TOPIC_QUESTION,
 	TOPIC_ROWS,
+	viewBytes,
 	viewHeadBytes,
 	viewWeightBytes,
 } from '../../setup.js'
+import {
+	buildSampleCheckpoint,
+	cloneProvenanceCaseWithObserved,
+	collectCheckpointStoreMatrixCases,
+	PROVENANCE_MATRIX_DIRECTORY,
+	runCheckpointAdamSchedule,
+} from '../../setupServer.js'
 
 const BASE = buildTinyBase()
 const CASES = FITTER_CASES.map((fitterCase) => [fitterCase.classes, fitterCase] as const)
@@ -259,6 +284,89 @@ describe('Trainer with threads on Node workers', () => {
 			expect([extractCode(outcome), extractCode(restart)]).toStrictEqual(['THREAD', 'DESTROYED'])
 		} finally {
 			await backbone.destroy()
+		}
+	})
+})
+
+const CHECKPOINT_MATRIX = readMatrix(PROVENANCE_MATRIX_DIRECTORY, 'checkpoint')
+
+describe('FileCheckpointStore persistence, resume, and matrix lifecycle', () => {
+	it.for([
+		{ mode: 'adapter' as const, fold: undefined },
+		{ mode: 'section' as const, fold: 1 },
+	])(
+		'resumes Adam training bit-for-bit after FileCheckpointStore round-trip for %o',
+		async ({ mode, fold }) => {
+			const scratch = createScratch()
+			try {
+				const store = createFileCheckpointStore({ directory: join(scratch.path, 'checkpoints') })
+				const initial = buildSampleCheckpoint({ mode, ...(fold === undefined ? {} : { fold }) })
+				const uninterrupted = runCheckpointAdamSchedule({ initial, steps: 9, rate: 0.015 })
+				const partial = runCheckpointAdamSchedule({ initial, steps: 4, rate: 0.015 })
+				await store.save({ id: `run-${mode}`, bytes: buildCheckpointGGUF(partial) })
+
+				const entry = requireValue(await store.load(`run-${mode}`))
+				const restored = await readCheckpointGGUF(new MemorySource(entry.bytes), {
+					base: initial.base,
+					dataset: initial.dataset,
+				})
+				const resumed = runCheckpointAdamSchedule({ initial: restored, steps: 5, rate: 0.015 })
+
+				expect(resumed.step).toBe(uninterrupted.step)
+				expect(resumed.epoch).toBe(uninterrupted.epoch)
+				expect(resumed.cursor).toBe(uninterrupted.cursor)
+				expect(resumed.rng).toBe(uninterrupted.rng)
+				expect(resumed.fold).toBe(uninterrupted.fold)
+				expect(Object.hasOwn(restored, 'fold')).toBe(fold !== undefined)
+				for (const [index, target] of uninterrupted.targets.entries()) {
+					const got = requireValue(resumed.targets[index])
+					expect(viewBytes(got.parameters)).toStrictEqual(viewBytes(target.parameters))
+					expect(viewBytes(got.first)).toStrictEqual(viewBytes(target.first))
+					expect(viewBytes(got.second)).toStrictEqual(viewBytes(target.second))
+				}
+
+				const wrongBinding = await captureProduction(() =>
+					readCheckpointGGUF(new MemorySource(entry.bytes), { base: 'f'.repeat(64) }),
+				)
+				expect(extractCode(wrongBinding)).toBe('BINDING')
+			} finally {
+				scratch.destroy()
+			}
+		},
+	)
+
+	it('passes all FileCheckpointStore checkpoint matrix lifecycle combinations and catches planted drift', async () => {
+		const scratch = createScratch()
+		try {
+			const cases = await collectCheckpointStoreMatrixCases('file', () => {
+				const runScratch = createScratch()
+				return {
+					store: createFileCheckpointStore({ directory: join(runScratch.path, 'store') }),
+					cleanup: () => runScratch.destroy(),
+				}
+			})
+			expect(scanMatrixCases(CHECKPOINT_MATRIX, cases, 'today')).toStrictEqual([])
+			expect(scanMatrixCases(CHECKPOINT_MATRIX, cases, 'ruled')).toStrictEqual([])
+			expect(
+				scanMatrixSilent(
+					CHECKPOINT_MATRIX,
+					cases.map((entry) => entry.subject),
+					'outcome',
+					'today',
+				),
+			).toStrictEqual([])
+
+			const missingCase = requireValue(
+				cases.find((entry) => entry.label === 'store/file/absent/load/valid/active'),
+			)
+			const drifted = scanMatrixCases(
+				CHECKPOINT_MATRIX,
+				[cloneProvenanceCaseWithObserved(missingCase, 'outcome', 'loaded')],
+				'today',
+			)
+			expect(drifted.some((finding) => finding.rule === 'outcome')).toBe(true)
+		} finally {
+			scratch.destroy()
 		}
 	})
 })

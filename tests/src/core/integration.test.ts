@@ -15,6 +15,7 @@ import {
 	captureError,
 	captureProduction,
 	collectMatrixOwed,
+	requireValue,
 	scanMatrix,
 	scanMatrixCases,
 	scanMatrixConflicts,
@@ -22,18 +23,23 @@ import {
 	scanMatrixReason,
 	scanMatrixSilent,
 	scanMatrixSpoken,
+	scanMatrixTransitions,
 	scanMatrixUnlisted,
 } from '@orkestrel/test'
 import { readMatrix } from '@orkestrel/test/server'
 import {
+	buildCheckpointGGUF,
 	checkFolds,
 	checkRowProvenance,
+	CHECKPOINT_KEYS,
 	collectConversationRows,
 	collectJudgmentRows,
 	computeDatasetDigest,
 	computeDistributions,
 	computeHeadLogits,
+	readCheckpointGGUF,
 	resolveTrainerSettings,
+	stepCheckpointAdam,
 	traceHead,
 	Trainer,
 } from '@src/core'
@@ -54,12 +60,26 @@ import {
 	viewWeightBytes,
 } from '../../setup.js'
 import {
+	buildCheckpointStoreGuards,
 	buildPairedReasonRecords,
+	buildSampleCheckpoint,
 	buildSampleSnapshot,
+	CHECKPOINT_MATRIX_BACKENDS,
+	CHECKPOINT_MATRIX_BINDINGS,
+	CHECKPOINT_MATRIX_EVENTS,
+	CHECKPOINT_MATRIX_FOLDS,
+	CHECKPOINT_MATRIX_FORMATS,
+	CHECKPOINT_MATRIX_ID_STATES,
+	CHECKPOINT_MATRIX_MODES,
+	CHECKPOINT_MATRIX_PRESENCES,
+	CHECKPOINT_MATRIX_SIGNALS,
+	CHECKPOINT_MATRIX_SURFACES,
+	CHECKPOINT_SPOKEN_RULES,
 	cloneProvenanceCaseWithObserved,
 	cloneProvenanceMatrixWithConflict,
 	cloneProvenanceMatrixWithoutRow,
 	cloneProvenanceMatrixWithWhy,
+	collectCheckpointCodecMatrixCases,
 	collectProvenanceMatrixCases,
 	CONVERSATION_PROMPT_TEMPLATE,
 	createProvenanceReasonEngine,
@@ -74,6 +94,7 @@ import {
 	PROVENANCE_SNAPSHOT_STATES,
 	PROVENANCE_SPOKEN_RULES,
 	PROVENANCE_SURFACES,
+	runCheckpointAdamSchedule,
 } from '../../setupServer.js'
 
 describe('src core integration', () => {
@@ -446,5 +467,193 @@ describe('src core provenance and fold matrix', () => {
 			}),
 		})
 		expect(disagreeing.some((finding) => finding.id === 'provenance-1')).toBe(true)
+	})
+})
+
+const CHECKPOINT_MATRIX = readMatrix(PROVENANCE_MATRIX_DIRECTORY, 'checkpoint')
+
+describe('src core checkpoint resume and matrix', () => {
+	it.for([
+		{ mode: 'adapter' as const, fold: undefined },
+		{ mode: 'section' as const, fold: 2 },
+	])(
+		'matches uninterrupted Adam training bit-for-bit after GGUF resume for %o',
+		async ({ mode, fold }) => {
+			const initial = buildSampleCheckpoint({ mode, ...(fold === undefined ? {} : { fold }) })
+			const uninterrupted = runCheckpointAdamSchedule({ initial, steps: 8, rate: 0.015 })
+			const beforeInterrupt = runCheckpointAdamSchedule({ initial, steps: 3, rate: 0.015 })
+			const encoded = buildCheckpointGGUF(beforeInterrupt)
+			const restored = await readCheckpointGGUF(new MemorySource(encoded), {
+				base: initial.base,
+				dataset: initial.dataset,
+			})
+			const resumed = runCheckpointAdamSchedule({ initial: restored, steps: 5, rate: 0.015 })
+
+			expect(resumed.step).toBe(uninterrupted.step)
+			expect(resumed.epoch).toBe(uninterrupted.epoch)
+			expect(resumed.cursor).toBe(uninterrupted.cursor)
+			expect(resumed.rng).toBe(uninterrupted.rng)
+			expect(resumed.fold).toBe(uninterrupted.fold)
+			expect(Object.hasOwn(restored, 'fold')).toBe(fold !== undefined)
+			expect(resumed.targets.map((target) => target.name)).toStrictEqual(
+				uninterrupted.targets.map((target) => target.name),
+			)
+			for (const [index, target] of uninterrupted.targets.entries()) {
+				const got = resumed.targets[index]
+				expect(got).toBeDefined()
+				expect(viewBytes(got?.parameters ?? new Float32Array(0))).toStrictEqual(
+					viewBytes(target.parameters),
+				)
+				expect(viewBytes(got?.first ?? new Float32Array(0))).toStrictEqual(viewBytes(target.first))
+				expect(viewBytes(got?.second ?? new Float32Array(0))).toStrictEqual(
+					viewBytes(target.second),
+				)
+			}
+		},
+	)
+
+	it('catches planted resume divergence when rng restore is skipped or adam.m tensor is dropped', async () => {
+		const initial = buildSampleCheckpoint({ mode: 'adapter', fold: 0 })
+		const uninterrupted = runCheckpointAdamSchedule({ initial, steps: 6, rate: 0.015 })
+		const beforeInterrupt = runCheckpointAdamSchedule({ initial, steps: 3, rate: 0.015 })
+		const restored = await readCheckpointGGUF(
+			new MemorySource(buildCheckpointGGUF(beforeInterrupt)),
+		)
+		const wrongRng = runCheckpointAdamSchedule({
+			initial: { ...restored, rng: initial.seed >>> 0 },
+			steps: 3,
+			rate: 0.015,
+		})
+		expect(viewBytes(wrongRng.targets[0]?.parameters ?? new Float32Array(0))).not.toStrictEqual(
+			viewBytes(uninterrupted.targets[0]?.parameters ?? new Float32Array(0)),
+		)
+
+		const restoredFirst = requireValue(restored.targets[0])
+		const zeroMoments = {
+			...restoredFirst,
+			first: new Float32Array(restoredFirst.first.length),
+		}
+		const gradient = Float32Array.from({ length: restoredFirst.parameters.length }, () => 0.1)
+		const corruptedMoments = stepCheckpointAdam(zeroMoments, gradient, restored.step + 1, 0.015)
+		const intactNext = stepCheckpointAdam(restoredFirst, gradient, restored.step + 1, 0.015)
+		expect(viewBytes(corruptedMoments.parameters)).not.toStrictEqual(
+			viewBytes(intactNext.parameters),
+		)
+		expect(Object.keys(CHECKPOINT_KEYS).length).toBeGreaterThan(0)
+	})
+
+	it('passes structural, conflict, catalog, transition, codec case, silent, idle, spoken, and @orkestrel/reason parity scans', async () => {
+		const codecCases = await collectCheckpointCodecMatrixCases()
+		const codecSubjects = codecCases.map((entry) => entry.subject)
+		const storeSubjects = CHECKPOINT_MATRIX_BACKENDS.flatMap((backend) =>
+			CHECKPOINT_MATRIX_PRESENCES.flatMap((from) =>
+				CHECKPOINT_MATRIX_EVENTS.flatMap((event) =>
+					CHECKPOINT_MATRIX_ID_STATES.flatMap((idState) =>
+						CHECKPOINT_MATRIX_SIGNALS.map((signal) => ({
+							surface: 'store',
+							backend,
+							from,
+							event,
+							idState,
+							signal,
+						})),
+					),
+				),
+			),
+		)
+		const allSubjects = [...codecSubjects, ...storeSubjects]
+		const engine = createProvenanceReasonEngine()
+
+		expect(CHECKPOINT_MATRIX.rows).toHaveLength(18)
+		expect(CHECKPOINT_MATRIX.findings).toStrictEqual([])
+		expect(scanMatrix(CHECKPOINT_MATRIX)).toStrictEqual([])
+		expect(scanMatrixConflicts(CHECKPOINT_MATRIX.rows, 'ruled')).toStrictEqual([])
+		expect(scanMatrixConflicts(CHECKPOINT_MATRIX.rows, 'today')).toStrictEqual([])
+		expect(collectMatrixOwed([CHECKPOINT_MATRIX])).toStrictEqual([])
+		expect(
+			scanMatrixUnlisted(CHECKPOINT_MATRIX, 'surface', CHECKPOINT_MATRIX_SURFACES),
+		).toStrictEqual([])
+		expect(scanMatrixUnlisted(CHECKPOINT_MATRIX, 'mode', CHECKPOINT_MATRIX_MODES)).toStrictEqual([])
+		expect(scanMatrixUnlisted(CHECKPOINT_MATRIX, 'fold', CHECKPOINT_MATRIX_FOLDS)).toStrictEqual([])
+		expect(
+			scanMatrixUnlisted(CHECKPOINT_MATRIX, 'format', CHECKPOINT_MATRIX_FORMATS),
+		).toStrictEqual([])
+		expect(
+			scanMatrixUnlisted(CHECKPOINT_MATRIX, 'binding', CHECKPOINT_MATRIX_BINDINGS),
+		).toStrictEqual([])
+		expect(
+			scanMatrixUnlisted(CHECKPOINT_MATRIX, 'backend', CHECKPOINT_MATRIX_BACKENDS),
+		).toStrictEqual([])
+		expect(
+			scanMatrixUnlisted(CHECKPOINT_MATRIX, 'from', CHECKPOINT_MATRIX_PRESENCES),
+		).toStrictEqual([])
+		expect(scanMatrixUnlisted(CHECKPOINT_MATRIX, 'event', CHECKPOINT_MATRIX_EVENTS)).toStrictEqual(
+			[],
+		)
+		expect(
+			scanMatrixUnlisted(CHECKPOINT_MATRIX, 'idState', CHECKPOINT_MATRIX_ID_STATES),
+		).toStrictEqual([])
+		expect(
+			scanMatrixUnlisted(CHECKPOINT_MATRIX, 'signal', CHECKPOINT_MATRIX_SIGNALS),
+		).toStrictEqual([])
+		expect(scanMatrixCases(CHECKPOINT_MATRIX, codecCases, 'today')).toStrictEqual([])
+		expect(scanMatrixCases(CHECKPOINT_MATRIX, codecCases, 'ruled')).toStrictEqual([])
+		expect(
+			scanMatrixTransitions(CHECKPOINT_MATRIX, {
+				states: CHECKPOINT_MATRIX_PRESENCES,
+				events: CHECKPOINT_MATRIX_EVENTS,
+				initial: ['absent'],
+				guards: buildCheckpointStoreGuards(),
+				time: 'today',
+			}),
+		).toStrictEqual([])
+		expect(scanMatrixSilent(CHECKPOINT_MATRIX, allSubjects, 'outcome', 'today')).toStrictEqual([])
+		expect(scanMatrixIdle(CHECKPOINT_MATRIX, allSubjects, 'today')).toStrictEqual([])
+		expect(scanMatrixSpoken(CHECKPOINT_MATRIX, CHECKPOINT_SPOKEN_RULES)).toStrictEqual([])
+		expect(engine.validate(buildMatrixDefinition(CHECKPOINT_MATRIX, 'today')).valid).toBe(true)
+		expect(scanMatrixReason(CHECKPOINT_MATRIX, allSubjects, engine, 'today')).toStrictEqual([])
+		expect(scanMatrixReason(CHECKPOINT_MATRIX, allSubjects, engine, 'ruled')).toStrictEqual([])
+	})
+
+	it('catches planted negative controls on checkpoint matrix', async () => {
+		const codecCases = await collectCheckpointCodecMatrixCases()
+		const codecSubjects = codecCases.map((entry) => entry.subject)
+		const admitted = codecCases.find(
+			(entry) => entry.label === 'codec/adapter/omitted/valid/matched',
+		)
+		expect(admitted).toBeDefined()
+		const diverged = scanMatrixCases(
+			CHECKPOINT_MATRIX,
+			admitted === undefined
+				? []
+				: [cloneProvenanceCaseWithObserved(admitted, 'outcome', 'FORMAT')],
+			'today',
+		)
+		expect(diverged.some((finding) => finding.rule === 'outcome')).toBe(true)
+
+		const withoutRow = cloneProvenanceMatrixWithoutRow(CHECKPOINT_MATRIX, 'checkpoint-5')
+		expect(scanMatrixSilent(withoutRow, codecSubjects, 'outcome', 'today').length).toBeGreaterThan(
+			0,
+		)
+
+		const conflicted = cloneProvenanceMatrixWithConflict(
+			CHECKPOINT_MATRIX,
+			'checkpoint-1',
+			'checkpoint-999',
+			'outcome',
+			'BINDING',
+		)
+		expect(scanMatrix(conflicted).some((finding) => finding.rule === 'conflict')).toBe(true)
+
+		const ungrounded = cloneProvenanceMatrixWithWhy(
+			CHECKPOINT_MATRIX,
+			'checkpoint-6',
+			'Aborts any store operation for an empty identifier when the abort signal is aborted.',
+		)
+		expect(
+			scanMatrixSpoken(ungrounded, CHECKPOINT_SPOKEN_RULES).some(
+				(finding) => finding.id === 'checkpoint-6' && finding.rule === 'condition',
+			),
+		).toBe(true)
 	})
 })

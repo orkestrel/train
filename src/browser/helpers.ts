@@ -1,7 +1,13 @@
-import type { TrainerRow } from '@src/core'
-import { checkSignal } from '@orkestrel/learn'
-import { computeHeadName, readTrainerRows } from '@src/core'
-import { HEAD_FILE_TYPE } from './constants.js'
+import type { Checkpoint, CheckpointReadOptions, TrainerRow } from '@src/core'
+import { checkSignal, digestBytes, MemorySource } from '@orkestrel/learn'
+import {
+	checkCheckpointId,
+	CHECKPOINT_FILE_EXTENSION,
+	computeHeadName,
+	readCheckpointGGUF,
+	readTrainerRows,
+} from '@src/core'
+import { CHECKPOINT_FILE_TYPE, HEAD_FILE_TYPE } from './constants.js'
 
 /**
  * Reads a byte stream to the end as UTF-8 text.
@@ -81,4 +87,94 @@ export async function readRowStream(
  */
 export async function buildHeadFile(bytes: Uint8Array<ArrayBuffer>): Promise<File> {
 	return new File([bytes], await computeHeadName(bytes), { type: HEAD_FILE_TYPE })
+}
+
+/**
+ * Reads a byte stream to the end as raw bytes.
+ *
+ * @remarks
+ * With a signal, pipes the stream through a pass-through transform under it so an abort cancels the
+ * read mid-stream and rejects with the `ABORT` code.
+ *
+ * @param stream - The byte stream
+ * @param signal - Cancels the read
+ * @returns The collected bytes
+ *
+ * @example
+ * ```ts
+ * await readStreamBytes(new Blob([Uint8Array.of(1, 2)]).stream()) // Uint8Array [1, 2]
+ * ```
+ */
+export async function readStreamBytes(
+	stream: ReadableStream<Uint8Array>,
+	signal?: AbortSignal,
+): Promise<Uint8Array<ArrayBuffer>> {
+	checkSignal(signal, 'The checkpoint read')
+	const piped =
+		signal === undefined
+			? stream
+			: stream.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), { signal })
+	try {
+		return new Uint8Array(await new Response(piped).arrayBuffer())
+	} catch (error) {
+		checkSignal(signal, 'The checkpoint read')
+		throw error
+	}
+}
+
+/**
+ * Reads and validates a GGUF v3 training checkpoint from a browser `Blob`, `File`, or
+ * `ReadableStream`.
+ *
+ * @remarks
+ * Reads the stream bytes through `readStreamBytes` and parses them through `readCheckpointGGUF`,
+ * enforcing format, tensor triple, finite value, and optional binding checks.
+ *
+ * @param source - The checkpoint `Blob`, `File`, or byte stream
+ * @param options - Optional expected bindings and abort signal
+ * @returns The decoded and validated checkpoint
+ *
+ * @example
+ * ```ts
+ * const checkpoint = await readCheckpointStream(file, { base: backbone.digest })
+ * checkpoint.mode // 'adapter'
+ * ```
+ */
+export async function readCheckpointStream(
+	source: Blob | ReadableStream<Uint8Array>,
+	options: CheckpointReadOptions = {},
+): Promise<Checkpoint> {
+	checkSignal(options.signal, 'The checkpoint read')
+	const stream = 'getReader' in source ? source : source.stream()
+	const bytes = await readStreamBytes(stream, options.signal)
+	return readCheckpointGGUF(new MemorySource(bytes), options)
+}
+
+/**
+ * Builds the `File` a page hands back for a checkpoint GGUF file, named by an explicit identifier
+ * or its SHA-256 content digest.
+ *
+ * @remarks
+ * When `id` is supplied, validates it against `CHECKPOINT_ID_PATTERN` and names the file
+ * `<id>.gguf`; otherwise computes `<sha256>.gguf`. Uses `CHECKPOINT_FILE_TYPE`.
+ *
+ * @param bytes - The serialized GGUF v3 checkpoint bytes
+ * @param id - Optional validated checkpoint identifier for the filename stem
+ * @returns The browser `File`
+ *
+ * @example
+ * ```ts
+ * const file = await buildCheckpointFile(bytes, 'step-10')
+ * file.name // 'step-10.gguf'
+ * ```
+ */
+export async function buildCheckpointFile(
+	bytes: Uint8Array<ArrayBuffer>,
+	id?: string,
+): Promise<File> {
+	if (id !== undefined) checkCheckpointId(id)
+	const stem = id ?? (await digestBytes(bytes))
+	return new File([bytes], `${stem}${CHECKPOINT_FILE_EXTENSION}`, {
+		type: CHECKPOINT_FILE_TYPE,
+	})
 }

@@ -11,10 +11,20 @@ import {
 } from '@orkestrel/learn'
 import { createWebThreadHost } from '@orkestrel/learn/browser'
 import { captureProduction, createRecorder, requireValue } from '@orkestrel/test'
+import type { Checkpoint, CheckpointTarget } from '@src/core'
 import {
+	buildCheckpointFile,
+	createIndexedDBCheckpointStore,
+	readCheckpointStream,
+} from '@src/browser'
+import {
+	buildCheckpointGGUF,
 	computeDistributions,
 	computeHeadLogits,
 	FIT_PROGRAM,
+	readCheckpointGGUF,
+	stepCheckpointAdam,
+	stepRandom,
 	ThreadFitter,
 	Trainer,
 } from '@src/core'
@@ -140,5 +150,235 @@ describe('threaded fits on a page that is not cross-origin isolated', () => {
 		const sharable = typeof SharedArrayBuffer === 'function'
 		expect([extractCode(outcome), extractCode(restart)]).toStrictEqual(['HOST', 'DESTROYED'])
 		expect(embeds.count).toBe(sharable ? rows.length : 0)
+	})
+})
+
+describe('IndexedDBCheckpointStore resume and browser persistence in Chromium', () => {
+	it.for([
+		{ mode: 'adapter' as const, fold: undefined },
+		{ mode: 'section' as const, fold: 2 },
+	])(
+		'resumes Adam training bit-for-bit after IndexedDBCheckpointStore and File stream round-trips for %o',
+		async ({ mode, fold }) => {
+			const store = createIndexedDBCheckpointStore({
+				name: `train-idb-c9-${mode}-${crypto.randomUUID()}`,
+			})
+			try {
+				const initialTargets: readonly CheckpointTarget[] = [
+					{
+						name: 'blk.0.attn_q.lora_a',
+						rows: 2,
+						columns: 2,
+						parameters: Float32Array.of(0.1, 0.2, 0.3, 0.4),
+						first: new Float32Array(4),
+						second: new Float32Array(4),
+					},
+					{
+						name: 'blk.0.attn_q.lora_b',
+						rows: 2,
+						columns: 2,
+						parameters: Float32Array.of(-0.2, 0.4, -0.6, 0.8),
+						first: new Float32Array(4),
+						second: new Float32Array(4),
+					},
+				]
+				const baseCheckpoint: Checkpoint = {
+					mode,
+					base: 'a'.repeat(64),
+					dataset: 'b'.repeat(64),
+					step: 0,
+					epoch: 0,
+					cursor: 0,
+					seed: 19,
+					rng: 19,
+					...(fold === undefined ? {} : { fold }),
+					config: { rate: 0.015 },
+					targets: initialTargets,
+				}
+				const [uninterrupted, interrupted] = [7, 3].map((count) =>
+					Array.from({ length: count }).reduce<Checkpoint>((current) => {
+						const nextStep = current.step + 1
+						const stepped = current.targets.reduce<{
+							readonly rng: number
+							readonly targets: readonly CheckpointTarget[]
+						}>(
+							(state, target) => {
+								const draws = Array.from({ length: target.parameters.length }).reduce<{
+									readonly rng: number
+									readonly values: readonly number[]
+								}>(
+									(acc, _, index) => {
+										const [draw, updated] = stepRandom(acc.rng)
+										return {
+											rng: updated,
+											values: [
+												...acc.values,
+												Math.fround((draw - 0.5) * 0.4 + 0.05 * Math.sin(nextStep + index)),
+											],
+										}
+									},
+									{ rng: state.rng, values: [] },
+								)
+								return {
+									rng: draws.rng,
+									targets: [
+										...state.targets,
+										stepCheckpointAdam(target, Float32Array.from(draws.values), nextStep, 0.015),
+									],
+								}
+							},
+							{ rng: current.rng, targets: [] },
+						)
+						const nextCursor = (current.cursor + 1) % 4
+						return {
+							...current,
+							step: nextStep,
+							epoch: nextCursor === 0 ? current.epoch + 1 : current.epoch,
+							cursor: nextCursor,
+							rng: stepped.rng,
+							targets: stepped.targets,
+						}
+					}, baseCheckpoint),
+				)
+				await store.save({
+					id: `ckpt-${mode}`,
+					bytes: buildCheckpointGGUF(requireValue(interrupted)),
+				})
+				const loaded = requireValue(await store.load(`ckpt-${mode}`))
+				const file = await buildCheckpointFile(loaded.bytes, `ckpt-${mode}`)
+				const restored = await readCheckpointStream(file, {
+					base: baseCheckpoint.base,
+					dataset: baseCheckpoint.dataset,
+				})
+				const [resumed, wrongRng] = [restored, { ...restored, rng: baseCheckpoint.seed }].map(
+					(start) =>
+						Array.from({ length: 4 }).reduce<Checkpoint>((current) => {
+							const nextStep = current.step + 1
+							const stepped = current.targets.reduce<{
+								readonly rng: number
+								readonly targets: readonly CheckpointTarget[]
+							}>(
+								(state, target) => {
+									const draws = Array.from({ length: target.parameters.length }).reduce<{
+										readonly rng: number
+										readonly values: readonly number[]
+									}>(
+										(acc, _, index) => {
+											const [draw, updated] = stepRandom(acc.rng)
+											return {
+												rng: updated,
+												values: [
+													...acc.values,
+													Math.fround((draw - 0.5) * 0.4 + 0.05 * Math.sin(nextStep + index)),
+												],
+											}
+										},
+										{ rng: state.rng, values: [] },
+									)
+									return {
+										rng: draws.rng,
+										targets: [
+											...state.targets,
+											stepCheckpointAdam(target, Float32Array.from(draws.values), nextStep, 0.015),
+										],
+									}
+								},
+								{ rng: current.rng, targets: [] },
+							)
+							const nextCursor = (current.cursor + 1) % 4
+							return {
+								...current,
+								step: nextStep,
+								epoch: nextCursor === 0 ? current.epoch + 1 : current.epoch,
+								cursor: nextCursor,
+								rng: stepped.rng,
+								targets: stepped.targets,
+							}
+						}, start),
+				)
+				const expectedFinal = requireValue(uninterrupted)
+				const actualResumed = requireValue(resumed)
+				const divergedRun = requireValue(wrongRng)
+
+				expect(actualResumed.step).toBe(expectedFinal.step)
+				expect(actualResumed.epoch).toBe(expectedFinal.epoch)
+				expect(actualResumed.cursor).toBe(expectedFinal.cursor)
+				expect(actualResumed.rng).toBe(expectedFinal.rng)
+				expect(actualResumed.fold).toBe(expectedFinal.fold)
+				expect(Object.hasOwn(restored, 'fold')).toBe(fold !== undefined)
+				for (const [index, expectedTarget] of expectedFinal.targets.entries()) {
+					const gotTarget = requireValue(actualResumed.targets[index])
+					expect(viewBytes(gotTarget.parameters)).toStrictEqual(
+						viewBytes(expectedTarget.parameters),
+					)
+					expect(viewBytes(gotTarget.first)).toStrictEqual(viewBytes(expectedTarget.first))
+					expect(viewBytes(gotTarget.second)).toStrictEqual(viewBytes(expectedTarget.second))
+				}
+
+				expect(viewBytes(requireValue(divergedRun.targets[0]).parameters)).not.toStrictEqual(
+					viewBytes(requireValue(expectedFinal.targets[0]).parameters),
+				)
+
+				const missingRead = await captureProduction(() =>
+					readCheckpointGGUF(new MemorySource(loaded.bytes), { base: 'c'.repeat(64) }),
+				)
+				expect(extractCode(missingRead)).toBe('BINDING')
+			} finally {
+				await store.clear()
+			}
+		},
+	)
+
+	it('enforces absent, stored, abort, and invalid identifier lifecycle transitions in real IndexedDB', async () => {
+		const store = createIndexedDBCheckpointStore({
+			name: `train-idb-life-${crypto.randomUUID()}`,
+		})
+		try {
+			const bytes = buildCheckpointGGUF({
+				mode: 'adapter',
+				base: 'a'.repeat(64),
+				dataset: 'b'.repeat(64),
+				step: 1,
+				epoch: 0,
+				cursor: 1,
+				seed: 7,
+				rng: 7,
+				config: { rate: 0.01 },
+				targets: [
+					{
+						name: 'blk.0.attn_q.lora_a',
+						rows: 1,
+						columns: 2,
+						parameters: Float32Array.of(0.1, 0.2),
+						first: Float32Array.of(0, 0),
+						second: Float32Array.of(0, 0),
+					},
+				],
+			})
+			expect(await store.has('ckpt-1')).toBe(false)
+			expect(await store.load('ckpt-1')).toBeUndefined()
+			await store.save({ id: 'ckpt-1', bytes })
+			expect(await store.has('ckpt-1')).toBe(true)
+			expect((await store.load('ckpt-1'))?.id).toBe('ckpt-1')
+			expect(await store.list()).toStrictEqual(['ckpt-1'])
+
+			const badSave = await captureProduction(() => store.save({ id: '../bad', bytes }))
+			expect(extractCode(badSave)).toBe('ARGUMENT')
+			expect(await store.has('ckpt-1')).toBe(true)
+
+			const abortedSave = await captureProduction(() =>
+				store.save({ id: 'ckpt-2', bytes }, AbortSignal.abort()),
+			)
+			expect(extractCode(abortedSave)).toBe('ABORT')
+			expect(await store.list()).toStrictEqual(['ckpt-1'])
+
+			await store.remove('ckpt-1')
+			expect(await store.has('ckpt-1')).toBe(false)
+			await store.save({ id: 'ckpt-1', bytes })
+			await store.clear()
+			expect(await store.list()).toStrictEqual([])
+		} finally {
+			await store.clear()
+		}
 	})
 })

@@ -1,10 +1,20 @@
 import type { ConversationSnapshot, JudgeAnswer, Judgment } from '@orkestrel/agent'
-import type { Calibration, Digest, HeadWeights, TokenizerInterface } from '@orkestrel/learn'
+import type {
+	ByteSourceInterface,
+	Calibration,
+	Digest,
+	GGUFValue,
+	HeadWeights,
+	TokenizerInterface,
+} from '@orkestrel/learn'
 import type { TemplateFillValues } from '@orkestrel/template'
 import type {
 	AdamState,
 	ChangeCountOptions,
 	ChangeCountResult,
+	Checkpoint,
+	CheckpointReadOptions,
+	CheckpointTarget,
 	ConversationRow,
 	ConversationRowOptions,
 	FeatureMatrix,
@@ -37,21 +47,39 @@ import {
 } from '@orkestrel/agent'
 import {
 	attempt,
+	canonicalStringify,
 	describeFaults,
 	holds,
+	isBoundedJSONRecord,
+	isFiniteNumber,
+	isFloat32Array,
 	isObject,
 	isRecord,
+	isSafeInteger,
 	isString,
+	parseJSON,
 	seededRandom,
 } from '@orkestrel/contract'
 import {
+	alignOffset,
+	buildGGUF,
 	checkSignal,
 	digestBytes,
 	exponentiate,
+	GGUF_ALIGNMENT,
+	GGUF_KEYS,
 	LearnError,
 	matchesCount,
+	matchesElements,
 	matchesTokenBound,
 	quoteFaultText,
+	readGGUFFile,
+	readMetadataInteger,
+	readMetadataNumber,
+	readMetadataString,
+	readMetadataStrings,
+	readNamedTensor,
+	SHA256_PATTERN,
 	UTF8_ENCODER,
 } from '@orkestrel/learn'
 import { createNDJSONParser } from '@orkestrel/ndjson'
@@ -68,6 +96,10 @@ import {
 	CALIBRATION_PRIOR,
 	CALIBRATION_RATE,
 	CALIBRATION_STEPS,
+	CHECKPOINT_KEYS,
+	CHECKPOINT_TENSOR_PREFIXES,
+	CHECKPOINT_TYPE,
+	CHECKPOINT_VERSION,
 	FIT_MESSAGE,
 	FIT_SLOTS,
 	HEAD_FILE_EXTENSION,
@@ -78,7 +110,13 @@ import {
 	TRAINER_REPEATS,
 	TRAINER_SEED,
 } from './constants.js'
-import { isTrainerRow } from './validators.js'
+import {
+	isCheckpoint,
+	isCheckpointId,
+	isCheckpointMode,
+	isCheckpointTarget,
+	isTrainerRow,
+} from './validators.js'
 
 /**
  * Resolves a trainer's options into its settings, applying each default and refusing each value it
@@ -2272,4 +2310,476 @@ export function collectConversationRows(
 			]
 		}),
 	)
+}
+
+/**
+ * Checks that a checkpoint identifier satisfies `CHECKPOINT_ID_PATTERN` and refuses malformed,
+ * empty, or path-escaping identifiers.
+ *
+ * @remarks
+ * Thrown with the `ARGUMENT` code when `id` fails `isCheckpointId`.
+ *
+ * @param id - The checkpoint identifier to verify
+ *
+ * @example
+ * ```ts
+ * checkCheckpointId('run-1.step_10')
+ * ```
+ */
+export function checkCheckpointId(id: string): void {
+	if (!isCheckpointId(id)) {
+		throw new LearnError(
+			`The checkpoint identifier ${quoteFaultText(String(id))} is invalid; use 1 to 128 ASCII letters, digits, hyphens, underscores, or interior periods.`,
+			{ code: 'ARGUMENT', context: { id: String(id) } },
+		)
+	}
+}
+
+/**
+ * Builds the bytes of a self-describing GGUF v3 training checkpoint file from its metadata and
+ * single-precision parameter and Adam moment triples.
+ *
+ * @remarks
+ * Encodes `general.type = "checkpoint"`, `orkestrel.checkpoint.version = 1`, canonicalized JSON
+ * `config`, ordered `targets`, and `F32` little-endian tensors `param.<k>`, `adam.m.<k>`, and
+ * `adam.v.<k>` aligned to `GGUF_ALIGNMENT`. Omits `orkestrel.checkpoint.fold` completely when
+ * `checkpoint.fold` is undefined. Thrown with the `ARGUMENT` code when the checkpoint fails
+ * `isCheckpoint`.
+ *
+ * @param checkpoint - The training checkpoint to serialize
+ * @returns The GGUF v3 checkpoint file bytes
+ *
+ * @example
+ * ```ts
+ * const bytes = buildCheckpointGGUF(checkpoint)
+ * readGGUFHeader(bytes).metadata.get('general.type') // { encoding: 'string', value: 'checkpoint' }
+ * ```
+ */
+export function buildCheckpointGGUF(checkpoint: Checkpoint): Uint8Array<ArrayBuffer> {
+	if (!isCheckpoint(checkpoint)) {
+		throw new LearnError(
+			'The checkpoint record is invalid: verify mode, base and dataset digests, non-negative counters, finite seed, uint32 rng, JSON config, and non-empty unique F32 target triples.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const canonicalConfig = canonicalStringify(checkpoint.config)
+	if (canonicalConfig === undefined) {
+		throw new LearnError('The checkpoint config cannot serialize to canonical JSON.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const integerEntries: ReadonlyArray<readonly [key: string, value: number]> = [
+		[CHECKPOINT_KEYS.step, checkpoint.step],
+		[CHECKPOINT_KEYS.epoch, checkpoint.epoch],
+		[CHECKPOINT_KEYS.cursor, checkpoint.cursor],
+		...(checkpoint.fold === undefined ? [] : ([[CHECKPOINT_KEYS.fold, checkpoint.fold]] as const)),
+	]
+	const metadata = new Map<string, GGUFValue>([
+		[CHECKPOINT_KEYS.type, { encoding: 'string', value: CHECKPOINT_TYPE }],
+		[GGUF_KEYS.alignment, { encoding: 'uint32', value: GGUF_ALIGNMENT }],
+		[CHECKPOINT_KEYS.version, { encoding: 'uint32', value: CHECKPOINT_VERSION }],
+		[CHECKPOINT_KEYS.mode, { encoding: 'string', value: checkpoint.mode }],
+		[CHECKPOINT_KEYS.base, { encoding: 'string', value: checkpoint.base }],
+		[CHECKPOINT_KEYS.dataset, { encoding: 'string', value: checkpoint.dataset }],
+		...integerEntries.map(([key, value]): readonly [string, GGUFValue] => [
+			key,
+			value <= 0xffff_ffff
+				? { encoding: 'uint32', value }
+				: { encoding: 'uint64', value: BigInt(value) },
+		]),
+		[CHECKPOINT_KEYS.seed, { encoding: 'float64', value: checkpoint.seed }],
+		[CHECKPOINT_KEYS.rng, { encoding: 'uint32', value: checkpoint.rng }],
+		[CHECKPOINT_KEYS.config, { encoding: 'string', value: canonicalConfig }],
+		[
+			CHECKPOINT_KEYS.targets,
+			{
+				encoding: 'array',
+				element: 'string',
+				value: checkpoint.targets.map((target) => target.name),
+			},
+		],
+	])
+	const parts: ReadonlyArray<
+		readonly [name: string, dimensions: readonly number[], values: Float32Array]
+	> = checkpoint.targets.flatMap((target) => [
+		[
+			`${CHECKPOINT_TENSOR_PREFIXES.parameters}${target.name}`,
+			[target.columns, target.rows],
+			target.parameters,
+		],
+		[
+			`${CHECKPOINT_TENSOR_PREFIXES.first}${target.name}`,
+			[target.columns, target.rows],
+			target.first,
+		],
+		[
+			`${CHECKPOINT_TENSOR_PREFIXES.second}${target.name}`,
+			[target.columns, target.rows],
+			target.second,
+		],
+	])
+	const ends = parts.map((_, index) =>
+		parts
+			.slice(0, index + 1)
+			.reduce((total, [, , values]) => alignOffset(total + 4 * values.length, GGUF_ALIGNMENT), 0),
+	)
+	const data = new Uint8Array(ends.at(-1) ?? 0)
+	const view = new DataView(data.buffer)
+	for (const [index, [, , values]] of parts.entries()) {
+		const offset = ends[index - 1] ?? 0
+		for (let element = 0; element < values.length; element += 1) {
+			view.setFloat32(offset + 4 * element, values[element] ?? Number.NaN, true)
+		}
+	}
+	return buildGGUF(
+		metadata,
+		parts.map(([name, dimensions], index) => ({
+			name,
+			dimensions,
+			format: 'F32',
+			offset: ends[index - 1] ?? 0,
+		})),
+		data,
+	)
+}
+
+/**
+ * Reads and validates a self-describing GGUF v3 training checkpoint from a byte source, verifying
+ * optional base and dataset bindings.
+ *
+ * @remarks
+ * Refuses malformed GGUF headers, wrong `general.type` or version, negative or fractional
+ * counters, missing or mismatched `param.<k>` / `adam.m.<k>` / `adam.v.<k>` triples, non-`F32`
+ * tensor dtypes, shape mismatches across a triple, and non-finite values with the `FORMAT` code.
+ * Refuses mismatched expected `base` or `dataset` digests with the `BINDING` code, and an aborted
+ * signal with the `ABORT` code.
+ *
+ * @param source - The byte source holding the GGUF v3 checkpoint
+ * @param options - Optional expected bindings and abort signal
+ * @returns The decoded and validated checkpoint
+ *
+ * @example
+ * ```ts
+ * const checkpoint = await readCheckpointGGUF(new MemorySource(bytes), { base: backbone.digest })
+ * checkpoint.mode // 'adapter'
+ * ```
+ */
+export async function readCheckpointGGUF(
+	source: ByteSourceInterface,
+	options: CheckpointReadOptions = {},
+): Promise<Checkpoint> {
+	checkSignal(options.signal, 'The checkpoint read')
+	const [bytes, , header] = await readGGUFFile(source, 'The checkpoint read', options.signal)
+	const { metadata, tensors } = header
+	const fileType = readMetadataString(metadata, CHECKPOINT_KEYS.type)
+	if (fileType !== CHECKPOINT_TYPE) {
+		throw new LearnError(
+			`The GGUF general.type is ${quoteFaultText(String(fileType))}; expected ${quoteFaultText(CHECKPOINT_TYPE)}.`,
+			{ code: 'FORMAT', context: { type: fileType } },
+		)
+	}
+	const version = readMetadataInteger(metadata, CHECKPOINT_KEYS.version)
+	if (version !== CHECKPOINT_VERSION) {
+		throw new LearnError(
+			`The checkpoint version is ${String(version)}; expected ${CHECKPOINT_VERSION}.`,
+			{ code: 'FORMAT', context: { version } },
+		)
+	}
+	const mode = readMetadataString(metadata, CHECKPOINT_KEYS.mode)
+	if (!isCheckpointMode(mode)) {
+		throw new LearnError(
+			`The checkpoint mode is ${quoteFaultText(String(mode))}; expected "adapter" or "section".`,
+			{ code: 'FORMAT', context: { mode } },
+		)
+	}
+	const base = readMetadataString(metadata, CHECKPOINT_KEYS.base)
+	if (base === undefined || !SHA256_PATTERN.test(base)) {
+		throw new LearnError(
+			`The checkpoint base digest ${quoteFaultText(String(base))} is missing or malformed.`,
+			{ code: 'FORMAT', context: { key: CHECKPOINT_KEYS.base } },
+		)
+	}
+	const dataset = readMetadataString(metadata, CHECKPOINT_KEYS.dataset)
+	if (dataset === undefined || !SHA256_PATTERN.test(dataset)) {
+		throw new LearnError(
+			`The checkpoint dataset digest ${quoteFaultText(String(dataset))} is missing or malformed.`,
+			{ code: 'FORMAT', context: { key: CHECKPOINT_KEYS.dataset } },
+		)
+	}
+	const step = readMetadataInteger(metadata, CHECKPOINT_KEYS.step)
+	const epoch = readMetadataInteger(metadata, CHECKPOINT_KEYS.epoch)
+	const cursor = readMetadataInteger(metadata, CHECKPOINT_KEYS.cursor)
+	if (
+		step === undefined ||
+		step < 0 ||
+		epoch === undefined ||
+		epoch < 0 ||
+		cursor === undefined ||
+		cursor < 0
+	) {
+		throw new LearnError(
+			'The checkpoint counters step, epoch, and cursor must be non-negative safe integers.',
+			{ code: 'FORMAT', context: { step, epoch, cursor } },
+		)
+	}
+	const seed = readMetadataNumber(metadata, CHECKPOINT_KEYS.seed)
+	if (seed === undefined || !isFiniteNumber(seed)) {
+		throw new LearnError(`The checkpoint seed ${String(seed)} must be a finite number.`, {
+			code: 'FORMAT',
+			context: { seed },
+		})
+	}
+	const rng = readMetadataInteger(metadata, CHECKPOINT_KEYS.rng)
+	if (rng === undefined || rng < 0 || rng > 0xffff_ffff) {
+		throw new LearnError(
+			`The checkpoint rng state ${String(rng)} must be an unsigned 32-bit integer.`,
+			{
+				code: 'FORMAT',
+				context: { rng },
+			},
+		)
+	}
+	const fold = readMetadataInteger(metadata, CHECKPOINT_KEYS.fold)
+	if (fold !== undefined && (!isSafeInteger(fold) || fold < 0)) {
+		throw new LearnError(
+			`The checkpoint fold ${fold} must be a non-negative integer when present.`,
+			{ code: 'FORMAT', context: { fold } },
+		)
+	}
+	const configText = readMetadataString(metadata, CHECKPOINT_KEYS.config)
+	const parsedConfig = configText === undefined ? undefined : parseJSON(configText)
+	const canonicalConfigText =
+		parsedConfig === undefined ? undefined : canonicalStringify(parsedConfig)
+	const config = canonicalConfigText === undefined ? undefined : parseJSON(canonicalConfigText)
+	if (!isBoundedJSONRecord(config)) {
+		throw new LearnError('The checkpoint config must be a valid JSON object.', {
+			code: 'FORMAT',
+			context: { key: CHECKPOINT_KEYS.config },
+		})
+	}
+	const targetNames = readMetadataStrings(metadata, CHECKPOINT_KEYS.targets)
+	if (
+		targetNames === undefined ||
+		targetNames.length === 0 ||
+		targetNames.some((name) => name.length === 0 || name.includes('\0')) ||
+		new Set(targetNames).size !== targetNames.length
+	) {
+		throw new LearnError(
+			'The checkpoint targets list must hold one or more unique non-empty target names.',
+			{ code: 'FORMAT', context: { key: CHECKPOINT_KEYS.targets } },
+		)
+	}
+	const tensorMap = new Map(tensors.map((tensor) => [tensor.name, tensor] as const))
+	if (tensorMap.size !== tensors.length || tensors.length !== targetNames.length * 3) {
+		throw new LearnError(
+			`The checkpoint holds ${tensors.length} tensors (${tensorMap.size} unique); expected ${targetNames.length * 3} tensors for ${targetNames.length} targets.`,
+			{ code: 'FORMAT', context: { tensors: tensors.length, targets: targetNames.length } },
+		)
+	}
+	const targets: readonly CheckpointTarget[] = targetNames.map((name) => {
+		const tripleNames = [
+			`${CHECKPOINT_TENSOR_PREFIXES.parameters}${name}`,
+			`${CHECKPOINT_TENSOR_PREFIXES.first}${name}`,
+			`${CHECKPOINT_TENSOR_PREFIXES.second}${name}`,
+		] as const
+		const tripleTensors = tripleNames.map((tensorName) => {
+			const tensor = tensorMap.get(tensorName)
+			if (tensor === undefined) {
+				throw new LearnError(`The checkpoint lacks tensor ${quoteFaultText(tensorName)}.`, {
+					code: 'FORMAT',
+					context: { target: name, tensor: tensorName },
+				})
+			}
+			if (tensor.format !== 'F32') {
+				throw new LearnError(
+					`The checkpoint tensor ${quoteFaultText(tensorName)} has dtype ${tensor.format}; expected F32.`,
+					{ code: 'FORMAT', context: { tensor: tensorName, format: tensor.format } },
+				)
+			}
+			if (
+				tensor.dimensions.length !== 2 ||
+				!isSafeInteger(tensor.dimensions[0]) ||
+				tensor.dimensions[0] < 1 ||
+				!isSafeInteger(tensor.dimensions[1]) ||
+				tensor.dimensions[1] < 1
+			) {
+				throw new LearnError(
+					`The checkpoint tensor ${quoteFaultText(tensorName)} must have positive 2D dimensions.`,
+					{ code: 'FORMAT', context: { tensor: tensorName, dimensions: tensor.dimensions } },
+				)
+			}
+			return tensor
+		})
+		const [paramTensor, firstTensor, secondTensor] = tripleTensors
+		if (
+			paramTensor === undefined ||
+			firstTensor === undefined ||
+			secondTensor === undefined ||
+			!matchesElements(paramTensor.dimensions, firstTensor.dimensions) ||
+			!matchesElements(paramTensor.dimensions, secondTensor.dimensions)
+		) {
+			throw new LearnError(
+				`The checkpoint target ${quoteFaultText(name)} has mismatched triple tensor dimensions.`,
+				{ code: 'FORMAT', context: { target: name } },
+			)
+		}
+		const [columns = 0, rows = 0] = paramTensor.dimensions
+		const [parameters, first, second] = tripleNames.map((tensorName) => {
+			const values = readNamedTensor(bytes, header, tensorName, [columns, rows])
+			if (!values.every(Number.isFinite)) {
+				throw new LearnError(
+					`The checkpoint tensor ${quoteFaultText(tensorName)} contains non-finite values.`,
+					{ code: 'FORMAT', context: { tensor: tensorName } },
+				)
+			}
+			return values
+		})
+		if (parameters === undefined || first === undefined || second === undefined) {
+			throw new LearnError(
+				`The checkpoint target ${quoteFaultText(name)} triple could not be read.`,
+				{
+					code: 'FORMAT',
+					context: { target: name },
+				},
+			)
+		}
+		return { name, rows, columns, parameters, first, second }
+	})
+	if (options.base !== undefined && base !== options.base) {
+		throw new LearnError(
+			`The checkpoint binds base ${quoteFaultText(base)}, not expected ${quoteFaultText(options.base)}.`,
+			{ code: 'BINDING', context: { field: 'base', expected: options.base, actual: base } },
+		)
+	}
+	if (options.dataset !== undefined && dataset !== options.dataset) {
+		throw new LearnError(
+			`The checkpoint binds dataset ${quoteFaultText(dataset)}, not expected ${quoteFaultText(options.dataset)}.`,
+			{
+				code: 'BINDING',
+				context: { field: 'dataset', expected: options.dataset, actual: dataset },
+			},
+		)
+	}
+	return {
+		mode,
+		base,
+		dataset,
+		step,
+		epoch,
+		cursor,
+		seed,
+		rng,
+		...(fold === undefined ? {} : { fold }),
+		config,
+		targets,
+	}
+}
+
+/**
+ * Advances one single-precision checkpoint target by one Adam optimizer step, returning new
+ * `Float32Array` parameters and moments.
+ *
+ * @remarks
+ * Uses `ADAM_FIRST`, `ADAM_SECOND`, and `ADAM_EPSILON`, rounding each updated moment and parameter
+ * to IEEE 754 single precision with `Math.fround` so resumed steps from a GGUF `F32` checkpoint
+ * match uninterrupted runs bit-for-bit. Thrown with the `ARGUMENT` code when target, gradient,
+ * step, or rate is invalid.
+ *
+ * @param target - The target parameters and moments before the step
+ * @param gradient - The single-precision gradient matching `target.parameters.length`
+ * @param step - The 1-based optimizer step number
+ * @param rate - The non-negative finite learning rate
+ * @returns The updated checkpoint target
+ *
+ * @example
+ * ```ts
+ * const next = stepCheckpointAdam(target, Float32Array.of(0.5, -0.5), 1, 0.01)
+ * ```
+ */
+export function stepCheckpointAdam(
+	target: CheckpointTarget,
+	gradient: Float32Array,
+	step: number,
+	rate: number,
+): CheckpointTarget {
+	if (!isCheckpointTarget(target)) {
+		throw new LearnError('The checkpoint target is invalid.', { code: 'ARGUMENT' })
+	}
+	if (
+		!isFloat32Array(gradient) ||
+		gradient.length !== target.parameters.length ||
+		!gradient.every(Number.isFinite)
+	) {
+		throw new LearnError(
+			`The gradient must be a finite Float32Array of length ${target.parameters.length}.`,
+			{ code: 'ARGUMENT', context: { expected: target.parameters.length } },
+		)
+	}
+	if (!isSafeInteger(step) || step < 1) {
+		throw new LearnError(`The Adam step ${step} must be a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { step },
+		})
+	}
+	if (!isFiniteNumber(rate) || rate < 0) {
+		throw new LearnError(`The learning rate ${rate} must be a finite non-negative number.`, {
+			code: 'ARGUMENT',
+			context: { rate },
+		})
+	}
+	const length = target.parameters.length
+	const firstScale = 1 - Math.pow(ADAM_FIRST.decay, step)
+	const secondScale = 1 - Math.pow(ADAM_SECOND.decay, step)
+	const parameters = new Float32Array(length)
+	const first = new Float32Array(length)
+	const second = new Float32Array(length)
+	for (let index = 0; index < length; index += 1) {
+		const value = gradient[index] ?? 0
+		const m = Math.fround(ADAM_FIRST.decay * (target.first[index] ?? 0) + ADAM_FIRST.gain * value)
+		const v = Math.fround(
+			ADAM_SECOND.decay * (target.second[index] ?? 0) + ADAM_SECOND.gain * value * value,
+		)
+		first[index] = m
+		second[index] = v
+		parameters[index] = Math.fround(
+			(target.parameters[index] ?? 0) -
+				(rate * (m / firstScale)) / (Math.sqrt(v / secondScale) + ADAM_EPSILON),
+		)
+	}
+	return {
+		name: target.name,
+		rows: target.rows,
+		columns: target.columns,
+		parameters,
+		first,
+		second,
+	}
+}
+
+/**
+ * Advances an explicit unsigned 32-bit Mulberry32 generator state by one draw, matching
+ * `@orkestrel/contract`'s `seededRandom` sequence bit-for-bit.
+ *
+ * @remarks
+ * Thrown with the `ARGUMENT` code when `state` is not an unsigned 32-bit integer.
+ *
+ * @param state - The current unsigned 32-bit generator state
+ * @returns The drawn value in `[0, 1)` and the next unsigned 32-bit state
+ *
+ * @example
+ * ```ts
+ * const [value, next] = stepRandom(42)
+ * ```
+ */
+export function stepRandom(state: number): readonly [value: number, next: number] {
+	if (!isSafeInteger(state) || state < 0 || state > 0xffff_ffff) {
+		throw new LearnError(`The generator state ${state} must be an unsigned 32-bit integer.`, {
+			code: 'ARGUMENT',
+			context: { state },
+		})
+	}
+	const next = (state + 0x6d2b79f5) >>> 0
+	const mixed = Math.imul(next ^ (next >>> 15), next | 1)
+	const final = mixed ^ (mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61))
+	return [((final ^ (final >>> 14)) >>> 0) / 4294967296, next]
 }

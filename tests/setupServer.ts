@@ -1,23 +1,56 @@
 import type { ConversationSnapshot } from '@orkestrel/agent'
-import type { Matrix, MatrixCase, MatrixReasonEngine, MatrixValue } from '@orkestrel/test'
-import type { RowProvenance, TrainerSettings } from '@src/core'
+import type { GGUFValue } from '@orkestrel/learn'
+import type {
+	Matrix,
+	MatrixCase,
+	MatrixReasonEngine,
+	MatrixSubject,
+	MatrixValue,
+} from '@orkestrel/test'
+import type {
+	Checkpoint,
+	CheckpointMode,
+	CheckpointStoreInterface,
+	CheckpointTarget,
+	RowProvenance,
+	TrainerSettings,
+} from '@src/core'
 import { createConversation } from '@orkestrel/agent'
-import { isLearnError } from '@orkestrel/learn'
+import {
+	alignOffset,
+	buildGGUF,
+	GGUF_ALIGNMENT,
+	isLearnError,
+	MemorySource,
+	readGGUFHeader,
+} from '@orkestrel/learn'
 import {
 	createAtom,
 	createLogicalDefinition,
 	createLogicalReasoner,
 	createRule,
 } from '@orkestrel/reason'
-import { captureError, filterMatrixDistinct, requireValue } from '@orkestrel/test'
+import {
+	captureError,
+	captureProduction,
+	filterMatrixDistinct,
+	requireValue,
+} from '@orkestrel/test'
 import {
 	admitRows,
 	assignFolds,
+	buildCheckpointGGUF,
+	CHECKPOINT_KEYS,
+	CHECKPOINT_MODES,
+	CHECKPOINT_VERSION,
 	checkFolds,
 	collectConversationRows,
 	inferRowLabels,
 	inferStrata,
+	readCheckpointGGUF,
 	resolveTrainerSettings,
+	stepCheckpointAdam,
+	stepRandom,
 } from '@src/core'
 import { CHOICE_QUESTION, createTableBackbone } from './setup.js'
 
@@ -350,4 +383,456 @@ export function cloneProvenanceMatrixWithWhy(matrix: Matrix, id: string, why: st
 		...matrix,
 		rows: matrix.rows.map((row) => (row.id === id ? { ...row, why } : row)),
 	}
+}
+
+/** Lists every surface modeled in `tests/fixtures/matrices/checkpoint.md`. */
+export const CHECKPOINT_MATRIX_SURFACES: readonly string[] = Object.freeze(['codec', 'store'])
+
+/** Lists every `mode` condition value modeled in the checkpoint matrix. */
+export const CHECKPOINT_MATRIX_MODES: readonly CheckpointMode[] = CHECKPOINT_MODES
+
+/** Lists every `fold` condition value modeled in the checkpoint matrix. */
+export const CHECKPOINT_MATRIX_FOLDS: ReadonlyArray<'present' | 'omitted'> = Object.freeze([
+	'present',
+	'omitted',
+])
+
+/** Lists every `format` condition value modeled in the checkpoint matrix. */
+export const CHECKPOINT_MATRIX_FORMATS: readonly string[] = Object.freeze([
+	'valid',
+	'badHeader',
+	'badType',
+	'badVersion',
+	'missingMoment',
+	'badDtype',
+	'shapeMismatch',
+	'badCounter',
+	'nonFinite',
+])
+
+/** Lists every `binding` condition value modeled in the checkpoint matrix. */
+export const CHECKPOINT_MATRIX_BINDINGS: ReadonlyArray<'matched' | 'wrongBase' | 'wrongDataset'> =
+	Object.freeze(['matched', 'wrongBase', 'wrongDataset'])
+
+/** Lists every `backend` condition value modeled in the checkpoint matrix. */
+export const CHECKPOINT_MATRIX_BACKENDS: ReadonlyArray<'file' | 'indexeddb'> = Object.freeze([
+	'file',
+	'indexeddb',
+])
+
+/** Lists every `from` and `to` store presence state modeled in the checkpoint matrix. */
+export const CHECKPOINT_MATRIX_PRESENCES: ReadonlyArray<'absent' | 'stored'> = Object.freeze([
+	'absent',
+	'stored',
+])
+
+/** Lists every store `event` modeled in the checkpoint matrix. */
+export const CHECKPOINT_MATRIX_EVENTS: ReadonlyArray<
+	'save' | 'load' | 'has' | 'list' | 'remove' | 'clear'
+> = Object.freeze(['save', 'load', 'has', 'list', 'remove', 'clear'])
+
+/** Lists every `idState` condition value modeled in the checkpoint matrix. */
+export const CHECKPOINT_MATRIX_ID_STATES: ReadonlyArray<
+	'valid' | 'empty' | 'traversal' | 'slash' | 'unsafe'
+> = Object.freeze(['valid', 'empty', 'traversal', 'slash', 'unsafe'])
+
+/** Lists every `signal` condition value modeled in the checkpoint matrix. */
+export const CHECKPOINT_MATRIX_SIGNALS: ReadonlyArray<'active' | 'aborted'> = Object.freeze([
+	'active',
+	'aborted',
+])
+
+/** Maps checkpoint matrix `why` prose concepts to the condition columns that must ground them. */
+export const CHECKPOINT_SPOKEN_RULES: ReadonlyArray<
+	readonly [pattern: RegExp, fields: readonly string[]]
+> = Object.freeze([
+	[/\badapter\b|\bsection\b/iu, ['mode']],
+	[/\bfold\b/iu, ['fold']],
+	[
+		/\bmalformed GGUF\b|\bgeneral type\b|\bversion\b|\bmoment\b|\bF32\b|\bshape\b|\bcounters\b|\bnon-finite\b/iu,
+		['format'],
+	],
+	[/\bwrong base\b|\bwrong dataset\b|\bmismatches expected\b|\bbindings match\b/iu, ['binding']],
+	[/\babort signal\b/iu, ['signal']],
+	[/\bempty\b|\btraversal\b|\bslash\b|\bunsafe\b|\bvalid identifier\b/iu, ['idState']],
+	[/\babsent entry\b|\bstored entry\b|\babsent checkpoint\b/iu, ['from']],
+	[
+		/\bsaves\b|\bloading\b|\bloads\b|\bchecking presence\b|\bremoves\b|\blists\b|\bclears\b/iu,
+		['event'],
+	],
+])
+
+/** Builds a valid sample training checkpoint for adapter or section mode with optional fold. */
+export function buildSampleCheckpoint(
+	options: {
+		readonly mode?: CheckpointMode
+		readonly fold?: number
+		readonly step?: number
+		readonly seed?: number
+	} = {},
+): Checkpoint {
+	const mode = options.mode ?? 'adapter'
+	const step = options.step ?? 0
+	const seed = options.seed ?? 17
+	const targetNames =
+		mode === 'adapter'
+			? ['blk.0.attn_q.lora_a', 'blk.0.attn_q.lora_b']
+			: ['blk.1.ffn_gate.weight', 'blk.1.ffn_down.weight']
+	const targets: readonly CheckpointTarget[] = targetNames.map((name, targetIndex) => {
+		const rows = 2
+		const columns = 3
+		const length = rows * columns
+		return {
+			name,
+			rows,
+			columns,
+			parameters: Float32Array.from({ length }, (_, index) =>
+				Math.fround(0.1 * (targetIndex + 1) * (index + 1)),
+			),
+			first: new Float32Array(length),
+			second: new Float32Array(length),
+		}
+	})
+	return {
+		mode,
+		base: 'a'.repeat(64),
+		dataset: 'b'.repeat(64),
+		step,
+		epoch: 0,
+		cursor: step * 2,
+		seed,
+		rng: seed >>> 0,
+		...(options.fold === undefined ? {} : { fold: options.fold }),
+		config: { rate: 0.01, rank: mode === 'adapter' ? 2 : 0, beta1: 0.9, beta2: 0.999 },
+		targets,
+	}
+}
+
+/** Builds GGUF checkpoint bytes matching a declared `format` condition for codec matrix proofs. */
+export function buildCorruptCheckpointBytes(options: {
+	readonly mode: CheckpointMode
+	readonly fold: 'present' | 'omitted'
+	readonly format: string
+}): Uint8Array<ArrayBuffer> {
+	const checkpoint = buildSampleCheckpoint({
+		mode: options.mode,
+		...(options.fold === 'present' ? { fold: 1 } : {}),
+		step: 3,
+	})
+	const validBytes = buildCheckpointGGUF(checkpoint)
+	if (options.format === 'valid') return validBytes
+	if (options.format === 'badHeader') return Uint8Array.of(0x42, 0x41, 0x44, 0x00, 1, 2, 3, 4)
+	const header = readGGUFHeader(validBytes)
+	const metadata = new Map<string, GGUFValue>(header.metadata)
+	if (options.format === 'badType') {
+		metadata.set(CHECKPOINT_KEYS.type, { encoding: 'string', value: 'model' })
+		return buildGGUF(metadata, [], new Uint8Array(0))
+	}
+	if (options.format === 'badVersion') {
+		metadata.set(CHECKPOINT_KEYS.version, { encoding: 'uint32', value: CHECKPOINT_VERSION + 1 })
+		return buildGGUF(metadata, [], new Uint8Array(0))
+	}
+	if (options.format === 'badCounter') {
+		metadata.set(CHECKPOINT_KEYS.step, { encoding: 'int32', value: -1 })
+		return buildGGUF(metadata, [], new Uint8Array(0))
+	}
+	const [firstTarget] = checkpoint.targets
+	const firstName = firstTarget?.name ?? 'target'
+	const columns = firstTarget?.columns ?? 3
+	const rows = firstTarget?.rows ?? 2
+	if (options.format === 'nonFinite') {
+		const rawTensors = checkpoint.targets.flatMap((target) => [
+			{
+				name: `param.${target.name}`,
+				dimensions: [target.columns, target.rows],
+				values: target.parameters,
+			},
+			{
+				name: `adam.m.${target.name}`,
+				dimensions: [target.columns, target.rows],
+				values: target.first,
+			},
+			{
+				name: `adam.v.${target.name}`,
+				dimensions: [target.columns, target.rows],
+				values: target.second,
+			},
+		])
+		const poisoned = rawTensors.map((entry, index) =>
+			index === 0
+				? {
+						...entry,
+						values: Float32Array.from(entry.values, (value, pos) =>
+							pos === 0 ? Number.NaN : value,
+						),
+					}
+				: entry,
+		)
+		const ends = poisoned.map((_, index) =>
+			poisoned
+				.slice(0, index + 1)
+				.reduce((total, item) => alignOffset(total + 4 * item.values.length, GGUF_ALIGNMENT), 0),
+		)
+		const data = new Uint8Array(ends.at(-1) ?? 0)
+		const view = new DataView(data.buffer)
+		for (const [index, item] of poisoned.entries()) {
+			const offset = ends[index - 1] ?? 0
+			for (let element = 0; element < item.values.length; element += 1) {
+				view.setFloat32(offset + 4 * element, item.values[element] ?? 0, true)
+			}
+		}
+		return buildGGUF(
+			metadata,
+			poisoned.map((item, index) => ({
+				name: item.name,
+				dimensions: item.dimensions,
+				format: 'F32',
+				offset: ends[index - 1] ?? 0,
+			})),
+			data,
+		)
+	}
+	const rawData = validBytes.slice(header.offset)
+	if (options.format === 'missingMoment') {
+		const filtered = header.tensors.filter((tensor) => tensor.name !== `adam.m.${firstName}`)
+		return buildGGUF(metadata, filtered, rawData)
+	}
+	if (options.format === 'badDtype') {
+		const modified = header.tensors.map((tensor) =>
+			tensor.name === `param.${firstName}` ? { ...tensor, format: 'F16' as const } : tensor,
+		)
+		return buildGGUF(metadata, modified, rawData)
+	}
+	// shapeMismatch
+	const mismatched = header.tensors.map((tensor) =>
+		tensor.name === `adam.v.${firstName}` ? { ...tensor, dimensions: [columns * rows, 1] } : tensor,
+	)
+	return buildGGUF(metadata, mismatched, rawData)
+}
+
+/** Runs one checkpoint codec admission matrix combination through `readCheckpointGGUF`. */
+export async function runCheckpointCodecMatrixCase(options: {
+	readonly mode: CheckpointMode
+	readonly fold: 'present' | 'omitted'
+	readonly format: string
+	readonly binding: 'matched' | 'wrongBase' | 'wrongDataset'
+}): Promise<MatrixCase> {
+	const sample = buildSampleCheckpoint({
+		mode: options.mode,
+		...(options.fold === 'present' ? { fold: 1 } : {}),
+		step: 3,
+	})
+	const bytes = buildCorruptCheckpointBytes({
+		mode: options.mode,
+		fold: options.fold,
+		format: options.format,
+	})
+	const expectedBase = options.binding === 'wrongBase' ? 'c'.repeat(64) : sample.base
+	const expectedDataset = options.binding === 'wrongDataset' ? 'd'.repeat(64) : sample.dataset
+	const settled = await captureProduction(() =>
+		readCheckpointGGUF(new MemorySource(bytes), {
+			base: expectedBase,
+			dataset: expectedDataset,
+		}),
+	)
+	const outcome =
+		settled.status === 'fulfilled'
+			? 'admitted'
+			: isLearnError(settled.reason)
+				? settled.reason.code
+				: 'unexpected'
+	return {
+		label: `codec/${options.mode}/${options.fold}/${options.format}/${options.binding}`,
+		subject: {
+			surface: 'codec',
+			mode: options.mode,
+			fold: options.fold,
+			format: options.format,
+			binding: options.binding,
+		},
+		observed: { outcome },
+	}
+}
+
+/** Collects deduplicated `MatrixCase` records across all checkpoint codec combinations. */
+export async function collectCheckpointCodecMatrixCases(): Promise<readonly MatrixCase[]> {
+	const combinations = CHECKPOINT_MATRIX_MODES.flatMap((mode) =>
+		CHECKPOINT_MATRIX_FOLDS.flatMap((fold) =>
+			CHECKPOINT_MATRIX_FORMATS.flatMap((format) =>
+				CHECKPOINT_MATRIX_BINDINGS.map((binding) => ({
+					mode,
+					fold,
+					format,
+					binding,
+				})),
+			),
+		),
+	)
+	const cases: MatrixCase[] = []
+	for (const entry of combinations) {
+		cases.push(await runCheckpointCodecMatrixCase(entry))
+	}
+	return filterMatrixDistinct(cases)
+}
+
+/** Builds all transition-check guards covering `backend`, `idState`, and `signal` on `store`. */
+export function buildCheckpointStoreGuards(): readonly MatrixSubject[] {
+	return CHECKPOINT_MATRIX_BACKENDS.flatMap((backend) =>
+		CHECKPOINT_MATRIX_ID_STATES.flatMap((idState) =>
+			CHECKPOINT_MATRIX_SIGNALS.map((signal) => ({
+				surface: 'store',
+				backend,
+				idState,
+				signal,
+			})),
+		),
+	)
+}
+
+/** Runs one store lifecycle matrix case against a freshly seeded `CheckpointStoreInterface`. */
+export async function runCheckpointStoreMatrixCase(
+	backend: 'file' | 'indexeddb',
+	createStore: () => {
+		readonly store: CheckpointStoreInterface
+		readonly cleanup: () => Promise<void> | void
+	},
+	options: {
+		readonly from: 'absent' | 'stored'
+		readonly event: 'save' | 'load' | 'has' | 'list' | 'remove' | 'clear'
+		readonly idState: 'valid' | 'empty' | 'traversal' | 'slash' | 'unsafe'
+		readonly signal: 'active' | 'aborted'
+	},
+): Promise<MatrixCase> {
+	const idByState: Readonly<Record<string, string>> = {
+		valid: 'ckpt-run-1',
+		empty: '',
+		traversal: '../escape',
+		slash: 'nested/ckpt',
+		unsafe: 'bad:id',
+	}
+	const targetId = idByState[options.idState] ?? 'ckpt-run-1'
+	const validId = 'ckpt-run-1'
+	const bytes = buildCheckpointGGUF(buildSampleCheckpoint({ mode: 'adapter', step: 1 }))
+	const handle = createStore()
+	try {
+		if (options.from === 'stored') {
+			await handle.store.save({ id: validId, bytes })
+		}
+		const signal = options.signal === 'aborted' ? AbortSignal.abort() : undefined
+		const settled = await captureProduction(async (): Promise<string> => {
+			if (options.event === 'save') {
+				await handle.store.save({ id: targetId, bytes }, signal)
+				return 'saved'
+			}
+			if (options.event === 'load') {
+				const loaded = await handle.store.load(targetId, signal)
+				return loaded === undefined ? 'missing' : 'loaded'
+			}
+			if (options.event === 'has') {
+				const present = await handle.store.has(targetId, signal)
+				return present ? 'present' : 'absent'
+			}
+			if (options.event === 'remove') {
+				await handle.store.remove(targetId, signal)
+				return 'removed'
+			}
+			if (options.event === 'list') {
+				await handle.store.list(signal)
+				return 'listed'
+			}
+			await handle.store.clear(signal)
+			return 'cleared'
+		})
+		const outcome =
+			settled.status === 'fulfilled'
+				? settled.value
+				: isLearnError(settled.reason)
+					? settled.reason.code
+					: 'unexpected'
+		const to = (await handle.store.has(validId)) ? 'stored' : 'absent'
+		return {
+			label: `store/${backend}/${options.from}/${options.event}/${options.idState}/${options.signal}`,
+			subject: {
+				surface: 'store',
+				backend,
+				from: options.from,
+				event: options.event,
+				idState: options.idState,
+				signal: options.signal,
+			},
+			observed: { to, outcome },
+		}
+	} finally {
+		await handle.cleanup()
+	}
+}
+
+/** Collects deduplicated `MatrixCase` records across every store lifecycle combination. */
+export async function collectCheckpointStoreMatrixCases(
+	backend: 'file' | 'indexeddb',
+	createStore: () => {
+		readonly store: CheckpointStoreInterface
+		readonly cleanup: () => Promise<void> | void
+	},
+): Promise<readonly MatrixCase[]> {
+	const combinations = CHECKPOINT_MATRIX_PRESENCES.flatMap((from) =>
+		CHECKPOINT_MATRIX_EVENTS.flatMap((event) =>
+			CHECKPOINT_MATRIX_ID_STATES.flatMap((idState) =>
+				CHECKPOINT_MATRIX_SIGNALS.map((signal) => ({
+					from,
+					event,
+					idState,
+					signal,
+				})),
+			),
+		),
+	)
+	const cases: MatrixCase[] = []
+	for (const entry of combinations) {
+		cases.push(await runCheckpointStoreMatrixCase(backend, createStore, entry))
+	}
+	return filterMatrixDistinct(cases)
+}
+
+/**
+ * Runs `steps` deterministic Adam + Mulberry32 RNG + cursor updates on a checkpoint, returning
+ * the advanced checkpoint state.
+ */
+export function runCheckpointAdamSchedule(options: {
+	readonly initial: Checkpoint
+	readonly steps: number
+	readonly rate: number
+}): Checkpoint {
+	return Array.from({ length: options.steps }).reduce<Checkpoint>((current) => {
+		const step = current.step + 1
+		const stepped = current.targets.reduce<{
+			readonly rng: number
+			readonly targets: readonly CheckpointTarget[]
+		}>(
+			(state, target) => {
+				const gradient = new Float32Array(target.parameters.length)
+				let rng = state.rng
+				for (let index = 0; index < gradient.length; index += 1) {
+					const [draw, nextRng] = stepRandom(rng)
+					rng = nextRng
+					gradient[index] = Math.fround((draw - 0.5) * 0.4 + 0.05 * Math.sin(step + index))
+				}
+				return {
+					rng,
+					targets: [...state.targets, stepCheckpointAdam(target, gradient, step, options.rate)],
+				}
+			},
+			{ rng: current.rng, targets: [] },
+		)
+		const cursor = (current.cursor + 1) % 8
+		const epoch = cursor === 0 ? current.epoch + 1 : current.epoch
+		return {
+			...current,
+			step,
+			epoch,
+			cursor,
+			rng: stepped.rng,
+			targets: stepped.targets,
+		}
+	}, options.initial)
 }

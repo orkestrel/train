@@ -1,4 +1,10 @@
-import { isTrainerRow } from '@src/core'
+import {
+	isCheckpoint,
+	isCheckpointId,
+	isCheckpointMode,
+	isCheckpointTarget,
+	isTrainerRow,
+} from '@src/core'
 import { describe, expect, it } from 'vitest'
 
 describe('isTrainerRow', () => {
@@ -47,5 +53,212 @@ describe('isTrainerRow', () => {
 		})
 		expect(isTrainerRow(value)).toBe(false)
 		expect(isTrainerRow(grouped)).toBe(false)
+	})
+})
+
+describe('isCheckpointId', () => {
+	it.for([
+		['alpha', true],
+		['run-1.step_10', true],
+		['A9_z-0.1', true],
+		['', false],
+		['.hidden', false],
+		['..', false],
+		['a/b', false],
+		['a\\b', false],
+		['a\0b', false],
+		['with space', false],
+		[42, false],
+		[null, false],
+	] as const)('classifies checkpoint identifier %o cleanly', ([value, expected]) => {
+		expect(isCheckpointId(value)).toBe(expected)
+	})
+})
+
+describe('isCheckpointMode', () => {
+	it.for([
+		['adapter', true],
+		['section', true],
+		['full', false],
+		['', false],
+		[null, false],
+	] as const)('classifies checkpoint mode %o cleanly', ([value, expected]) => {
+		expect(isCheckpointMode(value)).toBe(expected)
+	})
+})
+
+describe('isCheckpointTarget', () => {
+	it('accepts a positive two-dimensional target with matching finite single-precision triples', () => {
+		expect(
+			isCheckpointTarget({
+				name: 'blk.0.attn_q.lora_a',
+				rows: 2,
+				columns: 2,
+				parameters: Float32Array.of(0.1, 0.2, 0.3, 0.4),
+				first: Float32Array.of(0, 0, 0, 0),
+				second: Float32Array.of(0, 0, 0, 0),
+			}),
+		).toBe(true)
+	})
+
+	it.for([
+		[
+			'empty name',
+			{
+				name: '',
+				rows: 1,
+				columns: 2,
+				parameters: Float32Array.of(1, 2),
+				first: Float32Array.of(0, 0),
+				second: Float32Array.of(0, 0),
+			},
+		],
+		[
+			'nul byte in name',
+			{
+				name: 'a\0b',
+				rows: 1,
+				columns: 2,
+				parameters: Float32Array.of(1, 2),
+				first: Float32Array.of(0, 0),
+				second: Float32Array.of(0, 0),
+			},
+		],
+		[
+			'zero rows',
+			{
+				name: 't',
+				rows: 0,
+				columns: 2,
+				parameters: Float32Array.of(),
+				first: Float32Array.of(),
+				second: Float32Array.of(),
+			},
+		],
+		[
+			'length mismatch',
+			{
+				name: 't',
+				rows: 1,
+				columns: 2,
+				parameters: Float32Array.of(1),
+				first: Float32Array.of(0, 0),
+				second: Float32Array.of(0, 0),
+			},
+		],
+		[
+			'float64 parameters',
+			{
+				name: 't',
+				rows: 1,
+				columns: 2,
+				parameters: Float64Array.of(1, 2),
+				first: Float32Array.of(0, 0),
+				second: Float32Array.of(0, 0),
+			},
+		],
+		[
+			'non-finite moment',
+			{
+				name: 't',
+				rows: 1,
+				columns: 2,
+				parameters: Float32Array.of(1, 2),
+				first: Float32Array.of(Number.NaN, 0),
+				second: Float32Array.of(0, 0),
+			},
+		],
+		[
+			'extra field',
+			{
+				name: 't',
+				rows: 1,
+				columns: 2,
+				parameters: Float32Array.of(1, 2),
+				first: Float32Array.of(0, 0),
+				second: Float32Array.of(0, 0),
+				extra: 1,
+			},
+		],
+		['null value', null],
+	] as const)('refuses invalid checkpoint target %s', ([, candidate]) => {
+		expect(isCheckpointTarget(candidate)).toBe(false)
+	})
+
+	it('refuses a target whose accessor throws, without throwing', () => {
+		const value = Object.defineProperty(
+			{
+				rows: 1,
+				columns: 1,
+				parameters: Float32Array.of(1),
+				first: Float32Array.of(0),
+				second: Float32Array.of(0),
+			},
+			'name',
+			{
+				enumerable: true,
+				get(): string {
+					throw new Error('read')
+				},
+			},
+		)
+		expect(isCheckpointTarget(value)).toBe(false)
+	})
+})
+
+describe('isCheckpoint', () => {
+	const baseTarget = {
+		name: 'blk.0.attn_q.lora_a',
+		rows: 1,
+		columns: 2,
+		parameters: Float32Array.of(0.1, 0.2),
+		first: Float32Array.of(0, 0),
+		second: Float32Array.of(0, 0),
+	}
+	const validCheckpoint = {
+		mode: 'adapter' as const,
+		base: 'a'.repeat(64),
+		dataset: 'b'.repeat(64),
+		step: 3,
+		epoch: 1,
+		cursor: 6,
+		seed: 19,
+		rng: 19,
+		config: { rate: 0.01 },
+		targets: [baseTarget],
+	}
+
+	it('accepts valid checkpoints with omitted or non-negative integer fold', () => {
+		expect(isCheckpoint(validCheckpoint)).toBe(true)
+		expect(isCheckpoint({ ...validCheckpoint, mode: 'section', fold: 0 })).toBe(true)
+	})
+
+	it.for([
+		['explicit undefined fold', { ...validCheckpoint, fold: undefined }],
+		['negative fold', { ...validCheckpoint, fold: -1 }],
+		['fractional fold', { ...validCheckpoint, fold: 0.5 }],
+		['negative step', { ...validCheckpoint, step: -1 }],
+		['fractional epoch', { ...validCheckpoint, epoch: 1.5 }],
+		['negative cursor', { ...validCheckpoint, cursor: -1 }],
+		['non-finite seed', { ...validCheckpoint, seed: Number.POSITIVE_INFINITY }],
+		['out-of-range rng', { ...validCheckpoint, rng: 0x1_0000_0000 }],
+		['malformed base digest', { ...validCheckpoint, base: 'xyz' }],
+		['malformed dataset digest', { ...validCheckpoint, dataset: '0'.repeat(63) }],
+		['unknown mode', { ...validCheckpoint, mode: 'full' }],
+		['empty targets', { ...validCheckpoint, targets: [] }],
+		['duplicate target names', { ...validCheckpoint, targets: [baseTarget, baseTarget] }],
+		['extra property', { ...validCheckpoint, extra: true }],
+	] as const)('refuses checkpoint with %s', ([, candidate]) => {
+		expect(isCheckpoint(candidate)).toBe(false)
+	})
+
+	it('refuses a checkpoint whose accessor throws, without throwing', () => {
+		const value = Object.defineProperty({ ...validCheckpoint }, 'mode', {
+			enumerable: true,
+			get(): string {
+				throw new Error('read')
+			},
+		})
+		expect(isCheckpoint(value)).toBe(false)
 	})
 })

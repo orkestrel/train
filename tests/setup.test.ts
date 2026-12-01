@@ -19,9 +19,13 @@ import {
 	buildFlatRows,
 	buildFoldJobs,
 	buildJudgment,
+	buildQ80TinyBase,
+	buildSampleAdapter,
+	buildSampleSafetensorsBase,
 	buildSeededGradients,
 	buildTinyBase,
 	buildUnitMatrix,
+	collectAsyncBytes,
 	computeBaselineGradient,
 	computeBaselineProbabilities,
 	computeCalibrationLoss,
@@ -29,6 +33,7 @@ import {
 	computeWeightedLoss,
 	createInertHost,
 	createTableBackbone,
+	encodeQ80GGUF,
 	extractCode,
 	FIT_CASES,
 	fitBaselineHead,
@@ -36,6 +41,7 @@ import {
 	JUDGE_MODEL,
 	JUDGMENT_CASES,
 	listTableEntries,
+	QWEN35_4B_SAMPLE_ARCHITECTURE,
 	readSharedBuffer,
 	REFUND_QUESTION,
 	reverseFitColumns,
@@ -46,6 +52,8 @@ import {
 	TABLE_REFUSAL,
 	TINY_ARCHITECTURE,
 	TINY_HYBRID_ARCHITECTURE,
+	TINY_Q80_ARCHITECTURE,
+	TINY_QWEN35_EQUAL_ARCHITECTURE,
 	TOPIC_ROWS,
 	viewBytes,
 	viewHeadBytes,
@@ -528,5 +536,23 @@ describe('buildTinyBase', () => {
 		} finally {
 			await backbone.destroy()
 		}
+	})
+
+	it('builds sample adapters, safetensors bases, Q8_0 GGUF bases, and collects async byte streams', async () => {
+		const llamaAdapter = buildSampleAdapter(TINY_ARCHITECTURE)
+		const qwen4bAdapter = buildSampleAdapter(QWEN35_4B_SAMPLE_ARCHITECTURE)
+		expect(llamaAdapter.pairs).toHaveLength(14)
+		expect(qwen4bAdapter.pairs).toHaveLength(15)
+		expect(TINY_QWEN35_EQUAL_ARCHITECTURE.delta?.keys).toBe(
+			TINY_QWEN35_EQUAL_ARCHITECTURE.delta?.values,
+		)
+		const safetensors = buildSampleSafetensorsBase(TINY_ARCHITECTURE, 'BF16')
+		expect(safetensors.byteLength).toBeGreaterThan(8)
+		const q80 = buildQ80TinyBase(TINY_Q80_ARCHITECTURE)
+		const header = readGGUFHeader(q80)
+		expect(header.tensors.some((tensor) => tensor.format === 'Q8_0')).toBe(true)
+		expect(encodeQ80GGUF(new Float32Array(32)).byteLength).toBe(34)
+		const joined = await collectAsyncBytes(iterateChunks([Uint8Array.of(1, 2), Uint8Array.of(3)]))
+		expect(joined).toStrictEqual(Uint8Array.of(1, 2, 3))
 	})
 })

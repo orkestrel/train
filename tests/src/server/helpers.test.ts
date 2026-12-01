@@ -1,10 +1,34 @@
-import { digestBytes, isLearnError } from '@orkestrel/learn'
+import {
+	createBackbone,
+	createSerialExecutor,
+	digestBytes,
+	isLearnError,
+	MemorySource,
+	readSafetensors,
+} from '@orkestrel/learn'
+import { createFileSource } from '@orkestrel/learn/server'
+import { captureProduction } from '@orkestrel/test'
 import { createScratch } from '@orkestrel/test/server'
-import { readRowFile, writeHeadFile } from '@src/server'
-import { readFile } from 'node:fs/promises'
+import {
+	buildFileByteSink,
+	readRowFile,
+	writeHeadFile,
+	writeMergedFile,
+	writeMergedGGUFFile,
+	writeMergedSafetensorsFile,
+} from '@src/server'
+import { open, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import {
+	buildSampleAdapter,
+	buildSampleSafetensorsBase,
+	buildTinyBase,
+	extractCode,
+	iterateChunks,
+	TINY_ARCHITECTURE,
+} from '../../setup.js'
 
 const text = '{"state":"user: hi","label":"chatter"}\n{"state":"user: no","label":"correction"}\n'
 const expected = [
@@ -83,6 +107,140 @@ describe('writeHeadFile', () => {
 			)
 			expect(error).toBeInstanceOf(Error)
 			expect(scratch.names()).toStrictEqual(['plain'])
+		} finally {
+			scratch.destroy()
+		}
+	})
+})
+
+describe('buildFileByteSink', () => {
+	it('writes sequential chunks to an open file handle and closes idempotently', async () => {
+		const scratch = createScratch()
+		try {
+			const filePath = join(scratch.path, 'sink.bin')
+			const handle = await open(filePath, 'wx')
+			const sink = buildFileByteSink(handle)
+			await sink.write(Uint8Array.of(1, 2))
+			await sink.write(Uint8Array.of(3, 4))
+			await sink.close()
+			await sink.close()
+			await sink.abort?.()
+			expect(new Uint8Array(await readFile(filePath))).toStrictEqual(Uint8Array.of(1, 2, 3, 4))
+		} finally {
+			scratch.destroy()
+		}
+	})
+})
+
+describe('writeMergedFile', () => {
+	it('writes chunks atomically through a part file and removes part files on error or abort', async () => {
+		const scratch = createScratch()
+		try {
+			const destination = join(scratch.path, 'out.bin')
+			const written = await writeMergedFile(
+				destination,
+				iterateChunks([Uint8Array.of(9, 8), Uint8Array.of(7)]),
+			)
+			expect(written).toBe(destination)
+			expect(new Uint8Array(await readFile(destination))).toStrictEqual(Uint8Array.of(9, 8, 7))
+			expect(scratch.names()).toStrictEqual(['out.bin'])
+
+			const controller = new AbortController()
+			const abortedDest = join(scratch.path, 'aborted.bin')
+			const aborted = await captureProduction(() =>
+				writeMergedFile(
+					abortedDest,
+					iterateChunks([Uint8Array.of(1), Uint8Array.of(2)], () => controller.abort()),
+					controller.signal,
+				),
+			)
+			expect(extractCode(aborted)).toBe('ABORT')
+			expect(scratch.names()).toStrictEqual(['out.bin'])
+		} finally {
+			scratch.destroy()
+		}
+	})
+})
+
+describe('writeMergedSafetensorsFile', () => {
+	it('streams merged safetensors atomically and removes part files on binding refusal', async () => {
+		const scratch = createScratch()
+		try {
+			const baseBytes = buildSampleSafetensorsBase(TINY_ARCHITECTURE, 'F32')
+			const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+				rank: 2,
+				alpha: 4,
+				base: 'a'.repeat(64),
+			})
+			const outPath = join(scratch.path, 'merged.safetensors')
+			const result = await writeMergedSafetensorsFile(outPath, {
+				source: new MemorySource(baseBytes),
+				adapter,
+				chunk: 32,
+				strip: 2,
+			})
+			expect(result).toBe(outPath)
+			expect(scratch.names()).toStrictEqual(['merged.safetensors'])
+			const mergedBytes = new Uint8Array(await readFile(outPath))
+			const [tensors] = readSafetensors(mergedBytes)
+			expect(tensors.length).toBeGreaterThan(0)
+			expect(mergedBytes).not.toStrictEqual(baseBytes)
+
+			const badPath = join(scratch.path, 'bad.safetensors')
+			const refused = await captureProduction(() =>
+				writeMergedSafetensorsFile(badPath, {
+					source: new MemorySource(baseBytes),
+					adapter,
+					base: 'f'.repeat(64),
+				}),
+			)
+			expect(extractCode(refused)).toBe('BINDING')
+			expect(scratch.names()).toStrictEqual(['merged.safetensors'])
+		} finally {
+			scratch.destroy()
+		}
+	})
+})
+
+describe('writeMergedGGUFFile', () => {
+	it('writes a merged GGUF file whose loaded backbone matches dynamic Backbone + Adapter logits', async () => {
+		const scratch = createScratch()
+		try {
+			const baseBytes = buildTinyBase(TINY_ARCHITECTURE)
+			const adapter = buildSampleAdapter(TINY_ARCHITECTURE, { rank: 2, alpha: 4 })
+			const outPath = join(scratch.path, 'merged.gguf')
+			await writeMergedGGUFFile(outPath, {
+				source: new MemorySource(baseBytes),
+				adapter,
+				format: 'F32',
+				chunk: 64,
+				strip: 2,
+			})
+			expect(scratch.names()).toStrictEqual(['merged.gguf'])
+
+			const dynamicBackbone = await createBackbone(new MemorySource(baseBytes), {
+				executor: createSerialExecutor(),
+				strict: true,
+				adapter,
+			})
+			const mergedBackbone = await createBackbone(await createFileSource(outPath), {
+				executor: createSerialExecutor(),
+				strict: true,
+			})
+			try {
+				const tokens = dynamicBackbone.tokenizer.encode('hello')
+				const dynamicLogits = await dynamicBackbone.predict(tokens)
+				const mergedLogits = await mergedBackbone.predict(tokens)
+				const maxDiff = Math.max(
+					...Array.from(dynamicLogits, (value, index) =>
+						Math.abs(value - (mergedLogits[index] ?? 0)),
+					),
+				)
+				expect(maxDiff).toBeLessThan(1e-4)
+			} finally {
+				await dynamicBackbone.destroy()
+				await mergedBackbone.destroy()
+			}
 		} finally {
 			scratch.destroy()
 		}

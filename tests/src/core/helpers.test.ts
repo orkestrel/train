@@ -6,6 +6,7 @@ import { seededRandom } from '@orkestrel/contract'
 import {
 	buildGGUF,
 	buildHeadGGUF,
+	computeTensorBytes,
 	createBackbone,
 	createHead,
 	createSerialExecutor,
@@ -14,20 +15,27 @@ import {
 	GGUF_KEYS,
 	isLearnError,
 	MemorySource,
+	readAdapter,
 	readGGUFHeader,
+	readSafetensors,
 	UTF8_ENCODER,
+	widenTensor,
 } from '@orkestrel/learn'
 import { isNDJSONError } from '@orkestrel/ndjson'
 import { createTemplateTree } from '@orkestrel/template'
-import { captureError, captureProduction, createRecorder } from '@orkestrel/test'
+import { captureError, captureProduction, createRecorder, requireValue } from '@orkestrel/test'
 import {
+	addLoRAStrip,
 	admitRows,
 	assignFolds,
+	buildAdapterGGUF,
+	buildAdapterPEFT,
 	buildCheckpointGGUF,
 	buildFeatureMatrix,
 	buildFitSetup,
 	buildHeadWeights,
 	buildOperatingTable,
+	buildSafetensors,
 	buildSplits,
 	CALIBRATION_PRIOR,
 	checkCheckpointId,
@@ -35,6 +43,7 @@ import {
 	checkFitterContext,
 	checkFolds,
 	checkLabels,
+	checkPEFTConfig,
 	checkRowProvenance,
 	CHECKPOINT_KEYS,
 	CHECKPOINT_TENSOR_PREFIXES,
@@ -60,6 +69,7 @@ import {
 	computeStandard,
 	countChanges,
 	countFlips,
+	encodeSafetensorsValues,
 	encodeStates,
 	extractScores,
 	FIT_MESSAGE,
@@ -67,12 +77,22 @@ import {
 	FIT_SLOTS,
 	FIT_STEPS,
 	fitCalibration,
+	ggufToPEFT,
 	inferAnswerLabel,
 	inferRowLabels,
 	inferStrata,
+	mergeGGUF,
+	mergeSafetensors,
+	PEFT_LAYERS_PREFIX,
+	PEFT_QWEN35_PREFIX,
+	peftToGGUF,
+	permuteDeltaPair,
+	permuteHeadBlocks,
 	poolOutcomes,
+	readAdapterPEFT,
 	readCheckpointGGUF,
 	readFitWeights,
+	readSafetensorsHeader,
 	readTrainerRows,
 	renderRowRefusal,
 	resolveTrainerSettings,
@@ -82,14 +102,19 @@ import {
 	stepRandom,
 	traceHead,
 	TRAINER_PENALTIES,
+	writeByteSink,
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
 	buildFitFixture,
 	buildJudgment,
+	buildQ80TinyBase,
+	buildSampleAdapter,
+	buildSampleSafetensorsBase,
 	buildSeededGradients,
 	buildTinyBase,
 	CHOICE_QUESTION,
+	collectAsyncBytes,
 	computeBaselineGradient,
 	computeBaselineProbabilities,
 	computeCalibrationLoss,
@@ -102,12 +127,17 @@ import {
 	iterateChunks,
 	JUDGMENT_CASES,
 	NOUL_QUESTION,
+	QWEN35_4B_SAMPLE_ARCHITECTURE,
 	REFUND_QUESTION,
 	reverseFitColumns,
 	reverseFitRows,
 	SEVERITY_QUESTION,
 	stepBaselineAdam,
 	TABLE_DIGEST,
+	TINY_ARCHITECTURE,
+	TINY_HYBRID_ARCHITECTURE,
+	TINY_Q80_ARCHITECTURE,
+	TINY_QWEN35_EQUAL_ARCHITECTURE,
 	TOPIC_QUESTION,
 	viewBytes,
 	viewWeightBytes,
@@ -2022,5 +2052,401 @@ describe('stepRandom', () => {
 			isLearnError(negative) && negative.code,
 			isLearnError(overflow) && overflow.code,
 		]).toStrictEqual(['ARGUMENT', 'ARGUMENT'])
+	})
+})
+
+describe('checkPEFTConfig', () => {
+	it('admits standard LoRA configurations and refuses unsupported or malformed fields', () => {
+		const valid = checkPEFTConfig({
+			peft_type: 'LORA',
+			r: 4,
+			lora_alpha: 8,
+			target_modules: ['q_proj', 'v_proj'],
+			bias: 'none',
+			use_rslora: false,
+			use_dora: false,
+		})
+		expect(valid.r).toBe(4)
+		expect(valid.lora_alpha).toBe(8)
+
+		const rslora = captureError(() => checkPEFTConfig({ ...valid, use_rslora: true }))
+		const dora = captureError(() => checkPEFTConfig({ ...valid, use_dora: true }))
+		const bias = captureError(() => checkPEFTConfig({ ...valid, bias: 'all' }))
+		const nonLora = captureError(() => checkPEFTConfig({ ...valid, peft_type: 'IA3' }))
+		const badRank = captureError(() => checkPEFTConfig({ ...valid, r: 0 }))
+		expect(
+			[rslora, dora, bias, nonLora, badRank].map((e) => isLearnError(e) && e.code),
+		).toStrictEqual(['UNSUPPORTED', 'UNSUPPORTED', 'UNSUPPORTED', 'UNSUPPORTED', 'FORMAT'])
+	})
+})
+
+describe('encodeSafetensorsValues', () => {
+	it('encodes F32, F16, and BF16 values matching widenTensor round-trip including ties-to-even', () => {
+		const sample = Float32Array.of(0, -0, 1.5, -2.25, 0.125, Number.POSITIVE_INFINITY)
+		expect(widenTensor(encodeSafetensorsValues(sample, 'F32'), 'F32')).toStrictEqual(sample)
+		expect(widenTensor(encodeSafetensorsValues(sample, 'F16'), 'F16')).toStrictEqual(sample)
+		expect(widenTensor(encodeSafetensorsValues(sample, 'BF16'), 'BF16')).toStrictEqual(sample)
+
+		const tieWords = Uint32Array.of(0x3f80_8000, 0x3f81_8000)
+		const tieFloats = new Float32Array(tieWords.buffer)
+		const bf16Bytes = encodeSafetensorsValues(tieFloats, 'BF16')
+		const bf16View = new DataView(bf16Bytes.buffer)
+		expect([bf16View.getUint16(0, true), bf16View.getUint16(2, true)]).toStrictEqual([
+			0x3f80, 0x3f82,
+		])
+	})
+})
+
+describe('permuteHeadBlocks', () => {
+	it('inverts grouped-to-tiled value-head permutation bit-for-bit and preserves identity when keys equal heads', () => {
+		const input = Float32Array.from({ length: 2 * 32 * 4 }, (_, index) => index + 1)
+		const tiled = permuteHeadBlocks(input, 2, 32, 16, 4, true)
+		const back = permuteHeadBlocks(tiled, 2, 32, 16, 4, false)
+		expect(tiled).not.toStrictEqual(input)
+		expect(back).toStrictEqual(input)
+		expect(permuteHeadBlocks(Float32Array.of(1, 2, 3, 4), 1, 2, 2, 2, true)).toStrictEqual(
+			Float32Array.of(1, 2, 3, 4),
+		)
+		const bad = captureError(() => permuteHeadBlocks(Float32Array.of(1, 2), 1, 3, 2, 1, true))
+		expect(isLearnError(bad) && bad.code).toBe('ARGUMENT')
+	})
+})
+
+describe('permuteDeltaPair', () => {
+	it('permutes the five DeltaNet targets for 4B head ratios and leaves attention, MLP, and 0.8B unchanged', () => {
+		const adapter4b = buildSampleAdapter(QWEN35_4B_SAMPLE_ARCHITECTURE, { rank: 4, alpha: 8 })
+		for (const pair of adapter4b.pairs) {
+			const toPeft = permuteDeltaPair(pair, QWEN35_4B_SAMPLE_ARCHITECTURE, false)
+			const backToGguf = permuteDeltaPair(toPeft, QWEN35_4B_SAMPLE_ARCHITECTURE, true)
+			expect(viewBytes(backToGguf.down)).toStrictEqual(viewBytes(pair.down))
+			expect(viewBytes(backToGguf.up)).toStrictEqual(viewBytes(pair.up))
+		}
+		const qkv = requireValue(adapter4b.pairs.find((pair) => pair.target === 'attn_qkv'))
+		const ssmOut = requireValue(adapter4b.pairs.find((pair) => pair.target === 'ssm_out'))
+		const attnQ = requireValue(adapter4b.pairs.find((pair) => pair.target === 'attn_q'))
+		expect(
+			viewBytes(permuteDeltaPair(qkv, QWEN35_4B_SAMPLE_ARCHITECTURE, false).up),
+		).not.toStrictEqual(viewBytes(qkv.up))
+		expect(
+			viewBytes(permuteDeltaPair(ssmOut, QWEN35_4B_SAMPLE_ARCHITECTURE, false).down),
+		).not.toStrictEqual(viewBytes(ssmOut.down))
+		expect(permuteDeltaPair(attnQ, QWEN35_4B_SAMPLE_ARCHITECTURE, false)).toBe(attnQ)
+		expect(permuteDeltaPair(qkv, TINY_QWEN35_EQUAL_ARCHITECTURE, false)).toBe(qkv)
+	})
+})
+
+describe('addLoRAStrip', () => {
+	it('adds scaled low-rank deltas in Float64 with Math.fround stores across strips', () => {
+		const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q'],
+		})
+		const pair = requireValue(adapter.pairs[0])
+		const base = Float32Array.from({ length: pair.rows * pair.columns }, (_, i) =>
+			Math.fround(i * 0.1),
+		)
+		const whole = addLoRAStrip(base, pair, 0, pair.rows, 2)
+		const top = addLoRAStrip(base.subarray(0, 2 * pair.columns), pair, 0, 2, 2)
+		const bottom = addLoRAStrip(base.subarray(2 * pair.columns), pair, 2, pair.rows - 2, 2)
+		expect(Array.from(top)).toStrictEqual(Array.from(whole.subarray(0, 2 * pair.columns)))
+		expect(Array.from(bottom)).toStrictEqual(Array.from(whole.subarray(2 * pair.columns)))
+	})
+})
+
+describe('buildSafetensors and readSafetensorsHeader', () => {
+	it('serializes safetensors with metadata and reads only the header from a ByteSource', async () => {
+		const bytes = buildSafetensors(
+			[
+				{
+					name: 'layer.weight',
+					format: 'F32',
+					shape: [2, 3],
+					bytes: encodeSafetensorsValues(Float32Array.of(1, 2, 3, 4, 5, 6), 'F32'),
+				},
+			],
+			{ format: 'pt' },
+		)
+		const [parsed] = readSafetensors(bytes)
+		const header = await readSafetensorsHeader(new MemorySource(bytes))
+		expect(parsed[0]?.dimensions).toStrictEqual([3, 2])
+		expect(header.tensors).toStrictEqual(parsed)
+		expect(header.metadata).toStrictEqual({ format: 'pt' })
+
+		const dup = captureError(() =>
+			buildSafetensors([
+				{ name: 'w', format: 'F32', shape: [1], bytes: new Uint8Array(4) },
+				{ name: 'w', format: 'F32', shape: [1], bytes: new Uint8Array(4) },
+			]),
+		)
+		expect(isLearnError(dup) && dup.code).toBe('ARGUMENT')
+	})
+})
+
+describe('buildAdapterGGUF, buildAdapterPEFT, readAdapterPEFT, ggufToPEFT, and peftToGGUF', () => {
+	it('proves Claim C7 bit-for-bit rectangular rank-4 bijection across llama, qwen35 0.8B, and qwen35 4B (Gk=16, Gv=32)', async () => {
+		for (const architecture of [
+			TINY_ARCHITECTURE,
+			TINY_QWEN35_EQUAL_ARCHITECTURE,
+			QWEN35_4B_SAMPLE_ARCHITECTURE,
+		]) {
+			const adapter = buildSampleAdapter(architecture, { rank: 4, alpha: 8 })
+			const gguf = buildAdapterGGUF(adapter)
+			const peft = await ggufToPEFT(gguf, { architecture })
+			const ggufRoundTrip = await peftToGGUF(peft, { architecture })
+			const peftRoundTrip = await ggufToPEFT(ggufRoundTrip, { architecture })
+
+			expect(ggufRoundTrip).toStrictEqual(gguf)
+			expect(peftRoundTrip.config).toStrictEqual(peft.config)
+			expect(peftRoundTrip.weights).toStrictEqual(peft.weights)
+			expect((await readAdapter(new MemorySource(ggufRoundTrip))).pairs.length).toBe(
+				adapter.pairs.length,
+			)
+		}
+	})
+
+	it('admits the base_model.model.model.layers alias prefix on qwen35 import and catches C7 planted controls', async () => {
+		const adapter4b = buildSampleAdapter(QWEN35_4B_SAMPLE_ARCHITECTURE, { rank: 4, alpha: 8 })
+		const gguf = buildAdapterGGUF(adapter4b)
+		const peft = buildAdapterPEFT(adapter4b, { architecture: QWEN35_4B_SAMPLE_ARCHITECTURE })
+
+		// Alias prefix on qwen35 import round-trips identically to GGUF.
+		const [tensors, dataStart] = readSafetensors(peft.weights)
+		const aliasedWeights = buildSafetensors(
+			tensors.map((tensor) => ({
+				name: tensor.name.replace(PEFT_QWEN35_PREFIX, PEFT_LAYERS_PREFIX),
+				format: tensor.format,
+				shape: tensor.dimensions.toReversed(),
+				bytes: peft.weights.subarray(
+					dataStart + tensor.offset,
+					dataStart + tensor.offset + computeTensorBytes(tensor),
+				),
+			})),
+			{ format: 'pt' },
+		)
+		const fromAlias = await peftToGGUF(
+			{ config: peft.config, weights: aliasedWeights },
+			{ architecture: QWEN35_4B_SAMPLE_ARCHITECTURE },
+		)
+		expect(fromAlias).toStrictEqual(gguf)
+
+		// Planted negative control 1: skipping the 4B value-head permutation on import breaks bit-identity.
+		const skippedPermutation = await peftToGGUF(peft, { family: 'qwen35' })
+		expect(skippedPermutation).not.toStrictEqual(gguf)
+
+		// Planted negative control 2: swapping shape reversal on rectangular rank-4 lora_A fails FORMAT.
+		const firstA = requireValue(tensors.find((tensor) => tensor.name.endsWith('.lora_A.weight')))
+		const swappedShapeWeights = buildSafetensors(
+			tensors.map((tensor) => ({
+				name: tensor.name,
+				format: tensor.format,
+				shape:
+					tensor.name === firstA.name ? [...tensor.dimensions] : tensor.dimensions.toReversed(),
+				bytes: peft.weights.subarray(
+					dataStart + tensor.offset,
+					dataStart + tensor.offset + computeTensorBytes(tensor),
+				),
+			})),
+			{ format: 'pt' },
+		)
+		const swappedOutcome = await captureProduction(() =>
+			readAdapterPEFT(
+				{ config: peft.config, weights: swappedShapeWeights },
+				{ architecture: QWEN35_4B_SAMPLE_ARCHITECTURE },
+			),
+		)
+		expect(extractCode(swappedOutcome)).toBe('FORMAT')
+	})
+})
+
+describe('writeByteSink', () => {
+	it('writes chunks in order, closes on completion, and aborts sink on error or signal', async () => {
+		const chunks: Uint8Array[] = []
+		const lifecycle = createRecorder<readonly [string]>()
+		const written = await writeByteSink(iterateChunks([Uint8Array.of(1, 2), Uint8Array.of(3)]), {
+			write(chunk) {
+				chunks.push(chunk)
+			},
+			close() {
+				lifecycle.handler('close')
+			},
+			abort() {
+				lifecycle.handler('abort')
+			},
+		})
+		expect(written).toBe(3)
+		expect(chunks).toStrictEqual([Uint8Array.of(1, 2), Uint8Array.of(3)])
+		expect(lifecycle.calls).toStrictEqual([['close']])
+
+		const failedLifecycle = createRecorder<readonly [string]>()
+		const failed = await captureProduction(() =>
+			writeByteSink(iterateChunks([Uint8Array.of(1)]), {
+				write() {
+					throw new Error('disk full')
+				},
+				close() {
+					failedLifecycle.handler('close')
+				},
+				abort() {
+					failedLifecycle.handler('abort')
+				},
+			}),
+		)
+		expect(failed.status).toBe('rejected')
+		expect(failedLifecycle.calls).toStrictEqual([['abort']])
+	})
+})
+
+describe('mergeSafetensors', () => {
+	it.for(['F32', 'F16', 'BF16'] as const)(
+		'merges targeted %s safetensors weights in strips while streaming untargeted tensors unchanged',
+		async (format) => {
+			const baseBytes = buildSampleSafetensorsBase(TINY_ARCHITECTURE, format)
+			const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+				rank: 2,
+				alpha: 4,
+				targets: ['attn_q', 'ffn_down'],
+			})
+			const unchanged = await collectAsyncBytes(
+				mergeSafetensors({
+					source: new MemorySource(baseBytes),
+					adapter,
+					scale: 0,
+					chunk: 16,
+					strip: 2,
+				}),
+			)
+			expect(unchanged).toStrictEqual(baseBytes)
+
+			const merged = await collectAsyncBytes(
+				mergeSafetensors({
+					source: new MemorySource(baseBytes),
+					adapter,
+					scale: 1,
+					chunk: 16,
+					strip: 2,
+				}),
+			)
+			const [baseTensors, baseOffset] = readSafetensors(baseBytes)
+			const [mergedTensors, mergedOffset] = readSafetensors(merged)
+			expect(mergedTensors.length).toBe(baseTensors.length)
+			const baseEmbed = requireValue(
+				baseTensors.find((tensor) => tensor.name === 'model.embed_tokens.weight'),
+			)
+			const mergedEmbed = requireValue(
+				mergedTensors.find((tensor) => tensor.name === 'model.embed_tokens.weight'),
+			)
+			expect(
+				merged.subarray(
+					mergedOffset + mergedEmbed.offset,
+					mergedOffset + mergedEmbed.offset + computeTensorBytes(mergedEmbed),
+				),
+			).toStrictEqual(
+				baseBytes.subarray(
+					baseOffset + baseEmbed.offset,
+					baseOffset + baseEmbed.offset + computeTensorBytes(baseEmbed),
+				),
+			)
+			const baseQ = requireValue(
+				baseTensors.find((tensor) => tensor.name === 'model.layers.0.self_attn.q_proj.weight'),
+			)
+			const mergedQ = requireValue(
+				mergedTensors.find((tensor) => tensor.name === 'model.layers.0.self_attn.q_proj.weight'),
+			)
+			expect(
+				merged.subarray(
+					mergedOffset + mergedQ.offset,
+					mergedOffset + mergedQ.offset + computeTensorBytes(mergedQ),
+				),
+			).not.toStrictEqual(
+				baseBytes.subarray(
+					baseOffset + baseQ.offset,
+					baseOffset + baseQ.offset + computeTensorBytes(baseQ),
+				),
+			)
+		},
+	)
+})
+
+describe('mergeGGUF', () => {
+	it('preserves untargeted Q8_0 tensors byte-for-byte while matching dynamic Backbone + Adapter logits on llama and qwen35', async () => {
+		const q80Bytes = buildQ80TinyBase(TINY_Q80_ARCHITECTURE)
+		const q80Adapter = buildSampleAdapter(TINY_Q80_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q'],
+		})
+		const zeroMerged = await collectAsyncBytes(
+			mergeGGUF({ source: new MemorySource(q80Bytes), adapter: q80Adapter, scale: 0 }),
+		)
+		expect(zeroMerged).toStrictEqual(q80Bytes)
+
+		for (const format of ['F32', 'BF16'] as const) {
+			const mergedQ80 = await collectAsyncBytes(
+				mergeGGUF({
+					source: new MemorySource(q80Bytes),
+					adapter: q80Adapter,
+					format,
+					chunk: 64,
+					strip: 4,
+				}),
+			)
+			const srcHeader = readGGUFHeader(q80Bytes)
+			const dstHeader = readGGUFHeader(mergedQ80)
+			const targetedDst = requireValue(
+				dstHeader.tensors.find((tensor) => tensor.name === 'blk.0.attn_q.weight'),
+			)
+			const untargetedSrc = requireValue(
+				srcHeader.tensors.find((tensor) => tensor.name === 'blk.0.ffn_down.weight'),
+			)
+			const untargetedDst = requireValue(
+				dstHeader.tensors.find((tensor) => tensor.name === 'blk.0.ffn_down.weight'),
+			)
+			expect(targetedDst.format).toBe(format)
+			expect(untargetedDst.format).toBe('Q8_0')
+			expect(
+				mergedQ80.subarray(
+					dstHeader.offset + untargetedDst.offset,
+					dstHeader.offset + untargetedDst.offset + computeTensorBytes(untargetedDst),
+				),
+			).toStrictEqual(
+				q80Bytes.subarray(
+					srcHeader.offset + untargetedSrc.offset,
+					srcHeader.offset + untargetedSrc.offset + computeTensorBytes(untargetedSrc),
+				),
+			)
+		}
+
+		// Verify exact logit parity on both llama and qwen35 hybrid (including Gated DeltaNet targets).
+		for (const architecture of [TINY_ARCHITECTURE, TINY_HYBRID_ARCHITECTURE]) {
+			const baseBytes = buildTinyBase(architecture)
+			const adapter = buildSampleAdapter(architecture, { rank: 2, alpha: 4 })
+			const mergedBytes = await collectAsyncBytes(
+				mergeGGUF({ source: new MemorySource(baseBytes), adapter, format: 'F32', strip: 2 }),
+			)
+			const dynamicBackbone = await createBackbone(new MemorySource(baseBytes), {
+				executor: createSerialExecutor(),
+				strict: true,
+				adapter,
+			})
+			const mergedBackbone = await createBackbone(new MemorySource(mergedBytes), {
+				executor: createSerialExecutor(),
+				strict: true,
+			})
+			try {
+				const tokens = dynamicBackbone.tokenizer.encode('hello')
+				const dynamicLogits = await dynamicBackbone.predict(tokens)
+				const mergedLogits = await mergedBackbone.predict(tokens)
+				const maxDiff = Math.max(
+					...Array.from(dynamicLogits, (value, index) =>
+						Math.abs(value - (mergedLogits[index] ?? 0)),
+					),
+				)
+				expect(maxDiff).toBeLessThan(1e-4)
+			} finally {
+				await dynamicBackbone.destroy()
+				await mergedBackbone.destroy()
+			}
+		}
 	})
 })

@@ -60,6 +60,15 @@ import {
 	viewWeightBytes,
 } from '../../setup.js'
 import {
+	ADAPTER_FORMAT_BINDINGS,
+	ADAPTER_FORMAT_CONTAINERS,
+	ADAPTER_FORMAT_FAMILIES,
+	ADAPTER_FORMAT_OPTIONS,
+	ADAPTER_FORMAT_PREFIXES,
+	ADAPTER_FORMAT_SCALES,
+	ADAPTER_FORMAT_SIGNALS,
+	ADAPTER_FORMAT_SPOKEN_RULES,
+	ADAPTER_FORMAT_SURFACES,
 	buildCheckpointStoreGuards,
 	buildPairedReasonRecords,
 	buildSampleCheckpoint,
@@ -79,6 +88,7 @@ import {
 	cloneProvenanceMatrixWithConflict,
 	cloneProvenanceMatrixWithoutRow,
 	cloneProvenanceMatrixWithWhy,
+	collectAdapterFormatMatrixCases,
 	collectCheckpointCodecMatrixCases,
 	collectProvenanceMatrixCases,
 	CONVERSATION_PROMPT_TEMPLATE,
@@ -653,6 +663,92 @@ describe('src core checkpoint resume and matrix', () => {
 		expect(
 			scanMatrixSpoken(ungrounded, CHECKPOINT_SPOKEN_RULES).some(
 				(finding) => finding.id === 'checkpoint-6' && finding.rule === 'condition',
+			),
+		).toBe(true)
+	})
+})
+
+const ADAPTER_FORMAT_MATRIX = readMatrix(PROVENANCE_MATRIX_DIRECTORY, 'adapterFormat')
+
+describe('src core adapterFormat matrix', () => {
+	it('passes structural, conflict, catalog, case, silent, idle, spoken, and @orkestrel/reason parity scans', async () => {
+		const cases = await collectAdapterFormatMatrixCases()
+		const subjects = cases.map((entry) => entry.subject)
+		const engine = createProvenanceReasonEngine()
+
+		expect(ADAPTER_FORMAT_MATRIX.rows).toHaveLength(9)
+		expect(ADAPTER_FORMAT_MATRIX.findings).toStrictEqual([])
+		expect(scanMatrix(ADAPTER_FORMAT_MATRIX)).toStrictEqual([])
+		expect(scanMatrixConflicts(ADAPTER_FORMAT_MATRIX.rows, 'ruled')).toStrictEqual([])
+		expect(scanMatrixConflicts(ADAPTER_FORMAT_MATRIX.rows, 'today')).toStrictEqual([])
+		expect(collectMatrixOwed([ADAPTER_FORMAT_MATRIX])).toStrictEqual([])
+		expect(
+			scanMatrixUnlisted(ADAPTER_FORMAT_MATRIX, 'surface', ADAPTER_FORMAT_SURFACES),
+		).toStrictEqual([])
+		expect(
+			scanMatrixUnlisted(ADAPTER_FORMAT_MATRIX, 'family', ADAPTER_FORMAT_FAMILIES),
+		).toStrictEqual([])
+		expect(
+			scanMatrixUnlisted(ADAPTER_FORMAT_MATRIX, 'prefix', ADAPTER_FORMAT_PREFIXES),
+		).toStrictEqual([])
+		expect(
+			scanMatrixUnlisted(ADAPTER_FORMAT_MATRIX, 'option', ADAPTER_FORMAT_OPTIONS),
+		).toStrictEqual([])
+		expect(
+			scanMatrixUnlisted(ADAPTER_FORMAT_MATRIX, 'format', ADAPTER_FORMAT_CONTAINERS),
+		).toStrictEqual([])
+		expect(scanMatrixUnlisted(ADAPTER_FORMAT_MATRIX, 'scale', ADAPTER_FORMAT_SCALES)).toStrictEqual(
+			[],
+		)
+		expect(
+			scanMatrixUnlisted(ADAPTER_FORMAT_MATRIX, 'binding', ADAPTER_FORMAT_BINDINGS),
+		).toStrictEqual([])
+		expect(
+			scanMatrixUnlisted(ADAPTER_FORMAT_MATRIX, 'signal', ADAPTER_FORMAT_SIGNALS),
+		).toStrictEqual([])
+		expect(scanMatrixCases(ADAPTER_FORMAT_MATRIX, cases, 'today')).toStrictEqual([])
+		expect(scanMatrixCases(ADAPTER_FORMAT_MATRIX, cases, 'ruled')).toStrictEqual([])
+		expect(scanMatrixSilent(ADAPTER_FORMAT_MATRIX, subjects, 'outcome', 'today')).toStrictEqual([])
+		expect(scanMatrixIdle(ADAPTER_FORMAT_MATRIX, subjects, 'today')).toStrictEqual([])
+		expect(scanMatrixSpoken(ADAPTER_FORMAT_MATRIX, ADAPTER_FORMAT_SPOKEN_RULES)).toStrictEqual([])
+		expect(engine.validate(buildMatrixDefinition(ADAPTER_FORMAT_MATRIX, 'today')).valid).toBe(true)
+		expect(scanMatrixReason(ADAPTER_FORMAT_MATRIX, subjects, engine, 'today')).toStrictEqual([])
+		expect(scanMatrixReason(ADAPTER_FORMAT_MATRIX, subjects, engine, 'ruled')).toStrictEqual([])
+	})
+
+	it('catches planted negative controls on adapterFormat matrix', async () => {
+		const cases = await collectAdapterFormatMatrixCases()
+		const subjects = cases.map((entry) => entry.subject)
+		const groupedCase = requireValue(
+			cases.find((entry) => entry.label === 'bijection/qwen35Grouped/canonical/standard'),
+		)
+		const diverged = scanMatrixCases(
+			ADAPTER_FORMAT_MATRIX,
+			[cloneProvenanceCaseWithObserved(groupedCase, 'outcome', 'roundTrip')],
+			'today',
+		)
+		expect(diverged.some((finding) => finding.rule === 'outcome')).toBe(true)
+
+		const withoutRow = cloneProvenanceMatrixWithoutRow(ADAPTER_FORMAT_MATRIX, 'adapterFormat-5')
+		expect(scanMatrixSilent(withoutRow, subjects, 'outcome', 'today').length).toBeGreaterThan(0)
+
+		const conflicted = cloneProvenanceMatrixWithConflict(
+			ADAPTER_FORMAT_MATRIX,
+			'adapterFormat-3',
+			'adapterFormat-999',
+			'outcome',
+			'BINDING',
+		)
+		expect(scanMatrix(conflicted).some((finding) => finding.rule === 'conflict')).toBe(true)
+
+		const ungrounded = cloneProvenanceMatrixWithWhy(
+			ADAPTER_FORMAT_MATRIX,
+			'adapterFormat-6',
+			'Aborts streaming safetensors merge for llama when the abort signal is aborted.',
+		)
+		expect(
+			scanMatrixSpoken(ungrounded, ADAPTER_FORMAT_SPOKEN_RULES).some(
+				(finding) => finding.id === 'adapterFormat-6' && finding.rule === 'condition',
 			),
 		).toBe(true)
 	})

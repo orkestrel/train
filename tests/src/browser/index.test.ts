@@ -10,13 +10,19 @@ describe('src browser entry', () => {
 			'CHECKPOINT_STORE_NAME',
 			'HEAD_FILE_TYPE',
 			'IndexedDBCheckpointStore',
+			'SAFETENSORS_FILE_NAME',
+			'SAFETENSORS_FILE_TYPE',
+			'buildByteStream',
 			'buildCheckpointFile',
 			'buildHeadFile',
+			'buildMergedSafetensorsFile',
 			'createIndexedDBCheckpointStore',
 			'readCheckpointStream',
 			'readRowStream',
 			'readStreamBytes',
 			'readStreamText',
+			'streamMergedGGUF',
+			'streamMergedSafetensors',
 		])
 	})
 })

@@ -15,10 +15,13 @@ import {
 	cloneProvenanceMatrixWithConflict,
 	cloneProvenanceMatrixWithoutRow,
 	cloneProvenanceMatrixWithWhy,
+	collectAdapterFormatMatrixCases,
 	collectCheckpointCodecMatrixCases,
 	collectCheckpointStoreMatrixCases,
 	collectProvenanceMatrixCases,
 	createProvenanceReasonEngine,
+	runAdapterBijectionMatrixCase,
+	runAdapterMergeMatrixCase,
 	runCheckpointAdamSchedule,
 	runCheckpointCodecMatrixCase,
 	runCheckpointStoreMatrixCase,
@@ -168,5 +171,21 @@ describe('setupServer', () => {
 		expect(advanced.step).toBe(5)
 		expect(isCheckpoint(advanced)).toBe(true)
 		expect(isLearnError(new Error('plain'))).toBe(false)
+
+		const bijectionCase = await runAdapterBijectionMatrixCase({
+			family: 'qwen35Grouped',
+			prefix: 'alias',
+			option: 'standard',
+		})
+		const mergeCase = await runAdapterMergeMatrixCase({
+			format: 'gguf',
+			scale: 'active',
+			binding: 'matched',
+			signal: 'active',
+		})
+		const formatCases = await collectAdapterFormatMatrixCases()
+		expect(bijectionCase.observed.outcome).toBe('permuted')
+		expect(mergeCase.observed.outcome).toBe('merged')
+		expect(formatCases).toHaveLength(46)
 	})
 })

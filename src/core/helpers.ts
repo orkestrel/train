@@ -1,15 +1,25 @@
 import type { ConversationSnapshot, JudgeAnswer, Judgment } from '@orkestrel/agent'
 import type {
+	AdapterInterface,
+	AdapterOptions,
+	AdapterPair,
+	AdapterTarget,
+	Architecture,
+	ArchitectureFamily,
 	ByteSourceInterface,
 	Calibration,
 	Digest,
+	GGUFTensor,
 	GGUFValue,
 	HeadWeights,
+	SafetensorsFormat,
+	SafetensorsTensor,
 	TokenizerInterface,
 } from '@orkestrel/learn'
 import type { TemplateFillValues } from '@orkestrel/template'
 import type {
 	AdamState,
+	ByteSinkInterface,
 	ChangeCountOptions,
 	ChangeCountResult,
 	Checkpoint,
@@ -30,7 +40,14 @@ import type {
 	HeadTraceToken,
 	JudgmentRowOptions,
 	JudgmentRowResult,
+	MergeGGUFFormat,
+	MergeGGUFOptions,
+	MergeSafetensorsOptions,
+	PEFTBundle,
+	PEFTConfig,
+	PEFTConversionOptions,
 	RowProvenance,
+	SafetensorsWriteEntry,
 	TrainerCut,
 	TrainerOptions,
 	TrainerRow,
@@ -50,6 +67,7 @@ import {
 	canonicalStringify,
 	describeFaults,
 	holds,
+	isArray,
 	isBoundedJSONRecord,
 	isFiniteNumber,
 	isFloat32Array,
@@ -57,30 +75,59 @@ import {
 	isRecord,
 	isSafeInteger,
 	isString,
+	isUint8Array,
 	parseJSON,
 	seededRandom,
 } from '@orkestrel/contract'
 import {
+	Adapter,
+	ADAPTER_KEYS,
+	ADAPTER_TARGET_SPECS,
+	ADAPTER_TARGETS,
 	alignOffset,
 	buildGGUF,
+	checkAdapterBinding,
+	checkAdapterOptions,
 	checkSignal,
+	computeTensorBytes,
 	digestBytes,
+	encodeGGUFBigInts,
+	encodeGGUFNumbers,
+	encodeGGUFString,
+	encodeGGUFTensor,
+	encodeGGUFValue,
 	exponentiate,
+	findTensorOverlap,
 	GGUF_ALIGNMENT,
+	GGUF_BLOCKS,
 	GGUF_KEYS,
+	GGUF_MAGIC,
+	GGUF_VERSION,
+	joinBytes,
 	LearnError,
 	matchesCount,
 	matchesElements,
 	matchesTokenBound,
+	MemorySource,
+	narrowHalf,
 	quoteFaultText,
+	readAdapter,
+	readArchitecture,
+	readGGUF,
 	readGGUFFile,
 	readMetadataInteger,
 	readMetadataNumber,
 	readMetadataString,
 	readMetadataStrings,
 	readNamedTensor,
+	readSafetensors,
+	readSafetensorsEntry,
+	resolveAlignment,
+	SAFETENSORS_FORMATS,
+	SAFETENSORS_HEADER_LIMIT,
 	SHA256_PATTERN,
 	UTF8_ENCODER,
+	widenTensor,
 } from '@orkestrel/learn'
 import { createNDJSONParser } from '@orkestrel/ndjson'
 import {
@@ -103,6 +150,15 @@ import {
 	FIT_MESSAGE,
 	FIT_SLOTS,
 	HEAD_FILE_EXTENSION,
+	MERGE_CHUNK_BYTES,
+	MERGE_ROW_STRIP,
+	MERGE_SOURCE_FORMATS,
+	PEFT_BASE_LAYERS_PREFIX,
+	PEFT_BASE_QWEN35_PREFIX,
+	PEFT_LAYERS_PREFIX,
+	PEFT_QWEN35_PREFIX,
+	PEFT_TARGET_SPECS,
+	PEFT_TENSOR_PATTERN,
 	ROW_KEYS,
 	TRAINER_FOLD_FLOOR,
 	TRAINER_FOLDS,
@@ -111,10 +167,12 @@ import {
 	TRAINER_SEED,
 } from './constants.js'
 import {
+	isByteSink,
 	isCheckpoint,
 	isCheckpointId,
 	isCheckpointMode,
 	isCheckpointTarget,
+	isMergeGGUFFormat,
 	isTrainerRow,
 } from './validators.js'
 
@@ -2782,4 +2840,1487 @@ export function stepRandom(state: number): readonly [value: number, next: number
 	const mixed = Math.imul(next ^ (next >>> 15), next | 1)
 	const final = mixed ^ (mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61))
 	return [((final ^ (final >>> 14)) >>> 0) / 4294967296, next]
+}
+
+/**
+ * Validates an untrusted `adapter_config.json` value and returns an owned `PEFTConfig` record.
+ *
+ * @remarks
+ * Refuses unsupported PEFT options (`peft_type !== 'LORA'`, `use_rslora: true`, `use_dora: true`,
+ * and `bias !== 'none'`) with the `UNSUPPORTED` code, and malformed shapes or numeric values with
+ * the `FORMAT` code.
+ *
+ * @param value - The raw configuration record to validate
+ * @returns The validated `PEFTConfig`
+ *
+ * @example
+ * ```ts
+ * checkPEFTConfig({ peft_type: 'LORA', r: 4, lora_alpha: 8, target_modules: ['q_proj'], bias: 'none' }).r // 4
+ * ```
+ */
+export function checkPEFTConfig(value: unknown): PEFTConfig {
+	if (!isRecord(value)) {
+		throw new LearnError('The PEFT adapter configuration must be a plain object.', {
+			code: 'FORMAT',
+		})
+	}
+	const peftType = value['peft_type']
+	if (!isString(peftType)) {
+		throw new LearnError('The PEFT adapter configuration requires a string peft_type.', {
+			code: 'FORMAT',
+			context: { field: 'peft_type' },
+		})
+	}
+	if (peftType !== 'LORA') {
+		throw new LearnError(
+			`The PEFT adapter declares peft_type ${quoteFaultText(peftType)}; only "LORA" is supported.`,
+			{ code: 'UNSUPPORTED', context: { field: 'peft_type', value: peftType } },
+		)
+	}
+	if (Object.hasOwn(value, 'use_rslora')) {
+		const rslora = value['use_rslora']
+		if (typeof rslora !== 'boolean') {
+			throw new LearnError('The PEFT adapter field use_rslora must be a boolean when present.', {
+				code: 'FORMAT',
+				context: { field: 'use_rslora' },
+			})
+		}
+		if (rslora) {
+			throw new LearnError('Rank-stabilized LoRA (use_rslora: true) is unsupported.', {
+				code: 'UNSUPPORTED',
+				context: { field: 'use_rslora', value: true },
+			})
+		}
+	}
+	if (Object.hasOwn(value, 'use_dora')) {
+		const dora = value['use_dora']
+		if (typeof dora !== 'boolean') {
+			throw new LearnError('The PEFT adapter field use_dora must be a boolean when present.', {
+				code: 'FORMAT',
+				context: { field: 'use_dora' },
+			})
+		}
+		if (dora) {
+			throw new LearnError('Weight-decomposed LoRA (use_dora: true) is unsupported.', {
+				code: 'UNSUPPORTED',
+				context: { field: 'use_dora', value: true },
+			})
+		}
+	}
+	const bias = value['bias']
+	if (!isString(bias)) {
+		throw new LearnError('The PEFT adapter configuration requires a string bias.', {
+			code: 'FORMAT',
+			context: { field: 'bias' },
+		})
+	}
+	if (bias !== 'none') {
+		throw new LearnError(
+			`The PEFT adapter declares bias ${quoteFaultText(bias)}; only "none" is supported.`,
+			{ code: 'UNSUPPORTED', context: { field: 'bias', value: bias } },
+		)
+	}
+	const rank = value['r']
+	if (!isSafeInteger(rank) || rank < 1) {
+		throw new LearnError('The PEFT adapter rank r must be a positive integer.', {
+			code: 'FORMAT',
+			context: { field: 'r' },
+		})
+	}
+	const alpha = value['lora_alpha']
+	if (!isFiniteNumber(alpha) || alpha <= 0) {
+		throw new LearnError('The PEFT adapter lora_alpha must be a positive finite number.', {
+			code: 'FORMAT',
+			context: { field: 'lora_alpha' },
+		})
+	}
+	const modules = value['target_modules']
+	if (
+		!isArray(modules) ||
+		modules.length === 0 ||
+		!modules.every((entry): entry is string => isString(entry) && entry.length > 0)
+	) {
+		throw new LearnError('The PEFT adapter target_modules must be a non-empty list of strings.', {
+			code: 'FORMAT',
+			context: { field: 'target_modules' },
+		})
+	}
+	const taskType = Object.hasOwn(value, 'task_type') ? value['task_type'] : undefined
+	if (taskType !== undefined && !isString(taskType)) {
+		throw new LearnError('The PEFT adapter field task_type must be a string when present.', {
+			code: 'FORMAT',
+			context: { field: 'task_type' },
+		})
+	}
+	const baseModel = Object.hasOwn(value, 'base_model_name_or_path')
+		? value['base_model_name_or_path']
+		: undefined
+	if (baseModel !== undefined && !isString(baseModel)) {
+		throw new LearnError(
+			'The PEFT adapter field base_model_name_or_path must be a string when present.',
+			{ code: 'FORMAT', context: { field: 'base_model_name_or_path' } },
+		)
+	}
+	return {
+		peft_type: 'LORA',
+		r: rank,
+		lora_alpha: alpha,
+		target_modules: [...modules],
+		bias: 'none',
+		...(Object.hasOwn(value, 'use_rslora') ? { use_rslora: false } : {}),
+		...(Object.hasOwn(value, 'use_dora') ? { use_dora: false } : {}),
+		...(taskType === undefined ? {} : { task_type: taskType }),
+		...(baseModel === undefined ? {} : { base_model_name_or_path: baseModel }),
+	}
+}
+
+/**
+ * Encodes single-precision float values to little-endian `F32`, IEEE 754 `F16`, or round-to-nearest-even
+ * `BF16` bytes.
+ *
+ * @remarks
+ * Uses `@orkestrel/learn`'s `narrowHalf` for `F16` conversion and IEEE 754 round-to-nearest-ties-to-even
+ * for `BF16` conversion.
+ *
+ * @param values - The single-precision values to encode
+ * @param format - The target safetensors dtype (`'F32'`, `'F16'`, or `'BF16'`)
+ * @returns The encoded little-endian bytes
+ *
+ * @example
+ * ```ts
+ * encodeSafetensorsValues(Float32Array.of(1.5), 'BF16').length // 2
+ * ```
+ */
+export function encodeSafetensorsValues(
+	values: Float32Array,
+	format: SafetensorsFormat,
+): Uint8Array<ArrayBuffer> {
+	if (format === 'F32') {
+		const out = new Uint8Array(values.length * 4)
+		const view = new DataView(out.buffer)
+		for (let index = 0; index < values.length; index += 1) {
+			view.setFloat32(4 * index, values[index] ?? 0, true)
+		}
+		return out
+	}
+	const words = new Uint32Array(values.buffer, values.byteOffset, values.length)
+	const out = new Uint8Array(values.length * 2)
+	const view = new DataView(out.buffer)
+	if (format === 'F16') {
+		for (let index = 0; index < values.length; index += 1) {
+			view.setUint16(2 * index, narrowHalf(words[index] ?? 0), true)
+		}
+		return out
+	}
+	for (let index = 0; index < values.length; index += 1) {
+		const bits = words[index] ?? 0
+		const isNaN = (bits & 0x7f80_0000) === 0x7f80_0000 && (bits & 0x007f_ffff) !== 0
+		const encoded = isNaN
+			? ((bits >>> 16) | 0x0040) & 0xffff
+			: ((bits + (0x7fff + ((bits >>> 16) & 1))) >>> 16) & 0xffff
+		view.setUint16(2 * index, encoded, true)
+	}
+	return out
+}
+
+/**
+ * Permutes `heads` head blocks of `block` floats across `outer` outer slices between Hugging Face
+ * grouped order (`[keys, heads / keys]`) and GGUF tiled order (`[heads / keys, keys]`).
+ *
+ * @remarks
+ * If `tiled` is `true`, maps Hugging Face grouped order to GGUF tiled order; if `false`, maps GGUF
+ * tiled order back to Hugging Face grouped order. When `heads === keys`, returns a fresh copy with
+ * identity order. Thrown with the `ARGUMENT` code when dimensions are invalid or inconsistent.
+ *
+ * @param values - The flat single-precision tensor slice of length `outer * heads * block`
+ * @param outer - The number of outer rows preceding the head axis
+ * @param heads - The number of value heads (`delta.values`)
+ * @param keys - The number of key heads dividing `heads` (`delta.keys`)
+ * @param block - The number of contiguous floats inside each head block
+ * @param tiled - If `true`, converts grouped to tiled order; if `false`, converts tiled to grouped order
+ * @returns The permuted single-precision array
+ *
+ * @example
+ * ```ts
+ * Array.from(permuteHeadBlocks(Float32Array.of(0, 1, 2, 3), 1, 4, 2, 1, true)) // [0, 2, 1, 3]
+ * ```
+ */
+export function permuteHeadBlocks(
+	values: Float32Array,
+	outer: number,
+	heads: number,
+	keys: number,
+	block: number,
+	tiled: boolean,
+): Float32Array<ArrayBuffer> {
+	if (
+		!isSafeInteger(outer) ||
+		outer < 1 ||
+		!isSafeInteger(heads) ||
+		heads < 1 ||
+		!isSafeInteger(keys) ||
+		keys < 1 ||
+		!isSafeInteger(block) ||
+		block < 1 ||
+		heads % keys !== 0 ||
+		values.length !== outer * heads * block
+	) {
+		throw new LearnError(
+			'The head permutation extents are invalid for the supplied tensor slice.',
+			{
+				code: 'ARGUMENT',
+				context: { outer, heads, keys, block, length: values.length },
+			},
+		)
+	}
+	if (heads === keys) return Float32Array.from(values)
+	const ratio = heads / keys
+	const out = new Float32Array(values.length)
+	const sliceStride = heads * block
+	for (let row = 0; row < outer; row += 1) {
+		const rowOffset = row * sliceStride
+		for (let dstHead = 0; dstHead < heads; dstHead += 1) {
+			const srcHead = tiled
+				? (dstHead % keys) * ratio + Math.floor(dstHead / keys)
+				: (dstHead % ratio) * keys + Math.floor(dstHead / ratio)
+			const srcStart = rowOffset + srcHead * block
+			const dstStart = rowOffset + dstHead * block
+			for (let offset = 0; offset < block; offset += 1) {
+				out[dstStart + offset] = values[srcStart + offset] ?? 0
+			}
+		}
+	}
+	return out
+}
+
+/**
+ * Permutes one Qwen3.5 Gated DeltaNet `AdapterPair` between Hugging Face grouped value-head order
+ * and GGUF tiled value-head order when `architecture.delta.values !== architecture.delta.keys`.
+ *
+ * @remarks
+ * Permutes `up` output rows on the `attn_qkv` value slice, `attn_gate`, `ssm_alpha`, and
+ * `ssm_beta`, and permutes `down` input columns on `ssm_out`. Returns `pair` unchanged when
+ * `architecture` omits `delta`, when `delta.values === delta.keys`, or when `pair.target` is an
+ * attention or feed-forward target. Thrown with the `BINDING` code when a DeltaNet target's extents
+ * disagree with `architecture.delta`.
+ *
+ * @param pair - The LoRA adapter pair
+ * @param architecture - Optional base architecture carrying `delta` head counts
+ * @param tiled - If `true`, converts Hugging Face grouped order to GGUF tiled order; if `false`, the inverse
+ * @returns The permuted pair, or `pair` unchanged when identity applies
+ *
+ * @example
+ * ```ts
+ * permuteDeltaPair(pair, undefined, true) === pair // true
+ * ```
+ */
+export function permuteDeltaPair(
+	pair: AdapterPair,
+	architecture: Architecture | undefined,
+	tiled: boolean,
+): AdapterPair {
+	const delta = architecture?.delta
+	if (delta === undefined || delta.values === delta.keys) return pair
+	const { keys, values, head } = delta
+	if (
+		!isSafeInteger(keys) ||
+		keys < 1 ||
+		!isSafeInteger(values) ||
+		values < 1 ||
+		values % keys !== 0 ||
+		!isSafeInteger(head) ||
+		head < 1
+	) {
+		throw new LearnError('The delta architecture head counts are invalid for permutation.', {
+			code: 'FORMAT',
+			context: { keys, values, head },
+		})
+	}
+	if (pair.target === 'attn_qkv') {
+		const prefixRows = 2 * keys * head
+		const expectedRows = prefixRows + values * head
+		if (pair.rows !== expectedRows) {
+			throw new LearnError(
+				`The attn_qkv pair ${quoteFaultText(pair.name)} has ${pair.rows} rows; expected ${expectedRows}.`,
+				{ code: 'BINDING', context: { name: pair.name, rows: pair.rows, expected: expectedRows } },
+			)
+		}
+		const prefixFloats = prefixRows * pair.rank
+		const valueSlice = permuteHeadBlocks(
+			pair.up.subarray(prefixFloats),
+			1,
+			values,
+			keys,
+			head * pair.rank,
+			tiled,
+		)
+		const up = new Float32Array(pair.up.length)
+		up.set(pair.up.subarray(0, prefixFloats), 0)
+		up.set(valueSlice, prefixFloats)
+		return { ...pair, up }
+	}
+	if (pair.target === 'attn_gate') {
+		const expectedRows = values * head
+		if (pair.rows !== expectedRows) {
+			throw new LearnError(
+				`The attn_gate pair ${quoteFaultText(pair.name)} has ${pair.rows} rows; expected ${expectedRows}.`,
+				{ code: 'BINDING', context: { name: pair.name, rows: pair.rows, expected: expectedRows } },
+			)
+		}
+		return {
+			...pair,
+			up: permuteHeadBlocks(pair.up, 1, values, keys, head * pair.rank, tiled),
+		}
+	}
+	if (pair.target === 'ssm_alpha' || pair.target === 'ssm_beta') {
+		if (pair.rows !== values) {
+			throw new LearnError(
+				`The ${pair.target} pair ${quoteFaultText(pair.name)} has ${pair.rows} rows; expected ${values}.`,
+				{ code: 'BINDING', context: { name: pair.name, rows: pair.rows, expected: values } },
+			)
+		}
+		return {
+			...pair,
+			up: permuteHeadBlocks(pair.up, 1, values, keys, pair.rank, tiled),
+		}
+	}
+	if (pair.target === 'ssm_out') {
+		const expectedColumns = values * head
+		if (pair.columns !== expectedColumns) {
+			throw new LearnError(
+				`The ssm_out pair ${quoteFaultText(pair.name)} has ${pair.columns} columns; expected ${expectedColumns}.`,
+				{
+					code: 'BINDING',
+					context: { name: pair.name, columns: pair.columns, expected: expectedColumns },
+				},
+			)
+		}
+		return {
+			...pair,
+			down: permuteHeadBlocks(pair.down, pair.rank, values, keys, head, tiled),
+		}
+	}
+	return pair
+}
+
+/**
+ * Adds a scaled LoRA delta `factor * (up[rowStart..rowStart+rowCount) @ down)` into one row strip
+ * of a widened base weight matrix, accumulating in double precision and rounding each element with
+ * `Math.fround`.
+ *
+ * @remarks
+ * Operates on one strip at a time so streaming merges keep peak memory bounded independent of model
+ * size. Thrown with the `ARGUMENT` code when strip extents or `factor` are invalid.
+ *
+ * @param base - The widened base strip of length `rowCount * pair.columns`
+ * @param pair - The LoRA adapter pair in the base matrix's layout
+ * @param rowStart - The zero-based first output row in the full base matrix
+ * @param rowCount - The number of rows in `base`
+ * @param factor - The effective LoRA scale `scale * (pair.alpha / pair.rank)`
+ * @returns The merged single-precision strip
+ *
+ * @example
+ * ```ts
+ * addLoRAStrip(Float32Array.of(1, 2), pair, 0, 1, 1)
+ * ```
+ */
+export function addLoRAStrip(
+	base: Float32Array,
+	pair: AdapterPair,
+	rowStart: number,
+	rowCount: number,
+	factor: number,
+): Float32Array<ArrayBuffer> {
+	const { columns, rows, rank, down, up } = pair
+	if (
+		!isSafeInteger(rowStart) ||
+		rowStart < 0 ||
+		!isSafeInteger(rowCount) ||
+		rowCount < 1 ||
+		rowStart + rowCount > rows ||
+		base.length !== rowCount * columns ||
+		!isFiniteNumber(factor)
+	) {
+		throw new LearnError('The LoRA merge strip extents or factor are invalid.', {
+			code: 'ARGUMENT',
+			context: { rowStart, rowCount, rows, columns, length: base.length, factor },
+		})
+	}
+	const out = new Float32Array(base.length)
+	for (let localRow = 0; localRow < rowCount; localRow += 1) {
+		const upOffset = (rowStart + localRow) * rank
+		const rowOffset = localRow * columns
+		for (let column = 0; column < columns; column += 1) {
+			let dot = 0
+			for (let inner = 0; inner < rank; inner += 1) {
+				dot += (up[upOffset + inner] ?? 0) * (down[inner * columns + column] ?? 0)
+			}
+			out[rowOffset + column] = Math.fround((base[rowOffset + column] ?? 0) + factor * dot)
+		}
+	}
+	return out
+}
+
+/**
+ * Serializes tensor entries and optional string metadata into one safetensors binary buffer.
+ *
+ * @remarks
+ * Validates unique non-empty tensor names, admitted `SAFETENSORS_FORMATS` dtypes, non-negative
+ * integer shapes, exact byte lengths, and the `SAFETENSORS_HEADER_LIMIT` header ceiling. Refuses
+ * invalid entries with the `ARGUMENT` code.
+ *
+ * @param entries - The ordered tensors to serialize
+ * @param metadata - Optional `__metadata__` string map stored in the safetensors header
+ * @returns The serialized safetensors file bytes
+ *
+ * @example
+ * ```ts
+ * buildSafetensors([{ name: 'w', format: 'F32', shape: [1, 2], bytes: new Uint8Array(8) }]).length > 8 // true
+ * ```
+ */
+export function buildSafetensors(
+	entries: readonly SafetensorsWriteEntry[],
+	metadata?: Readonly<Record<string, string>>,
+): Uint8Array<ArrayBuffer> {
+	const seen = new Set<string>()
+	const layout: Array<{
+		readonly name: string
+		readonly format: SafetensorsFormat
+		readonly shape: readonly number[]
+		readonly bytes: Uint8Array
+		readonly start: number
+		readonly end: number
+	}> = []
+	let dataLength = 0
+	for (let index = 0; index < entries.length; index += 1) {
+		const entry = entries[index]
+		if (entry === undefined) continue
+		if (!isString(entry.name) || entry.name.length === 0 || entry.name === '__metadata__') {
+			throw new LearnError(
+				`The safetensors tensor name ${quoteFaultText(entry.name)} is invalid.`,
+				{
+					code: 'ARGUMENT',
+					context: { name: entry.name },
+				},
+			)
+		}
+		if (seen.has(entry.name)) {
+			throw new LearnError(
+				`The safetensors tensor name ${quoteFaultText(entry.name)} is duplicated.`,
+				{
+					code: 'ARGUMENT',
+					context: { name: entry.name },
+				},
+			)
+		}
+		seen.add(entry.name)
+		if (!SAFETENSORS_FORMATS.some((admitted) => admitted === entry.format)) {
+			throw new LearnError(
+				`The safetensors tensor ${quoteFaultText(entry.name)} declares unsupported format ${quoteFaultText(entry.format)}.`,
+				{ code: 'ARGUMENT', context: { name: entry.name, format: entry.format } },
+			)
+		}
+		if (
+			!isArray(entry.shape) ||
+			!entry.shape.every((extent) => isSafeInteger(extent) && extent >= 0)
+		) {
+			throw new LearnError(
+				`The safetensors tensor ${quoteFaultText(entry.name)} carries an invalid shape.`,
+				{ code: 'ARGUMENT', context: { name: entry.name } },
+			)
+		}
+		const elements = entry.shape.reduce((product, extent) => product * extent, 1)
+		const expectedBytes = elements * GGUF_BLOCKS[entry.format].bytes
+		if (!isSafeInteger(expectedBytes) || entry.bytes.byteLength !== expectedBytes) {
+			throw new LearnError(
+				`The safetensors tensor ${quoteFaultText(entry.name)} carries ${entry.bytes.byteLength} bytes; expected ${expectedBytes}.`,
+				{
+					code: 'ARGUMENT',
+					context: { name: entry.name, actual: entry.bytes.byteLength, expected: expectedBytes },
+				},
+			)
+		}
+		const start = dataLength
+		const end = start + expectedBytes
+		dataLength = end
+		layout.push({
+			name: entry.name,
+			format: entry.format,
+			shape: [...entry.shape],
+			bytes: entry.bytes,
+			start,
+			end,
+		})
+	}
+	const headerEntries: Array<readonly [string, unknown]> = []
+	if (metadata !== undefined) {
+		const metaPairs = Object.entries(metadata)
+		if (!metaPairs.every(([, value]) => isString(value))) {
+			throw new LearnError('Safetensors __metadata__ values must be strings.', { code: 'ARGUMENT' })
+		}
+		if (metaPairs.length > 0) {
+			headerEntries.push(['__metadata__', Object.fromEntries(metaPairs)])
+		}
+	}
+	for (const item of layout) {
+		headerEntries.push([
+			item.name,
+			{ dtype: item.format, shape: item.shape, data_offsets: [item.start, item.end] },
+		])
+	}
+	const headerBytes = UTF8_ENCODER.encode(JSON.stringify(Object.fromEntries(headerEntries)))
+	if (headerBytes.byteLength > SAFETENSORS_HEADER_LIMIT) {
+		throw new LearnError(
+			`The safetensors header spans ${headerBytes.byteLength} bytes, past the ${SAFETENSORS_HEADER_LIMIT}-byte limit.`,
+			{ code: 'ARGUMENT', context: { length: headerBytes.byteLength } },
+		)
+	}
+	const total = 8 + headerBytes.byteLength + dataLength
+	const out = new Uint8Array(total)
+	new DataView(out.buffer).setBigUint64(0, BigInt(headerBytes.byteLength), true)
+	out.set(headerBytes, 8)
+	const dataStart = 8 + headerBytes.byteLength
+	for (const item of layout) {
+		out.set(item.bytes, dataStart + item.start)
+	}
+	return out
+}
+
+/**
+ * Serializes validated LoRA adapter options or an `AdapterInterface` into GGUF v3 adapter bytes
+ * readable by `@orkestrel/learn`'s `readAdapter` and `llama-server --lora`.
+ *
+ * @remarks
+ * Writes `general.type = "adapter"`, `adapter.type = "lora"`, `general.architecture`,
+ * `adapter.lora.alpha`, optional `orkestrel.base`, and canonical `F32` `.lora_a` (`[columns, rank]`)
+ * and `.lora_b` (`[rank, rows]`) tensors aligned to `GGUF_ALIGNMENT`. Refuses per-pair alpha drift
+ * with the `UNSUPPORTED` code.
+ *
+ * @param options - The validated adapter options or live adapter
+ * @returns The serialized GGUF v3 LoRA adapter bytes
+ *
+ * @example
+ * ```ts
+ * const bytes = buildAdapterGGUF(adapter)
+ * ```
+ */
+export function buildAdapterGGUF(
+	options: AdapterOptions | AdapterInterface,
+): Uint8Array<ArrayBuffer> {
+	checkAdapterOptions(options)
+	const mismatchedAlpha = options.pairs.find((pair) => pair.alpha !== options.alpha)
+	if (mismatchedAlpha !== undefined) {
+		throw new LearnError(
+			`The adapter pair ${quoteFaultText(mismatchedAlpha.name)} carries alpha ${mismatchedAlpha.alpha}, differing from adapter alpha ${options.alpha}.`,
+			{
+				code: 'UNSUPPORTED',
+				context: {
+					name: mismatchedAlpha.name,
+					pairAlpha: mismatchedAlpha.alpha,
+					alpha: options.alpha,
+				},
+			},
+		)
+	}
+	const ordered = [...options.pairs].toSorted(
+		(left, right) =>
+			left.layer - right.layer ||
+			ADAPTER_TARGETS.indexOf(left.target) - ADAPTER_TARGETS.indexOf(right.target),
+	)
+	const metadata = new Map<string, GGUFValue>([
+		[ADAPTER_KEYS.role, { encoding: 'string', value: 'adapter' }],
+		[ADAPTER_KEYS.format, { encoding: 'string', value: 'lora' }],
+		[GGUF_KEYS.architecture, { encoding: 'string', value: options.family }],
+		[ADAPTER_KEYS.alpha, { encoding: 'float32', value: options.alpha }],
+		...(options.base === undefined
+			? []
+			: [[ADAPTER_KEYS.base, { encoding: 'string', value: options.base }] as const]),
+	])
+	const items = ordered.flatMap((pair) => [
+		{
+			name: `${pair.name}.lora_a`,
+			dimensions: [pair.columns, pair.rank],
+			bytes: encodeSafetensorsValues(pair.down, 'F32'),
+		},
+		{
+			name: `${pair.name}.lora_b`,
+			dimensions: [pair.rank, pair.rows],
+			bytes: encodeSafetensorsValues(pair.up, 'F32'),
+		},
+	])
+	const tensors: GGUFTensor[] = []
+	let offset = 0
+	for (let index = 0; index < items.length; index += 1) {
+		const item = items[index]
+		if (item === undefined) continue
+		tensors.push({
+			name: item.name,
+			dimensions: item.dimensions,
+			format: 'F32',
+			offset,
+		})
+		offset = alignOffset(offset + item.bytes.byteLength, GGUF_ALIGNMENT)
+	}
+	const data = new Uint8Array(offset)
+	for (let index = 0; index < items.length; index += 1) {
+		const item = items[index]
+		const tensor = tensors[index]
+		if (item === undefined || tensor === undefined) continue
+		data.set(item.bytes, tensor.offset)
+	}
+	return buildGGUF(metadata, tensors, data)
+}
+
+/**
+ * Serializes validated LoRA adapter options or an `AdapterInterface` into a Hugging Face `PEFTBundle`
+ * (`adapter_config.json` record and `adapter_model.safetensors` bytes).
+ *
+ * @remarks
+ * Uses `PEFT_LAYERS_PREFIX` for `llama` and `PEFT_QWEN35_PREFIX` for `qwen35`, reverses each
+ * 2-element GGUF dimension tuple to safetensors row-major shape (`[rank, columns]` and `[rows, rank]`),
+ * and applies the inverse 4B value-head permutation when `conversion.architecture.delta` has
+ * `values !== keys`. Refuses mixed ranks or per-pair alpha drift with `UNSUPPORTED`, and family or
+ * target mismatches with `BINDING`.
+ *
+ * @param options - The validated adapter options or live adapter
+ * @param conversion - Optional conversion context carrying `architecture` or `family`
+ * @returns The serialized `PEFTBundle`
+ *
+ * @example
+ * ```ts
+ * const bundle = buildAdapterPEFT(adapter)
+ * bundle.config.peft_type // 'LORA'
+ * ```
+ */
+export function buildAdapterPEFT(
+	options: AdapterOptions | AdapterInterface,
+	conversion: PEFTConversionOptions = {},
+): PEFTBundle {
+	checkAdapterOptions(options)
+	if (conversion.family !== undefined && conversion.family !== options.family) {
+		throw new LearnError(
+			`The conversion family ${quoteFaultText(conversion.family)} disagrees with adapter family ${quoteFaultText(options.family)}.`,
+			{ code: 'BINDING', context: { expected: conversion.family, actual: options.family } },
+		)
+	}
+	if (conversion.architecture !== undefined) {
+		checkAdapterBinding(new Adapter(options), conversion.architecture)
+	}
+	const [firstPair] = options.pairs
+	if (firstPair === undefined) {
+		throw new LearnError('The adapter holds no LoRA pairs.', { code: 'ARGUMENT' })
+	}
+	const rank = firstPair.rank
+	const mismatchedRank = options.pairs.find((pair) => pair.rank !== rank)
+	if (mismatchedRank !== undefined) {
+		throw new LearnError(
+			`The adapter pair ${quoteFaultText(mismatchedRank.name)} has rank ${mismatchedRank.rank}, differing from PEFT rank ${rank}.`,
+			{
+				code: 'UNSUPPORTED',
+				context: { name: mismatchedRank.name, rank: mismatchedRank.rank, expected: rank },
+			},
+		)
+	}
+	const mismatchedAlpha = options.pairs.find((pair) => pair.alpha !== options.alpha)
+	if (mismatchedAlpha !== undefined) {
+		throw new LearnError(
+			`The adapter pair ${quoteFaultText(mismatchedAlpha.name)} carries alpha ${mismatchedAlpha.alpha}, differing from adapter alpha ${options.alpha}.`,
+			{
+				code: 'UNSUPPORTED',
+				context: {
+					name: mismatchedAlpha.name,
+					pairAlpha: mismatchedAlpha.alpha,
+					alpha: options.alpha,
+				},
+			},
+		)
+	}
+	const ordered = [...options.pairs].toSorted(
+		(left, right) =>
+			left.layer - right.layer ||
+			ADAPTER_TARGETS.indexOf(left.target) - ADAPTER_TARGETS.indexOf(right.target),
+	)
+	const prefix = options.family === 'qwen35' ? PEFT_QWEN35_PREFIX : PEFT_LAYERS_PREFIX
+	const leafOrder: string[] = []
+	const entries: SafetensorsWriteEntry[] = []
+	for (const rawPair of ordered) {
+		const spec = PEFT_TARGET_SPECS[rawPair.target]
+		if (!spec.families.includes(options.family)) {
+			throw new LearnError(
+				`The LoRA target ${quoteFaultText(rawPair.target)} is not admitted by family ${quoteFaultText(options.family)}.`,
+				{ code: 'BINDING', context: { target: rawPair.target, family: options.family } },
+			)
+		}
+		const pair = permuteDeltaPair(rawPair, conversion.architecture, false)
+		if (!leafOrder.includes(spec.leaf)) leafOrder.push(spec.leaf)
+		const stem = `${prefix}${pair.layer}.${spec.module}`
+		entries.push(
+			{
+				name: `${stem}.lora_A.weight`,
+				format: 'F32',
+				shape: [pair.rank, pair.columns],
+				bytes: encodeSafetensorsValues(pair.down, 'F32'),
+			},
+			{
+				name: `${stem}.lora_B.weight`,
+				format: 'F32',
+				shape: [pair.rows, pair.rank],
+				bytes: encodeSafetensorsValues(pair.up, 'F32'),
+			},
+		)
+	}
+	const config: PEFTConfig = {
+		peft_type: 'LORA',
+		r: rank,
+		lora_alpha: options.alpha,
+		target_modules: leafOrder,
+		bias: 'none',
+		use_rslora: false,
+		use_dora: false,
+		task_type: 'CAUSAL_LM',
+	}
+	return { config, weights: buildSafetensors(entries, { format: 'pt' }) }
+}
+
+/**
+ * Reads and validates a Hugging Face `PEFTBundle` into `AdapterOptions` ready for `new Adapter(...)`
+ * or `buildAdapterGGUF(...)`.
+ *
+ * @remarks
+ * Admits canonical `PEFT_LAYERS_PREFIX` for `llama` and both `PEFT_QWEN35_PREFIX` and the
+ * `PEFT_LAYERS_PREFIX` alias for `qwen35`. Widens `F32`, `F16`, and `BF16` tensors to single
+ * precision, applies the 4B value-head permutation when `options.architecture.delta` has
+ * `values !== keys`, refuses unsupported PEFT options (`use_rslora`, `use_dora`, `bias !== 'none'`,
+ * `peft_type !== 'LORA'`) with `UNSUPPORTED`, and refuses malformed tensors with `FORMAT`.
+ *
+ * @param bundle - The PEFT configuration and safetensors weights
+ * @param options - Optional conversion family, architecture, base digest, and abort signal
+ * @returns The validated `AdapterOptions`
+ *
+ * @example
+ * ```ts
+ * const adapterOptions = await readAdapterPEFT(bundle, { family: 'llama' })
+ * ```
+ */
+export async function readAdapterPEFT(
+	bundle: PEFTBundle,
+	options: PEFTConversionOptions = {},
+): Promise<AdapterOptions> {
+	checkSignal(options.signal, 'The PEFT adapter read')
+	if (!isObject(bundle)) {
+		throw new LearnError('The PEFT bundle must be an object carrying config and weights.', {
+			code: 'FORMAT',
+		})
+	}
+	const config = checkPEFTConfig(Reflect.get(bundle, 'config'))
+	const weights: unknown = Reflect.get(bundle, 'weights')
+	if (!isUint8Array(weights)) {
+		throw new LearnError('The PEFT bundle requires Uint8Array weights.', { code: 'FORMAT' })
+	}
+	if (
+		options.family !== undefined &&
+		options.architecture !== undefined &&
+		options.family !== options.architecture.family
+	) {
+		throw new LearnError(
+			`The conversion family ${quoteFaultText(options.family)} disagrees with architecture family ${quoteFaultText(options.architecture.family)}.`,
+			{
+				code: 'BINDING',
+				context: { family: options.family, architecture: options.architecture.family },
+			},
+		)
+	}
+	if (options.base !== undefined && !SHA256_PATTERN.test(options.base)) {
+		throw new LearnError(
+			`The base digest ${quoteFaultText(options.base)} must be a 64-character lowercase SHA-256 hex string.`,
+			{ code: 'ARGUMENT', context: { base: options.base } },
+		)
+	}
+	const [tensors, dataStart] = readSafetensors(weights)
+	if (tensors.length === 0) {
+		throw new LearnError('The PEFT safetensors file holds no LoRA tensors.', { code: 'FORMAT' })
+	}
+	const moduleToTarget = new Map<string, AdapterTarget>(
+		ADAPTER_TARGETS.map((target) => [PEFT_TARGET_SPECS[target].module, target]),
+	)
+	const grouped = new Map<
+		string,
+		{
+			readonly layer: number
+			readonly target: AdapterTarget
+			readonly a?: SafetensorsTensor
+			readonly b?: SafetensorsTensor
+		}
+	>()
+	const languageModelFlags: boolean[] = []
+	const qwenOnlyFlags: boolean[] = []
+	for (const tensor of tensors) {
+		const match = PEFT_TENSOR_PATTERN.exec(tensor.name)
+		const languageModel = match?.[1]
+		const rawLayer = match?.[2]
+		const modulePath = match?.[3]
+		const side = match?.[4]
+		if (
+			match === null ||
+			rawLayer === undefined ||
+			modulePath === undefined ||
+			(side !== 'A' && side !== 'B')
+		) {
+			throw new LearnError(
+				`The PEFT tensor ${quoteFaultText(tensor.name)} does not name a supported LoRA target pair.`,
+				{ code: 'FORMAT', context: { name: tensor.name } },
+			)
+		}
+		const target = moduleToTarget.get(modulePath)
+		if (target === undefined) {
+			throw new LearnError(
+				`The PEFT tensor ${quoteFaultText(tensor.name)} names unsupported module ${quoteFaultText(modulePath)}.`,
+				{ code: 'FORMAT', context: { name: tensor.name, module: modulePath } },
+			)
+		}
+		const layer = Number(rawLayer)
+		if (!isSafeInteger(layer) || layer < 0) {
+			throw new LearnError(
+				`The PEFT tensor ${quoteFaultText(tensor.name)} names an out-of-range layer index.`,
+				{ code: 'FORMAT', context: { name: tensor.name, layer: rawLayer } },
+			)
+		}
+		const [dim0, dim1] = tensor.dimensions
+		if (
+			tensor.dimensions.length !== 2 ||
+			dim0 === undefined ||
+			dim1 === undefined ||
+			!isSafeInteger(dim0) ||
+			dim0 < 1 ||
+			!isSafeInteger(dim1) ||
+			dim1 < 1
+		) {
+			throw new LearnError(
+				`The PEFT tensor ${quoteFaultText(tensor.name)} has extents [${tensor.dimensions.join(', ')}]; LoRA tensors are 2D with positive extents.`,
+				{ code: 'FORMAT', context: { name: tensor.name, dimensions: tensor.dimensions } },
+			)
+		}
+		if (languageModel !== undefined) languageModelFlags.push(true)
+		if (!PEFT_TARGET_SPECS[target].families.includes('llama')) qwenOnlyFlags.push(true)
+		const name = `blk.${layer}.${target}.weight`
+		const prior = grouped.get(name)
+		if ((side === 'A' && prior?.a !== undefined) || (side === 'B' && prior?.b !== undefined)) {
+			throw new LearnError(
+				`The PEFT adapter holds a duplicate lora_${side} tensor for ${quoteFaultText(name)}.`,
+				{ code: 'FORMAT', context: { name, side } },
+			)
+		}
+		grouped.set(name, {
+			layer,
+			target,
+			...(prior?.a === undefined ? {} : { a: prior.a }),
+			...(prior?.b === undefined ? {} : { b: prior.b }),
+			...(side === 'A' ? { a: tensor } : { b: tensor }),
+		})
+	}
+	const family: ArchitectureFamily =
+		options.architecture?.family ??
+		options.family ??
+		(languageModelFlags.length > 0 || qwenOnlyFlags.length > 0 ? 'qwen35' : 'llama')
+	if (family === 'llama' && (languageModelFlags.length > 0 || qwenOnlyFlags.length > 0)) {
+		throw new LearnError(
+			'The PEFT adapter contains Qwen3.5 prefix or Gated DeltaNet targets incompatible with llama.',
+			{ code: 'BINDING', context: { family } },
+		)
+	}
+	const ordered = [...grouped.entries()].toSorted(
+		([, left], [, right]) =>
+			left.layer - right.layer ||
+			ADAPTER_TARGETS.indexOf(left.target) - ADAPTER_TARGETS.indexOf(right.target),
+	)
+	const pairs: AdapterPair[] = []
+	for (const [name, entry] of ordered) {
+		if (entry.a === undefined || entry.b === undefined) {
+			throw new LearnError(
+				`The PEFT adapter pair ${quoteFaultText(name)} is incomplete; every LoRA target requires both lora_A and lora_B.`,
+				{ code: 'FORMAT', context: { name } },
+			)
+		}
+		const [columns, rankA] = entry.a.dimensions
+		const [rankB, rows] = entry.b.dimensions
+		if (
+			columns === undefined ||
+			rankA === undefined ||
+			rankB === undefined ||
+			rows === undefined ||
+			rankA !== rankB ||
+			rankA !== config.r
+		) {
+			throw new LearnError(
+				`The PEFT adapter pair ${quoteFaultText(name)} has ranks (${String(rankA)}, ${String(rankB)}) disagreeing with config r=${config.r}.`,
+				{ code: 'FORMAT', context: { name, rankA, rankB, expected: config.r } },
+			)
+		}
+		const down = widenTensor(
+			weights.subarray(
+				dataStart + entry.a.offset,
+				dataStart + entry.a.offset + computeTensorBytes(entry.a),
+			),
+			entry.a.format,
+		)
+		const up = widenTensor(
+			weights.subarray(
+				dataStart + entry.b.offset,
+				dataStart + entry.b.offset + computeTensorBytes(entry.b),
+			),
+			entry.b.format,
+		)
+		if (!down.every(Number.isFinite) || !up.every(Number.isFinite)) {
+			throw new LearnError(
+				`The PEFT adapter pair ${quoteFaultText(name)} holds a non-finite weight value.`,
+				{ code: 'FORMAT', context: { name } },
+			)
+		}
+		const spec = ADAPTER_TARGET_SPECS[entry.target]
+		const rawPair: AdapterPair = {
+			name,
+			layer: entry.layer,
+			group: spec.group,
+			slot: spec.slot,
+			target: entry.target,
+			columns,
+			rows,
+			rank: rankA,
+			alpha: config.lora_alpha,
+			down,
+			up,
+		}
+		pairs.push(permuteDeltaPair(rawPair, options.architecture, true))
+	}
+	const ownedBytes = new Uint8Array(weights)
+	const digest = await digestBytes(ownedBytes)
+	checkSignal(options.signal, 'The PEFT adapter read')
+	const adapterOptions: AdapterOptions = {
+		digest,
+		family,
+		alpha: config.lora_alpha,
+		...(options.base === undefined ? {} : { base: options.base }),
+		pairs: Object.freeze(pairs),
+	}
+	if (options.architecture !== undefined) {
+		checkAdapterBinding(new Adapter(adapterOptions), options.architecture)
+	}
+	return adapterOptions
+}
+
+/**
+ * Converts a GGUF v3 LoRA adapter into a Hugging Face `PEFTBundle`.
+ *
+ * @remarks
+ * Reads the GGUF adapter through `@orkestrel/learn`'s `readAdapter`, checks optional family and
+ * architecture binding, applies the inverse 4B value-head permutation when `options.architecture`
+ * has `delta.values !== delta.keys`, and serializes `adapter_config.json` and
+ * `adapter_model.safetensors`.
+ *
+ * @param source - The GGUF v3 LoRA adapter byte source or byte array
+ * @param options - Optional conversion family, architecture, and abort signal
+ * @returns The converted `PEFTBundle`
+ *
+ * @example
+ * ```ts
+ * const bundle = await ggufToPEFT(ggufBytes)
+ * ```
+ */
+export async function ggufToPEFT(
+	source: ByteSourceInterface | Uint8Array,
+	options: PEFTConversionOptions = {},
+): Promise<PEFTBundle> {
+	checkSignal(options.signal, 'The GGUF-to-PEFT conversion')
+	const byteSource: ByteSourceInterface = isUint8Array(source)
+		? new MemorySource(new Uint8Array(source))
+		: source
+	const adapterOptions = await readAdapter(byteSource, options.signal)
+	return buildAdapterPEFT(adapterOptions, options)
+}
+
+/**
+ * Converts a Hugging Face `PEFTBundle` into GGUF v3 LoRA adapter bytes.
+ *
+ * @remarks
+ * Validates `bundle.config` and `bundle.weights` through `readAdapterPEFT`, applies the 4B
+ * value-head permutation when `options.architecture` has `delta.values !== delta.keys`, and
+ * serializes canonical `F32` GGUF v3 LoRA bytes through `buildAdapterGGUF`.
+ *
+ * @param bundle - The PEFT configuration and safetensors weights
+ * @param options - Optional conversion family, architecture, base digest, and abort signal
+ * @returns The serialized GGUF v3 LoRA adapter bytes
+ *
+ * @example
+ * ```ts
+ * const ggufBytes = await peftToGGUF(bundle, { family: 'llama' })
+ * ```
+ */
+export async function peftToGGUF(
+	bundle: PEFTBundle,
+	options: PEFTConversionOptions = {},
+): Promise<Uint8Array<ArrayBuffer>> {
+	const adapterOptions = await readAdapterPEFT(bundle, options)
+	return buildAdapterGGUF(adapterOptions)
+}
+
+/**
+ * Streams an async chunk iterable into a `ByteSinkInterface`, closing on completion and aborting
+ * the sink on error or signal cancellation.
+ *
+ * @remarks
+ * Returns the total number of bytes written. Thrown with the `ARGUMENT` code when `sink` fails
+ * `isByteSink`, and with the `ABORT` code when `signal` aborts.
+ *
+ * @param chunks - The async iterable of byte chunks to write
+ * @param sink - The destination byte sink
+ * @param signal - Cancels the write between chunks
+ * @returns Total bytes written to `sink`
+ *
+ * @example
+ * ```ts
+ * const written = await writeByteSink(mergeGGUF({ source, adapter }), sink)
+ * ```
+ */
+export async function writeByteSink(
+	chunks: AsyncIterable<Uint8Array>,
+	sink: ByteSinkInterface,
+	signal?: AbortSignal,
+): Promise<number> {
+	if (!isByteSink(sink)) {
+		throw new LearnError('The destination must implement ByteSinkInterface.', { code: 'ARGUMENT' })
+	}
+	checkSignal(signal, 'The byte sink write')
+	const sizes: number[] = []
+	try {
+		for await (const chunk of chunks) {
+			checkSignal(signal, 'The byte sink write')
+			await sink.write(chunk)
+			sizes.push(chunk.byteLength)
+		}
+		checkSignal(signal, 'The byte sink write')
+		await sink.close()
+	} catch (error) {
+		await attempt(() => sink.abort?.(error))
+		throw error
+	}
+	return sizes.reduce((sum, length) => sum + length, 0)
+}
+
+/**
+ * Reads only the safetensors JSON header from a `ByteSourceInterface` without buffering the tensor
+ * payload bytes.
+ *
+ * @remarks
+ * Validates the 8-byte little-endian header length, the `SAFETENSORS_HEADER_LIMIT` ceiling,
+ * well-formed UTF-8 JSON, every tensor descriptor through `@orkestrel/learn`'s `readSafetensorsEntry`,
+ * and non-overlapping byte ranges through `findTensorOverlap`.
+ *
+ * @param source - The safetensors byte source
+ * @param signal - Cancels the header read; rejects with the `ABORT` code
+ * @returns The parsed tensor descriptors, the data section start offset, and optional string metadata
+ *
+ * @example
+ * ```ts
+ * const header = await readSafetensorsHeader(source)
+ * header.tensors.length // tensor count
+ * ```
+ */
+export async function readSafetensorsHeader(
+	source: ByteSourceInterface,
+	signal?: AbortSignal,
+): Promise<{
+	readonly tensors: readonly SafetensorsTensor[]
+	readonly offset: number
+	readonly metadata?: Readonly<Record<string, string>>
+}> {
+	checkSignal(signal, 'The safetensors header read')
+	if (source.size < 8) {
+		throw new LearnError(
+			`The safetensors file holds ${source.size} bytes, fewer than its 8-byte header length.`,
+			{ code: 'FORMAT', context: { size: source.size } },
+		)
+	}
+	const prefix = await source.read(0, 8, signal)
+	const declared = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength).getBigUint64(
+		0,
+		true,
+	)
+	const maxLength = Math.min(SAFETENSORS_HEADER_LIMIT, source.size - 8)
+	if (declared > BigInt(maxLength)) {
+		throw new LearnError(
+			`The safetensors header declares ${declared} bytes, past the file or the ${SAFETENSORS_HEADER_LIMIT}-byte limit.`,
+			{ code: 'FORMAT', context: { length: String(declared) } },
+		)
+	}
+	const headerLength = Number(declared)
+	const headerBytes = await source.read(8, headerLength, signal)
+	const decoded = attempt(() => new TextDecoder('utf-8', { fatal: true }).decode(headerBytes))
+	if (!decoded.success) {
+		throw new LearnError('The safetensors header is not well-formed UTF-8.', { code: 'FORMAT' })
+	}
+	const parsed = parseJSON(decoded.value)
+	if (!isRecord(parsed)) {
+		throw new LearnError('The safetensors header must be a JSON object.', { code: 'FORMAT' })
+	}
+	const dataStart = 8 + headerLength
+	const available = source.size - dataStart
+	const rawMetadata = Object.hasOwn(parsed, '__metadata__') ? parsed['__metadata__'] : undefined
+	if (
+		rawMetadata !== undefined &&
+		(!isRecord(rawMetadata) || !Object.values(rawMetadata).every(isString))
+	) {
+		throw new LearnError('The safetensors __metadata__ member must map strings to strings.', {
+			code: 'FORMAT',
+		})
+	}
+	const metadata =
+		rawMetadata === undefined
+			? undefined
+			: Object.fromEntries(
+					Object.entries(rawMetadata).filter((entry): entry is [string, string] =>
+						isString(entry[1]),
+					),
+				)
+	const tensors = Object.entries(parsed)
+		.filter(([name]) => name !== '__metadata__')
+		.map(([name, entry]) => readSafetensorsEntry(name, entry, available))
+	const overlap = findTensorOverlap(tensors)
+	if (overlap !== undefined) {
+		throw new LearnError(
+			`The safetensors entry ${quoteFaultText(overlap.name)} overlaps another entry.`,
+			{ code: 'FORMAT', context: { name: overlap.name } },
+		)
+	}
+	return {
+		tensors,
+		offset: dataStart,
+		...(metadata === undefined ? {} : { metadata }),
+	}
+}
+
+/**
+ * Streams a LoRA-merged safetensors file from a base safetensors `ByteSourceInterface` and an
+ * `AdapterInterface`, never holding the base file in memory.
+ *
+ * @remarks
+ * Reads only the base header, checks all adapter bindings before yielding any byte, emits the
+ * output safetensors header upfront, copies untargeted tensors (and all tensors when effective
+ * scale is `0`) in `chunk`-byte slices, and widens and merges targeted tensors in `strip`-row
+ * strips preserving each tensor's base dtype (`F32`, `F16`, or `BF16`). Checks `signal` between
+ * slices and strips.
+ *
+ * @param options - The base byte source, adapter, optional architecture/base/scale, slice sizes, and signal
+ * @returns An async generator yielding merged safetensors file chunks
+ *
+ * @example
+ * ```ts
+ * for await (const chunk of mergeSafetensors({ source, adapter })) {
+ * 	await sink.write(chunk)
+ * }
+ * ```
+ */
+export async function* mergeSafetensors(
+	options: MergeSafetensorsOptions,
+): AsyncGenerator<Uint8Array<ArrayBuffer>, void, void> {
+	const { source, adapter, architecture, base, signal } = options
+	checkSignal(signal, 'The safetensors merge')
+	const scale = options.scale ?? adapter.scale
+	if (!isFiniteNumber(scale)) {
+		throw new LearnError(`The merge scale ${scale} must be a finite number.`, {
+			code: 'ARGUMENT',
+			context: { scale },
+		})
+	}
+	const chunkBytes = options.chunk ?? MERGE_CHUNK_BYTES
+	if (!isSafeInteger(chunkBytes) || chunkBytes < 1) {
+		throw new LearnError(`The merge chunk size ${chunkBytes} must be a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { chunk: chunkBytes },
+		})
+	}
+	const stripRows = options.strip ?? MERGE_ROW_STRIP
+	if (!isSafeInteger(stripRows) || stripRows < 1) {
+		throw new LearnError(`The merge strip height ${stripRows} must be a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { strip: stripRows },
+		})
+	}
+	if (base !== undefined && adapter.base !== undefined && adapter.base !== base) {
+		throw new LearnError(
+			`The adapter binds to base ${quoteFaultText(adapter.base)}; the safetensors base is ${quoteFaultText(base)}.`,
+			{ code: 'BINDING', context: { base: adapter.base, expected: base } },
+		)
+	}
+	if (architecture !== undefined) {
+		checkAdapterBinding(adapter, architecture, base)
+	}
+	const header = await readSafetensorsHeader(source, signal)
+	const byName = new Map<string, SafetensorsTensor>(
+		header.tensors.map((tensor) => [tensor.name, tensor]),
+	)
+	const targeted = new Map<string, AdapterPair>()
+	for (const rawPair of adapter.pairs) {
+		const spec = PEFT_TARGET_SPECS[rawPair.target]
+		if (!spec.families.includes(adapter.family)) {
+			throw new LearnError(
+				`The LoRA target ${quoteFaultText(rawPair.target)} is not admitted by family ${quoteFaultText(adapter.family)}.`,
+				{ code: 'BINDING', context: { target: rawPair.target, family: adapter.family } },
+			)
+		}
+		const canonicalName =
+			adapter.family === 'qwen35'
+				? `${PEFT_BASE_QWEN35_PREFIX}${rawPair.layer}.${spec.module}.weight`
+				: `${PEFT_BASE_LAYERS_PREFIX}${rawPair.layer}.${spec.module}.weight`
+		const aliasName = `${PEFT_BASE_LAYERS_PREFIX}${rawPair.layer}.${spec.module}.weight`
+		const matched =
+			byName.get(canonicalName) ?? (adapter.family === 'qwen35' ? byName.get(aliasName) : undefined)
+		if (matched === undefined) {
+			throw new LearnError(
+				`The base safetensors file lacks target tensor ${quoteFaultText(canonicalName)}.`,
+				{ code: 'BINDING', context: { name: canonicalName, pair: rawPair.name } },
+			)
+		}
+		const [columns, rows] = matched.dimensions
+		if (matched.dimensions.length !== 2 || columns !== rawPair.columns || rows !== rawPair.rows) {
+			throw new LearnError(
+				`The adapter pair ${quoteFaultText(rawPair.name)} has shape [${rawPair.columns}, ${rawPair.rows}]; the base tensor ${quoteFaultText(matched.name)} has [${matched.dimensions.join(', ')}].`,
+				{
+					code: 'BINDING',
+					context: {
+						name: matched.name,
+						dimensions: [rawPair.columns, rawPair.rows],
+						expected: matched.dimensions,
+					},
+				},
+			)
+		}
+		targeted.set(matched.name, permuteDeltaPair(rawPair, architecture, false))
+	}
+	const headerEntries: Array<readonly [string, unknown]> = []
+	if (header.metadata !== undefined && Object.keys(header.metadata).length > 0) {
+		headerEntries.push(['__metadata__', header.metadata])
+	}
+	let outOffset = 0
+	for (let index = 0; index < header.tensors.length; index += 1) {
+		const tensor = header.tensors[index]
+		if (tensor === undefined) continue
+		const byteLength = computeTensorBytes(tensor)
+		headerEntries.push([
+			tensor.name,
+			{
+				dtype: tensor.format,
+				shape: tensor.dimensions.toReversed(),
+				data_offsets: [outOffset, outOffset + byteLength],
+			},
+		])
+		outOffset += byteLength
+	}
+	const headerBytes = UTF8_ENCODER.encode(JSON.stringify(Object.fromEntries(headerEntries)))
+	if (headerBytes.byteLength > SAFETENSORS_HEADER_LIMIT) {
+		throw new LearnError(
+			`The merged safetensors header spans ${headerBytes.byteLength} bytes, past the ${SAFETENSORS_HEADER_LIMIT}-byte limit.`,
+			{ code: 'FORMAT', context: { length: headerBytes.byteLength } },
+		)
+	}
+	const lengthPrefix = new Uint8Array(8)
+	new DataView(lengthPrefix.buffer).setBigUint64(0, BigInt(headerBytes.byteLength), true)
+	yield lengthPrefix
+	yield headerBytes
+	for (const tensor of header.tensors) {
+		checkSignal(signal, 'The safetensors merge')
+		const pair = scale === 0 ? undefined : targeted.get(tensor.name)
+		const srcStart = header.offset + tensor.offset
+		const totalBytes = computeTensorBytes(tensor)
+		if (pair === undefined) {
+			for (let pos = 0; pos < totalBytes; pos += chunkBytes) {
+				checkSignal(signal, 'The safetensors merge')
+				const sliceLength = Math.min(chunkBytes, totalBytes - pos)
+				yield await source.read(srcStart + pos, sliceLength, signal)
+			}
+			continue
+		}
+		const factor = scale * (pair.alpha / pair.rank)
+		const rowBytes = pair.columns * GGUF_BLOCKS[tensor.format].bytes
+		for (let rowStart = 0; rowStart < pair.rows; rowStart += stripRows) {
+			checkSignal(signal, 'The safetensors merge')
+			const rowCount = Math.min(stripRows, pair.rows - rowStart)
+			const rawStrip = await source.read(
+				srcStart + rowStart * rowBytes,
+				rowCount * rowBytes,
+				signal,
+			)
+			const widened = widenTensor(rawStrip, tensor.format)
+			const merged = addLoRAStrip(widened, pair, rowStart, rowCount, factor)
+			yield encodeSafetensorsValues(merged, tensor.format)
+		}
+	}
+}
+
+/**
+ * Streams a LoRA-merged GGUF v3 file from a base GGUF `ByteSourceInterface` and an
+ * `AdapterInterface`, keeping untargeted quantized tensors unchanged and memory strictly bounded.
+ *
+ * @remarks
+ * Reads only the base GGUF header through `@orkestrel/learn`'s `readGGUF`, validates architecture
+ * and adapter binding through `checkAdapterBinding` before yielding any byte, copies all metadata
+ * verbatim, streams untargeted quantized tensors (`Q8_0`, `Q4_K`, `Q6_K`, `Q5_0`, and float
+ * formats) byte-for-byte unchanged in `chunk`-byte slices, and widens and merges targeted tensors
+ * row-strip by row-strip into `format` (`'F32'` default, or `'BF16'`) aligned to the file's GGUF
+ * alignment. When effective scale is `0`, every tensor streams verbatim with its original format.
+ *
+ * @param options - The base byte source, adapter, output format, optional base/scale, slice sizes, and signal
+ * @returns An async generator yielding merged GGUF v3 file chunks
+ *
+ * @example
+ * ```ts
+ * for await (const chunk of mergeGGUF({ source, adapter, format: 'F32' })) {
+ * 	await sink.write(chunk)
+ * }
+ * ```
+ */
+export async function* mergeGGUF(
+	options: MergeGGUFOptions,
+): AsyncGenerator<Uint8Array<ArrayBuffer>, void, void> {
+	const { source, adapter, base, signal } = options
+	checkSignal(signal, 'The GGUF merge')
+	const format: MergeGGUFFormat = options.format ?? 'F32'
+	if (!isMergeGGUFFormat(format)) {
+		throw new LearnError(
+			`The GGUF merge format ${quoteFaultText(String(format))} must be "F32" or "BF16".`,
+			{ code: 'ARGUMENT', context: { format } },
+		)
+	}
+	const scale = options.scale ?? adapter.scale
+	if (!isFiniteNumber(scale)) {
+		throw new LearnError(`The merge scale ${scale} must be a finite number.`, {
+			code: 'ARGUMENT',
+			context: { scale },
+		})
+	}
+	const chunkBytes = options.chunk ?? MERGE_CHUNK_BYTES
+	if (!isSafeInteger(chunkBytes) || chunkBytes < 1) {
+		throw new LearnError(`The merge chunk size ${chunkBytes} must be a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { chunk: chunkBytes },
+		})
+	}
+	const stripRows = options.strip ?? MERGE_ROW_STRIP
+	if (!isSafeInteger(stripRows) || stripRows < 1) {
+		throw new LearnError(`The merge strip height ${stripRows} must be a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { strip: stripRows },
+		})
+	}
+	const header = await readGGUF(source, signal)
+	const architecture = readArchitecture(header.metadata)
+	checkAdapterBinding(adapter, architecture, base)
+	const alignment = resolveAlignment(header.metadata.get(GGUF_KEYS.alignment)) ?? GGUF_ALIGNMENT
+	const byName = new Map<string, GGUFTensor>(header.tensors.map((tensor) => [tensor.name, tensor]))
+	const targeted = new Map<string, AdapterPair>()
+	for (const pair of adapter.pairs) {
+		const baseTensor = byName.get(pair.name)
+		if (baseTensor === undefined) {
+			throw new LearnError(`The base GGUF file lacks target tensor ${quoteFaultText(pair.name)}.`, {
+				code: 'BINDING',
+				context: { name: pair.name },
+			})
+		}
+		if (
+			baseTensor.dimensions.length !== 2 ||
+			baseTensor.dimensions[0] !== pair.columns ||
+			baseTensor.dimensions[1] !== pair.rows
+		) {
+			throw new LearnError(
+				`The adapter pair ${quoteFaultText(pair.name)} has shape [${pair.columns}, ${pair.rows}]; the base GGUF tensor has [${baseTensor.dimensions.join(', ')}].`,
+				{
+					code: 'BINDING',
+					context: {
+						name: pair.name,
+						dimensions: [pair.columns, pair.rows],
+						expected: baseTensor.dimensions,
+					},
+				},
+			)
+		}
+		if (!MERGE_SOURCE_FORMATS.includes(baseTensor.format)) {
+			throw new LearnError(
+				`The targeted base GGUF tensor ${quoteFaultText(pair.name)} uses unsupported format ${quoteFaultText(baseTensor.format)}.`,
+				{ code: 'UNSUPPORTED', context: { name: pair.name, format: baseTensor.format } },
+			)
+		}
+		const block = GGUF_BLOCKS[baseTensor.format]
+		if (pair.columns % block.elements !== 0) {
+			throw new LearnError(
+				`The targeted base GGUF tensor ${quoteFaultText(pair.name)} has width ${pair.columns}, not divisible by ${block.elements}.`,
+				{
+					code: 'FORMAT',
+					context: { name: pair.name, columns: pair.columns, block: block.elements },
+				},
+			)
+		}
+		targeted.set(pair.name, pair)
+	}
+	const outTensors: GGUFTensor[] = []
+	let outOffset = 0
+	for (let index = 0; index < header.tensors.length; index += 1) {
+		const tensor = header.tensors[index]
+		if (tensor === undefined) continue
+		const nextFormat = scale !== 0 && targeted.has(tensor.name) ? format : tensor.format
+		const next: GGUFTensor = {
+			name: tensor.name,
+			dimensions: tensor.dimensions,
+			format: nextFormat,
+			offset: outOffset,
+		}
+		outTensors.push(next)
+		outOffset = alignOffset(outOffset + computeTensorBytes(next), alignment)
+	}
+	const headerRaw = joinBytes([
+		encodeGGUFNumbers('uint32', [GGUF_MAGIC, GGUF_VERSION]),
+		encodeGGUFBigInts('uint64', [BigInt(outTensors.length), BigInt(header.metadata.size)]),
+		...Array.from(header.metadata, ([key, value]) =>
+			joinBytes([encodeGGUFString(key), encodeGGUFValue(value)]),
+		),
+		...outTensors.map((tensor) => encodeGGUFTensor(tensor)),
+	])
+	const headerPadded = alignOffset(headerRaw.length, alignment)
+	yield headerRaw
+	if (headerPadded > headerRaw.length) {
+		yield new Uint8Array(headerPadded - headerRaw.length)
+	}
+	for (let index = 0; index < header.tensors.length; index += 1) {
+		checkSignal(signal, 'The GGUF merge')
+		const srcTensor = header.tensors[index]
+		const outTensor = outTensors[index]
+		if (srcTensor === undefined || outTensor === undefined) continue
+		const srcStart = header.offset + srcTensor.offset
+		const pair = scale === 0 ? undefined : targeted.get(srcTensor.name)
+		const outBytes = computeTensorBytes(outTensor)
+		if (pair === undefined) {
+			const srcBytes = computeTensorBytes(srcTensor)
+			for (let pos = 0; pos < srcBytes; pos += chunkBytes) {
+				checkSignal(signal, 'The GGUF merge')
+				const sliceLength = Math.min(chunkBytes, srcBytes - pos)
+				yield await source.read(srcStart + pos, sliceLength, signal)
+			}
+		} else {
+			const factor = scale * (pair.alpha / pair.rank)
+			const block = GGUF_BLOCKS[srcTensor.format]
+			const rowBytes = (pair.columns / block.elements) * block.bytes
+			for (let rowStart = 0; rowStart < pair.rows; rowStart += stripRows) {
+				checkSignal(signal, 'The GGUF merge')
+				const rowCount = Math.min(stripRows, pair.rows - rowStart)
+				const rawStrip = await source.read(
+					srcStart + rowStart * rowBytes,
+					rowCount * rowBytes,
+					signal,
+				)
+				const widened = widenTensor(rawStrip, srcTensor.format)
+				const merged = addLoRAStrip(widened, pair, rowStart, rowCount, factor)
+				yield encodeSafetensorsValues(merged, format)
+			}
+		}
+		const pad = alignOffset(outBytes, alignment) - outBytes
+		if (pad > 0) yield new Uint8Array(pad)
+	}
 }

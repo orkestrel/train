@@ -1,5 +1,6 @@
 import type { PluginOption, UserConfig } from 'vite'
 import { mergeConfig } from 'vite'
+import { existsSync } from 'node:fs'
 import { playwright } from '@vitest/browser-playwright'
 import { defaultExclude, defineConfig } from 'vitest/config'
 import manifest from './package.json' with { type: 'json' }
@@ -347,6 +348,38 @@ export function guides(override?: UserConfig): UserConfig {
 	return mergeOverride(project, override)
 }
 
+// The caller prepares each live external service before its project. `tests/setupServices.ts`
+// verifies readiness, `tests/setup<Service>.ts` adds one service's own setup where the file
+// exists, and no service project runs in `npm test`, because a real service answers it.
+// Vitest calls each registered factory with its invocation, so each service registers the
+// factory after this one that names it.
+export function service(name: string, override?: UserConfig): UserConfig {
+	const own = `tests/setup${name.charAt(0).toUpperCase()}${name.slice(1)}.ts`
+	const project: UserConfig = {
+		resolve,
+		test: {
+			name: { label: `service:${name}`, color: 'red' },
+			include: [`tests/services/${name}/**/*.test.ts`],
+			setupFiles: [
+				'./tests/setup.ts',
+				'./tests/setupServices.ts',
+				...(existsSync(resolveWorkspacePath(own)) ? [`./${own}`] : []),
+			],
+			environment: 'node',
+			browser: { enabled: false },
+			testTimeout: 120_000,
+			hookTimeout: 120_000,
+			fileParallelism: false,
+			sequence: { groupOrder: 1 },
+		},
+	}
+	return mergeOverride(project, override)
+}
+
+export function serviceOllama(override?: UserConfig): UserConfig {
+	return service('ollama', override)
+}
+
 export function distribution(override?: UserConfig): UserConfig {
 	const project: UserConfig = {
 		resolve,
@@ -430,6 +463,7 @@ export default defineConfig({
 			config,
 			setup,
 			guides,
+			serviceOllama,
 			distribution,
 			probe,
 			benchBrowser,

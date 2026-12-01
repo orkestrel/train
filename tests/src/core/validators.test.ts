@@ -1,8 +1,12 @@
 import {
+	isByteSink,
 	isCheckpoint,
 	isCheckpointId,
 	isCheckpointMode,
 	isCheckpointTarget,
+	isMergeGGUFFormat,
+	isPEFTBundle,
+	isPEFTConfig,
 	isTrainerRow,
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
@@ -260,5 +264,81 @@ describe('isCheckpoint', () => {
 			},
 		})
 		expect(isCheckpoint(value)).toBe(false)
+	})
+})
+
+describe('isPEFTConfig', () => {
+	const validConfig = {
+		peft_type: 'LORA',
+		r: 4,
+		lora_alpha: 8,
+		target_modules: ['q_proj', 'v_proj'],
+		bias: 'none',
+		use_rslora: false,
+		use_dora: false,
+		task_type: 'CAUSAL_LM',
+	}
+
+	it('accepts valid standard LoRA configurations with or without optional fields', () => {
+		expect(isPEFTConfig(validConfig)).toBe(true)
+		expect(
+			isPEFTConfig({
+				peft_type: 'LORA',
+				r: 2,
+				lora_alpha: 4,
+				target_modules: ['q_proj'],
+				bias: 'none',
+			}),
+		).toBe(true)
+	})
+
+	it.for([
+		['non-object', 'LORA'],
+		['non-LoRA peft_type', { ...validConfig, peft_type: 'IA3' }],
+		['use_rslora enabled', { ...validConfig, use_rslora: true }],
+		['use_dora enabled', { ...validConfig, use_dora: true }],
+		['non-none bias', { ...validConfig, bias: 'all' }],
+		['zero rank', { ...validConfig, r: 0 }],
+		['non-positive alpha', { ...validConfig, lora_alpha: 0 }],
+		['empty target_modules', { ...validConfig, target_modules: [] }],
+		['non-string task_type', { ...validConfig, task_type: 7 }],
+	] as const)('refuses PEFT configuration with %s', ([, candidate]) => {
+		expect(isPEFTConfig(candidate)).toBe(false)
+	})
+})
+
+describe('isPEFTBundle', () => {
+	it('accepts a valid PEFT bundle and refuses malformed shapes', () => {
+		const config = {
+			peft_type: 'LORA',
+			r: 4,
+			lora_alpha: 8,
+			target_modules: ['q_proj'],
+			bias: 'none',
+		}
+		expect(isPEFTBundle({ config, weights: new Uint8Array(8) })).toBe(true)
+		expect(isPEFTBundle({ config, weights: 'not-bytes' })).toBe(false)
+		expect(isPEFTBundle({ config: { ...config, bias: 'all' }, weights: new Uint8Array(8) })).toBe(
+			false,
+		)
+	})
+})
+
+describe('isMergeGGUFFormat', () => {
+	it('accepts F32 and BF16 and refuses other formats', () => {
+		expect(isMergeGGUFFormat('F32')).toBe(true)
+		expect(isMergeGGUFFormat('BF16')).toBe(true)
+		expect(isMergeGGUFFormat('F16')).toBe(false)
+		expect(isMergeGGUFFormat('Q8_0')).toBe(false)
+	})
+})
+
+describe('isByteSink', () => {
+	it('accepts objects implementing write and close with optional abort and refuses invalid values', () => {
+		expect(isByteSink({ write() {}, close() {} })).toBe(true)
+		expect(isByteSink({ write() {}, close() {}, abort() {} })).toBe(true)
+		expect(isByteSink({ write() {}, close() {}, abort: 'bad' })).toBe(false)
+		expect(isByteSink({ write() {} })).toBe(false)
+		expect(isByteSink(null)).toBe(false)
 	})
 })

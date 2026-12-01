@@ -1,20 +1,35 @@
 import type { JudgeAnswer, JudgeQuestion, Judgment, ScoreQuestion } from '@orkestrel/agent'
 import type {
+	AdapterInterface,
+	AdapterPair,
+	AdapterTarget,
 	Architecture,
 	ARCHITECTURE_KEYS,
 	BackboneInterface,
 	Calibration,
 	Digest,
 	GenerationResult,
+	GGUFTensor,
 	GGUFValue,
 	HeadWeights,
+	SafetensorsFormat,
 	ThreadHostInterface,
 	ThreadSetup,
 } from '@orkestrel/learn'
-import type { AdamState, FeatureMatrix, FitJob, FitterContext, TrainerRow } from '@src/core'
+import type {
+	AdamState,
+	FeatureMatrix,
+	FitJob,
+	FitterContext,
+	SafetensorsWriteEntry,
+	TrainerRow,
+} from '@src/core'
 import { collectQuestionKeys } from '@orkestrel/agent'
 import { seededRandom } from '@orkestrel/contract'
 import {
+	Adapter,
+	ADAPTER_TARGET_SPECS,
+	ADAPTER_TARGETS,
 	alignOffset,
 	BLOCK_TENSORS,
 	buildByteTable,
@@ -25,8 +40,13 @@ import {
 	GGUF_ALIGNMENT,
 	GGUF_KEYS,
 	isLearnError,
+	joinBytes,
 	LearnError,
+	narrowHalf,
+	readGGUFHeader,
 	renderArchitectureKey,
+	widenHalf,
+	widenTensor,
 } from '@orkestrel/learn'
 import {
 	ADAM_EPSILON,
@@ -34,13 +54,18 @@ import {
 	ADAM_SECOND,
 	buildFeatureMatrix,
 	buildHeadWeights,
+	buildSafetensors,
 	computeClassWeights,
 	computeErrors,
 	computeLogistic,
 	computeOutputs,
 	computeStandard,
+	encodeSafetensorsValues,
 	FIT_RATE,
 	FIT_STEPS,
+	PEFT_BASE_LAYERS_PREFIX,
+	PEFT_BASE_QWEN35_PREFIX,
+	PEFT_TARGET_SPECS,
 } from '@src/core'
 
 /** Pairs a training row with the feature a table backbone returns for its state. */
@@ -652,10 +677,10 @@ export function computeCalibrationLoss(
  * @param after - Receives each consumed chunk's index
  * @returns The chunks, as an async iterable
  */
-export async function* iterateChunks(
-	chunks: readonly string[],
+export async function* iterateChunks<T = string>(
+	chunks: readonly T[],
 	after?: (index: number) => void,
-): AsyncGenerator<string> {
+): AsyncGenerator<T> {
 	for (const [index, chunk] of chunks.entries()) {
 		yield chunk
 		after?.(index)
@@ -1163,4 +1188,261 @@ export function fitBaselineHead(
 		return stepBaselineAdam(state, gradient, step, FIT_RATE)
 	}, start)
 	return buildHeadWeights(fitted.model, standard, classes)
+}
+
+/**
+ * Holds a tiny equal-head Qwen3.5 architecture (`keys === values`) modeling 0.8B and 2B identity
+ * head permutation.
+ */
+export const TINY_QWEN35_EQUAL_ARCHITECTURE: Architecture = Object.freeze({
+	family: 'qwen35',
+	dimension: 16,
+	layers: 2,
+	queries: 2,
+	groups: 1,
+	head: 8,
+	rotary: 4,
+	width: 32,
+	vocabulary: 256,
+	theta: 10_000,
+	epsilon: Math.fround(1e-6),
+	delta: Object.freeze({ interval: 2, keys: 2, values: 2, head: 4, taps: 4 }),
+})
+
+/**
+ * Holds a compact Qwen3.5 4B head-ratio architecture (`keys = 16, values = 32`) for fast
+ * rectangular rank-4 bijection and permutation proofs.
+ */
+export const QWEN35_4B_SAMPLE_ARCHITECTURE: Architecture = Object.freeze({
+	family: 'qwen35',
+	dimension: 32,
+	layers: 2,
+	queries: 2,
+	groups: 1,
+	head: 8,
+	rotary: 4,
+	width: 48,
+	vocabulary: 256,
+	theta: 10_000,
+	epsilon: Math.fround(1e-6),
+	delta: Object.freeze({ interval: 2, keys: 16, values: 32, head: 4, taps: 4 }),
+})
+
+/**
+ * Holds a tiny Llama architecture whose linear widths are multiples of 32 so `Q8_0` quantization
+ * applies cleanly to every 2D weight tensor.
+ */
+export const TINY_Q80_ARCHITECTURE: Architecture = Object.freeze({
+	family: 'llama',
+	dimension: 32,
+	layers: 2,
+	queries: 4,
+	groups: 2,
+	head: 8,
+	rotary: 8,
+	width: 64,
+	vocabulary: 256,
+	theta: 10_000,
+	epsilon: Math.fround(1e-5),
+})
+
+/**
+ * Builds a deterministic seeded `Adapter` matching every eligible target (or a requested subset)
+ * across an `Architecture`.
+ */
+export function buildSampleAdapter(
+	architecture: Architecture,
+	options: {
+		readonly rank?: number
+		readonly alpha?: number
+		readonly seed?: number
+		readonly base?: Digest
+		readonly scale?: number
+		readonly targets?: readonly AdapterTarget[]
+	} = {},
+): AdapterInterface {
+	const rank = options.rank ?? 4
+	const alpha = options.alpha ?? rank * 2
+	const random = seededRandom(options.seed ?? 4201)
+	const mixers = computeMixers(architecture)
+	const pairs: AdapterPair[] = []
+	for (let layer = 0; layer < architecture.layers; layer += 1) {
+		const mixer = mixers[layer]
+		const eligible = ADAPTER_TARGETS.filter((target) => {
+			if (options.targets !== undefined && !options.targets.includes(target)) return false
+			const spec = ADAPTER_TARGET_SPECS[target]
+			if (!PEFT_TARGET_SPECS[target].families.includes(architecture.family)) return false
+			if (spec.group === 'attention' && mixer !== 'attention') return false
+			if (spec.group === 'delta' && mixer !== 'delta') return false
+			return true
+		})
+		for (const target of eligible) {
+			const [columns, rows] = computeTensorDimensions(`${target}.weight`, architecture)
+			if (columns === undefined || rows === undefined) continue
+			const spec = ADAPTER_TARGET_SPECS[target]
+			const down = Float32Array.from({ length: rank * columns }, () =>
+				Math.fround((random() - 0.5) * 0.4),
+			)
+			const up = Float32Array.from({ length: rows * rank }, () =>
+				Math.fround((random() - 0.5) * 0.4),
+			)
+			pairs.push({
+				name: `blk.${layer}.${target}.weight`,
+				layer,
+				group: spec.group,
+				slot: spec.slot,
+				target,
+				columns,
+				rows,
+				rank,
+				alpha,
+				down,
+				up,
+			})
+		}
+	}
+	return new Adapter({
+		digest: '1'.repeat(64),
+		family: architecture.family,
+		alpha,
+		...(options.base === undefined ? {} : { base: options.base }),
+		...(options.scale === undefined ? {} : { scale: options.scale }),
+		pairs,
+	})
+}
+
+/**
+ * Builds a deterministic base safetensors checkpoint matching an `Architecture` and base dtype,
+ * including an untargeted `model.embed_tokens.weight` tensor.
+ */
+export function buildSampleSafetensorsBase(
+	architecture: Architecture,
+	format: SafetensorsFormat = 'F32',
+	seed = 5101,
+): Uint8Array<ArrayBuffer> {
+	const random = seededRandom(seed)
+	const mixers = computeMixers(architecture)
+	const prefix =
+		architecture.family === 'qwen35' ? PEFT_BASE_QWEN35_PREFIX : PEFT_BASE_LAYERS_PREFIX
+	const entries: SafetensorsWriteEntry[] = [
+		{
+			name: 'model.embed_tokens.weight',
+			format,
+			shape: [8, architecture.dimension],
+			bytes: encodeSafetensorsValues(
+				Float32Array.from({ length: 8 * architecture.dimension }, () =>
+					Math.fround((random() - 0.5) * 0.5),
+				),
+				format,
+			),
+		},
+	]
+	for (let layer = 0; layer < architecture.layers; layer += 1) {
+		const mixer = mixers[layer]
+		for (const target of ADAPTER_TARGETS) {
+			const spec = ADAPTER_TARGET_SPECS[target]
+			const peft = PEFT_TARGET_SPECS[target]
+			if (!peft.families.includes(architecture.family)) continue
+			if (spec.group === 'attention' && mixer !== 'attention') continue
+			if (spec.group === 'delta' && mixer !== 'delta') continue
+			const [columns, rows] = computeTensorDimensions(`${target}.weight`, architecture)
+			if (columns === undefined || rows === undefined) continue
+			const values = Float32Array.from({ length: rows * columns }, () =>
+				Math.fround((random() - 0.5) * 0.5),
+			)
+			entries.push({
+				name: `${prefix}${layer}.${peft.module}.weight`,
+				format,
+				shape: [rows, columns],
+				bytes: encodeSafetensorsValues(values, format),
+			})
+		}
+	}
+	return buildSafetensors(entries, { format: 'pt' })
+}
+
+/**
+ * Encodes one single-precision tensor into GGUF on-disk `Q8_0` blocks (2-byte IEEE 754 F16 scale
+ * followed by 32 signed int8 quants per 32-element block).
+ */
+export function encodeQ80GGUF(values: Float32Array): Uint8Array<ArrayBuffer> {
+	const blocks = values.length / 32
+	const out = new Uint8Array(blocks * 34)
+	const view = new DataView(out.buffer)
+	const scaleScratch = new Float32Array(1)
+	const scaleWord = new Uint32Array(scaleScratch.buffer)
+	for (let block = 0; block < blocks; block += 1) {
+		const start = block * 32
+		const slice = values.subarray(start, start + 32)
+		const peak = slice.reduce((best, value) => Math.max(best, Math.abs(value)), 0)
+		const rawScale = peak / 127
+		scaleScratch[0] = rawScale
+		const halfBits = narrowHalf(scaleWord[0] ?? 0)
+		const scale = widenHalf(halfBits)
+		const blockOffset = block * 34
+		view.setUint16(blockOffset, halfBits, true)
+		const inverse = scale === 0 ? 0 : 1 / scale
+		for (let lane = 0; lane < 32; lane += 1) {
+			const scaled = Math.round((slice[lane] ?? 0) * inverse)
+			const clamped = Math.max(-128, Math.min(127, scaled))
+			out[blockOffset + 2 + lane] = clamped & 0xff
+		}
+	}
+	return out
+}
+
+/**
+ * Builds a tiny GGUF base whose 2D weight matrices are quantized to `Q8_0` while 1D norm tensors
+ * remain `F32`, so `mergeGGUF` can be verified against mixed `Q8_0` + `F32`/`BF16` outputs.
+ */
+export function buildQ80TinyBase(
+	architecture: Architecture = TINY_Q80_ARCHITECTURE,
+): Uint8Array<ArrayBuffer> {
+	const f32Bytes = buildTinyBase(architecture)
+	const header = readGGUFHeader(f32Bytes)
+	const encodedTensors: Array<{ readonly tensor: GGUFTensor; readonly bytes: Uint8Array }> = []
+	let offset = 0
+	for (let index = 0; index < header.tensors.length; index += 1) {
+		const tensor = header.tensors[index]
+		if (tensor === undefined) continue
+		const rawStart = header.offset + tensor.offset
+		const count = computeElements(tensor.dimensions)
+		const rawBytes = f32Bytes.subarray(rawStart, rawStart + count * 4)
+		const [columns, rows] = tensor.dimensions
+		const quantize =
+			tensor.dimensions.length === 2 &&
+			columns !== undefined &&
+			rows !== undefined &&
+			columns % 32 === 0 &&
+			tensor.name.startsWith('blk.')
+		const bytes = quantize ? encodeQ80GGUF(widenTensor(rawBytes, 'F32')) : rawBytes
+		encodedTensors.push({
+			tensor: {
+				name: tensor.name,
+				dimensions: tensor.dimensions,
+				format: quantize ? 'Q8_0' : tensor.format,
+				offset,
+			},
+			bytes,
+		})
+		offset = alignOffset(offset + bytes.byteLength, GGUF_ALIGNMENT)
+	}
+	const data = new Uint8Array(offset)
+	for (const item of encodedTensors) {
+		data.set(item.bytes, item.tensor.offset)
+	}
+	return buildGGUF(
+		header.metadata,
+		encodedTensors.map((item) => item.tensor),
+		data,
+	)
+}
+
+/** Collects every chunk of an async byte iterable into one contiguous `Uint8Array`. */
+export async function collectAsyncBytes(
+	chunks: AsyncIterable<Uint8Array>,
+): Promise<Uint8Array<ArrayBuffer>> {
+	const collected: Uint8Array[] = []
+	for await (const chunk of chunks) collected.push(chunk)
+	return joinBytes(collected)
 }

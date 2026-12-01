@@ -1,13 +1,25 @@
-import type { Checkpoint, CheckpointMode, CheckpointTarget, TrainerRow } from './types.js'
+import type {
+	ByteSinkInterface,
+	Checkpoint,
+	CheckpointMode,
+	CheckpointTarget,
+	MergeGGUFFormat,
+	PEFTBundle,
+	PEFTConfig,
+	TrainerRow,
+} from './types.js'
 import {
 	holds,
 	isArray,
 	isBoundedJSONRecord,
 	isFiniteNumber,
 	isFloat32Array,
+	isFunction,
+	isObject,
 	isRecord,
 	isSafeInteger,
 	isString,
+	isUint8Array,
 } from '@orkestrel/contract'
 import { SHA256_PATTERN } from '@orkestrel/learn'
 import { CHECKPOINT_ID_PATTERN, ROW_KEYS } from './constants.js'
@@ -191,5 +203,113 @@ export function isCheckpoint(value: unknown): value is Checkpoint {
 		if (!isArray(targets) || targets.length === 0 || !targets.every(isCheckpointTarget))
 			return false
 		return new Set(targets.map((target) => target.name)).size === targets.length
+	})
+}
+
+/**
+ * Checks whether a value is an admitted `adapter_config.json` wire record for standard LoRA
+ * adapters (`peft_type: 'LORA'`, `bias: 'none'`, neither `use_rslora` nor `use_dora` enabled).
+ *
+ * @remarks
+ * Never throws, whatever the value's accessors or prototype do.
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is a supported PEFT LoRA configuration; false otherwise
+ *
+ * @example
+ * ```ts
+ * isPEFTConfig({ peft_type: 'LORA', r: 4, lora_alpha: 8, target_modules: ['q_proj'], bias: 'none' }) // true
+ * isPEFTConfig({ peft_type: 'LORA', r: 4, lora_alpha: 8, target_modules: ['q_proj'], bias: 'all' }) // false
+ * ```
+ */
+export function isPEFTConfig(value: unknown): value is PEFTConfig {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		if (value['peft_type'] !== 'LORA') return false
+		const rank = value['r']
+		if (!isSafeInteger(rank) || rank < 1) return false
+		const alpha = value['lora_alpha']
+		if (!isFiniteNumber(alpha) || alpha <= 0) return false
+		const modules = value['target_modules']
+		if (
+			!isArray(modules) ||
+			modules.length === 0 ||
+			!modules.every((entry) => isString(entry) && entry.length > 0)
+		) {
+			return false
+		}
+		if (value['bias'] !== 'none') return false
+		if (Object.hasOwn(value, 'use_rslora') && value['use_rslora'] !== false) return false
+		if (Object.hasOwn(value, 'use_dora') && value['use_dora'] !== false) return false
+		if (Object.hasOwn(value, 'task_type') && !isString(value['task_type'])) return false
+		if (
+			Object.hasOwn(value, 'base_model_name_or_path') &&
+			!isString(value['base_model_name_or_path'])
+		) {
+			return false
+		}
+		return true
+	})
+}
+
+/**
+ * Checks whether a value is a `PEFTBundle` carrying a valid `config` and `Uint8Array` `weights`.
+ *
+ * @remarks
+ * Never throws, whatever the value's accessors or prototype do.
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is a PEFT bundle; false otherwise
+ *
+ * @example
+ * ```ts
+ * isPEFTBundle({ config, weights: new Uint8Array(8) }) // true
+ * ```
+ */
+export function isPEFTBundle(value: unknown): value is PEFTBundle {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		return isPEFTConfig(value['config']) && isUint8Array(value['weights'])
+	})
+}
+
+/**
+ * Checks whether a value is an admitted output tensor format for `mergeGGUF` (`'F32'` or `'BF16'`).
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is `'F32'` or `'BF16'`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isMergeGGUFFormat('BF16') // true
+ * isMergeGGUFFormat('Q8_0') // false
+ * ```
+ */
+export function isMergeGGUFFormat(value: unknown): value is MergeGGUFFormat {
+	return value === 'F32' || value === 'BF16'
+}
+
+/**
+ * Checks whether a value implements `ByteSinkInterface` (`write`, `close`, and optional `abort`).
+ *
+ * @remarks
+ * Accepts both plain objects and class instances. Never throws.
+ *
+ * @param value - The value to inspect
+ * @returns True if the value implements `ByteSinkInterface`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isByteSink({ write() {}, close() {} }) // true
+ * ```
+ */
+export function isByteSink(value: unknown): value is ByteSinkInterface {
+	return holds(() => {
+		if (!isObject(value)) return false
+		if (!isFunction(Reflect.get(value, 'write')) || !isFunction(Reflect.get(value, 'close'))) {
+			return false
+		}
+		const abort: unknown = Reflect.get(value, 'abort')
+		return abort === undefined || isFunction(abort)
 	})
 }

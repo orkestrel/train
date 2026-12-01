@@ -55,3 +55,26 @@ export const CHECKPOINT_STORE_NAME = 'checkpoints'
 export const CHECKPOINT_STORES = Object.freeze({
 	checkpoints: Object.freeze({ path: 'id' }),
 })
+
+/**
+ * Holds the media type of a merged safetensors file a page receives.
+ *
+ * @remarks
+ * Safetensors has no registered media type, so the file is opaque bytes to the page.
+ *
+ * @example
+ * ```ts
+ * SAFETENSORS_FILE_TYPE // 'application/octet-stream'
+ * ```
+ */
+export const SAFETENSORS_FILE_TYPE = 'application/octet-stream'
+
+/**
+ * Holds the default file name assigned by `buildMergedSafetensorsFile` when no name is supplied.
+ *
+ * @example
+ * ```ts
+ * SAFETENSORS_FILE_NAME // 'model.safetensors'
+ * ```
+ */
+export const SAFETENSORS_FILE_NAME = 'model.safetensors'

@@ -1,10 +1,15 @@
 import type { JudgeQuestion, Judgment } from '@orkestrel/agent'
 import type { JSONRecord } from '@orkestrel/contract'
 import type {
+	AdapterInterface,
+	Architecture,
+	ArchitectureFamily,
 	BackboneInterface,
+	ByteSourceInterface,
 	Digest,
 	HeadRecord,
 	HeadWeights,
+	SafetensorsFormat,
 	ThreadHostInterface,
 	ThreadSetup,
 } from '@orkestrel/learn'
@@ -930,4 +935,234 @@ export interface CheckpointStoreInterface {
 	remove(id: string, signal?: AbortSignal): Promise<void>
 	/** Deletes every stored checkpoint entry. */
 	clear(signal?: AbortSignal): Promise<void>
+}
+
+/**
+ * Transliterates Hugging Face PEFT's `adapter_config.json` wire body for standard LoRA adapters.
+ *
+ * @remarks
+ * Mirrors the external `adapter_config.json` field names verbatim. Refuses non-LoRA adapters,
+ * rank-stabilized LoRA (`use_rslora: true`), weight-decomposed LoRA (`use_dora: true`), and
+ * non-none bias modes (`bias !== 'none'`).
+ *
+ * @example
+ * ```ts
+ * const config: PEFTConfig = {
+ * 	peft_type: 'LORA',
+ * 	r: 4,
+ * 	lora_alpha: 8,
+ * 	target_modules: ['q_proj', 'v_proj'],
+ * 	bias: 'none',
+ * }
+ * ```
+ */
+export interface PEFTConfig {
+	/** Holds the PEFT adapter kind; mirrors `peft_type` and admits `'LORA'` alone. */
+	readonly peft_type: 'LORA'
+	/** Holds the positive integer LoRA rank; mirrors `r`. */
+	readonly r: number
+	/** Holds the positive finite LoRA scaling numerator; mirrors `lora_alpha`. */
+	readonly lora_alpha: number
+	/** Holds the adapted module leaf stems; mirrors `target_modules`. */
+	readonly target_modules: readonly string[]
+	/** Holds the bias policy; mirrors `bias` and admits `'none'` alone. */
+	readonly bias: 'none'
+	/** Disables rank-stabilized LoRA scaling when present; mirrors `use_rslora`. */
+	readonly use_rslora?: false
+	/** Disables weight-decomposed LoRA when present; mirrors `use_dora`. */
+	readonly use_dora?: false
+	/** Holds the optional PEFT task identifier; mirrors `task_type`. */
+	readonly task_type?: string
+	/** Holds the optional base model identifier; mirrors `base_model_name_or_path`. */
+	readonly base_model_name_or_path?: string
+}
+
+/**
+ * Carries one Hugging Face PEFT LoRA adapter as its validated `adapter_config.json` wire record
+ * and its serialized `adapter_model.safetensors` bytes.
+ *
+ * @example
+ * ```ts
+ * const bundle: PEFTBundle = buildAdapterPEFT(adapter)
+ * bundle.config.peft_type // 'LORA'
+ * ```
+ */
+export interface PEFTBundle {
+	/** Holds the validated `adapter_config.json` wire record. */
+	readonly config: PEFTConfig
+	/** Holds the serialized `adapter_model.safetensors` bytes. */
+	readonly weights: Uint8Array<ArrayBuffer>
+}
+
+/**
+ * Describes one GGUF-to-PEFT target stem mapping: its Hugging Face module path, its leaf stem for
+ * `target_modules`, and the decoder families that admit it.
+ *
+ * @example
+ * ```ts
+ * const spec: PEFTTargetSpec = PEFT_TARGET_SPECS.attn_q
+ * spec.leaf // 'q_proj'
+ * ```
+ */
+export interface PEFTTargetSpec {
+	/** Holds the Hugging Face layer-relative module path, such as `self_attn.q_proj`. */
+	readonly module: string
+	/** Holds the leaf module name listed in `target_modules`, such as `q_proj`. */
+	readonly leaf: string
+	/** Holds the decoder families that admit this target stem. */
+	readonly families: readonly ArchitectureFamily[]
+}
+
+/**
+ * Configures bidirectional conversion between GGUF v3 LoRA adapters and Hugging Face PEFT bundles.
+ *
+ * @remarks
+ * When `architecture` describes a `qwen35` model whose `delta.values` differs from `delta.keys`
+ * (such as Qwen3.5-4B with 16 key heads and 32 value heads), conversion applies the invertible
+ * value-head permutation between Hugging Face grouped order and GGUF tiled order.
+ *
+ * @example
+ * ```ts
+ * const options: PEFTConversionOptions = { family: 'qwen35', architecture }
+ * ```
+ */
+export interface PEFTConversionOptions {
+	/** Holds the target decoder family when importing PEFT weights without `architecture`. */
+	readonly family?: ArchitectureFamily
+	/** Holds the base architecture used for value-head permutation and binding checks. */
+	readonly architecture?: Architecture
+	/** Holds the optional base model SHA-256 digest written to `orkestrel.base` on GGUF export. */
+	readonly base?: Digest
+	/** Cancels asynchronous conversion; it then rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Carries one tensor written by `buildSafetensors`: its name, format, row-major shape, and raw
+ * little-endian bytes.
+ *
+ * @remarks
+ * `shape` uses safetensors outermost-first order (`[rows, columns]`), the reverse of GGUF's
+ * innermost-first `dimensions`. `bytes.byteLength` must equal the element product times the
+ * format's byte width.
+ *
+ * @example
+ * ```ts
+ * const entry: SafetensorsWriteEntry = {
+ * 	name: 'weight',
+ * 	format: 'F32',
+ * 	shape: [2, 3],
+ * 	bytes: new Uint8Array(24),
+ * }
+ * ```
+ */
+export interface SafetensorsWriteEntry {
+	/** Holds the unique tensor name in the safetensors header. */
+	readonly name: string
+	/** Holds the safetensors dtype (`'F32'`, `'F16'`, or `'BF16'`). */
+	readonly format: SafetensorsFormat
+	/** Holds the outermost-first tensor extents. */
+	readonly shape: readonly number[]
+	/** Holds the raw little-endian tensor bytes matching `format` and `shape`. */
+	readonly bytes: Uint8Array
+}
+
+/**
+ * Receives streamed byte chunks without binding to Node streams or browser writable streams.
+ *
+ * @remarks
+ * `writeByteSink` writes each chunk in order, calls `close` on normal completion, and calls `abort`
+ * when an error or abort signal stops the stream.
+ *
+ * @example
+ * ```ts
+ * const chunks: Uint8Array[] = []
+ * const sink: ByteSinkInterface = {
+ * 	write(chunk) {
+ * 		chunks.push(chunk)
+ * 	},
+ * 	close() {},
+ * }
+ * ```
+ */
+export interface ByteSinkInterface {
+	/** Writes one byte chunk to the sink. */
+	write(chunk: Uint8Array): Promise<void> | void
+	/** Finalizes the sink after the last chunk is written. */
+	close(): Promise<void> | void
+	/** Aborts and releases the sink after an error or cancellation. */
+	abort?(reason?: unknown): Promise<void> | void
+}
+
+/**
+ * Names the output tensor format written for targeted LoRA-merged tensors in a merged GGUF file.
+ *
+ * @example
+ * ```ts
+ * const format: MergeGGUFFormat = 'F32'
+ * ```
+ */
+export type MergeGGUFFormat = 'F32' | 'BF16'
+
+/**
+ * Configures streaming LoRA merge over a base safetensors `ByteSourceInterface`.
+ *
+ * @remarks
+ * Reads only the safetensors header upfront, copies untargeted tensors in `chunk`-byte slices, and
+ * widens and merges targeted tensors in strips of `strip` rows without buffering the base file.
+ *
+ * @example
+ * ```ts
+ * const options: MergeSafetensorsOptions = { source, adapter, scale: 1 }
+ * ```
+ */
+export interface MergeSafetensorsOptions {
+	/** Holds the base safetensors byte source. */
+	readonly source: ByteSourceInterface
+	/** Holds the LoRA adapter to merge into targeted base tensors. */
+	readonly adapter: AdapterInterface
+	/** Holds the optional base architecture used for binding checks and 4B value-head permutation. */
+	readonly architecture?: Architecture
+	/** Holds the optional base file SHA-256 digest checked against `adapter.base`. */
+	readonly base?: Digest
+	/** Holds an optional finite scale override replacing `adapter.scale`. */
+	readonly scale?: number
+	/** Holds the maximum slice size in bytes for untargeted tensors. Default: `MERGE_CHUNK_BYTES`. */
+	readonly chunk?: number
+	/** Holds the row strip height for targeted tensors. Default: `MERGE_ROW_STRIP`. */
+	readonly strip?: number
+	/** Cancels the merge between slices; it then rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Configures streaming LoRA merge over a base GGUF v3 `ByteSourceInterface`.
+ *
+ * @remarks
+ * Copies base metadata verbatim, streams untargeted quantized tensors byte-for-byte unchanged in
+ * `chunk`-byte slices, and widens and merges targeted tensors row-strip by row-strip into `format`
+ * (`'F32'` or `'BF16'`), aligned to the file's GGUF alignment.
+ *
+ * @example
+ * ```ts
+ * const options: MergeGGUFOptions = { source, adapter, format: 'F32' }
+ * ```
+ */
+export interface MergeGGUFOptions {
+	/** Holds the base GGUF byte source. */
+	readonly source: ByteSourceInterface
+	/** Holds the LoRA adapter to merge into targeted base tensors. */
+	readonly adapter: AdapterInterface
+	/** Holds the output tensor format for merged targeted tensors. Default: `'F32'`. */
+	readonly format?: MergeGGUFFormat
+	/** Holds the optional base file SHA-256 digest checked against `adapter.base`. */
+	readonly base?: Digest
+	/** Holds an optional finite scale override replacing `adapter.scale`. */
+	readonly scale?: number
+	/** Holds the maximum slice size in bytes for untargeted tensors. Default: `MERGE_CHUNK_BYTES`. */
+	readonly chunk?: number
+	/** Holds the row strip height for targeted tensors. Default: `MERGE_ROW_STRIP`. */
+	readonly strip?: number
+	/** Cancels the merge between slices; it then rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
 }

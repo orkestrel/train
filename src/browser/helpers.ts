@@ -1,13 +1,26 @@
-import type { Checkpoint, CheckpointReadOptions, TrainerRow } from '@src/core'
+import type {
+	Checkpoint,
+	CheckpointReadOptions,
+	MergeGGUFOptions,
+	MergeSafetensorsOptions,
+	TrainerRow,
+} from '@src/core'
 import { checkSignal, digestBytes, MemorySource } from '@orkestrel/learn'
 import {
 	checkCheckpointId,
 	CHECKPOINT_FILE_EXTENSION,
 	computeHeadName,
+	mergeGGUF,
+	mergeSafetensors,
 	readCheckpointGGUF,
 	readTrainerRows,
 } from '@src/core'
-import { CHECKPOINT_FILE_TYPE, HEAD_FILE_TYPE } from './constants.js'
+import {
+	CHECKPOINT_FILE_TYPE,
+	HEAD_FILE_TYPE,
+	SAFETENSORS_FILE_NAME,
+	SAFETENSORS_FILE_TYPE,
+} from './constants.js'
 
 /**
  * Reads a byte stream to the end as UTF-8 text.
@@ -177,4 +190,108 @@ export async function buildCheckpointFile(
 	return new File([bytes], `${stem}${CHECKPOINT_FILE_EXTENSION}`, {
 		type: CHECKPOINT_FILE_TYPE,
 	})
+}
+
+/**
+ * Wraps an async iterable of byte chunks as a pull-driven browser `ReadableStream`.
+ *
+ * @remarks
+ * Pulls one chunk at a time from the underlying async iterator so streaming merges remain bounded
+ * in memory, and calls `iterator.return()` when the stream is cancelled.
+ *
+ * @param chunks - The async iterable of byte chunks
+ * @returns A pull-driven `ReadableStream`
+ *
+ * @example
+ * ```ts
+ * const stream = buildByteStream(mergeGGUF({ source, adapter }))
+ * ```
+ */
+export function buildByteStream(
+	chunks: AsyncIterable<Uint8Array<ArrayBuffer>>,
+): ReadableStream<Uint8Array<ArrayBuffer>> {
+	const iterator = chunks[Symbol.asyncIterator]()
+	return new ReadableStream<Uint8Array<ArrayBuffer>>({
+		async pull(controller) {
+			const step = await iterator.next()
+			if (step.done === true) {
+				controller.close()
+				return
+			}
+			controller.enqueue(step.value)
+		},
+		async cancel() {
+			await iterator.return?.()
+		},
+	})
+}
+
+/**
+ * Streams a LoRA-merged safetensors file in the browser as a pull-driven `ReadableStream`.
+ *
+ * @remarks
+ * Delegates to `mergeSafetensors` and `buildByteStream`, pulling bounded slices without holding the
+ * full base checkpoint in memory.
+ *
+ * @param options - The streaming safetensors merge options
+ * @returns A `ReadableStream` yielding merged safetensors bytes
+ *
+ * @example
+ * ```ts
+ * const stream = streamMergedSafetensors({ source, adapter })
+ * ```
+ */
+export function streamMergedSafetensors(
+	options: MergeSafetensorsOptions,
+): ReadableStream<Uint8Array<ArrayBuffer>> {
+	return buildByteStream(mergeSafetensors(options))
+}
+
+/**
+ * Streams a LoRA-merged GGUF v3 file in the browser as a pull-driven `ReadableStream`.
+ *
+ * @remarks
+ * Delegates to `mergeGGUF` and `buildByteStream`, pulling bounded slices without holding the full
+ * base checkpoint in memory.
+ *
+ * @param options - The streaming GGUF merge options
+ * @returns A `ReadableStream` yielding merged GGUF v3 bytes
+ *
+ * @example
+ * ```ts
+ * const stream = streamMergedGGUF({ source, adapter, format: 'F32' })
+ * ```
+ */
+export function streamMergedGGUF(
+	options: MergeGGUFOptions,
+): ReadableStream<Uint8Array<ArrayBuffer>> {
+	return buildByteStream(mergeGGUF(options))
+}
+
+/**
+ * Builds a browser `File` containing LoRA-merged safetensors bytes assembled from `mergeSafetensors`.
+ *
+ * @remarks
+ * Collects streamed chunks into a `File` with media type `SAFETENSORS_FILE_TYPE` and filename
+ * `name` (defaulting to `SAFETENSORS_FILE_NAME`).
+ *
+ * @param options - The streaming safetensors merge options
+ * @param name - Optional filename for the returned `File`. Default: `SAFETENSORS_FILE_NAME`
+ * @returns The assembled browser `File`
+ *
+ * @example
+ * ```ts
+ * const file = await buildMergedSafetensorsFile({ source, adapter })
+ * file.name // 'model.safetensors'
+ * ```
+ */
+export async function buildMergedSafetensorsFile(
+	options: MergeSafetensorsOptions,
+	name: string = SAFETENSORS_FILE_NAME,
+): Promise<File> {
+	const chunks: Array<Uint8Array<ArrayBuffer>> = []
+	for await (const chunk of mergeSafetensors(options)) {
+		chunks.push(chunk)
+	}
+	return new File(chunks, name, { type: SAFETENSORS_FILE_TYPE })
 }

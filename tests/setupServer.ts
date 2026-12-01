@@ -1,5 +1,5 @@
 import type { ConversationSnapshot } from '@orkestrel/agent'
-import type { GGUFValue } from '@orkestrel/learn'
+import type { Architecture, GGUFValue } from '@orkestrel/learn'
 import type {
 	Matrix,
 	MatrixCase,
@@ -13,16 +13,19 @@ import type {
 	CheckpointStoreInterface,
 	CheckpointTarget,
 	RowProvenance,
+	SafetensorsWriteEntry,
 	TrainerSettings,
 } from '@src/core'
 import { createConversation } from '@orkestrel/agent'
 import {
 	alignOffset,
 	buildGGUF,
+	computeTensorBytes,
 	GGUF_ALIGNMENT,
 	isLearnError,
 	MemorySource,
 	readGGUFHeader,
+	readSafetensors,
 } from '@orkestrel/learn'
 import {
 	createAtom,
@@ -39,20 +42,38 @@ import {
 import {
 	admitRows,
 	assignFolds,
+	buildAdapterGGUF,
 	buildCheckpointGGUF,
+	buildSafetensors,
 	CHECKPOINT_KEYS,
 	CHECKPOINT_MODES,
 	CHECKPOINT_VERSION,
 	checkFolds,
 	collectConversationRows,
+	ggufToPEFT,
 	inferRowLabels,
 	inferStrata,
+	mergeGGUF,
+	mergeSafetensors,
+	PEFT_LAYERS_PREFIX,
+	PEFT_QWEN35_PREFIX,
+	peftToGGUF,
 	readCheckpointGGUF,
 	resolveTrainerSettings,
 	stepCheckpointAdam,
 	stepRandom,
 } from '@src/core'
-import { CHOICE_QUESTION, createTableBackbone } from './setup.js'
+import {
+	buildSampleAdapter,
+	buildSampleSafetensorsBase,
+	buildTinyBase,
+	CHOICE_QUESTION,
+	collectAsyncBytes,
+	createTableBackbone,
+	TINY_ARCHITECTURE,
+	TINY_HYBRID_ARCHITECTURE,
+	TINY_QWEN35_EQUAL_ARCHITECTURE,
+} from './setup.js'
 
 /** Resolves the directory holding Markdown decision matrices for `@orkestrel/train`. */
 export const PROVENANCE_MATRIX_DIRECTORY = new URL('./fixtures/matrices', import.meta.url)
@@ -835,4 +856,237 @@ export function runCheckpointAdamSchedule(options: {
 			targets: stepped.targets,
 		}
 	}, options.initial)
+}
+
+/** Lists every surface modeled in `tests/fixtures/matrices/adapterFormat.md`. */
+export const ADAPTER_FORMAT_SURFACES: readonly string[] = Object.freeze(['bijection', 'merge'])
+
+/** Lists every `family` value modeled in the adapterFormat matrix. */
+export const ADAPTER_FORMAT_FAMILIES: ReadonlyArray<'llama' | 'qwen35Equal' | 'qwen35Grouped'> =
+	Object.freeze(['llama', 'qwen35Equal', 'qwen35Grouped'])
+
+/** Lists every `prefix` value modeled in the adapterFormat matrix. */
+export const ADAPTER_FORMAT_PREFIXES: ReadonlyArray<'canonical' | 'alias'> = Object.freeze([
+	'canonical',
+	'alias',
+])
+
+/** Lists every `option` value modeled in the adapterFormat matrix. */
+export const ADAPTER_FORMAT_OPTIONS: ReadonlyArray<
+	'standard' | 'rslora' | 'dora' | 'bias' | 'nonLora'
+> = Object.freeze(['standard', 'rslora', 'dora', 'bias', 'nonLora'])
+
+/** Lists every `format` value modeled in the adapterFormat matrix. */
+export const ADAPTER_FORMAT_CONTAINERS: ReadonlyArray<'safetensors' | 'gguf'> = Object.freeze([
+	'safetensors',
+	'gguf',
+])
+
+/** Lists every `scale` value modeled in the adapterFormat matrix. */
+export const ADAPTER_FORMAT_SCALES: ReadonlyArray<'zero' | 'active'> = Object.freeze([
+	'zero',
+	'active',
+])
+
+/** Lists every `binding` value modeled in the adapterFormat matrix. */
+export const ADAPTER_FORMAT_BINDINGS: ReadonlyArray<'matched' | 'mismatched'> = Object.freeze([
+	'matched',
+	'mismatched',
+])
+
+/** Lists every `signal` value modeled in the adapterFormat matrix. */
+export const ADAPTER_FORMAT_SIGNALS: ReadonlyArray<'active' | 'aborted'> = Object.freeze([
+	'active',
+	'aborted',
+])
+
+/** Maps `adapterFormat.md` `why` prose concepts to the condition columns that must ground them. */
+export const ADAPTER_FORMAT_SPOKEN_RULES: ReadonlyArray<
+	readonly [pattern: RegExp, fields: readonly string[]]
+> = Object.freeze([
+	[/\bllama\b|\bequal-head\b|\bgrouped Qwen3\.5\b/iu, ['family']],
+	[/\bcanonical\b|\balias\b|\bprefix\b/iu, ['prefix']],
+	[/\brslora\b|\bdora\b|\bnon-none bias\b|\bnon-LoRA\b|\bstandard PEFT\b/iu, ['option']],
+	[/\bsafetensors\b|\bGGUF\b/iu, ['format']],
+	[/\bscale is zero\b|\bscale is active\b/iu, ['scale']],
+	[/\bbinding is matched\b|\bbinding is mismatched\b/iu, ['binding']],
+	[/\babort signal\b|\bsignal is active\b/iu, ['signal']],
+])
+
+/** Runs one PEFT <-> GGUF bijection matrix case through `ggufToPEFT` and `peftToGGUF`. */
+export async function runAdapterBijectionMatrixCase(options: {
+	readonly family: 'llama' | 'qwen35Equal' | 'qwen35Grouped'
+	readonly prefix: 'canonical' | 'alias'
+	readonly option: 'standard' | 'rslora' | 'dora' | 'bias' | 'nonLora'
+}): Promise<MatrixCase> {
+	const architecture: Architecture =
+		options.family === 'llama'
+			? TINY_ARCHITECTURE
+			: options.family === 'qwen35Equal'
+				? TINY_QWEN35_EQUAL_ARCHITECTURE
+				: TINY_HYBRID_ARCHITECTURE
+	const adapter = buildSampleAdapter(architecture, { rank: 4, alpha: 8 })
+	const ggufBytes = buildAdapterGGUF(adapter)
+	const canonicalBundle = await ggufToPEFT(ggufBytes, { architecture })
+	const [tensors, dataStart] = readSafetensors(canonicalBundle.weights)
+	const rewrotePrefix =
+		options.prefix === 'alias'
+			? buildSafetensors(
+					tensors.map((tensor): SafetensorsWriteEntry => {
+						const renamed =
+							options.family === 'llama'
+								? tensor.name.replace(PEFT_LAYERS_PREFIX, PEFT_QWEN35_PREFIX)
+								: tensor.name.replace(PEFT_QWEN35_PREFIX, PEFT_LAYERS_PREFIX)
+						const start = dataStart + tensor.offset
+						return {
+							name: renamed,
+							format: tensor.format,
+							shape: tensor.dimensions.toReversed(),
+							bytes: canonicalBundle.weights.subarray(start, start + computeTensorBytes(tensor)),
+						}
+					}),
+					{ format: 'pt' },
+				)
+			: canonicalBundle.weights
+	const rawConfig: Record<string, unknown> =
+		options.option === 'rslora'
+			? { ...canonicalBundle.config, use_rslora: true }
+			: options.option === 'dora'
+				? { ...canonicalBundle.config, use_dora: true }
+				: options.option === 'bias'
+					? { ...canonicalBundle.config, bias: 'all' }
+					: options.option === 'nonLora'
+						? { ...canonicalBundle.config, peft_type: 'IA3' }
+						: { ...canonicalBundle.config }
+	const bundle = { config: rawConfig, weights: rewrotePrefix }
+	const settled = await captureProduction<Uint8Array<ArrayBuffer>>(() =>
+		Reflect.apply(peftToGGUF, undefined, [bundle, { architecture }]),
+	)
+	const sameBytes =
+		settled.status === 'fulfilled' &&
+		settled.value.byteLength === ggufBytes.byteLength &&
+		settled.value.every((byte, index) => byte === ggufBytes[index])
+	const outcome =
+		settled.status === 'rejected'
+			? isLearnError(settled.reason)
+				? settled.reason.code
+				: 'unexpected'
+			: !sameBytes
+				? 'drifted'
+				: options.family === 'qwen35Grouped'
+					? 'permuted'
+					: 'roundTrip'
+	return {
+		label: `bijection/${options.family}/${options.prefix}/${options.option}`,
+		subject: {
+			surface: 'bijection',
+			family: options.family,
+			prefix: options.prefix,
+			option: options.option,
+		},
+		observed: { outcome },
+	}
+}
+
+/** Runs one streaming merge matrix case through `mergeSafetensors` or `mergeGGUF`. */
+export async function runAdapterMergeMatrixCase(options: {
+	readonly format: 'safetensors' | 'gguf'
+	readonly scale: 'zero' | 'active'
+	readonly binding: 'matched' | 'mismatched'
+	readonly signal: 'active' | 'aborted'
+}): Promise<MatrixCase> {
+	const adapterArchitecture =
+		options.binding === 'mismatched' ? TINY_HYBRID_ARCHITECTURE : TINY_ARCHITECTURE
+	const adapter = buildSampleAdapter(adapterArchitecture, {
+		rank: 2,
+		alpha: 4,
+		scale: options.scale === 'zero' ? 0 : 1,
+	})
+	const signal = options.signal === 'aborted' ? AbortSignal.abort() : undefined
+	if (options.format === 'safetensors') {
+		const baseBytes = buildSampleSafetensorsBase(TINY_ARCHITECTURE, 'F32')
+		const settled = await captureProduction(() =>
+			collectAsyncBytes(
+				mergeSafetensors({
+					source: new MemorySource(baseBytes),
+					adapter,
+					...(signal === undefined ? {} : { signal }),
+				}),
+			),
+		)
+		const outcome =
+			settled.status === 'rejected'
+				? isLearnError(settled.reason)
+					? settled.reason.code
+					: 'unexpected'
+				: settled.value.every((byte, index) => byte === baseBytes[index]) &&
+					  settled.value.byteLength === baseBytes.byteLength
+					? 'identical'
+					: 'merged'
+		return {
+			label: `merge/safetensors/${options.scale}/${options.binding}/${options.signal}`,
+			subject: {
+				surface: 'merge',
+				format: 'safetensors',
+				scale: options.scale,
+				binding: options.binding,
+				signal: options.signal,
+			},
+			observed: { outcome },
+		}
+	}
+	const baseBytes = buildTinyBase(TINY_ARCHITECTURE)
+	const settled = await captureProduction(() =>
+		collectAsyncBytes(
+			mergeGGUF({
+				source: new MemorySource(baseBytes),
+				adapter,
+				...(signal === undefined ? {} : { signal }),
+			}),
+		),
+	)
+	const outcome =
+		settled.status === 'rejected'
+			? isLearnError(settled.reason)
+				? settled.reason.code
+				: 'unexpected'
+			: settled.value.every((byte, index) => byte === baseBytes[index]) &&
+				  settled.value.byteLength === baseBytes.byteLength
+				? 'identical'
+				: 'merged'
+	return {
+		label: `merge/gguf/${options.scale}/${options.binding}/${options.signal}`,
+		subject: {
+			surface: 'merge',
+			format: 'gguf',
+			scale: options.scale,
+			binding: options.binding,
+			signal: options.signal,
+		},
+		observed: { outcome },
+	}
+}
+
+/** Collects deduplicated `MatrixCase` records across all `adapterFormat.md` combinations. */
+export async function collectAdapterFormatMatrixCases(): Promise<readonly MatrixCase[]> {
+	const bijectionCombos = ADAPTER_FORMAT_FAMILIES.flatMap((family) =>
+		ADAPTER_FORMAT_PREFIXES.flatMap((prefix) =>
+			ADAPTER_FORMAT_OPTIONS.map((option) => ({ family, prefix, option })),
+		),
+	)
+	const mergeCombos = ADAPTER_FORMAT_CONTAINERS.flatMap((format) =>
+		ADAPTER_FORMAT_SCALES.flatMap((scale) =>
+			ADAPTER_FORMAT_BINDINGS.flatMap((binding) =>
+				ADAPTER_FORMAT_SIGNALS.map((signal) => ({ format, scale, binding, signal })),
+			),
+		),
+	)
+	const cases: MatrixCase[] = []
+	for (const combo of bijectionCombos) {
+		cases.push(await runAdapterBijectionMatrixCase(combo))
+	}
+	for (const combo of mergeCombos) {
+		cases.push(await runAdapterMergeMatrixCase(combo))
+	}
+	return filterMatrixDistinct(cases)
 }

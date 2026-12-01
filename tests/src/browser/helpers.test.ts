@@ -1,18 +1,38 @@
-import { digestBytes, isLearnError } from '@orkestrel/learn'
+import {
+	createBackbone,
+	createSerialExecutor,
+	digestBytes,
+	isLearnError,
+	MemorySource,
+	readSafetensors,
+} from '@orkestrel/learn'
 import { captureProduction } from '@orkestrel/test'
 import {
+	buildByteStream,
 	buildCheckpointFile,
 	buildHeadFile,
+	buildMergedSafetensorsFile,
 	CHECKPOINT_FILE_TYPE,
 	HEAD_FILE_TYPE,
 	readCheckpointStream,
 	readRowStream,
 	readStreamBytes,
 	readStreamText,
+	SAFETENSORS_FILE_NAME,
+	SAFETENSORS_FILE_TYPE,
+	streamMergedGGUF,
+	streamMergedSafetensors,
 } from '@src/browser'
 import { buildCheckpointGGUF } from '@src/core'
 import { describe, expect, it } from 'vitest'
-import { extractCode } from '../../setup.js'
+import {
+	buildSampleAdapter,
+	buildSampleSafetensorsBase,
+	buildTinyBase,
+	extractCode,
+	iterateChunks,
+	TINY_ARCHITECTURE,
+} from '../../setup.js'
 
 const text = '{"state":"user: hi","label":"chatter"}\n{"state":"user: no","label":"correction"}\n'
 const expected = [
@@ -153,5 +173,104 @@ describe('buildCheckpointFile', () => {
 		expect(
 			extractCode(await captureProduction(() => buildCheckpointFile(bytes, '../escape'))),
 		).toBe('ARGUMENT')
+	})
+})
+
+describe('buildByteStream', () => {
+	it('streams async chunks in order and cancels cleanly', async () => {
+		const stream = buildByteStream(iterateChunks([Uint8Array.of(1, 2), Uint8Array.of(3, 4)]))
+		expect(await readStreamBytes(stream)).toStrictEqual(Uint8Array.of(1, 2, 3, 4))
+
+		const cancellable = buildByteStream(iterateChunks([Uint8Array.of(5), Uint8Array.of(6)]))
+		const reader = cancellable.getReader()
+		const first = await reader.read()
+		await reader.cancel('stop')
+		expect(first.value).toStrictEqual(Uint8Array.of(5))
+	})
+})
+
+describe('streamMergedSafetensors', () => {
+	it('streams merged safetensors bytes matching scale=0 identity and adapted delta', async () => {
+		const baseBytes = buildSampleSafetensorsBase(TINY_ARCHITECTURE, 'F32')
+		const adapter = buildSampleAdapter(TINY_ARCHITECTURE, { rank: 2, alpha: 4 })
+		const unchanged = await readStreamBytes(
+			streamMergedSafetensors({
+				source: new MemorySource(baseBytes),
+				adapter,
+				scale: 0,
+				chunk: 32,
+			}),
+		)
+		const merged = await readStreamBytes(
+			streamMergedSafetensors({
+				source: new MemorySource(baseBytes),
+				adapter,
+				scale: 1,
+				chunk: 32,
+				strip: 2,
+			}),
+		)
+		expect(unchanged).toStrictEqual(baseBytes)
+		expect(merged).not.toStrictEqual(baseBytes)
+		expect(readSafetensors(merged)[0].length).toBe(readSafetensors(baseBytes)[0].length)
+	})
+})
+
+describe('streamMergedGGUF', () => {
+	it('streams a merged GGUF file in Chromium whose Backbone matches dynamic Adapter logits', async () => {
+		const baseBytes = buildTinyBase(TINY_ARCHITECTURE)
+		const adapter = buildSampleAdapter(TINY_ARCHITECTURE, { rank: 2, alpha: 4 })
+		const mergedBytes = await readStreamBytes(
+			streamMergedGGUF({
+				source: new MemorySource(baseBytes),
+				adapter,
+				format: 'F32',
+				chunk: 64,
+				strip: 2,
+			}),
+		)
+		const dynamicBackbone = await createBackbone(new MemorySource(baseBytes), {
+			executor: createSerialExecutor(),
+			strict: true,
+			adapter,
+		})
+		const mergedBackbone = await createBackbone(new MemorySource(mergedBytes), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const tokens = dynamicBackbone.tokenizer.encode('hi')
+			const dynamicLogits = await dynamicBackbone.predict(tokens)
+			const mergedLogits = await mergedBackbone.predict(tokens)
+			const maxDiff = Math.max(
+				...Array.from(dynamicLogits, (value, index) =>
+					Math.abs(value - (mergedLogits[index] ?? 0)),
+				),
+			)
+			expect(maxDiff).toBeLessThan(1e-4)
+		} finally {
+			await dynamicBackbone.destroy()
+			await mergedBackbone.destroy()
+		}
+	})
+})
+
+describe('buildMergedSafetensorsFile', () => {
+	it('builds a browser File with default or custom name carrying merged safetensors bytes', async () => {
+		const baseBytes = buildSampleSafetensorsBase(TINY_ARCHITECTURE, 'BF16')
+		const adapter = buildSampleAdapter(TINY_ARCHITECTURE, { rank: 2, alpha: 4 })
+		const defaultFile = await buildMergedSafetensorsFile({
+			source: new MemorySource(baseBytes),
+			adapter,
+		})
+		const namedFile = await buildMergedSafetensorsFile(
+			{ source: new MemorySource(baseBytes), adapter, scale: 0 },
+			'custom.safetensors',
+		)
+		expect(defaultFile.name).toBe(SAFETENSORS_FILE_NAME)
+		expect(defaultFile.type).toBe(SAFETENSORS_FILE_TYPE)
+		expect(namedFile.name).toBe('custom.safetensors')
+		expect(new Uint8Array(await namedFile.arrayBuffer())).toStrictEqual(baseBytes)
+		expect(new Uint8Array(await defaultFile.arrayBuffer())).not.toStrictEqual(baseBytes)
 	})
 })

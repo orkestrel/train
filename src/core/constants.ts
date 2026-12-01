@@ -1,4 +1,5 @@
-import type { ThreadProgram } from '@orkestrel/learn'
+import type { AdapterTarget, ArchitectureFamily, GGUFFormat, ThreadProgram } from '@orkestrel/learn'
+import type { MergeGGUFFormat, PEFTTargetSpec } from './types.js'
 
 /**
  * Holds the stratified fold count a trainer runs when its options name none.
@@ -599,3 +600,177 @@ export const CHECKPOINT_ID_PATTERN: RegExp = Object.freeze(
  * ```
  */
 export const CHECKPOINT_FILE_EXTENSION = '.gguf'
+
+/**
+ * Holds the canonical Hugging Face PEFT layer prefix for Llama-family adapters and the alias prefix
+ * admitted on Qwen3.5 PEFT import.
+ *
+ * @example
+ * ```ts
+ * PEFT_LAYERS_PREFIX // 'base_model.model.model.layers.'
+ * ```
+ */
+export const PEFT_LAYERS_PREFIX = 'base_model.model.model.layers.'
+
+/**
+ * Holds the canonical Hugging Face PEFT layer prefix for Qwen3.5 adapters.
+ *
+ * @example
+ * ```ts
+ * PEFT_QWEN35_PREFIX // 'base_model.model.model.language_model.layers.'
+ * ```
+ */
+export const PEFT_QWEN35_PREFIX = 'base_model.model.model.language_model.layers.'
+
+/**
+ * Holds the base Hugging Face safetensors layer prefix for Llama checkpoints and Qwen3.5 aliases.
+ *
+ * @example
+ * ```ts
+ * PEFT_BASE_LAYERS_PREFIX // 'model.layers.'
+ * ```
+ */
+export const PEFT_BASE_LAYERS_PREFIX = 'model.layers.'
+
+/**
+ * Holds the canonical base Hugging Face safetensors layer prefix for Qwen3.5 checkpoints.
+ *
+ * @example
+ * ```ts
+ * PEFT_BASE_QWEN35_PREFIX // 'model.language_model.layers.'
+ * ```
+ */
+export const PEFT_BASE_QWEN35_PREFIX = 'model.language_model.layers.'
+
+/**
+ * Maps each GGUF LoRA target stem to its Hugging Face PEFT module path, leaf stem, and admitted
+ * decoder families.
+ *
+ * @example
+ * ```ts
+ * PEFT_TARGET_SPECS.attn_qkv.module // 'linear_attn.in_proj_qkv'
+ * ```
+ */
+export const PEFT_TARGET_SPECS: Readonly<Record<AdapterTarget, PEFTTargetSpec>> = Object.freeze({
+	attn_q: Object.freeze({
+		module: 'self_attn.q_proj',
+		leaf: 'q_proj',
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	attn_k: Object.freeze({
+		module: 'self_attn.k_proj',
+		leaf: 'k_proj',
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	attn_v: Object.freeze({
+		module: 'self_attn.v_proj',
+		leaf: 'v_proj',
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	attn_output: Object.freeze({
+		module: 'self_attn.o_proj',
+		leaf: 'o_proj',
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	attn_qkv: Object.freeze({
+		module: 'linear_attn.in_proj_qkv',
+		leaf: 'in_proj_qkv',
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	attn_gate: Object.freeze({
+		module: 'linear_attn.in_proj_z',
+		leaf: 'in_proj_z',
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	ssm_beta: Object.freeze({
+		module: 'linear_attn.in_proj_b',
+		leaf: 'in_proj_b',
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	ssm_alpha: Object.freeze({
+		module: 'linear_attn.in_proj_a',
+		leaf: 'in_proj_a',
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	ssm_out: Object.freeze({
+		module: 'linear_attn.out_proj',
+		leaf: 'out_proj',
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	ffn_gate: Object.freeze({
+		module: 'mlp.gate_proj',
+		leaf: 'gate_proj',
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	ffn_up: Object.freeze({
+		module: 'mlp.up_proj',
+		leaf: 'up_proj',
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	ffn_down: Object.freeze({
+		module: 'mlp.down_proj',
+		leaf: 'down_proj',
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+})
+
+/**
+ * Matches one Hugging Face PEFT LoRA safetensors tensor name under either the canonical Llama
+ * prefix or the canonical Qwen3.5 `language_model` prefix.
+ *
+ * @example
+ * ```ts
+ * PEFT_TENSOR_PATTERN.test('base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight') // true
+ * ```
+ */
+export const PEFT_TENSOR_PATTERN: RegExp = Object.freeze(
+	/^base_model\.model\.model\.(language_model\.)?layers\.(0|[1-9][0-9]*)\.([a-z0-9_]+\.[a-z0-9_]+)\.lora_(A|B)\.weight$/u,
+)
+
+/**
+ * Lists the output tensor formats admitted for targeted merged tensors in `mergeGGUF`.
+ *
+ * @example
+ * ```ts
+ * MERGE_GGUF_FORMATS // ['F32', 'BF16']
+ * ```
+ */
+export const MERGE_GGUF_FORMATS: readonly MergeGGUFFormat[] = Object.freeze(['F32', 'BF16'])
+
+/**
+ * Lists the base GGUF tensor formats that `mergeGGUF` widens when a LoRA pair targets the tensor.
+ *
+ * @example
+ * ```ts
+ * MERGE_SOURCE_FORMATS.includes('Q8_0') // true
+ * ```
+ */
+export const MERGE_SOURCE_FORMATS: readonly GGUFFormat[] = Object.freeze([
+	'F32',
+	'F16',
+	'BF16',
+	'Q5_0',
+	'Q8_0',
+	'Q4_K',
+	'Q6_K',
+])
+
+/**
+ * Holds the default maximum slice size in bytes when streaming untargeted tensors during merge.
+ *
+ * @example
+ * ```ts
+ * MERGE_CHUNK_BYTES // 1048576
+ * ```
+ */
+export const MERGE_CHUNK_BYTES = 1_048_576
+
+/**
+ * Holds the default row strip height processed per slice when merging targeted weight tensors.
+ *
+ * @example
+ * ```ts
+ * MERGE_ROW_STRIP // 256
+ * ```
+ */
+export const MERGE_ROW_STRIP = 256

@@ -382,6 +382,86 @@ await idbStore.remove('step-1')
 await idbStore.clear()
 ```
 
+### Convert PEFT adapters and stream merged weights
+
+Bidirectional PEFT safetensors and GGUF v3 LoRA conversion preserves rectangular single-precision
+weights bit-for-bit across `llama` and `qwen35` (applying the invertible value-head permutation when
+`architecture.delta.values !== architecture.delta.keys` and admitting the
+`base_model.model.model.layers.` alias on `qwen35` import), while refusing `use_rslora: true`,
+`use_dora: true`, `bias !== 'none'`, and `peft_type !== 'LORA'`. Streaming `mergeSafetensors` and
+`mergeGGUF` read only the base header upfront, stream untargeted tensors unchanged in bounded slices,
+and widen and merge targeted tensors strip-by-strip so Node and browser hosts merge quantized models
+well under a 4 GiB memory ceiling:
+
+```ts
+import { open } from 'node:fs/promises'
+import { MemorySource } from '@orkestrel/learn'
+import {
+	addLoRAStrip,
+	buildAdapterGGUF,
+	buildAdapterPEFT,
+	buildSafetensors,
+	checkPEFTConfig,
+	encodeSafetensorsValues,
+	ggufToPEFT,
+	isByteSink,
+	isMergeGGUFFormat,
+	isPEFTBundle,
+	isPEFTConfig,
+	mergeGGUF,
+	mergeSafetensors,
+	peftToGGUF,
+	permuteDeltaPair,
+	permuteHeadBlocks,
+	readAdapterPEFT,
+	readSafetensorsHeader,
+	writeByteSink,
+} from '@orkestrel/train'
+import {
+	buildByteStream,
+	buildMergedSafetensorsFile,
+	streamMergedGGUF,
+	streamMergedSafetensors,
+} from '@orkestrel/train/browser'
+import {
+	buildFileByteSink,
+	writeMergedFile,
+	writeMergedGGUFFile,
+	writeMergedSafetensorsFile,
+} from '@orkestrel/train/server'
+
+const ggufBytes = buildAdapterGGUF(adapter)
+const peftBundle = buildAdapterPEFT(adapter, { architecture })
+isPEFTConfig(peftBundle.config) && isPEFTBundle(peftBundle)
+checkPEFTConfig(peftBundle.config)
+const fromGGUF = await ggufToPEFT(ggufBytes, { architecture })
+const parsed = await readAdapterPEFT(fromGGUF, { architecture })
+const roundTripped = await peftToGGUF(fromGGUF, { architecture })
+
+const encoded = encodeSafetensorsValues(Float32Array.of(1, 2), 'BF16')
+const stBytes = buildSafetensors([{ name: 'w', format: 'BF16', shape: [1, 2], bytes: encoded }])
+const stHeader = await readSafetensorsHeader(new MemorySource(stBytes))
+const permuted = permuteHeadBlocks(Float32Array.of(0, 1, 2, 3), 1, 4, 2, 1, true)
+const mappedPair = permuteDeltaPair(parsed.pairs[0], architecture, false)
+const stripped = addLoRAStrip(Float32Array.of(1, 2), mappedPair, 0, 1, 1)
+
+isMergeGGUFFormat('F32')
+const sink = buildFileByteSink(await open('merged.bin', 'wx'))
+isByteSink(sink)
+await sink.write(Uint8Array.of(1))
+await sink.close()
+await sink.abort?.()
+await writeByteSink(mergeGGUF({ source: ggufSource, adapter, format: 'F32' }), sink)
+await writeMergedFile('merged.gguf', mergeGGUF({ source: ggufSource, adapter }))
+await writeMergedGGUFFile('merged.gguf', { source: ggufSource, adapter, format: 'F32' })
+await writeMergedSafetensorsFile('model.safetensors', { source: safetensorsSource, adapter })
+
+const ggufStream = buildByteStream(mergeGGUF({ source: ggufSource, adapter }))
+const streamedGGUF = streamMergedGGUF({ source: ggufSource, adapter, format: 'BF16' })
+const streamedSafetensors = streamMergedSafetensors({ source: safetensorsSource, adapter })
+const mergedFile = await buildMergedSafetensorsFile({ source: safetensorsSource, adapter })
+```
+
 ### Train on Node
 
 The following fence trains across Node worker threads, reads the rows from a file, and writes the
@@ -827,6 +907,54 @@ from [`types.ts`](../src/core/types.ts), [`constants.ts`](../src/core/constants.
 | `stepCheckpointAdam`         | function  | `(target: CheckpointTarget, gradient: Float32Array, step: number, rate: number) => CheckpointTarget`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Advances one single-precision checkpoint target by one Adam optimizer step, returning new `Float32Array` parameters and moments.                              |
 | `stepRandom`                 | function  | `(state: number) => readonly [value: number, next: number]`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Advances an explicit unsigned 32-bit Mulberry32 generator state by one draw, matching `@orkestrel/contract`'s `seededRandom` sequence bit-for-bit.            |
 
+### Adapter formats and streaming merges
+
+The PEFT and GGUF LoRA bijection, safetensors serializer, value-head permutation, and bounded-memory
+streaming merge primitives, from [`types.ts`](../src/core/types.ts),
+[`constants.ts`](../src/core/constants.ts), [`validators.ts`](../src/core/validators.ts), and
+[`helpers.ts`](../src/core/helpers.ts):
+
+| Name                      | Kind      | Signature                                                                                                                                                                                            | Summary                                                                                                                                                                                                         |
+| ------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PEFTConfig`              | interface | `{ peft_type, r, lora_alpha, target_modules, bias, use_rslora?, use_dora?, task_type?, base_model_name_or_path? }`                                                                                   | Transliterates Hugging Face PEFT's `adapter_config.json` wire body for standard LoRA adapters.                                                                                                                  |
+| `PEFTBundle`              | interface | `{ config, weights }`                                                                                                                                                                                | Carries one Hugging Face PEFT LoRA adapter as its validated `adapter_config.json` wire record and its serialized `adapter_model.safetensors` bytes.                                                             |
+| `PEFTTargetSpec`          | interface | `{ module, leaf, families }`                                                                                                                                                                         | Describes one GGUF-to-PEFT target stem mapping: its Hugging Face module path, its leaf stem for `target_modules`, and the decoder families that admit it.                                                       |
+| `PEFTConversionOptions`   | interface | `{ family?, architecture?, base?, signal? }`                                                                                                                                                         | Configures bidirectional conversion between GGUF v3 LoRA adapters and Hugging Face PEFT bundles.                                                                                                                |
+| `SafetensorsWriteEntry`   | interface | `{ name, format, shape, bytes }`                                                                                                                                                                     | Carries one tensor written by `buildSafetensors`: its name, format, row-major shape, and raw little-endian bytes.                                                                                               |
+| `ByteSinkInterface`       | interface | `{ write(), close(), abort?() }`                                                                                                                                                                     | Receives streamed byte chunks without binding to Node streams or browser writable streams.                                                                                                                      |
+| `MergeGGUFFormat`         | type      | `'F32' \| 'BF16'`                                                                                                                                                                                    | Names the output tensor format written for targeted LoRA-merged tensors in a merged GGUF file.                                                                                                                  |
+| `MergeSafetensorsOptions` | interface | `{ source, adapter, architecture?, base?, scale?, chunk?, strip?, signal? }`                                                                                                                         | Configures streaming LoRA merge over a base safetensors `ByteSourceInterface`.                                                                                                                                  |
+| `MergeGGUFOptions`        | interface | `{ source, adapter, format?, base?, scale?, chunk?, strip?, signal? }`                                                                                                                               | Configures streaming LoRA merge over a base GGUF v3 `ByteSourceInterface`.                                                                                                                                      |
+| `PEFT_LAYERS_PREFIX`      | const     | `"base_model.model.model.layers."`                                                                                                                                                                   | Holds the canonical Hugging Face PEFT layer prefix for Llama-family adapters and the alias prefix admitted on Qwen3.5 PEFT import.                                                                              |
+| `PEFT_QWEN35_PREFIX`      | const     | `"base_model.model.model.language_model.layers."`                                                                                                                                                    | Holds the canonical Hugging Face PEFT layer prefix for Qwen3.5 adapters.                                                                                                                                        |
+| `PEFT_BASE_LAYERS_PREFIX` | const     | `"model.layers."`                                                                                                                                                                                    | Holds the base Hugging Face safetensors layer prefix for Llama checkpoints and Qwen3.5 aliases.                                                                                                                 |
+| `PEFT_BASE_QWEN35_PREFIX` | const     | `"model.language_model.layers."`                                                                                                                                                                     | Holds the canonical base Hugging Face safetensors layer prefix for Qwen3.5 checkpoints.                                                                                                                         |
+| `PEFT_TARGET_SPECS`       | const     | `Readonly<Record<AdapterTarget, PEFTTargetSpec>>`                                                                                                                                                    | Maps each GGUF LoRA target stem to its Hugging Face PEFT module path, leaf stem, and admitted decoder families.                                                                                                 |
+| `PEFT_TENSOR_PATTERN`     | const     | `RegExp`                                                                                                                                                                                             | Matches one Hugging Face PEFT LoRA safetensors tensor name under either the canonical Llama prefix or the canonical Qwen3.5 `language_model` prefix.                                                            |
+| `MERGE_GGUF_FORMATS`      | const     | `readonly MergeGGUFFormat[]`                                                                                                                                                                         | Lists the output tensor formats admitted for targeted merged tensors in `mergeGGUF`.                                                                                                                            |
+| `MERGE_SOURCE_FORMATS`    | const     | `readonly GGUFFormat[]`                                                                                                                                                                              | Lists the base GGUF tensor formats that `mergeGGUF` widens when a LoRA pair targets the tensor.                                                                                                                 |
+| `MERGE_CHUNK_BYTES`       | const     | `1048576`                                                                                                                                                                                            | Holds the default maximum slice size in bytes when streaming untargeted tensors during merge.                                                                                                                   |
+| `MERGE_ROW_STRIP`         | const     | `256`                                                                                                                                                                                                | Holds the default row strip height processed per slice when merging targeted weight tensors.                                                                                                                    |
+| `isPEFTConfig`            | function  | `(value: unknown) => value is PEFTConfig`                                                                                                                                                            | Checks whether a value is an admitted `adapter_config.json` wire record for standard LoRA adapters (`peft_type: 'LORA'`, `bias: 'none'`, neither `use_rslora` nor `use_dora` enabled).                          |
+| `isPEFTBundle`            | function  | `(value: unknown) => value is PEFTBundle`                                                                                                                                                            | Checks whether a value is a `PEFTBundle` carrying a valid `config` and `Uint8Array` `weights`.                                                                                                                  |
+| `isMergeGGUFFormat`       | function  | `(value: unknown) => value is MergeGGUFFormat`                                                                                                                                                       | Checks whether a value is an admitted output tensor format for `mergeGGUF` (`'F32'` or `'BF16'`).                                                                                                               |
+| `isByteSink`              | function  | `(value: unknown) => value is ByteSinkInterface`                                                                                                                                                     | Checks whether a value implements `ByteSinkInterface` (`write`, `close`, and optional `abort`).                                                                                                                 |
+| `checkPEFTConfig`         | function  | `(value: unknown) => PEFTConfig`                                                                                                                                                                     | Validates an untrusted `adapter_config.json` value and returns an owned `PEFTConfig` record.                                                                                                                    |
+| `encodeSafetensorsValues` | function  | `(values: Float32Array, format: SafetensorsFormat) => Uint8Array<ArrayBuffer>`                                                                                                                       | Encodes single-precision float values to little-endian `F32`, IEEE 754 `F16`, or round-to-nearest-even `BF16` bytes.                                                                                            |
+| `permuteHeadBlocks`       | function  | `(values: Float32Array, outer: number, heads: number, keys: number, block: number, tiled: boolean) => Float32Array<ArrayBuffer>`                                                                     | Permutes `heads` head blocks of `block` floats across `outer` outer slices between Hugging Face grouped order (`[keys, heads / keys]`) and GGUF tiled order (`[heads / keys, keys]`).                           |
+| `permuteDeltaPair`        | function  | `(pair: AdapterPair, architecture: Architecture \| undefined, tiled: boolean) => AdapterPair`                                                                                                        | Permutes one Qwen3.5 Gated DeltaNet `AdapterPair` between Hugging Face grouped value-head order and GGUF tiled value-head order when `architecture.delta.values !== architecture.delta.keys`.                   |
+| `addLoRAStrip`            | function  | `(base: Float32Array, pair: AdapterPair, rowStart: number, rowCount: number, factor: number) => Float32Array<ArrayBuffer>`                                                                           | Adds a scaled LoRA delta `factor * (up[rowStart..rowStart+rowCount) @ down)` into one row strip of a widened base weight matrix, accumulating in double precision and rounding each element with `Math.fround`. |
+| `buildSafetensors`        | function  | `(entries: readonly SafetensorsWriteEntry[], metadata?: Readonly<Record<string, string>>) => Uint8Array<ArrayBuffer>`                                                                                | Serializes tensor entries and optional string metadata into one safetensors binary buffer.                                                                                                                      |
+| `buildAdapterGGUF`        | function  | `(options: AdapterOptions \| AdapterInterface) => Uint8Array<ArrayBuffer>`                                                                                                                           | Serializes validated LoRA adapter options or an `AdapterInterface` into GGUF v3 adapter bytes readable by `@orkestrel/learn`'s `readAdapter` and `llama-server --lora`.                                         |
+| `buildAdapterPEFT`        | function  | `(options: AdapterOptions \| AdapterInterface, conversion?: PEFTConversionOptions) => PEFTBundle`                                                                                                    | Serializes validated LoRA adapter options or an `AdapterInterface` into a Hugging Face `PEFTBundle` (`adapter_config.json` record and `adapter_model.safetensors` bytes).                                       |
+| `readAdapterPEFT`         | function  | `(bundle: PEFTBundle, options?: PEFTConversionOptions) => Promise<AdapterOptions>`                                                                                                                   | Reads and validates a Hugging Face `PEFTBundle` into `AdapterOptions` ready for `new Adapter(...)` or `buildAdapterGGUF(...)`.                                                                                  |
+| `ggufToPEFT`              | function  | `(source: ByteSourceInterface \| Uint8Array, options?: PEFTConversionOptions) => Promise<PEFTBundle>`                                                                                                | Converts a GGUF v3 LoRA adapter into a Hugging Face `PEFTBundle`.                                                                                                                                               |
+| `peftToGGUF`              | function  | `(bundle: PEFTBundle, options?: PEFTConversionOptions) => Promise<Uint8Array<ArrayBuffer>>`                                                                                                          | Converts a Hugging Face `PEFTBundle` into GGUF v3 LoRA adapter bytes.                                                                                                                                           |
+| `writeByteSink`           | function  | `(chunks: AsyncIterable<Uint8Array>, sink: ByteSinkInterface, signal?: AbortSignal) => Promise<number>`                                                                                              | Streams an async chunk iterable into a `ByteSinkInterface`, closing on completion and aborting the sink on error or signal cancellation.                                                                        |
+| `readSafetensorsHeader`   | function  | `(source: ByteSourceInterface, signal?: AbortSignal) => Promise<{ readonly tensors: readonly SafetensorsTensor[]; readonly offset: number; readonly metadata?: Readonly<Record<string, string>>; }>` | Reads only the safetensors JSON header from a `ByteSourceInterface` without buffering the tensor payload bytes.                                                                                                 |
+| `mergeSafetensors`        | function  | `(options: MergeSafetensorsOptions) => AsyncGenerator<Uint8Array<ArrayBuffer>, void, void>`                                                                                                          | Streams a LoRA-merged safetensors file from a base safetensors `ByteSourceInterface` and an `AdapterInterface`, never holding the base file in memory.                                                          |
+| `mergeGGUF`               | function  | `(options: MergeGGUFOptions) => AsyncGenerator<Uint8Array<ArrayBuffer>, void, void>`                                                                                                                 | Streams a LoRA-merged GGUF v3 file from a base GGUF `ByteSourceInterface` and an `AdapterInterface`, keeping untargeted quantized tensors unchanged and memory strictly bounded.                                |
+
 ### Node face
 
 The Node adapters, published through `@orkestrel/train/server`, from
@@ -834,13 +962,17 @@ The Node adapters, published through `@orkestrel/train/server`, from
 [`factories.ts`](../src/server/factories.ts), and
 [`FileCheckpointStore.ts`](../src/server/stores/FileCheckpointStore.ts):
 
-| Name                         | Kind      | Signature                                                                       | Summary                                                                           |
-| ---------------------------- | --------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `readRowFile`                | function  | `(path: string \| URL, signal?: AbortSignal) => Promise<readonly TrainerRow[]>` | Reads training rows from an NDJSON file, one row per line.                        |
-| `writeHeadFile`              | function  | `(directory: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string>`        | Writes a head file into a directory under its content name, and returns its path. |
-| `FileCheckpointStoreOptions` | interface | `{ directory }`                                                                 | Configures a filesystem-backed checkpoint store.                                  |
-| `FileCheckpointStore`        | class     | `new (options: FileCheckpointStoreOptions) => CheckpointStoreInterface`         | Persists training checkpoints as atomic GGUF v3 files in a local directory.       |
-| `createFileCheckpointStore`  | function  | `(options: FileCheckpointStoreOptions) => CheckpointStoreInterface`             | Creates a filesystem-backed checkpoint store over a local directory.              |
+| Name                         | Kind      | Signature                                                                                    | Summary                                                                                                                                                                                           |
+| ---------------------------- | --------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `readRowFile`                | function  | `(path: string \| URL, signal?: AbortSignal) => Promise<readonly TrainerRow[]>`              | Reads training rows from an NDJSON file, one row per line.                                                                                                                                        |
+| `writeHeadFile`              | function  | `(directory: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string>`                     | Writes a head file into a directory under its content name, and returns its path.                                                                                                                 |
+| `buildFileByteSink`          | function  | `(handle: FileHandle) => ByteSinkInterface`                                                  | Wraps an open Node `FileHandle` as a `ByteSinkInterface` that writes each chunk sequentially and closes the handle at most once on `close` or `abort`.                                            |
+| `writeMergedFile`            | function  | `(path: string, chunks: AsyncIterable<Uint8Array>, signal?: AbortSignal) => Promise<string>` | Streams an async iterable of byte chunks into an exclusive temporary `.part` file beside `path`, atomically renames it over `path` on completion, and removes the `.part` file on error or abort. |
+| `writeMergedSafetensorsFile` | function  | `(path: string, options: MergeSafetensorsOptions) => Promise<string>`                        | Streams a LoRA-merged safetensors file to `path` atomically through an exclusive `.part` file.                                                                                                    |
+| `writeMergedGGUFFile`        | function  | `(path: string, options: MergeGGUFOptions) => Promise<string>`                               | Streams a LoRA-merged GGUF v3 file to `path` atomically through an exclusive `.part` file.                                                                                                        |
+| `FileCheckpointStoreOptions` | interface | `{ directory }`                                                                              | Configures a filesystem-backed checkpoint store.                                                                                                                                                  |
+| `FileCheckpointStore`        | class     | `new (options: FileCheckpointStoreOptions) => CheckpointStoreInterface`                      | Persists training checkpoints as atomic GGUF v3 files in a local directory.                                                                                                                       |
+| `createFileCheckpointStore`  | function  | `(options: FileCheckpointStoreOptions) => CheckpointStoreInterface`                          | Creates a filesystem-backed checkpoint store over a local directory.                                                                                                                              |
 
 ### Browser face
 
@@ -857,8 +989,14 @@ The browser adapters, published through `@orkestrel/train/browser`, from
 | `readCheckpointStream`            | function  | `(source: Blob \| ReadableStream<Uint8Array>, options?: CheckpointReadOptions) => Promise<Checkpoint>` | Reads and validates a GGUF v3 training checkpoint from a browser `Blob`, `File`, or `ReadableStream`.                                 |
 | `buildHeadFile`                   | function  | `(bytes: Uint8Array<ArrayBuffer>) => Promise<File>`                                                    | Builds the `File` a page hands back for a head file, named by its content.                                                            |
 | `buildCheckpointFile`             | function  | `(bytes: Uint8Array<ArrayBuffer>, id?: string) => Promise<File>`                                       | Builds the `File` a page hands back for a checkpoint GGUF file, named by an explicit identifier or its SHA-256 content digest.        |
+| `buildByteStream`                 | function  | `(chunks: AsyncIterable<Uint8Array<ArrayBuffer>>) => ReadableStream<Uint8Array<ArrayBuffer>>`          | Wraps an async iterable of byte chunks as a pull-driven browser `ReadableStream`.                                                     |
+| `streamMergedSafetensors`         | function  | `(options: MergeSafetensorsOptions) => ReadableStream<Uint8Array<ArrayBuffer>>`                        | Streams a LoRA-merged safetensors file in the browser as a pull-driven `ReadableStream`.                                              |
+| `streamMergedGGUF`                | function  | `(options: MergeGGUFOptions) => ReadableStream<Uint8Array<ArrayBuffer>>`                               | Streams a LoRA-merged GGUF v3 file in the browser as a pull-driven `ReadableStream`.                                                  |
+| `buildMergedSafetensorsFile`      | function  | `(options: MergeSafetensorsOptions, name?: string) => Promise<File>`                                   | Builds a browser `File` containing LoRA-merged safetensors bytes assembled from `mergeSafetensors`.                                   |
 | `HEAD_FILE_TYPE`                  | const     | `"application/octet-stream"`                                                                           | Holds the media type of a head file a page receives.                                                                                  |
 | `CHECKPOINT_FILE_TYPE`            | const     | `"application/octet-stream"`                                                                           | Holds the media type of a checkpoint file a page receives.                                                                            |
+| `SAFETENSORS_FILE_TYPE`           | const     | `"application/octet-stream"`                                                                           | Holds the media type of a merged safetensors file a page receives.                                                                    |
+| `SAFETENSORS_FILE_NAME`           | const     | `"model.safetensors"`                                                                                  | Holds the default file name assigned by `buildMergedSafetensorsFile` when no name is supplied.                                        |
 | `CHECKPOINT_DATABASE_NAME`        | const     | `"orkestrel-train-checkpoints"`                                                                        | Holds the default IndexedDB database name used by `IndexedDBCheckpointStore`.                                                         |
 | `CHECKPOINT_STORE_NAME`           | const     | `"checkpoints"`                                                                                        | Holds the IndexedDB object store name holding checkpoint records.                                                                     |
 | `CHECKPOINT_STORES`               | const     | `Readonly<{ checkpoints: Readonly<{ path: "id"; }>; }>`                                                | Holds the `@orkestrel/indexeddb` store schema for browser checkpoint persistence.                                                     |
@@ -937,6 +1075,14 @@ expose exactly its methods.
 | `remove` | `Promise<void>`                         | Deletes a stored checkpoint by identifier; a missing identifier is a no-op. |
 | `clear`  | `Promise<void>`                         | Deletes every stored checkpoint from IndexedDB.                             |
 
+#### `ByteSinkInterface`
+
+| Method  | Returns                 | Summary                                                      |
+| ------- | ----------------------- | ------------------------------------------------------------ |
+| `write` | `Promise<void> \| void` | Writes one byte chunk to the sink.                           |
+| `close` | `Promise<void> \| void` | Finalizes the sink after the last chunk is written.          |
+| `abort` | `Promise<void> \| void` | Aborts and releases the sink after an error or cancellation. |
+
 ## Tests
 
 The proofs behind this guide, by subject:
@@ -950,15 +1096,16 @@ The proofs behind this guide, by subject:
   and group-preserving fold checks, the class weights, the gradients against their definitions, the
   AUC, the operating table, the calibration, the digests, the NDJSON row reader, the rows and the
   labels read from recorded judgments, per-token head tracing, flip and change counts, provenance
-  checks, conversation-row collection, and the GGUF v3 checkpoint codec, Adam steps, and explicit
-  generator steps.
+  checks, conversation-row collection, the GGUF v3 checkpoint codec, Adam steps, explicit generator
+  steps, PEFT and GGUF LoRA bijection (`C7` rectangular rank-4 round-trips, 4B value-head
+  permutation, and planted negative controls), and streaming `mergeSafetensors` and `mergeGGUF`.
 - [`tests/src/core/integration.test.ts`](../tests/src/core/integration.test.ts): judgments that
   stored conversations recorded, a reviewer's corrections included, read as rows that train a head
   learn's judge answers with; a head on a two-block Qwen3.5 base at a depth ending on its Gated
   DeltaNet block and one ending on its attention block; paired reason-record prefix tracing;
-  bit-exact Adam resume after GGUF v3 checkpoint serialization; and the `provenance.md` and
-  `checkpoint.md` decision matrices verified against `@orkestrel/reason` with planted negative
-  controls.
+  bit-exact Adam resume after GGUF v3 checkpoint serialization; and the `provenance.md`,
+  `checkpoint.md`, and `adapterFormat.md` decision matrices verified against `@orkestrel/reason`
+  with planted negative controls.
 - [`tests/src/core/fitters/SerialFitter.test.ts`](../tests/src/core/fitters/SerialFitter.test.ts):
   the serial fits against the one-sum baseline, the owned copy of the rows, and the refusals.
 - [`tests/src/core/fitters/ThreadFitter.test.ts`](../tests/src/core/fitters/ThreadFitter.test.ts):
@@ -984,6 +1131,10 @@ The proofs behind this guide, by subject:
 - [`tests/src/browser/stores/IndexedDBCheckpointStore.test.ts`](../tests/src/browser/stores/IndexedDBCheckpointStore.test.ts):
   `HOST` availability refusal, lifecycle operations, identifier validation, and abort handling in Chromium IndexedDB.
 - [`tests/src/browser/factories.test.ts`](../tests/src/browser/factories.test.ts): `createIndexedDBCheckpointStore`.
+- [`tests/services/ollama/merged.test.ts`](../tests/services/ollama/merged.test.ts): live isolated
+  `ollama.exe` `0.40.19` merged GGUF serving (`C8`) over `qwen3.5:0.8b` (`q8_0`) under a 512 MiB
+  merge RSS ceiling and `smollm2:135m-instruct-q8_0`, matching `@orkestrel/learn`'s dynamic
+  `Backbone + Adapter` greedy tokens and failing the dropped-delta control.
 
 ## See also
 

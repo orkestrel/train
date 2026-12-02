@@ -8,8 +8,9 @@ import {
 	digestBytes,
 	joinBytes,
 	MemorySource,
+	readSafetensors,
 } from '@orkestrel/learn'
-import { createWebThreadHost } from '@orkestrel/learn/browser'
+import { createGraphicsBackward, createWebThreadHost } from '@orkestrel/learn/browser'
 import {
 	captureProduction,
 	createRecorder,
@@ -24,6 +25,9 @@ import {
 	buildCheckpointFile,
 	createIndexedDBCheckpointStore,
 	readCheckpointStream,
+	readStreamBytes,
+	streamMergedGGUF,
+	streamMergedSafetensors,
 } from '@src/browser'
 import {
 	buildCheckpointGGUF,
@@ -46,19 +50,23 @@ import {
 	buildClusterRows,
 	buildFinetuneRows,
 	buildFitContext,
+	buildSampleSafetensorsBase,
 	buildSampleSection,
 	buildSeededTinyBase,
 	buildTinyBase,
 	cloneProvenanceCaseWithObserved,
 	collectCheckpointStoreMatrixCases,
+	computeCosine,
 	CONVERGENCE_LLAMA_ARCHITECTURE,
 	CONVERGENCE_QWEN35_ARCHITECTURE,
 	createKernelBackwardHandle,
 	createTableBackbone,
 	extractCode,
 	FITTER_CASES,
+	flattenArtifactParameters,
 	listTableEntries,
 	NOUL_QUESTION,
+	TINY_ARCHITECTURE,
 	TINY_HYBRID_ARCHITECTURE,
 	TINY_HYBRID_HEADS,
 	TINY_Q80_ARCHITECTURE,
@@ -610,4 +618,313 @@ describe('Finetuner, Section GGUF, and createTrainQueue offline in Chromium', ()
 			await probe.destroy()
 		}
 	}, 30_000)
+})
+
+describe('WebGPU GraphicsBackward Finetuner parity, IndexedDB resume, and offline browser streaming merge', () => {
+	it.for([
+		{ name: 'tiny-llama', architecture: CONVERGENCE_LLAMA_ARCHITECTURE },
+		{ name: 'tiny-qwen35', architecture: CONVERGENCE_QWEN35_ARCHITECTURE },
+	])(
+		'matches KernelBackward 20-step loss and parameter cosine on WebGPU GraphicsBackward with monotonic convergence for $name',
+		{ timeout: 60_000 },
+		async ({ architecture }) => {
+			const baseBytes = buildSeededTinyBase(architecture)
+			const beforeDigest = await digestBytes(baseBytes)
+			const rows = buildFinetuneRows(2)
+			const kernelHandle = await createKernelBackwardHandle(baseBytes)
+			const gpuBackward = await createGraphicsBackward({
+				context: kernelHandle.context,
+				weights: kernelHandle.weights,
+				base: kernelHandle.base,
+			})
+			try {
+				const sharedOptions = {
+					mode: 'adapter' as const,
+					tokenizer: kernelHandle.tokenizer,
+					architecture: kernelHandle.architecture,
+					base: kernelHandle.base,
+					rows,
+					adapter: { rank: 4, alpha: 8 },
+					optimizer: { rate: 0.012, warmup: 2, schedule: 'cosine' as const, clip: 2, decay: 0 },
+					loop: { epochs: 20, batch: 2, steps: 20, seed: 29 },
+				}
+				const kernelResult = await new Finetuner({
+					...sharedOptions,
+					backward: kernelHandle.backward,
+				}).execute()
+				const gpuResult = await new Finetuner({
+					...sharedOptions,
+					backward: gpuBackward,
+				}).execute()
+
+				expect(await digestBytes(baseBytes)).toBe(beforeDigest)
+				expect(gpuResult.step).toBe(20)
+				expect(gpuResult.history).toHaveLength(20)
+				const gpuLosses = gpuResult.history.map((entry) => entry.loss)
+				const initialLoss = requireValue(gpuLosses[0])
+				const finalLoss = requireValue(gpuLosses.at(-1))
+				expect(finalLoss).toBeLessThan(0.6 * initialLoss)
+				for (const [index, loss] of gpuLosses.slice(1).entries()) {
+					expect(loss).toBeLessThanOrEqual(requireValue(gpuLosses[index]))
+				}
+				const maxLossDiff = Math.max(
+					...kernelResult.history.map((entry, index) =>
+						Math.abs(entry.loss - (gpuResult.history[index]?.loss ?? 0)),
+					),
+				)
+				expect(maxLossDiff).toBeLessThanOrEqual(1e-4)
+				const cosine = computeCosine(
+					flattenArtifactParameters(requireValue(kernelResult.adapter)),
+					flattenArtifactParameters(requireValue(gpuResult.adapter)),
+				)
+				expect(cosine).toBeGreaterThanOrEqual(0.9999)
+			} finally {
+				await gpuBackward.destroy()
+				await kernelHandle.destroy()
+			}
+		},
+	)
+
+	it.for([
+		{ mode: 'adapter' as const, section: undefined },
+		{
+			mode: 'section' as const,
+			section: {
+				blocks: 1,
+				interval: 3,
+				targets: ['ffn_down'] as const,
+				norms: true,
+			},
+		},
+	])(
+		'resumes 10-step WebGPU GraphicsBackward Finetuner bit-for-bit through IndexedDBCheckpointStore in $mode mode',
+		{ timeout: 60_000 },
+		async ({ mode, section }) => {
+			const store = createIndexedDBCheckpointStore({
+				name: `train-webgpu-idb-${mode}-${crypto.randomUUID()}`,
+			})
+			const baseBytes = buildTinyBase()
+			const rows = buildFinetuneRows(6)
+			const modeOptions =
+				mode === 'adapter'
+					? { adapter: { rank: 4, alpha: 8, targets: ['attn_q', 'attn_v'] as const } }
+					: { section }
+			const fullHandle = await createKernelBackwardHandle(baseBytes)
+			const firstHandle = await createKernelBackwardHandle(baseBytes)
+			const secondHandle = await createKernelBackwardHandle(baseBytes)
+			const fullGpu = await createGraphicsBackward({
+				context: fullHandle.context,
+				weights: fullHandle.weights,
+				base: fullHandle.base,
+			})
+			const firstGpu = await createGraphicsBackward({
+				context: firstHandle.context,
+				weights: firstHandle.weights,
+				base: firstHandle.base,
+			})
+			const secondGpu = await createGraphicsBackward({
+				context: secondHandle.context,
+				weights: secondHandle.weights,
+				base: secondHandle.base,
+			})
+			try {
+				const uninterrupted = await new Finetuner({
+					mode,
+					backward: fullGpu,
+					tokenizer: fullHandle.tokenizer,
+					architecture: fullHandle.architecture,
+					base: fullHandle.base,
+					rows,
+					...modeOptions,
+					optimizer: { rate: 0.015, warmup: 2, schedule: 'cosine', clip: 1, decay: 0 },
+					loop: { epochs: 10, batch: 2, steps: 10, seed: 47 },
+				}).execute()
+
+				const stopAtFive = new AbortController()
+				const firstRun = new Finetuner({
+					mode,
+					backward: firstGpu,
+					tokenizer: firstHandle.tokenizer,
+					architecture: firstHandle.architecture,
+					base: firstHandle.base,
+					rows,
+					...modeOptions,
+					optimizer: { rate: 0.015, warmup: 2, schedule: 'cosine', clip: 1, decay: 0 },
+					loop: { epochs: 10, batch: 2, steps: 10, seed: 47 },
+					checkpoint: { store, id: `webgpu-${mode}`, every: 5 },
+				})
+				firstRun.emitter.on('checkpoint', (event) => {
+					if (event.step === 5) stopAtFive.abort()
+				})
+				const stopped = await captureProduction(() => firstRun.execute(stopAtFive.signal))
+				expect(extractCode(stopped)).toBe('ABORT')
+
+				const resumed = await new Finetuner({
+					mode,
+					backward: secondGpu,
+					tokenizer: secondHandle.tokenizer,
+					architecture: secondHandle.architecture,
+					base: secondHandle.base,
+					rows,
+					...modeOptions,
+					optimizer: { rate: 0.015, warmup: 2, schedule: 'cosine', clip: 1, decay: 0 },
+					loop: { epochs: 10, batch: 2, steps: 10, seed: 47 },
+					checkpoint: { store, id: `webgpu-${mode}`, every: 5, resume: true },
+				}).execute()
+
+				expect(resumed.step).toBe(uninterrupted.step)
+				expect(resumed.epoch).toBe(uninterrupted.epoch)
+				expect(resumed.cursor).toBe(uninterrupted.cursor)
+				expect(resumed.rng).toBe(uninterrupted.rng)
+				expect(resumed.bytes).toStrictEqual(uninterrupted.bytes)
+				expect(resumed.history.map((entry) => entry.loss)).toStrictEqual(
+					uninterrupted.history.slice(5).map((entry) => entry.loss),
+				)
+			} finally {
+				await fullGpu.destroy()
+				await firstGpu.destroy()
+				await secondGpu.destroy()
+				await fullHandle.destroy()
+				await firstHandle.destroy()
+				await secondHandle.destroy()
+				await store.clear()
+			}
+		},
+	)
+
+	it('streams merged GGUF and safetensors offline in Chromium from WebGPU-trained adapter and section patches', async () => {
+		const baseBytes = buildSeededTinyBase(TINY_ARCHITECTURE)
+		const sfBase = buildSampleSafetensorsBase(TINY_ARCHITECTURE, 'F32')
+		const rows = buildFinetuneRows(4)
+		const adapterHandle = await createKernelBackwardHandle(baseBytes)
+		const sectionHandle = await createKernelBackwardHandle(baseBytes)
+		const adapterGpu = await createGraphicsBackward({
+			context: adapterHandle.context,
+			weights: adapterHandle.weights,
+			base: adapterHandle.base,
+		})
+		const sectionGpu = await createGraphicsBackward({
+			context: sectionHandle.context,
+			weights: sectionHandle.weights,
+			base: sectionHandle.base,
+		})
+		try {
+			const adapterRun = await new Finetuner({
+				mode: 'adapter',
+				backward: adapterGpu,
+				tokenizer: adapterHandle.tokenizer,
+				architecture: adapterHandle.architecture,
+				base: adapterHandle.base,
+				rows,
+				adapter: { rank: 2, alpha: 4, targets: ['attn_q', 'attn_v', 'ffn_down'] },
+				optimizer: { rate: 0.03, warmup: 1, schedule: 'cosine', clip: 1, decay: 0 },
+				loop: { epochs: 4, batch: 2, steps: 4, seed: 31 },
+			}).execute()
+			const sectionRun = await new Finetuner({
+				mode: 'section',
+				backward: sectionGpu,
+				tokenizer: sectionHandle.tokenizer,
+				architecture: sectionHandle.architecture,
+				base: sectionHandle.base,
+				rows,
+				section: { layers: [0], targets: ['attn_q', 'ffn_down'], norms: false },
+				optimizer: { rate: 0.02, warmup: 1, schedule: 'cosine', clip: 1, decay: 0 },
+				loop: { epochs: 4, batch: 2, steps: 4, seed: 31 },
+			}).execute()
+
+			const trainedAdapter = requireValue(adapterRun.adapter)
+			const trainedSection = requireValue(sectionRun.section)
+
+			const adapterMergedGGUF = await readStreamBytes(
+				streamMergedGGUF({
+					source: new MemorySource(baseBytes),
+					adapter: trainedAdapter,
+					format: 'F32',
+				}),
+			)
+			const sectionMergedGGUF = await readStreamBytes(
+				streamMergedGGUF({
+					source: new MemorySource(baseBytes),
+					section: trainedSection,
+					format: 'F32',
+				}),
+			)
+
+			const dynBackbone = await createBackbone(new MemorySource(baseBytes), {
+				executor: createSerialExecutor(),
+				strict: true,
+			})
+			const adapterMergedBackbone = await createBackbone(new MemorySource(adapterMergedGGUF), {
+				executor: createSerialExecutor(),
+				strict: true,
+			})
+			const sectionMergedBackbone = await createBackbone(new MemorySource(sectionMergedGGUF), {
+				executor: createSerialExecutor(),
+				strict: true,
+			})
+			try {
+				const tokens = dynBackbone.tokenizer.encode('hi')
+				await requireValue(dynBackbone.adapt).call(dynBackbone, trainedAdapter)
+				const dynAdapterLogits = await dynBackbone.predict(tokens)
+				const mergedAdapterLogits = await adapterMergedBackbone.predict(tokens)
+				const adapterDiff = Math.max(
+					...Array.from(dynAdapterLogits, (value, index) =>
+						Math.abs(value - (mergedAdapterLogits[index] ?? 0)),
+					),
+				)
+				expect(adapterDiff).toBeLessThanOrEqual(1e-4)
+
+				await requireValue(dynBackbone.adapt).call(dynBackbone, undefined)
+				await requireValue(dynBackbone.section).call(dynBackbone, trainedSection)
+				const dynSectionLogits = await dynBackbone.predict(tokens)
+				const mergedSectionLogits = await sectionMergedBackbone.predict(tokens)
+				const sectionDiff = Math.max(
+					...Array.from(dynSectionLogits, (value, index) =>
+						Math.abs(value - (mergedSectionLogits[index] ?? 0)),
+					),
+				)
+				expect(sectionDiff).toBeLessThanOrEqual(1e-4)
+			} finally {
+				await dynBackbone.destroy()
+				await adapterMergedBackbone.destroy()
+				await sectionMergedBackbone.destroy()
+			}
+
+			const sfAdapterUnchanged = await readStreamBytes(
+				streamMergedSafetensors({
+					source: new MemorySource(sfBase),
+					adapter: trainedAdapter,
+					architecture: TINY_ARCHITECTURE,
+					scale: 0,
+				}),
+			)
+			const sfAdapterMerged = await readStreamBytes(
+				streamMergedSafetensors({
+					source: new MemorySource(sfBase),
+					adapter: trainedAdapter,
+					architecture: TINY_ARCHITECTURE,
+					scale: 1,
+				}),
+			)
+			const sfSectionMerged = await readStreamBytes(
+				streamMergedSafetensors({
+					source: new MemorySource(sfBase),
+					section: trainedSection,
+					architecture: TINY_ARCHITECTURE,
+				}),
+			)
+			expect(sfAdapterUnchanged).toStrictEqual(sfBase)
+			expect(sfAdapterMerged.byteLength).toBe(sfBase.byteLength)
+			expect(sfAdapterMerged).not.toStrictEqual(sfBase)
+			expect(readSafetensors(sfAdapterMerged)[0].length).toBe(readSafetensors(sfBase)[0].length)
+			expect(sfSectionMerged.byteLength).toBe(sfBase.byteLength)
+			expect(sfSectionMerged).not.toStrictEqual(sfBase)
+			expect(readSafetensors(sfSectionMerged)[0].length).toBe(readSafetensors(sfBase)[0].length)
+		} finally {
+			await adapterGpu.destroy()
+			await sectionGpu.destroy()
+			await adapterHandle.destroy()
+			await sectionHandle.destroy()
+		}
+	}, 60_000)
 })

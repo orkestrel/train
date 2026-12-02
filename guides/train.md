@@ -848,6 +848,73 @@ These fit readings are that serial fit's.
 - **The binary fit:** 19.0 s serial; 7.1 s on 4 workers, 7.1 s on 8, and 6.1 s on 15.
 - **The 7-way fit:** 108.9 s serial; 36.8 s on 4 workers, 28.1 s on 8, and 24.9 s on 15.
 
+### Step 4 measured readings
+
+Step 4 verifies WebGPU browser fine-tuning parity, linear-time head tracing, held-fold adapter
+calibration, sealed `studies/records/` domain fits, and four-runtime artifact interoperability. Every
+figure below comes from the 2026-12-01 runs against `@orkestrel/learn` (`f210b148`) on an Intel Core
+i7-10700 host with an NVIDIA GeForce GTX 1660 SUPER GPU, Node 24, Playwright Chromium, bundled
+`llama-server.exe`, and isolated `ollama.exe` `0.40.19`.
+
+The Chromium WebGPU integration suite in [`tests/src/browser/integration.test.ts`](../tests/src/browser/integration.test.ts)
+confirms browser backward parity, IndexedDB resume, and offline streaming merge (Claims `S4-C5` and
+`S4-C6`):
+
+- **WebGPU `GraphicsBackward` parity:** 20 AdamW steps from identical seeds on tiny Llama and tiny
+  Qwen3.5 architectures decrease loss monotonically (`final < 0.6 * initial`) and match
+  `KernelBackward` within `<= 1e-4` step-by-step loss and `>= 0.9999` parameter cosine.
+- **Bit-exact IndexedDB resume:** 5 steps, save to `IndexedDBCheckpointStore`, restore, and 5 more
+  steps match an uninterrupted 10-step WebGPU run byte-for-byte in both `adapter` and `section`
+  modes.
+- **Offline browser streaming merge:** `streamMergedGGUF` and `streamMergedSafetensors` merge
+  WebGPU-trained adapter and section artifacts offline in Chromium within `<= 1e-4` logit difference
+  and preserve unchanged tensors at zero scale.
+
+The sealed `studies/records/` pipeline in [`tests/studies/step4.test.ts`](../tests/studies/step4.test.ts)
+verifies `studies/records/seal.json` SHA-256 `a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3`
+intact, trains strictly on `berth`, `loan`, and `lease` rows passing `checkRowProvenance`, and holds
+out `shipment.jsonl` and `permit.jsonl` (`N = 160` keep domain):
+
+- **Linear-time tracing and section ranking (`S4-C8`):** `traceHead` over 113 tokens runs in
+  `200.3 ms` versus `10,221.6 ms` for prefix-by-prefix recomputation (`51.03x` speedup, identity
+  error `9.77e-15`). Five-fold `berth`+`loan` `Head` cross-validation reads `0.850` accuracy and
+  `0.958` AUC; `refitTracedHead` on `lease` records `44` traces with flips `{ kept: 16, positive: 44, negative: 20, wrong: 0 }`;
+  `traceSections` ranks top blocks `[11 (8.190), 2 (4.934), 0 (4.724), 29 (4.042)]`.
+- **Held-fold calibration and quantization shifts (`S4-C9`):** Group-preserving 5-fold calibration
+  (`0` group leaks; planted leak throws `ARGUMENT`) selects `scale = 1` over `O(1)` zero-copy
+  `adapter.scaled(scale)` views, lifting held-fold score from `0.157` to `0.638` (`+11` positive,
+  `0` negative flips, `bound = 0.0625`). Across quantizations, `BF16` vs `Q8_0` adapted verdict
+  shift rate is `0` (`0.50` adapted accuracy on `BF16`, `Q8_0`, and `Q4_K_M`, `Q8_0` reword overlap
+  `0.360 -> 0.758`), while `Q4_K_M` shows `0.75` adapted shift relative to `BF16`.
+- **`SmolLM2-135M` (`q8_0`) sealed fits (`S4-C10`, `S4-C11`, `S4-C16`):** On the 135M backbone,
+  zero-CoT single-token numerical-inequality verdicts hit a documented capacity floor of `0.50`
+  accuracy with `1.00` parseable output (up from `0.05` accuracy and `0.20` parseable at baseline;
+  paired with the `0.850` CV `Head` in `S4-C8`). Rank-8 LoRA (`80.0 s`) lifts reword overlap from
+  `0.270` to `0.768` (`slice`) and `0.667` (`shipment`), with `permit` flips `+72 / -0`
+  (`bound = 0.01875`) and `16 / 16` `prompts.jsonl` exact matches. Surgical LISA `section` (`89.8 s`,
+  `norms: false`) lifts reword overlap to `0.596` (`slice`) and `0.600` (`shipment`), with `permit`
+  flips `+60 / -0` (`bound = 0.01875`) and `13 / 16` prompt matches. Four-runtime checks confirm
+  `llama-server.exe --lora` `20 / 20` top-1 agreement (`meanDiff = 0.029`, `scale = 0` matches
+  base), `mergeGGUF` `Q8_0` size ratio `1.00` (`35.1 MiB` RSS delta, `0.9991` cosine) and `section`
+  cosine `1.000` with exact isolated `ollama.exe` `0.40.19` next-token parity, `ggufToPEFT` /
+  `peftToGGUF` `120`-pair `0`-byte diff, `mergeSafetensors` exact tensor payload size, and
+  `diffWeights` `248` unchanged frozen tensors (`exact: true`, `0` bytes changed).
+- **`Qwen3.5-0.8B` (`q8_0`) sealed fits (`S4-C10`, `S4-C11`, `S4-C16`):** Composing decoupled
+  `verdict` (`461.2 s`) and `reword` (`124.6 s`) rank-8 LoRAs through `combineAdapters` yields one
+  unified GGUF adapter scoring `0.950` (`slice`) and `0.975` (`shipment`, `39 / 40`) verdict
+  accuracy (baseline `0.50`), `0.824` (`slice`) and `0.828` (`shipment`) reword overlap (baseline
+  `0.700`), `permit` flips `+78 / -0` (`bound = 0.01875`), and `15 / 16` `prompts.jsonl` exact
+  matches. Surgical top-4 routing `section` (`125.6 s`, `layers: [20..23]`,
+  `targets: ['ssm_out', 'attn_output']`, `norms: false`) lifts `shipment` verdict accuracy to
+  `0.725`, `slice` reword overlap to `0.729`, and `shipment` reword overlap to `0.786`, with `0`
+  negative `permit` flips (`bound = 0.01875`) and `15 / 16` prompt matches (`0` drops).
+  Four-runtime checks confirm `llama-server.exe --lora` `20 / 20` top-1 agreement
+  (`meanDiff = 0.0082`, `maxDiff = 0.0374`, `scale = 0` matches base), `mergeGGUF` `Q8_0` size
+  ratio `1.00` (`774.2 MiB`, `63.9 MiB` RSS delta, `0.9998` cosine) and `section` cosine `0.9999`
+  with exact isolated `ollama.exe` `0.40.19` next-token parity, `ggufToPEFT` / `peftToGGUF`
+  `78`-pair `0`-byte diff, and `diffWeights` `316` unchanged frozen tensors (`exact: true`, `0`
+  bytes changed).
+
 ## Surface
 
 Every table uses `Name | Kind | Signature | Summary`, and each `Signature` cell is the compiler's

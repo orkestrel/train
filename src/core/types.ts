@@ -22,7 +22,7 @@ import type {
 	ThreadSetup,
 	TokenizerInterface,
 	TokenSpan,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import type { PoolOptions } from '@orkestrel/pool'
 import type { QueueEventMap, QueueStoreInterface } from '@orkestrel/queue'
 import type {
@@ -218,7 +218,7 @@ export interface TrainerSettings {
 }
 
 /**
- * Fits and calibrates a frozen-feature decision head over a learn backbone's features.
+ * Fits and calibrates a frozen-feature decision head over an `@orkestrel/infer` backbone's features.
  *
  * @example
  * ```ts
@@ -1844,7 +1844,7 @@ export interface FinetunerCheckpointOptions {
 }
 
 /**
- * Configures a cross-host `Finetuner` driving an `@orkestrel/learn` `BackwardInterface`.
+ * Configures a cross-host `Finetuner` driving an `@orkestrel/infer` `BackwardInterface`.
  *
  * @example
  * ```ts

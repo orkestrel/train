@@ -1,17 +1,17 @@
 # Train
 
 > A host-agnostic TypeScript trainer that fits and calibrates frozen-feature decision heads over
-> the features of an `@orkestrel/learn` backbone, offline and in batch, and writes the GGUF head
+> the features of an `@orkestrel/infer` backbone, offline and in batch, and writes the GGUF head
 > files its judge loads.
 
-`@orkestrel/train` fits the linear heads that `@orkestrel/learn` answers typed questions with. You
+`@orkestrel/train` fits the linear heads that `@orkestrel/infer` answers typed questions with. You
 pass a backbone, a feature depth, the `JudgeQuestion` the head answers, and labelled rows. The
 `Trainer` class embeds each row through the backbone, cross-validates over stratified folds, fits a
 weighted linear head, calibrates it on a held fold, and returns the head file with the readings of
 its fit: each label's cross-validated AUC (the area under the receiver operating characteristic
 curve) and an operating table of caught against mistaken rows. The package publishes `src/core`
 through `@orkestrel/train`, the Node face `src/server` through `@orkestrel/train/server`, and the
-browser face `src/browser` through `@orkestrel/train/browser`. It imports `@orkestrel/learn`,
+browser face `src/browser` through `@orkestrel/train/browser`. It imports `@orkestrel/infer`,
 `@orkestrel/agent`, `@orkestrel/contract`, `@orkestrel/csv`, `@orkestrel/ndjson`,
 `@orkestrel/template`, and `@orkestrel/worker`. Source:
 [`src/core`](../src/core), [`src/server`](../src/server), and [`src/browser`](../src/browser).
@@ -43,9 +43,9 @@ The package keeps each clause of that law:
 
 ## Train a head and ask with it
 
-Fit a binary head for one category of rows, load the head file through `@orkestrel/learn`, and ask
+Fit a binary head for one category of rows, load the head file through `@orkestrel/infer`, and ask
 its judge with it. The following fence runs from `src/core` alone, on one thread, where
-`BASE_BYTES` stands for a base file's bytes. The base can be any decoder `@orkestrel/learn` loads:
+`BASE_BYTES` stands for a base file's bytes. The base can be any decoder `@orkestrel/infer` loads:
 a Llama-family base such as SmolLM2, or a Qwen3.5 base, whose depth can end on a Gated DeltaNet
 block or on an attention block. The package's tests run it on the two-block Llama base they build,
 so the head reads depth 2; on a full base, pass the depth the question reads best at, such as depth
@@ -56,10 +56,10 @@ import type { JudgeQuestion } from '@orkestrel/agent'
 import {
 	createBackbone,
 	createHead,
-	createLearnJudge,
+	createInferJudge,
 	createSerialExecutor,
 	MemorySource,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import { Trainer } from '@orkestrel/train'
 
 const refund: JudgeQuestion = {
@@ -87,11 +87,11 @@ try {
 	result.labels.map((reading) => reading.rows) // [6, 10]
 
 	const head = await createHead(new MemorySource(result.bytes), { backbone })
-	const judge = createLearnJudge({ backbone, heads: [head] })
+	const judge = createInferJudge({ backbone, heads: [head] })
 	const state = 'user: refund me'
 	const answer = await judge.ask({ state, questions: { refund } }, AbortSignal.timeout(10_000))
 	answer.answers.refund?.form // 'noul'
-	answer.model === `learn:${backbone.digest}+${head.digest}` // true
+	answer.model === `infer:${backbone.digest}+${head.digest}` // true
 } finally {
 	await backbone.destroy()
 }
@@ -144,7 +144,7 @@ sorted.selection.map((reading) => reading.penalty) // [0.0001, 0.001, 0.01, 0.1,
 
 ### Read the refusals
 
-A trainer refuses what it can't fit with a `LearnError` from `@orkestrel/learn`, and refuses the
+A trainer refuses what it can't fit with a `InferError` from `@orkestrel/infer`, and refuses the
 rows before it embeds any. The constructor throws with the `ARGUMENT` code, as the
 `resolveTrainerSettings` function states, for each of these options:
 
@@ -167,7 +167,7 @@ inputs:
 - a label missing from a fold, which a label whose rows span several categories can be even with
   as many rows as folds, because the folds stratify over the rows' own categories;
 - a state that encodes to no token, or to more than `backbone.limit` tokens. A state holding more
-  UTF-8 bytes than `backbone.limit` tokens can cover, learn's `matchesTokenBound`, is refused
+  UTF-8 bytes than `backbone.limit` tokens can cover, `@orkestrel/infer`'s `matchesTokenBound`, is refused
   before it is encoded, so an oversized row costs no encoding time.
 
 A signal passed to `execute` cancels the run with the `ABORT` code. The trainer checks it before it
@@ -177,11 +177,11 @@ before each forward. The following fence continues inside the same `try` block a
 folds than the `true` label has rows:
 
 ```ts
-import { isLearnError } from '@orkestrel/learn'
+import { isInferError } from '@orkestrel/infer'
 
 const many = new Trainer({ backbone, depth: 2, question: refund, target: 'refund', folds: 7 })
 const refusal = await many.execute(rows).catch((error: unknown) => error)
-isLearnError(refusal) && refusal.context // { label: 'true', rows: 6, folds: 7 }
+isInferError(refusal) && refusal.context // { label: 'true', rows: 6, folds: 7 }
 ```
 
 ## Rows and the faces
@@ -208,8 +208,8 @@ with one, it names any category. Each face reads rows from where its host keeps 
 
 The forwards run on the executor the backbone loaded onto, not on these faces, so a Node trainer
 loads its backbone over the
-`createNodeThreadHost` factory of `@orkestrel/learn/server`, and a cross-origin isolated page over
-the `createWebThreadHost` factory of `@orkestrel/learn/browser`.
+`createNodeThreadHost` factory of `@orkestrel/infer/server`, and a cross-origin isolated page over
+the `createWebThreadHost` factory of `@orkestrel/infer/browser`.
 
 A record that fails the `isTrainerRow` guard refuses with the `FORMAT` code, naming its place among
 the records and its faults, and a line that is not a JSON object refuses with the `NDJSONError`
@@ -217,7 +217,7 @@ class of `@orkestrel/ndjson`. The following fence reads a row split across two c
 a record that carries another member:
 
 ```ts
-import { isLearnError } from '@orkestrel/learn'
+import { isInferError } from '@orkestrel/infer'
 import { readTrainerCSV, readTrainerRows } from '@orkestrel/train'
 
 const rows = await readTrainerRows(['{"state":"user: refund me","lab', 'el":"refund"}\n'])
@@ -228,7 +228,7 @@ csvRows // [{ state: 'user: refund me', label: 'refund', group: 'conv-1' }]
 
 const line = '{"state":"user: hello","label":"chatter","id":7}\n'
 const refused = await readTrainerRows([line]).catch((error: unknown) => error)
-isLearnError(refused) && refused.code // 'FORMAT'
+isInferError(refused) && refused.code // 'FORMAT'
 ```
 
 ### Read rows from recorded judgments
@@ -256,7 +256,7 @@ and returns a `JudgmentRowResult` value:
   record names the reviewer's `model`. The `filter` option keeps the records it returns `true` for,
   such as `(judgment) => judgment.model === 'reviewer'`; without it, every matching record is a row.
 - **Refusals.** A kept answer that doesn't fit the question, such as an answer of another form,
-  which a record stored before agent checked those ties can hold, throws a `LearnError` with the
+  which a record stored before agent checked those ties can hold, throws a `InferError` with the
   `ARGUMENT` code naming the record's index and key.
 
 Read the records from a conversation's `judgments.judgments()` list, from a snapshot's `judgments`
@@ -295,7 +295,7 @@ const retrainer = new Trainer({ backbone, depth: 2, question: refund, folds: 3 }
 const retrained = await retrainer.execute(reviewed.rows)
 retrained.labels.map((reading) => reading.rows) // [6, 10]
 const reviewedHead = await createHead(new MemorySource(retrained.bytes), { backbone })
-const reviewer = createLearnJudge({ backbone, heads: [reviewedHead] })
+const reviewer = createInferJudge({ backbone, heads: [reviewedHead] })
 const checked = await reviewer.ask({ state, questions: { refund } }, AbortSignal.timeout(10_000))
 checked.answers.refund?.form // 'noul'
 ```
@@ -326,8 +326,8 @@ The `checkRowProvenance` function requires non-empty `source`, `licence`, `gener
 `digest` fields, normalizes each field with NFKC, strips format and combining characters, folds
 Cyrillic and Greek visual confusables, normalizes Unicode dashes, and refuses token-bounded
 hosted-model markers (`anthropic`, `openai`, `google`, `xai`, `claude`, `gpt-`, `gemini`, `grok`,
-and `chatgpt`) with `LearnError` `ARGUMENT`; `collectConversationRows` enforces that check first,
-validates each `ConversationSnapshot`, projects turn messages through `@orkestrel/learn`'s
+and `chatgpt`) with `InferError` `ARGUMENT`; `collectConversationRows` enforces that check first,
+validates each `ConversationSnapshot`, projects turn messages through `@orkestrel/infer`'s
 `buildChatMessages` (preserving multimodal image attachments), renders every turn prefix through
 `@orkestrel/template`, and groups emitted prompt-completion rows by `snapshot.id`.
 
@@ -376,7 +376,7 @@ tensor triples `param.<k>`, `adam.m.<k>`, and `adam.v.<k>` per trainable target 
 resume bit-for-bit across Node and Chromium hosts:
 
 ```ts
-import { MemorySource } from '@orkestrel/learn'
+import { MemorySource } from '@orkestrel/infer'
 import {
 	buildCheckpointGGUF,
 	checkCheckpointId,
@@ -449,7 +449,7 @@ strip-by-strip so Node and browser hosts merge quantized models well under a 4 G
 
 ```ts
 import { open } from 'node:fs/promises'
-import { MemorySource } from '@orkestrel/learn'
+import { MemorySource } from '@orkestrel/infer'
 import {
 	addLoRAStrip,
 	buildAdapterGGUF,
@@ -542,7 +542,7 @@ const mergedFile = await buildMergedSafetensorsFile({
 
 ### Fine-tune adapters and sections, trace blocks, and enqueue jobs
 
-`Finetuner` (and `createFinetuner`) drives an `@orkestrel/learn` `BackwardInterface` across both
+`Finetuner` (and `createFinetuner`) drives an `@orkestrel/infer` `BackwardInterface` across both
 `mode: 'adapter'` (LoRA) and `mode: 'section'` (static surgical unfreezing and LISA rotating blocks
 with `norms: true` anchor gains). Before step 1, `admitFinetuneRows` enforces `checkRowProvenance`
 (refusing hosted-model markers with `ARGUMENT`), renders any `messages` row through `ChatTemplate`
@@ -564,7 +564,7 @@ job-queue boundary with `pause`/`resume`, per-job `AbortSignal` pool release, an
 `destroy()` barrier:
 
 ```ts
-import { MemorySource } from '@orkestrel/learn'
+import { MemorySource } from '@orkestrel/infer'
 import {
 	admitFinetuneRows,
 	buildSectionGGUF,
@@ -646,8 +646,8 @@ training a head declares:
 
 ```ts
 import { basename } from 'node:path'
-import { createBackbone, createHead, createThreadExecutor } from '@orkestrel/learn'
-import { createFileSource, createNodeThreadHost } from '@orkestrel/learn/server'
+import { createBackbone, createHead, createThreadExecutor } from '@orkestrel/infer'
+import { createFileSource, createNodeThreadHost } from '@orkestrel/infer/server'
 import { Trainer } from '@orkestrel/train'
 import { readRowFile, writeHeadFile } from '@orkestrel/train/server'
 
@@ -675,7 +675,7 @@ block, on a page, where `ROWS_FILE` stands for a `File` an input holds. A fetch 
 way, through the `readRowStream` function over the response's body stream:
 
 ```ts
-import { digestBytes } from '@orkestrel/learn'
+import { digestBytes } from '@orkestrel/infer'
 import { buildHeadFile, readRowStream } from '@orkestrel/train/browser'
 
 const uploaded = await readRowStream(ROWS_FILE)
@@ -691,7 +691,7 @@ page stores the file, or offers it for download through `URL.createObjectURL`.
 
 Each fold fit of a repeat and each inner fit of a penalty is an independent job: it reads only its
 rows, their labels, and its penalty. Pass the `threads` option a function that creates a thread
-host of `@orkestrel/learn`, and the trainer runs every job of the penalty choice as one batch, and
+host of `@orkestrel/infer`, and the trainer runs every job of the penalty choice as one batch, and
 every fold fit of every repeat as another, across the host's workers. The trainer calls the
 function once per `execute`, before the first forward, and owns the host it returns: it destroys
 the host before `execute` settles, on every path. It never holds a host it did not create, so it
@@ -699,7 +699,7 @@ destroys none. The following fence continues inside the `try` block of the secti
 head, and fits the same head across 4 Node workers:
 
 ```ts
-import { createNodeThreadHost } from '@orkestrel/learn/server'
+import { createNodeThreadHost } from '@orkestrel/infer/server'
 
 const threaded = new Trainer({
 	backbone,
@@ -724,7 +724,7 @@ the fit arithmetic, because a function's own text is the text the running build 
 Vite's module runner and a consumer's minifier rewrite the names in it. The tests hold every head
 the program fits byte-equal to the `SerialFitter`'s at 1, 2, 3, and 7 workers.
 
-On a page, pass the `createWebThreadHost` factory of `@orkestrel/learn/browser`, whose workers
+On a page, pass the `createWebThreadHost` factory of `@orkestrel/infer/browser`, whose workers
 share memory only on a cross-origin isolated page. On a host without `SharedArrayBuffer`, `execute`
 rejects with the `HOST` code before the first forward; a host whose own `start` refuses, such as a
 page that holds `SharedArrayBuffer` but is not isolated, rejects with that code after the forwards.
@@ -734,7 +734,7 @@ over six labelled rows, in turn and then across 2 Node workers, where `FEATURES`
 feature rows of one width:
 
 ```ts
-import { createNodeThreadHost } from '@orkestrel/learn/server'
+import { createNodeThreadHost } from '@orkestrel/infer/server'
 import { SerialFitter, ThreadFitter } from '@orkestrel/train'
 
 const context = { features: FEATURES, labels: [0, 1, 0, 1, 0, 1], classes: 2 }
@@ -793,7 +793,7 @@ The `execute` method runs these steps in order:
   the trainer skips the choice and `selection` is empty.
 - **Cross-validate.** Each repeat fits one head per fold on the other folds' rows, and scores the
   fold's rows through the `computeHeadLogits` function, which computes the logits from the
-  single-precision head weights in double precision, as learn's head does. Each label's AUC reads
+  single-precision head weights in double precision, as `@orkestrel/infer`'s head does. Each label's AUC reads
   the uncalibrated out-of-fold probabilities, and the AUCs and the accuracy average the repeats.
 - **Hold and calibrate.** Fold 0 of the first repeat is the held fold, and `result.held` lists its
   rows. The head fitted with that fold left out is the head the file carries, so its fit never
@@ -804,7 +804,7 @@ The `execute` method runs these steps in order:
   every label shares.
 - **Read.** Each label's operating table reads the first repeat's out-of-fold logits under the
   head's calibration.
-- **Write.** The `buildHeadGGUF` function of `@orkestrel/learn` writes the head file. Its record
+- **Write.** The `buildHeadGGUF` function of `@orkestrel/infer` writes the head file. Its record
   binds the head to its base by `backbone.digest`, to its question by the `computeSignature` digest
   of the question, and to its rows by the `computeDatasetDigest` digest, which covers the row order
   because the order fixes the folds. The record also carries the depth, the labels, the
@@ -814,14 +814,14 @@ The `execute` method runs these steps in order:
 
 The package holds no Python and needs none at any step. The fit, the calibration, and the readings
 run as TypeScript arithmetic in double precision, the features come from the TypeScript and
-WebAssembly forward of `@orkestrel/learn`, and the rows are NDJSON. A head file is a GGUF file, and
-the `@orkestrel/learn` guide documents the head format field by field (see
-[the head-file section of the `@orkestrel/learn` guide](https://github.com/orkestrel/learn/blob/main/guides/learn.md#head-files)),
+WebAssembly forward of `@orkestrel/infer`, and the rows are NDJSON. A head file is a GGUF file, and
+the `@orkestrel/infer` guide documents the head format field by field (see
+[the head-file section of the `@orkestrel/infer` guide](https://github.com/orkestrel/infer/blob/main/guides/infer.md#head-files)),
 so a trainer in any language writes a head that loads beside the heads this package writes.
 
 ## Costs and claim 5
 
-Claim 5 of the `@orkestrel/learn` campaign states that this trainer reproduces the cross-validated
+Claim 5 of the `@orkestrel/infer` campaign states that this trainer reproduces the cross-validated
 correction AUC of P1, the campaign's first probe, within 0.01 on the same rows. It holds exactly.
 Every figure here is a reading of the on-demand `tmp/probes/claim5` probe, run on 2026-11-19
 against the trainer of train `cb96126` and learn `c6ed6f2` on a 16-processor host under Node
@@ -852,7 +852,7 @@ These fit readings are that serial fit's.
 
 Step 4 verifies WebGPU browser fine-tuning parity, linear-time head tracing, held-fold adapter
 calibration, sealed `studies/records/` domain fits, and four-runtime artifact interoperability. Every
-figure here comes from the 2026-12-01 and 2026-12-02 Wave 4E runs against `@orkestrel/learn`
+figure here comes from the 2026-12-01 and 2026-12-02 Wave 4E runs against `@orkestrel/infer`
 (`f210b148`) on an Intel Core i7-10700 host with an NVIDIA GeForce GTX 1660 SUPER GPU, Node 24,
 Playwright Chromium, bundled `llama-server.exe`, and isolated `ollama.exe` `0.40.19`.
 
@@ -948,19 +948,19 @@ projection of the declaration.
 The trainer class and the types its options and result take, from
 [`Trainer.ts`](../src/core/trainers/Trainer.ts) and [`types.ts`](../src/core/types.ts):
 
-| Name                | Kind      | Signature                                                                               | Summary                                                                                                                                             |
-| ------------------- | --------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Trainer`           | class     | `new (options: TrainerOptions) => TrainerInterface`                                     | Fits and calibrates a frozen-feature decision head over a learn backbone's features, and writes the head file learn's `createHead` loads.           |
-| `TrainerInterface`  | interface | `{ execute() }`                                                                         | Fits and calibrates a frozen-feature decision head over a learn backbone's features.                                                                |
-| `TrainerOptions`    | interface | `{ backbone, depth, question, target?, folds?, repeats?, seed?, penalties?, threads? }` | Configures a trainer: the backbone it reads features through, the depth, the question the head answers, and the cross-validation it runs.           |
-| `TrainerSettings`   | interface | `{ depth, labels, target, folds, repeats, seed, penalties }`                            | Carries a trainer's options with every default applied and every value checked.                                                                     |
-| `TrainerRow`        | interface | `{ state, label, group? }`                                                              | Carries one labelled training row: the state text a backbone reads, its category label, and an optional group identifier kept together in one fold. |
-| `TrainerCSVColumns` | interface | `{ state?, label?, group? }`                                                            | Maps CSV header column names to the fields of a `TrainerRow`.                                                                                       |
-| `TrainerCSVOptions` | interface | `{ columns?, delimiter? }`                                                              | Configures CSV training row parsing through `@orkestrel/csv`.                                                                                       |
-| `TrainerResult`     | interface | `{ bytes, record, weights, labels, selection, held }`                                   | Carries a trained head: its file, its record and weights, and the readings of its fit.                                                              |
-| `TrainerLabel`      | interface | `{ label, rows, auc, table }`                                                           | Carries one head label's readings: its row count, its cross-validated AUC, and its operating table.                                                 |
-| `TrainerCut`        | interface | `{ cutoff, caught, mistaken }`                                                          | Carries one point of an operating table: a cutoff on a label's calibrated probability and the rows it flags.                                        |
-| `TrainerSelection`  | interface | `{ penalty, auc }`                                                                      | Carries one L2 strength's reading in the trainer's choice.                                                                                          |
+| Name                | Kind      | Signature                                                                               | Summary                                                                                                                                                              |
+| ------------------- | --------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Trainer`           | class     | `new (options: TrainerOptions) => TrainerInterface`                                     | Fits and calibrates a frozen-feature decision head over an `@orkestrel/infer` backbone's features, and writes the head file `@orkestrel/infer`'s `createHead` loads. |
+| `TrainerInterface`  | interface | `{ execute() }`                                                                         | Fits and calibrates a frozen-feature decision head over an `@orkestrel/infer` backbone's features.                                                                   |
+| `TrainerOptions`    | interface | `{ backbone, depth, question, target?, folds?, repeats?, seed?, penalties?, threads? }` | Configures a trainer: the backbone it reads features through, the depth, the question the head answers, and the cross-validation it runs.                            |
+| `TrainerSettings`   | interface | `{ depth, labels, target, folds, repeats, seed, penalties }`                            | Carries a trainer's options with every default applied and every value checked.                                                                                      |
+| `TrainerRow`        | interface | `{ state, label, group? }`                                                              | Carries one labelled training row: the state text a backbone reads, its category label, and an optional group identifier kept together in one fold.                  |
+| `TrainerCSVColumns` | interface | `{ state?, label?, group? }`                                                            | Maps CSV header column names to the fields of a `TrainerRow`.                                                                                                        |
+| `TrainerCSVOptions` | interface | `{ columns?, delimiter? }`                                                              | Configures CSV training row parsing through `@orkestrel/csv`.                                                                                                        |
+| `TrainerResult`     | interface | `{ bytes, record, weights, labels, selection, held }`                                   | Carries a trained head: its file, its record and weights, and the readings of its fit.                                                                               |
+| `TrainerLabel`      | interface | `{ label, rows, auc, table }`                                                           | Carries one head label's readings: its row count, its cross-validated AUC, and its operating table.                                                                  |
+| `TrainerCut`        | interface | `{ cutoff, caught, mistaken }`                                                          | Carries one point of an operating table: a cutoff on a label's calibrated probability and the rows it flags.                                                         |
+| `TrainerSelection`  | interface | `{ penalty, auc }`                                                                      | Carries one L2 strength's reading in the trainer's choice.                                                                                                           |
 
 ### Fit types
 
@@ -1098,19 +1098,19 @@ The shared memory and the program a thread fitter's workers run, from
 The logits, the readings, the penalty choice, the calibration, and the head file's name, from
 [`helpers.ts`](../src/core/helpers.ts):
 
-| Name                         | Kind     | Signature                                                                                                                        | Summary                                                                                                                              |
-| ---------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `computeHeadLogits`          | function | `(weights: HeadWeights, rows: readonly Float32Array[]) => Float64Array`                                                          | Computes a head's logits over feature rows, before calibration, as learn's head computes them.                                       |
-| `computeDistributions`       | function | `(logits: Float64Array, classes: number, calibration: Calibration, strict: boolean) => Float64Array`                             | Computes the calibrated distribution of each row's logits, as learn's head computes it.                                              |
-| `extractScores`              | function | `(values: Float64Array, width: number, column: number) => readonly number[]`                                                     | Extracts one column of row-by-row values.                                                                                            |
-| `computeAUC`                 | function | `(scores: readonly number[], positive: readonly boolean[]) => number`                                                            | Computes the ROC AUC of scores against positive marks: the chance a positive row outranks a negative one, ties counted half.         |
-| `computeLabelAUCs`           | function | `(distributions: Float64Array, labels: readonly number[], classes: number) => readonly number[]`                                 | Computes each label's label-against-rest AUC of row-by-row distributions.                                                            |
-| `computeAccuracy`            | function | `(distributions: Float64Array, labels: readonly number[], classes: number) => number`                                            | Computes the share of rows whose most probable label is their own, the first label on a tie.                                         |
-| `selectPenalty`              | function | `(selection: readonly TrainerSelection[]) => number`                                                                             | Selects the L2 strength with the highest AUC, the stronger penalty on a tie.                                                         |
-| `buildOperatingTable`        | function | `(scores: readonly number[], positive: readonly boolean[]) => readonly TrainerCut[]`                                             | Builds an operating table: at each distinct score of a positive row, falling, the positive rows and the negative rows that reach it. |
-| `computeCalibrationGradient` | function | `(parameters: Float64Array, logits: Float64Array, labels: readonly number[], classes: number, strict?: boolean) => Float64Array` | Computes the gradient of the calibration objective at its parameters.                                                                |
-| `fitCalibration`             | function | `(logits: Float64Array, labels: readonly number[], classes: number, strict?: boolean) => Calibration`                            | Fits a temperature and per-label biases to rows' logits and labels.                                                                  |
-| `computeHeadName`            | function | `(bytes: Uint8Array<ArrayBuffer>) => Promise<string>`                                                                            | Computes a head file's name: its SHA-256 digest, which learn's `HeadInterface.digest` reports, followed by `HEAD_FILE_EXTENSION`.    |
+| Name                         | Kind     | Signature                                                                                                                        | Summary                                                                                                                                        |
+| ---------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `computeHeadLogits`          | function | `(weights: HeadWeights, rows: readonly Float32Array[]) => Float64Array`                                                          | Computes a head's logits over feature rows, before calibration, as `@orkestrel/infer`'s head computes them.                                    |
+| `computeDistributions`       | function | `(logits: Float64Array, classes: number, calibration: Calibration, strict: boolean) => Float64Array`                             | Computes the calibrated distribution of each row's logits, as `@orkestrel/infer`'s head computes it.                                           |
+| `extractScores`              | function | `(values: Float64Array, width: number, column: number) => readonly number[]`                                                     | Extracts one column of row-by-row values.                                                                                                      |
+| `computeAUC`                 | function | `(scores: readonly number[], positive: readonly boolean[]) => number`                                                            | Computes the ROC AUC of scores against positive marks: the chance a positive row outranks a negative one, ties counted half.                   |
+| `computeLabelAUCs`           | function | `(distributions: Float64Array, labels: readonly number[], classes: number) => readonly number[]`                                 | Computes each label's label-against-rest AUC of row-by-row distributions.                                                                      |
+| `computeAccuracy`            | function | `(distributions: Float64Array, labels: readonly number[], classes: number) => number`                                            | Computes the share of rows whose most probable label is their own, the first label on a tie.                                                   |
+| `selectPenalty`              | function | `(selection: readonly TrainerSelection[]) => number`                                                                             | Selects the L2 strength with the highest AUC, the stronger penalty on a tie.                                                                   |
+| `buildOperatingTable`        | function | `(scores: readonly number[], positive: readonly boolean[]) => readonly TrainerCut[]`                                             | Builds an operating table: at each distinct score of a positive row, falling, the positive rows and the negative rows that reach it.           |
+| `computeCalibrationGradient` | function | `(parameters: Float64Array, logits: Float64Array, labels: readonly number[], classes: number, strict?: boolean) => Float64Array` | Computes the gradient of the calibration objective at its parameters.                                                                          |
+| `fitCalibration`             | function | `(logits: Float64Array, labels: readonly number[], classes: number, strict?: boolean) => Calibration`                            | Fits a temperature and per-label biases to rows' logits and labels.                                                                            |
+| `computeHeadName`            | function | `(bytes: Uint8Array<ArrayBuffer>) => Promise<string>`                                                                            | Computes a head file's name: its SHA-256 digest, which `@orkestrel/infer`'s `HeadInterface.digest` reports, followed by `HEAD_FILE_EXTENSION`. |
 
 ### Attribution and flip counts
 
@@ -1235,12 +1235,12 @@ streaming merge primitives, from [`types.ts`](../src/core/types.ts),
 | `encodeGGUFValues`          | function  | `(values: Float32Array, format: MergeGGUFFormat) => Uint8Array<ArrayBuffer>`                                                                                                                         | Encodes a single-precision tensor strip into an admitted `mergeGGUF` output format (`'F32'`, `'BF16'`, `'Q8_0'`, or `'Q4_K'`).                                                                                                                              |
 | `permuteHeadBlocks`         | function  | `(values: Float32Array, outer: number, heads: number, keys: number, block: number, tiled: boolean) => Float32Array<ArrayBuffer>`                                                                     | Permutes `heads` head blocks of `block` floats across `outer` outer slices between Hugging Face grouped order (`[keys, heads / keys]`) and GGUF tiled order (`[heads / keys, keys]`).                                                                       |
 | `permuteDeltaPair`          | function  | `(pair: AdapterPair, architecture: Architecture \| undefined, tiled: boolean) => AdapterPair`                                                                                                        | Permutes one Qwen3.5 Gated DeltaNet `AdapterPair` between Hugging Face grouped value-head order and GGUF tiled value-head order when `architecture.delta.values !== architecture.delta.keys`.                                                               |
-| `deinterleaveRotary`        | function  | `(bytes: Uint8Array, heads: number, row: number) => Uint8Array<ArrayBuffer>`                                                                                                                         | Reorders rows of a GGUF adjacent-pair rotary projection back into Hugging Face split-half order, inverting `@orkestrel/learn`'s `interleaveRotary`.                                                                                                         |
+| `deinterleaveRotary`        | function  | `(bytes: Uint8Array, heads: number, row: number) => Uint8Array<ArrayBuffer>`                                                                                                                         | Reorders rows of a GGUF adjacent-pair rotary projection back into Hugging Face split-half order, inverting `@orkestrel/infer`'s `interleaveRotary`.                                                                                                         |
 | `permuteRotaryPair`         | function  | `(pair: AdapterPair, architecture: Architecture \| undefined, interleaved: boolean) => AdapterPair`                                                                                                  | Permutes `up` output rows of one rotary-interleaved `attn_q` or `attn_k` `AdapterPair` between Hugging Face split-half order and GGUF adjacent-pair order.                                                                                                  |
 | `checkAdapterArchitecture`  | function  | `(family: ArchitectureFamily, targets: readonly AdapterTarget[], architecture: Architecture \| undefined) => void`                                                                                   | Refuses omitting `architecture` when an adapter targets layout-sensitive projections requiring head counts: `llama` rotary projections (`attn_q`, `attn_k`) or `qwen35` DeltaNet projections (`attn_qkv`, `attn_gate`, `ssm_alpha`, `ssm_beta`, `ssm_out`). |
 | `addLoRAStrip`              | function  | `(base: Float32Array, pair: AdapterPair, rowStart: number, rowCount: number, factor: number) => Float32Array<ArrayBuffer>`                                                                           | Adds a scaled LoRA delta `factor * (up[rowStart..rowStart+rowCount) @ down)` into one row strip of a widened base weight matrix, accumulating in double precision and rounding each element with `Math.fround`.                                             |
 | `buildSafetensors`          | function  | `(entries: readonly SafetensorsWriteEntry[], metadata?: Readonly<Record<string, string>>) => Uint8Array<ArrayBuffer>`                                                                                | Serializes tensor entries and optional string metadata into one safetensors binary buffer.                                                                                                                                                                  |
-| `buildAdapterGGUF`          | function  | `(options: AdapterOptions \| AdapterInterface) => Uint8Array<ArrayBuffer>`                                                                                                                           | Serializes validated LoRA adapter options or an `AdapterInterface` into GGUF v3 adapter bytes readable by `@orkestrel/learn`'s `readAdapter` and `llama-server --lora`.                                                                                     |
+| `buildAdapterGGUF`          | function  | `(options: AdapterOptions \| AdapterInterface) => Uint8Array<ArrayBuffer>`                                                                                                                           | Serializes validated LoRA adapter options or an `AdapterInterface` into GGUF v3 adapter bytes readable by `@orkestrel/infer`'s `readAdapter` and `llama-server --lora`.                                                                                     |
 | `buildAdapterPEFT`          | function  | `(options: AdapterOptions \| AdapterInterface, conversion?: PEFTConversionOptions) => PEFTBundle`                                                                                                    | Serializes validated LoRA adapter options or an `AdapterInterface` into a Hugging Face `PEFTBundle` (`adapter_config.json` record and `adapter_model.safetensors` bytes).                                                                                   |
 | `readAdapterPEFT`           | function  | `(bundle: PEFTBundle, options?: PEFTConversionOptions) => Promise<AdapterOptions>`                                                                                                                   | Reads and validates a Hugging Face `PEFTBundle` into `AdapterOptions` ready for `new Adapter(...)` or `buildAdapterGGUF(...)`.                                                                                                                              |
 | `ggufToPEFT`                | function  | `(source: ByteSourceInterface \| Uint8Array, options?: PEFTConversionOptions) => Promise<PEFTBundle>`                                                                                                | Converts a GGUF v3 LoRA adapter into a Hugging Face `PEFTBundle`.                                                                                                                                                                                           |
@@ -1267,7 +1267,7 @@ permutation helper, and per-block gradient-norm attribution helper, from
 
 | Name                           | Kind      | Signature                                                                                                                                                                                                                                                                                    | Summary                                                                                                                                                                                                                                                                          |
 | ------------------------------ | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Finetuner`                    | class     | `new (options: FinetunerOptions) => FinetunerInterface`                                                                                                                                                                                                                                      | Drives cross-host LoRA adapter fine-tuning and static surgical or LISA rotating full-rank section retraining over an `@orkestrel/learn` `BackwardInterface`.                                                                                                                     |
+| `Finetuner`                    | class     | `new (options: FinetunerOptions) => FinetunerInterface`                                                                                                                                                                                                                                      | Drives cross-host LoRA adapter fine-tuning and static surgical or LISA rotating full-rank section retraining over an `@orkestrel/infer` `BackwardInterface`.                                                                                                                     |
 | `FinetunerInterface`           | interface | `{ emitter, execute() }`                                                                                                                                                                                                                                                                     | Drives cross-host LoRA adapter and surgical/LISA section fine-tuning over a `BackwardInterface`.                                                                                                                                                                                 |
 | `createFinetuner`              | function  | `(options: FinetunerOptions) => FinetunerInterface`                                                                                                                                                                                                                                          | Creates a cross-host `Finetuner` driving LoRA adapter fine-tuning or static surgical / LISA full-rank section retraining over a `BackwardInterface`.                                                                                                                             |
 | `FinetunerSchedule`            | type      | `'cosine' \| 'constant'`                                                                                                                                                                                                                                                                     | Names the learning-rate decay schedule a `Finetuner` runs after optional linear warmup.                                                                                                                                                                                          |
@@ -1277,7 +1277,7 @@ permutation helper, and per-block gradient-norm attribution helper, from
 | `FinetunerAdapterOptions`      | interface | `{ rank, alpha, targets?, layers? }`                                                                                                                                                                                                                                                         | Configures LoRA adapter rank, scaling numerator, targets, and layers for `Finetuner`.                                                                                                                                                                                            |
 | `FinetunerSectionOptions`      | interface | `{ blocks?, interval?, targets?, layers?, norms?, format? }`                                                                                                                                                                                                                                 | Configures static surgical or LISA rotating full-rank section retraining for `Finetuner`.                                                                                                                                                                                        |
 | `FinetunerCheckpointOptions`   | interface | `{ store, id, every, resume? }`                                                                                                                                                                                                                                                              | Configures periodic GGUF v3 checkpointing and exact resume for `Finetuner`.                                                                                                                                                                                                      |
-| `FinetunerOptions`             | interface | `{ mode, backward, tokenizer, architecture, base, rows, template?, optimizer?, loop?, adapter?, section?, checkpoint?, on?, error? }`                                                                                                                                                        | Configures a cross-host `Finetuner` driving an `@orkestrel/learn` `BackwardInterface`.                                                                                                                                                                                           |
+| `FinetunerOptions`             | interface | `{ mode, backward, tokenizer, architecture, base, rows, template?, optimizer?, loop?, adapter?, section?, checkpoint?, on?, error? }`                                                                                                                                                        | Configures a cross-host `Finetuner` driving an `@orkestrel/infer` `BackwardInterface`.                                                                                                                                                                                           |
 | `FinetunerSettings`            | interface | `{ mode, base, optimizer, loop, adapter?, section?, checkpoint? }`                                                                                                                                                                                                                           | Carries a `Finetuner`'s validated options with every default resolved.                                                                                                                                                                                                           |
 | `FinetunerStartEvent`          | interface | `{ mode, step, epoch, resumed, total }`                                                                                                                                                                                                                                                      | Carries the payload emitted when a `Finetuner` starts or resumes execution.                                                                                                                                                                                                      |
 | `FinetunerStepEvent`           | interface | `{ step, epoch, cursor, loss, tokens, rate, norm }`                                                                                                                                                                                                                                          | Carries the metrics emitted after one completed optimizer step of `Finetuner`.                                                                                                                                                                                                   |
@@ -1309,7 +1309,7 @@ permutation helper, and per-block gradient-norm attribution helper, from
 | `isFinetunerSchedule`          | function  | `(value: unknown) => value is FinetunerSchedule`                                                                                                                                                                                                                                             | Checks whether a value is an admitted `Finetuner` learning-rate decay schedule (`'cosine'` or `'constant'`).                                                                                                                                                                     |
 | `isFinetuneRow`                | function  | `(value: unknown) => value is FinetuneRow`                                                                                                                                                                                                                                                   | Checks whether a value is a structurally valid `FinetuneRow` carrying either a string `prompt` or a non-empty `messages` array, a string `completion`, optional non-empty `group` and `label`, and a record `provenance`.                                                        |
 | `permuteSectionEntry`          | function  | `(entry: SectionEntry, architecture: Architecture \| undefined, toGGUF: boolean) => SectionEntry`                                                                                                                                                                                            | Permutes one full-rank `SectionEntry` between GGUF layout and Hugging Face safetensors layout for `llama` rotary projections (`attn_q`, `attn_k`) and `qwen35` grouped-value DeltaNet projections (`values !== keys`).                                                           |
-| `buildSectionGGUF`             | function  | `(options: SectionOptions \| SectionInterface, format?: SectionFormat) => Uint8Array<ArrayBuffer>`                                                                                                                                                                                           | Serializes validated full-rank section patch options or a live `SectionInterface` into a GGUF v3 section patch file (`general.type = "patch"`, `orkestrel.patch.version = 1`, optional `orkestrel.base`) readable by `readSectionGGUF` and `@orkestrel/learn`'s `createSection`. |
+| `buildSectionGGUF`             | function  | `(options: SectionOptions \| SectionInterface, format?: SectionFormat) => Uint8Array<ArrayBuffer>`                                                                                                                                                                                           | Serializes validated full-rank section patch options or a live `SectionInterface` into a GGUF v3 section patch file (`general.type = "patch"`, `orkestrel.patch.version = 1`, optional `orkestrel.base`) readable by `readSectionGGUF` and `@orkestrel/infer`'s `createSection`. |
 | `readSectionGGUF`              | function  | `(source: ByteSourceInterface, options?: SectionReadOptions) => Promise<SectionInterface>`                                                                                                                                                                                                   | Reads and validates a GGUF v3 full-rank section patch from a `ByteSourceInterface`, returning an immutable `SectionInterface` and verifying optional architecture and base bindings.                                                                                             |
 | `computeFinetunerRate`         | function  | `(step: number, total: number, rate: number, warmup: number, schedule: FinetunerSchedule) => number`                                                                                                                                                                                         | Computes the learning rate for 1-based optimizer step `step` out of `total` steps under linear warmup followed by `'cosine'` or `'constant'` schedule.                                                                                                                           |
 | `resolveFinetunerSettings`     | function  | `(options: FinetunerOptions) => FinetunerSettings`                                                                                                                                                                                                                                           | Validates and resolves a `FinetunerOptions` record into checked `FinetunerSettings` with every default applied.                                                                                                                                                                  |
@@ -1492,7 +1492,7 @@ The proofs behind this guide, by subject:
   the executed flagship fences.
 - [`tests/src/core/trainers/Trainer.test.ts`](../tests/src/core/trainers/Trainer.test.ts): the
   fits, the held fold, the calibration on held rows alone, the penalty choice, the refusals, the
-  cancel, and the round trip through learn's judge.
+  cancel, and the round trip through `@orkestrel/infer`'s judge.
 - [`tests/src/core/finetuners/Finetuner.test.ts`](../tests/src/core/finetuners/Finetuner.test.ts):
   20-step loss convergence on tiny Llama and Qwen3.5 bases, base SHA-256 immutability, static
   surgical and LISA rotating section retraining, bit-exact 10 vs 5+5 resume across modes,
@@ -1509,7 +1509,7 @@ The proofs behind this guide, by subject:
   permutation, and planted negative controls), and streaming `mergeSafetensors` and `mergeGGUF`.
 - [`tests/src/core/integration.test.ts`](../tests/src/core/integration.test.ts): judgments that
   stored conversations recorded, a reviewer's corrections included, read as rows that train a head
-  learn's judge answers with; a head on a two-block Qwen3.5 base at a depth ending on its Gated
+  `@orkestrel/infer`'s judge answers with; a head on a two-block Qwen3.5 base at a depth ending on its Gated
   DeltaNet block and one ending on its attention block; paired reason-record prefix tracing;
   bit-exact Adam resume after GGUF v3 checkpoint serialization; and the `provenance.md`,
   `checkpoint.md`, `adapterFormat.md`, and `trainer.md` decision matrices verified against
@@ -1525,7 +1525,7 @@ The proofs behind this guide, by subject:
   `checkpoint.md` lifecycle matrix.
 - [`tests/src/browser/integration.test.ts`](../tests/src/browser/integration.test.ts): the `HOST`
   refusal on a page that is not cross-origin isolated, and a head on the Qwen3.5 base in Chromium
-  whose features and fitted weights equal Node's bit for bit, loaded and answering through learn's
+  whose features and fitted weights equal Node's bit for bit, loaded and answering through `@orkestrel/infer`'s
   judge, alongside bit-exact Adam resume through `IndexedDBCheckpointStore` and browser streams. Its
   calibration can differ from Node's in the last bits, so the head file's digest can too.
 - [`tests/src/core/validators.test.ts`](../tests/src/core/validators.test.ts): the row, checkpoint identifier, mode, target, and checkpoint guards.
@@ -1541,13 +1541,13 @@ The proofs behind this guide, by subject:
 - [`tests/src/browser/factories.test.ts`](../tests/src/browser/factories.test.ts): `createIndexedDBCheckpointStore`.
 - [`tests/services/ollama/merged.test.ts`](../tests/services/ollama/merged.test.ts): live isolated
   `ollama.exe` `0.40.19` merged GGUF serving (`C8`) over `qwen3.5:0.8b` (`q8_0`) under a 512 MiB
-  merge RSS ceiling and `smollm2:135m-instruct-q8_0`, matching `@orkestrel/learn`'s dynamic
+  merge RSS ceiling and `smollm2:135m-instruct-q8_0`, matching `@orkestrel/infer`'s dynamic
   `Backbone + Adapter` greedy tokens and failing the dropped-delta control.
 
 ## See also
 
 The guides of the packages this one builds on, in their repositories: see
-[the `@orkestrel/learn` guide](https://github.com/orkestrel/learn/blob/main/guides/learn.md) for
+[the `@orkestrel/infer` guide](https://github.com/orkestrel/infer/blob/main/guides/infer.md) for
 the backbone, the head file, and the judge,
 [the `@orkestrel/agent` guide](https://github.com/orkestrel/agent/blob/main/guides/agent.md) for
 `JudgeQuestion` and the judge contract,

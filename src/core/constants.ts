@@ -4,7 +4,7 @@ import type {
 	GGUFFormat,
 	SectionTarget,
 	ThreadProgram,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import type {
 	FinetunerSchedule,
 	MergeGGUFFormat,

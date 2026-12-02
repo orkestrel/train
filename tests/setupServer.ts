@@ -1,5 +1,5 @@
 import type { ConversationSnapshot } from '@orkestrel/agent'
-import type { Architecture, ExecutorContext, GGUFValue } from '@orkestrel/learn'
+import type { Architecture, ExecutorContext, GGUFValue } from '@orkestrel/infer'
 import type { MatrixCase, MatrixReasonEngine, MatrixSubject } from '@orkestrel/test'
 import type {
 	Checkpoint,
@@ -23,7 +23,7 @@ import {
 	digestBytes,
 	GGUF_ALIGNMENT,
 	importBase,
-	isLearnError,
+	isInferError,
 	MEMORY_PAGE,
 	MemorySource,
 	readAdapter,
@@ -32,8 +32,8 @@ import {
 	readSafetensors,
 	widenTensor,
 	writeWeights,
-} from '@orkestrel/learn'
-import { createThreadBackward } from '@orkestrel/learn/server'
+} from '@orkestrel/infer'
+import { createThreadBackward } from '@orkestrel/infer/server'
 import {
 	createAtom,
 	createLogicalDefinition,
@@ -251,7 +251,7 @@ export function runProvenanceAdmissionCase(options: {
 			{ template: CONVERSATION_PROMPT_TEMPLATE, provenance },
 		]),
 	)
-	const outcome = error === undefined ? 'admitted' : isLearnError(error) ? error.code : 'unexpected'
+	const outcome = error === undefined ? 'admitted' : isInferError(error) ? error.code : 'unexpected'
 	return {
 		label: `provenance/${options.fields}/${options.marker}/${options.snapshot}`,
 		subject: {
@@ -322,7 +322,7 @@ export function runGroupFoldAdmissionCase(options: {
 					: groups
 		checkFolds(checkedAssignment, labels, settings, checkedGroups)
 	})
-	const outcome = error === undefined ? 'admitted' : isLearnError(error) ? error.code : 'unexpected'
+	const outcome = error === undefined ? 'admitted' : isInferError(error) ? error.code : 'unexpected'
 	return {
 		label: `fold/${options.group}/${options.groups}/${options.leak}/${options.labels}`,
 		subject: {
@@ -551,7 +551,7 @@ export async function runCheckpointCodecMatrixCase(options: {
 	const outcome =
 		settled.status === 'fulfilled'
 			? 'admitted'
-			: isLearnError(settled.reason)
+			: isInferError(settled.reason)
 				? settled.reason.code
 				: 'unexpected'
 	return {
@@ -854,7 +854,7 @@ export async function runAdapterBijectionMatrixCase(options: {
 	}
 	const outcome =
 		settled.status === 'rejected'
-			? isLearnError(settled.reason)
+			? isInferError(settled.reason)
 				? settled.reason.code
 				: 'unexpected'
 			: !sameBytes
@@ -918,7 +918,7 @@ export async function runAdapterMergeMatrixCase(options: {
 					binding: options.binding,
 					signal: options.signal,
 				},
-				observed: { outcome: isLearnError(settled.reason) ? settled.reason.code : 'unexpected' },
+				observed: { outcome: isInferError(settled.reason) ? settled.reason.code : 'unexpected' },
 			}
 		}
 		if (
@@ -994,7 +994,7 @@ export async function runAdapterMergeMatrixCase(options: {
 	)
 	const outcome =
 		settled.status === 'rejected'
-			? isLearnError(settled.reason)
+			? isInferError(settled.reason)
 				? settled.reason.code
 				: 'unexpected'
 			: settled.value.every((byte, index) => byte === baseBytes[index]) &&

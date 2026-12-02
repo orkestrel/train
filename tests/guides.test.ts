@@ -49,13 +49,13 @@ const FENCE_LINES: readonly string[] = Object.freeze([
 	"result.record.labels // ['true', 'false']",
 	'result.labels.map((reading) => reading.rows) // [6, 10]',
 	"answer.answers.refund?.form // 'noul'",
-	'answer.model === `learn:',
+	'answer.model === `infer:',
 	'refunds?.table.at(-1)?.caught === refunds?.rows // true',
 	"sorted.record.labels // ['refund', 'chatter', 'fact']",
 	'sorted.selection.map((reading) => reading.penalty) // [0.0001, 0.001, 0.01, 0.1, 1]',
-	"isLearnError(refusal) && refusal.context // { label: 'true', rows: 6, folds: 7 }",
+	"isInferError(refusal) && refusal.context // { label: 'true', rows: 6, folds: 7 }",
 	"rows // [{ state: 'user: refund me', label: 'refund' }]",
-	"isLearnError(refused) && refused.code // 'FORMAT'",
+	"isInferError(refused) && refused.code // 'FORMAT'",
 	"reviewed.rows[0] // { state: 'user: refund me', label: 'true' }",
 	'reviewed.refusals // 0',
 	'retrained.labels.map((reading) => reading.rows) // [6, 10]',
@@ -82,14 +82,14 @@ await new GuideCommand({
 	const {
 		createBackbone,
 		createHead,
-		createLearnJudge,
+		createInferJudge,
 		createSerialExecutor,
 		createThreadExecutor,
 		digestBytes,
-		isLearnError,
+		isInferError,
 		MemorySource,
-	} = await import('@orkestrel/learn')
-	const { createFileSource, createNodeThreadHost } = await import('@orkestrel/learn/server')
+	} = await import('@orkestrel/infer')
+	const { createFileSource, createNodeThreadHost } = await import('@orkestrel/infer/server')
 	const { createConversation } = await import('@orkestrel/agent')
 	const {
 		collectJudgmentRows,
@@ -229,14 +229,14 @@ await new GuideCommand({
 				expect(result.labels.map((reading) => reading.rows)).toStrictEqual([6, 10])
 
 				const head = await createHead(new MemorySource(result.bytes), { backbone })
-				const judge = createLearnJudge({ backbone, heads: [head] })
+				const judge = createInferJudge({ backbone, heads: [head] })
 				const state = 'user: refund me'
 				const answer = await judge.ask(
 					{ state, questions: { refund } },
 					AbortSignal.timeout(10_000),
 				)
 				expect(answer.answers.refund?.form).toBe('noul')
-				expect(answer.model).toBe(`learn:${backbone.digest}+${head.digest}`)
+				expect(answer.model).toBe(`infer:${backbone.digest}+${head.digest}`)
 
 				const [refunds] = result.labels
 				expect(refunds?.rows).toBe(6)
@@ -270,7 +270,7 @@ await new GuideCommand({
 					folds: 7,
 				})
 				const refusal = await many.execute(rows).catch((error: unknown) => error)
-				expect(isLearnError(refusal) && refusal.context).toStrictEqual({
+				expect(isInferError(refusal) && refusal.context).toStrictEqual({
 					label: 'true',
 					rows: 6,
 					folds: 7,
@@ -305,13 +305,13 @@ await new GuideCommand({
 				const retrained = await retrainer.execute(reviewed.rows)
 				expect(retrained.labels.map((reading) => reading.rows)).toStrictEqual([6, 10])
 				const reviewedHead = await createHead(new MemorySource(retrained.bytes), { backbone })
-				const reviewer = createLearnJudge({ backbone, heads: [reviewedHead] })
+				const reviewer = createInferJudge({ backbone, heads: [reviewedHead] })
 				const checked = await reviewer.ask(
 					{ state, questions: { refund } },
 					AbortSignal.timeout(10_000),
 				)
 				expect(checked.answers.refund?.form).toBe('noul')
-				expect(checked.model).toBe(`learn:${backbone.digest}+${reviewedHead.digest}`)
+				expect(checked.model).toBe(`infer:${backbone.digest}+${reviewedHead.digest}`)
 			} finally {
 				await backbone.destroy()
 			}
@@ -322,10 +322,10 @@ await new GuideCommand({
 			const backbone = createTableBackbone([], { record: recorder.handler })
 			const options = { backbone, depth: 2, question: REFUND, target: 'refund' }
 			const few = captureError(() => new Trainer({ ...options, folds: 2 }))
-			expect(isLearnError(few) && few.code).toBe('ARGUMENT')
+			expect(isInferError(few) && few.code).toBe('ARGUMENT')
 			const short = new Trainer({ ...options, folds: 7 })
 			const shortage = await short.execute(ROWS).catch((error: unknown) => error)
-			expect(isLearnError(shortage) && shortage.code).toBe('ARGUMENT')
+			expect(isInferError(shortage) && shortage.code).toBe('ARGUMENT')
 			const sparse = [
 				{ state: 'user: hello', label: 'chatter' },
 				{ state: 'user: refund me', label: 'refund' },
@@ -337,10 +337,10 @@ await new GuideCommand({
 			]
 			const spread = new Trainer({ ...options, folds: 3 })
 			const gap = await spread.execute(sparse).catch((error: unknown) => error)
-			expect(isLearnError(gap) && gap.context).toStrictEqual({ label: 'false', fold: 1 })
+			expect(isInferError(gap) && gap.context).toStrictEqual({ label: 'false', fold: 1 })
 			const signal = AbortSignal.abort()
 			const cancelled = await spread.execute(ROWS, signal).catch((error: unknown) => error)
-			expect(isLearnError(cancelled) && cancelled.code).toBe('ABORT')
+			expect(isInferError(cancelled) && cancelled.code).toBe('ABORT')
 			expect(recorder.count).toBe(0)
 			const tie = [
 				{ penalty: 0.01, auc: 0.9 },
@@ -354,7 +354,7 @@ await new GuideCommand({
 			expect(rows).toStrictEqual([{ state: 'user: refund me', label: 'refund' }])
 			const line = '{"state":"user: hello","label":"chatter","id":7}\n'
 			const refused = await readTrainerRows([line]).catch((error: unknown) => error)
-			expect(isLearnError(refused) && refused.code).toBe('FORMAT')
+			expect(isInferError(refused) && refused.code).toBe('FORMAT')
 		})
 
 		it('trains across Node workers and writes the head under its digest', async () => {

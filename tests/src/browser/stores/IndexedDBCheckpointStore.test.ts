@@ -1,4 +1,4 @@
-import { isLearnError, MemorySource } from '@orkestrel/learn'
+import { isInferError, MemorySource } from '@orkestrel/infer'
 import { captureError, captureProduction, requireValue } from '@orkestrel/test'
 import { createIndexedDBCheckpointStore, IndexedDBCheckpointStore } from '@src/browser'
 import { buildCheckpointGGUF, readCheckpointGGUF } from '@src/core'
@@ -20,9 +20,9 @@ describe('IndexedDBCheckpointStore', () => {
 		try {
 			const missingHost = captureError(() => new IndexedDBCheckpointStore())
 			expect([
-				isLearnError(badOptions) && badOptions.code,
-				isLearnError(blankName) && blankName.code,
-				isLearnError(missingHost) && missingHost.code,
+				isInferError(badOptions) && badOptions.code,
+				isInferError(blankName) && blankName.code,
+				isInferError(missingHost) && missingHost.code,
 			]).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'HOST'])
 		} finally {
 			Reflect.defineProperty(globalThis, 'indexedDB', descriptor)

@@ -5,7 +5,7 @@ import type {
 	BackboneInterface,
 	Digest,
 	HeadWeights,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import type {
 	FinetuneRow,
 	HeadTraceResult,
@@ -22,13 +22,13 @@ import {
 	createSerialExecutor,
 	createThreadExecutor,
 	importBase,
-	isLearnError,
+	isInferError,
 	MemorySource,
 	readAdapter,
 	readSection,
 	Section,
-} from '@orkestrel/learn'
-import { createFileSource, createNodeThreadHost } from '@orkestrel/learn/server'
+} from '@orkestrel/infer'
+import { createFileSource, createNodeThreadHost } from '@orkestrel/infer/server'
 import { captureError, captureProduction, requireValue, waitForCondition } from '@orkestrel/test'
 import { createScratch, terminateChild } from '@orkestrel/test/server'
 import {
@@ -120,8 +120,8 @@ const CALIBRATION_FOLD_SETTINGS: TrainerSettings = Object.freeze({
 })
 
 const STUDY_GPU_BROWSER_HTML = `<!doctype html><html><body><script type="module">
-import * as learn from '@orkestrel/learn'
-import * as learnBrowser from '@orkestrel/learn/browser'
+import * as learn from '@orkestrel/infer'
+import * as learnBrowser from '@orkestrel/infer/browser'
 import * as train from '@src/core'
 
 const models = new Map()
@@ -1208,7 +1208,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 				digest: '0'.repeat(64),
 			}),
 		)
-		expect(isLearnError(hostedErr) && hostedErr.code).toBe('ARGUMENT')
+		expect(isInferError(hostedErr) && hostedErr.code).toBe('ARGUMENT')
 
 		const backbone = await loadCpuStudyBackbone(resolveOllamaSmolLM2Path(), 512)
 		try {
@@ -1448,7 +1448,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 		expect(leakOutcome.status).toBe('rejected')
 		expect(
 			leakOutcome.status === 'rejected' &&
-				isLearnError(leakOutcome.reason) &&
+				isInferError(leakOutcome.reason) &&
 				leakOutcome.reason.code,
 		).toBe('ARGUMENT')
 
@@ -1764,7 +1764,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 		expect(await computeFileSHA256(resolveOllamaSmolLM2Path())).toBe(baseShaBefore)
 		await gpu.clear()
 
-		// 3. Four-runtime interop: CPU strict @orkestrel/learn, llama-server.exe --lora, ollama.exe 0.40.19, PEFT + Safetensors + diffWeights + combineAdapters.
+		// 3. Four-runtime interop: CPU strict @orkestrel/infer, llama-server.exe --lora, ollama.exe 0.40.19, PEFT + Safetensors + diffWeights + combineAdapters.
 		const backbone = await loadCpuStudyBackbone(resolveOllamaSmolLM2Path(), 512)
 		const scratch = createScratch()
 		try {
@@ -2236,7 +2236,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 		expect(await computeFileSHA256(resolveOllamaQwen35Path())).toBe(baseShaBefore)
 		await gpu.clear()
 
-		// 3. Four-runtime interop: CPU strict @orkestrel/learn, llama-server.exe --lora, ollama.exe 0.40.19 Q8_0 + section, PEFT bit-exact.
+		// 3. Four-runtime interop: CPU strict @orkestrel/infer, llama-server.exe --lora, ollama.exe 0.40.19 Q8_0 + section, PEFT bit-exact.
 		const backbone = await loadCpuStudyBackbone(resolveOllamaQwen35Path(), 512)
 		const scratch = createScratch()
 		try {

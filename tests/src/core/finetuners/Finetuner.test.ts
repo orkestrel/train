@@ -1,13 +1,13 @@
-import type { AdapterOptions, SectionOptions } from '@orkestrel/learn'
+import type { AdapterOptions, SectionOptions } from '@orkestrel/infer'
 import type { FinetuneRow, FinetunerCheckpointEvent, FinetunerStepEvent } from '@src/core'
 import {
 	ChatTemplate,
 	digestBytes,
-	isLearnError,
+	isInferError,
 	MemorySource,
 	readAdapter,
 	readSection,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import { compileTemplate } from '@orkestrel/template'
 import { captureError, captureProduction, createRecorder, requireValue } from '@orkestrel/test'
 import { buildCheckpointGGUF, Finetuner, readCheckpointGGUF, readSectionGGUF } from '@src/core'
@@ -360,7 +360,7 @@ describe('Finetuner', () => {
 						section: { layers: [0] },
 					}),
 			)
-			expect(isLearnError(badCombo) && badCombo.code).toBe('ARGUMENT')
+			expect(isInferError(badCombo) && badCombo.code).toBe('ARGUMENT')
 
 			// 2. Hosted provenance -> ARGUMENT before step 1.
 			const hostedSteps: number[] = []

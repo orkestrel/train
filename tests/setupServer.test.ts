@@ -1,5 +1,5 @@
 import { isConversationSnapshot } from '@orkestrel/agent'
-import { isLearnError } from '@orkestrel/learn'
+import { isInferError } from '@orkestrel/infer'
 import { createScratch } from '@orkestrel/test/server'
 import { isCheckpoint } from '@src/core'
 import { createFileCheckpointStore } from '@src/server'
@@ -117,7 +117,7 @@ describe('setupServer', () => {
 		const advanced = runCheckpointAdamSchedule({ initial: adapter, steps: 4, rate: 0.01 })
 		expect(advanced.step).toBe(5)
 		expect(isCheckpoint(advanced)).toBe(true)
-		expect(isLearnError(new Error('plain'))).toBe(false)
+		expect(isInferError(new Error('plain'))).toBe(false)
 
 		const bijectionCase = await runAdapterBijectionMatrixCase({
 			family: 'grouped',

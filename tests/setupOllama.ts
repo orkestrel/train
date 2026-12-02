@@ -1,4 +1,4 @@
-import type { AdapterInterface, AdapterPair, AdapterTarget } from '@orkestrel/learn'
+import type { AdapterInterface, AdapterPair, AdapterTarget } from '@orkestrel/infer'
 import type { ChildHandle } from '@orkestrel/test/server'
 import type { IncomingMessage } from 'node:http'
 import { isArray, isRecord, isString, parseJSON, seededRandom } from '@orkestrel/contract'
@@ -9,8 +9,8 @@ import {
 	computeTensorDimensions,
 	readArchitecture,
 	readGGUF,
-} from '@orkestrel/learn'
-import { createFileSource } from '@orkestrel/learn/server'
+} from '@orkestrel/infer'
+import { createFileSource } from '@orkestrel/infer/server'
 import { waitForCondition } from '@orkestrel/test'
 import { removeTree, terminateChild, terminatePid } from '@orkestrel/test/server'
 import { spawn, spawnSync } from 'node:child_process'

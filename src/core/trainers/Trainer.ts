@@ -4,7 +4,7 @@ import type {
 	Calibration,
 	HeadRecord,
 	ThreadHostInterface,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import type {
 	FitterInterface,
 	FoldOutcome,
@@ -16,7 +16,7 @@ import type {
 	TrainerSelection,
 	TrainerSettings,
 } from '../types.js'
-import { buildHeadGGUF, checkSignal, computeSignature, LearnError } from '@orkestrel/learn'
+import { buildHeadGGUF, checkSignal, computeSignature, InferError } from '@orkestrel/infer'
 import { SerialFitter } from '../fitters/SerialFitter.js'
 import { ThreadFitter } from '../fitters/ThreadFitter.js'
 import {
@@ -43,8 +43,8 @@ import {
 } from '../helpers.js'
 
 /**
- * Fits and calibrates a frozen-feature decision head over a learn backbone's features, and writes
- * the head file learn's `createHead` loads.
+ * Fits and calibrates a frozen-feature decision head over an `@orkestrel/infer` backbone's features, and writes
+ * the head file `@orkestrel/infer`'s `createHead` loads.
  *
  * @remarks
  * `execute` admits the rows, maps each to a head label, and assigns stratified folds over the rows'
@@ -72,7 +72,7 @@ import {
  * trainer owns that host: it destroys it before `execute` settles, on every path. It never holds a
  * host it did not create, so it destroys none.
  *
- * Every refusal rejects with a `LearnError`: the `ARGUMENT` code for rows `admitRows`,
+ * Every refusal rejects with a `InferError`: the `ARGUMENT` code for rows `admitRows`,
  * `inferRowLabels`, `checkLabels`, `checkFolds`, or `encodeStates` refuses; the `HOST` code, before
  * any forward, when `threads` is given on a host without `SharedArrayBuffer`; the codes the host's
  * own `start` rejects with, after the forwards; and the `ABORT` code when the signal aborts, checked
@@ -205,7 +205,7 @@ export class Trainer implements TrainerInterface {
 		const aucs = distributions.map((values) => computeLabelAUCs(values, labels, classes))
 		const [deployed] = repeats[0] ?? []
 		if (deployed === undefined) {
-			throw new LearnError('The first repeat fitted no fold to keep.', { code: 'ARGUMENT' })
+			throw new InferError('The first repeat fitted no fold to keep.', { code: 'ARGUMENT' })
 		}
 		const held = primary.flatMap((fold, row) => (fold === 0 ? [row] : []))
 		const calibration = fitCalibration(
@@ -308,7 +308,7 @@ export class Trainer implements TrainerInterface {
 			splits.map((split, index) => {
 				const weights = heads[group * splits.length + index]
 				if (weights === undefined) {
-					throw new LearnError(
+					throw new InferError(
 						`The fitter returned ${heads.length} heads for ${jobs.length} jobs.`,
 						{ code: 'ARGUMENT' },
 					)

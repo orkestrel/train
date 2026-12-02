@@ -2,12 +2,12 @@ import {
 	computeSignature,
 	createBackbone,
 	createHead,
-	createLearnJudge,
+	createInferJudge,
 	createSerialExecutor,
 	digestBytes,
-	isLearnError,
+	isInferError,
 	MemorySource,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import { captureError, createRecorder } from '@orkestrel/test'
 import {
 	assignFolds,
@@ -250,8 +250,8 @@ describe('Trainer', () => {
 			const error: unknown = await trainer
 				.execute(short.map((entry) => entry.row))
 				.catch((caught: unknown) => caught)
-			expect(isLearnError(error) && error.code).toBe('ARGUMENT')
-			expect(isLearnError(error) && error.context).toStrictEqual({
+			expect(isInferError(error) && error.code).toBe('ARGUMENT')
+			expect(isInferError(error) && error.context).toStrictEqual({
 				label: 'beta',
 				rows: 2,
 				folds: 3,
@@ -264,11 +264,11 @@ describe('Trainer', () => {
 			const trainer = new Trainer({ backbone, depth: 2, question: CHOICE_QUESTION, folds: 3 })
 			const pair = clusters.filter((entry) => entry.row.label !== 'gamma').map((entry) => entry.row)
 			const uncovered: unknown = await trainer.execute(pair).catch((caught: unknown) => caught)
-			expect(isLearnError(uncovered) && uncovered.context).toStrictEqual({ label: 'gamma' })
+			expect(isInferError(uncovered) && uncovered.context).toStrictEqual({ label: 'gamma' })
 			const narrow = new Trainer({ backbone, depth: 2, question: PAIR_QUESTION, folds: 3 })
 			const rows = clusters.map((entry) => entry.row)
 			const foreign: unknown = await narrow.execute(rows).catch((caught: unknown) => caught)
-			expect(isLearnError(foreign) && foreign.message).toMatch(/"gamma", which the question/)
+			expect(isInferError(foreign) && foreign.message).toMatch(/"gamma", which the question/)
 		})
 
 		it('refuses a state over the backbone limit and a target on a choice', async () => {
@@ -276,10 +276,10 @@ describe('Trainer', () => {
 			const trainer = new Trainer({ backbone, depth: 2, question: CHOICE_QUESTION, folds: 3 })
 			const rows = clusters.map((entry) => entry.row)
 			const long: unknown = await trainer.execute(rows).catch((caught: unknown) => caught)
-			expect(isLearnError(long) && long.message).toMatch(/encodes to 7 tokens/)
+			expect(isInferError(long) && long.message).toMatch(/encodes to 7 tokens/)
 			const options = { backbone, depth: 2, question: CHOICE_QUESTION, target: 'alpha' }
 			const target = captureError(() => new Trainer(options))
-			expect(isLearnError(target) && target.code).toBe('ARGUMENT')
+			expect(isInferError(target) && target.code).toBe('ARGUMENT')
 		})
 
 		it('rejects with the ABORT code before any forward, and between the forwards and the fit', async () => {
@@ -289,7 +289,7 @@ describe('Trainer', () => {
 			const before: unknown = await first
 				.execute(mixedRows, AbortSignal.abort())
 				.catch((caught: unknown) => caught)
-			expect(isLearnError(before) && before.code).toBe('ABORT')
+			expect(isInferError(before) && before.code).toBe('ABORT')
 			expect(recorder.count).toBe(0)
 			const controller = new AbortController()
 			const last = mixedRows.at(-1)?.state
@@ -302,7 +302,7 @@ describe('Trainer', () => {
 			const after: unknown = await second
 				.execute(mixedRows, controller.signal)
 				.catch((caught: unknown) => caught)
-			expect(isLearnError(after) && after.code).toBe('ABORT')
+			expect(isInferError(after) && after.code).toBe('ABORT')
 		})
 
 		it('creates one thread host per execute before any forward, and destroys it when the fit refuses', async () => {
@@ -321,7 +321,7 @@ describe('Trainer', () => {
 			})
 			const first: unknown = await trainer.execute(mixedRows).catch((caught: unknown) => caught)
 			const second: unknown = await trainer.execute(mixedRows).catch((caught: unknown) => caught)
-			const codes = [first, second].map((outcome) => isLearnError(outcome) && outcome.code)
+			const codes = [first, second].map((outcome) => isInferError(outcome) && outcome.code)
 			expect(codes).toStrictEqual(['THREAD', 'THREAD'])
 			const run = ['threads', ...mixedRows.map(() => 'embed'), 'start', 'destroy']
 			expect(events.calls.map(([name]) => name)).toStrictEqual([...run, ...run])
@@ -378,8 +378,8 @@ describe('Trainer', () => {
 			})
 				.execute(fewGroups)
 				.catch((caught: unknown) => caught)
-			expect(isLearnError(refusal) && refusal.code).toBe('ARGUMENT')
-			expect(isLearnError(refusal) && refusal.context).toStrictEqual({ groups: 2, folds: 3 })
+			expect(isInferError(refusal) && refusal.code).toBe('ARGUMENT')
+			expect(isInferError(refusal) && refusal.context).toStrictEqual({ groups: 2, folds: 3 })
 			expect(recorder.count).toBe(0)
 		})
 
@@ -401,7 +401,7 @@ describe('Trainer', () => {
 				const head = await createHead(new MemorySource(result.bytes), { backbone })
 				expect(head.record).toEqual(result.record)
 				expect(head.digest).toBe(await digestBytes(result.bytes))
-				const judge = createLearnJudge({ backbone, heads: [head] })
+				const judge = createInferJudge({ backbone, heads: [head] })
 				const state = rows[0]?.state ?? ''
 				const request = { state, questions: { refund: NOUL_QUESTION } }
 				const answer = await judge.ask(request, new AbortController().signal)

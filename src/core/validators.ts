@@ -24,7 +24,7 @@ import {
 	isString,
 	isUint8Array,
 } from '@orkestrel/contract'
-import { SHA256_PATTERN } from '@orkestrel/learn'
+import { SHA256_PATTERN } from '@orkestrel/infer'
 import { CHECKPOINT_ID_PATTERN, ROW_KEYS } from './constants.js'
 
 /**

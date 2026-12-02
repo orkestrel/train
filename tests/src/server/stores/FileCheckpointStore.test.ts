@@ -1,4 +1,4 @@
-import { isLearnError, MemorySource } from '@orkestrel/learn'
+import { isInferError, MemorySource } from '@orkestrel/infer'
 import { captureError, captureProduction } from '@orkestrel/test'
 import { createScratch } from '@orkestrel/test/server'
 import { buildCheckpointGGUF, CHECKPOINT_FILE_EXTENSION, readCheckpointGGUF } from '@src/core'
@@ -11,7 +11,7 @@ import { buildSampleCheckpoint, extractCode } from '../../../setup.js'
 describe('FileCheckpointStore', () => {
 	it('refuses a blank directory option with ARGUMENT', () => {
 		const error = captureError(() => new FileCheckpointStore({ directory: '   ' }))
-		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+		expect(isInferError(error) && error.code).toBe('ARGUMENT')
 	})
 
 	it('saves, checks, loads, lists, removes, and clears checkpoints on the local filesystem', async () => {

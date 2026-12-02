@@ -1,5 +1,5 @@
 import type { RandomFunction } from '@orkestrel/contract'
-import type { BackboneInterface } from '@orkestrel/learn'
+import type { BackboneInterface } from '@orkestrel/infer'
 import type { Subject } from '@orkestrel/reason'
 import type { RowProvenance } from '@orkestrel/train'
 import { parseJSON, seededRandom } from '@orkestrel/contract'

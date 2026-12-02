@@ -3,13 +3,13 @@ import {
 	computeMixers,
 	createBackbone,
 	createHead,
-	createLearnJudge,
+	createInferJudge,
 	createSerialExecutor,
 	digestBytes,
-	isLearnError,
+	isInferError,
 	joinBytes,
 	MemorySource,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import {
 	appendMatrixConflict,
 	buildMatrixDefinition,
@@ -190,7 +190,7 @@ describe('src core integration', () => {
 			expect(result.labels.map((reading) => reading.rows)).toStrictEqual([6, 10])
 			expect(result.record.dataset).toBe(await computeDatasetDigest(collected.rows))
 			const head = await createHead(new MemorySource(result.bytes), { backbone })
-			const judge = createLearnJudge({ backbone, heads: [head] })
+			const judge = createInferJudge({ backbone, heads: [head] })
 			const state = collected.rows[0]?.state ?? ''
 			const request = { state, questions: { refund: REFUND_QUESTION } }
 			const answer = await judge.ask(request, new AbortController().signal)
@@ -255,7 +255,7 @@ describe('src core integration', () => {
 					createHead(new MemorySource(result.bytes), { backbone: llama }),
 				)
 				expect(extractCode(foreign)).toBe('BINDING')
-				const judge = createLearnJudge({ backbone: hybrid, heads: [head] })
+				const judge = createInferJudge({ backbone: hybrid, heads: [head] })
 				for (const row of TOPIC_ROWS) {
 					const request = { state: row.state, questions: { topic: TOPIC_QUESTION } }
 					const answer = await judge.ask(request, new AbortController().signal)
@@ -457,8 +457,8 @@ describe('src core provenance and fold matrix', () => {
 				'g2',
 			]),
 		)
-		expect(isLearnError(leakError) && leakError.code).toBe('ARGUMENT')
-		expect(isLearnError(leakError) && leakError.context).toStrictEqual({
+		expect(isInferError(leakError) && leakError.code).toBe('ARGUMENT')
+		expect(isInferError(leakError) && leakError.context).toStrictEqual({
 			group: 'g0',
 			folds: [0, 1],
 		})
@@ -473,8 +473,8 @@ describe('src core provenance and fold matrix', () => {
 				provenance: { ...LOCAL_ROW_PROVENANCE, generator: 'claude-3.5-sonnet' },
 			}),
 		)
-		expect(isLearnError(hostedCheck) && hostedCheck.code).toBe('ARGUMENT')
-		expect(isLearnError(hostedCollect) && hostedCollect.code).toBe('ARGUMENT')
+		expect(isInferError(hostedCheck) && hostedCheck.code).toBe('ARGUMENT')
+		expect(isInferError(hostedCollect) && hostedCollect.code).toBe('ARGUMENT')
 
 		// 8. Reason-engine parity negative control: a disagreeing engine is caught by scanMatrixReason.
 		const disagreeing = scanMatrixReason(PROVENANCE_MATRIX, subjects.slice(0, 1), {

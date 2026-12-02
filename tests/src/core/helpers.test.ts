@@ -1,5 +1,5 @@
 import type { JudgeAnswer, JudgeQuestion } from '@orkestrel/agent'
-import type { ThreadHostInterface } from '@orkestrel/learn'
+import type { ThreadHostInterface } from '@orkestrel/infer'
 import type {
 	AdamState,
 	Checkpoint,
@@ -23,7 +23,7 @@ import {
 	GGUF_KEYS,
 	importBase,
 	interleaveRotary,
-	isLearnError,
+	isInferError,
 	MemorySource,
 	readAdapter,
 	readGGUFHeader,
@@ -31,7 +31,7 @@ import {
 	SECTION_KEYS,
 	UTF8_ENCODER,
 	widenTensor,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import { isNDJSONError } from '@orkestrel/ndjson'
 import { compileTemplate, createTemplateTree } from '@orkestrel/template'
 import {
@@ -251,24 +251,24 @@ describe('resolveTrainerSettings', () => {
 	])('refuses %s with the ARGUMENT code', (_, change) => {
 		const options = { backbone, depth: 2, question: CHOICE_QUESTION, ...change }
 		const error = captureError(() => resolveTrainerSettings(options))
-		expect(isLearnError(error) && error.code === 'ARGUMENT').toBe(true)
+		expect(isInferError(error) && error.code === 'ARGUMENT').toBe(true)
 	})
 
 	it('refuses a question with an empty candidate key, and a value that is not a judge question', () => {
 		const blank = { form: 'choice' as const, criteria: { '': null, other: null } }
 		const options = { backbone, depth: 2, question: blank }
 		const empty = captureError(() => resolveTrainerSettings(options))
-		expect(isLearnError(empty) && empty.code === 'ARGUMENT').toBe(true)
-		expect(isLearnError(empty) && empty.message).toMatch(/empty candidate key/)
+		expect(isInferError(empty) && empty.code === 'ARGUMENT').toBe(true)
+		expect(isInferError(empty) && empty.message).toMatch(/empty candidate key/)
 		const single = { form: 'choice' as const, criteria: { alone: null } }
 		const lone = captureError(() =>
 			resolveTrainerSettings({ backbone, depth: 2, question: single }),
 		)
-		expect(isLearnError(lone) && lone.message).toMatch(/not a judge question/)
+		expect(isInferError(lone) && lone.message).toMatch(/not a judge question/)
 		const broken: unknown = JSON.parse('{"form":"choice"}')
 		const args = [{ backbone, depth: 2, question: broken }]
 		const wrong = captureError(() => Reflect.apply(resolveTrainerSettings, undefined, args))
-		expect(isLearnError(wrong) && wrong.message).toMatch(/not a judge question/)
+		expect(isInferError(wrong) && wrong.message).toMatch(/not a judge question/)
 	})
 
 	it('admits a threads function and refuses a threads value that is not one', () => {
@@ -280,8 +280,8 @@ describe('resolveTrainerSettings', () => {
 		expect(resolved.folds).toBe(5)
 		const args = [{ ...options, threads: 15 }]
 		const error = captureError(() => Reflect.apply(resolveTrainerSettings, undefined, args))
-		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
-		expect(isLearnError(error) && error.message).toMatch(/threads option is a function/)
+		expect(isInferError(error) && error.code).toBe('ARGUMENT')
+		expect(isInferError(error) && error.message).toMatch(/threads option is a function/)
 	})
 })
 
@@ -366,8 +366,8 @@ describe('encodeStates', () => {
 				3,
 			),
 		)
-		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
-		expect(isLearnError(error) && error.context).toStrictEqual({
+		expect(isInferError(error) && error.code).toBe('ARGUMENT')
+		expect(isInferError(error) && error.context).toStrictEqual({
 			row: 0,
 			limit: 3,
 			span: tokenizer.span,
@@ -417,13 +417,13 @@ describe('checkLabels', () => {
 
 	it('refuses a label no row reads', () => {
 		const error = captureError(() => checkLabels([0, 0, 0, 1, 1, 1], settings))
-		expect(isLearnError(error) && error.context).toStrictEqual({ label: 'gamma' })
+		expect(isInferError(error) && error.context).toStrictEqual({ label: 'gamma' })
 	})
 
 	it('refuses a label with fewer rows than folds', () => {
 		const error = captureError(() => checkLabels([0, 0, 0, 1, 1, 2, 2, 2], settings))
-		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
-		expect(isLearnError(error) && error.context).toStrictEqual({ label: 'beta', rows: 2, folds: 3 })
+		expect(isInferError(error) && error.code).toBe('ARGUMENT')
+		expect(isInferError(error) && error.context).toStrictEqual({ label: 'beta', rows: 2, folds: 3 })
 	})
 })
 
@@ -502,10 +502,10 @@ describe('assignFolds', () => {
 		const few = captureError(() => assignFolds([0, 0, 1, 1], 3, 0, ['g0', 'g0', 'g1', 'g1']))
 		const length = captureError(() => assignFolds([0, 0, 1], 3, 0, ['g0', 'g1']))
 		const empty = captureError(() => assignFolds([0, 0, 1], 3, 0, ['g0', '', 'g2']))
-		expect(isLearnError(few) && few.code).toBe('ARGUMENT')
-		expect(isLearnError(few) && few.context).toStrictEqual({ groups: 2, folds: 3 })
-		expect(isLearnError(length) && length.code).toBe('ARGUMENT')
-		expect(isLearnError(empty) && empty.code).toBe('ARGUMENT')
+		expect(isInferError(few) && few.code).toBe('ARGUMENT')
+		expect(isInferError(few) && few.context).toStrictEqual({ groups: 2, folds: 3 })
+		expect(isInferError(length) && length.code).toBe('ARGUMENT')
+		expect(isInferError(empty) && empty.code).toBe('ARGUMENT')
 	})
 })
 
@@ -514,7 +514,7 @@ describe('checkFolds', () => {
 		const labels = [0, 0, 0, 1, 1, 1, 2, 2, 2]
 		expect(() => checkFolds([0, 1, 2, 0, 1, 2, 0, 1, 2], labels, settings)).not.toThrow()
 		const error = captureError(() => checkFolds([0, 1, 2, 0, 1, 1, 0, 1, 2], labels, settings))
-		expect(isLearnError(error) && error.context).toStrictEqual({ label: 'beta', fold: 2 })
+		expect(isInferError(error) && error.context).toStrictEqual({ label: 'beta', fold: 2 })
 	})
 
 	it('admits intact grouped folds and refuses any cross-fold group leak', () => {
@@ -527,9 +527,9 @@ describe('checkFolds', () => {
 		const mismatch = captureError(() =>
 			checkFolds([0, 1, 2, 0, 1, 2, 0, 1, 2], labels, settings, ['g0']),
 		)
-		expect(isLearnError(leaked) && leaked.code).toBe('ARGUMENT')
-		expect(isLearnError(leaked) && leaked.context).toStrictEqual({ group: 'g0', folds: [0, 1] })
-		expect(isLearnError(mismatch) && mismatch.code).toBe('ARGUMENT')
+		expect(isInferError(leaked) && leaked.code).toBe('ARGUMENT')
+		expect(isInferError(leaked) && leaked.context).toStrictEqual({ group: 'g0', folds: [0, 1] })
+		expect(isInferError(mismatch) && mismatch.code).toBe('ARGUMENT')
 	})
 })
 
@@ -799,8 +799,8 @@ describe('checkFitterContext', () => {
 		['a fractional label', { features, labels: [0, 1, 0.5], classes: 2 }, { row: 2 }],
 	])('refuses %s with the ARGUMENT code, naming the fault', (_, context, facts) => {
 		const error = captureError(() => checkFitterContext(context))
-		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
-		expect(isLearnError(error) && error.context).toStrictEqual(facts)
+		expect(isInferError(error) && error.code).toBe('ARGUMENT')
+		expect(isInferError(error) && error.context).toStrictEqual(facts)
 	})
 })
 
@@ -836,15 +836,15 @@ describe('checkFitJobs', () => {
 		const error = captureError(() =>
 			checkFitJobs([{ rows: [0, 1, 2], penalty: 0 }, job], labels, 3),
 		)
-		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
-		expect(isLearnError(error) && error.context).toStrictEqual(facts)
+		expect(isInferError(error) && error.code).toBe('ARGUMENT')
+		expect(isInferError(error) && error.context).toStrictEqual(facts)
 	})
 
 	it('reads the labels from a typed array as from a list', () => {
 		const error = captureError(() =>
 			checkFitJobs([{ rows: [0, 1], penalty: 0 }], Int32Array.from(labels), 3),
 		)
-		expect(isLearnError(error) && error.context).toStrictEqual({ job: 0, label: 2 })
+		expect(isInferError(error) && error.context).toStrictEqual({ job: 0, label: 2 })
 	})
 })
 
@@ -1155,8 +1155,8 @@ describe('readTrainerRows', () => {
 	it('refuses a record that is not a row with the FORMAT code, naming its place', async () => {
 		const text = `${first}\n{"state":"s","label":"l","id":1}\n`
 		const error: unknown = await readTrainerRows([text]).catch((caught: unknown) => caught)
-		expect(isLearnError(error) && error.code).toBe('FORMAT')
-		expect(isLearnError(error) && error.message).toMatch(/^Record 2 carries "id"/)
+		expect(isInferError(error) && error.code).toBe('FORMAT')
+		expect(isInferError(error) && error.message).toMatch(/^Record 2 carries "id"/)
 	})
 
 	it('rejects a line that is not JSON with the parser error', async () => {
@@ -1168,13 +1168,13 @@ describe('readTrainerRows', () => {
 		const early: unknown = await readTrainerRows([first], AbortSignal.abort()).catch(
 			(caught: unknown) => caught,
 		)
-		expect(isLearnError(early) && early.code).toBe('ABORT')
+		expect(isInferError(early) && early.code).toBe('ABORT')
 		const controller = new AbortController()
 		const chunks = iterateChunks([`${first}\n`, `${second}\n`], () => controller.abort())
 		const late: unknown = await readTrainerRows(chunks, controller.signal).catch(
 			(caught: unknown) => caught,
 		)
-		expect(isLearnError(late) && late.code).toBe('ABORT')
+		expect(isInferError(late) && late.code).toBe('ABORT')
 	})
 })
 
@@ -1222,31 +1222,31 @@ describe('readTrainerCSV', () => {
 		]
 		for (const sample of cases) {
 			const error = captureError(() => readTrainerCSV(sample))
-			expect(isLearnError(error) && error.code).toBe('FORMAT')
+			expect(isInferError(error) && error.code).toBe('FORMAT')
 		}
 		const missingGroup = captureError(() =>
 			readTrainerCSV('state,label\na,b', { columns: { group: 'thread' } }),
 		)
-		expect(isLearnError(missingGroup) && missingGroup.code).toBe('FORMAT')
+		expect(isInferError(missingGroup) && missingGroup.code).toBe('FORMAT')
 	})
 
 	it('refuses invalid delimiters, duplicate or empty column mappings, and non-string input with ARGUMENT', () => {
 		const badDelimiter = captureError(() => readTrainerCSV('state,label\na,b', { delimiter: ',,' }))
-		expect(isLearnError(badDelimiter) && badDelimiter.code).toBe('ARGUMENT')
+		expect(isInferError(badDelimiter) && badDelimiter.code).toBe('ARGUMENT')
 		const duplicateColumns = captureError(() =>
 			readTrainerCSV('a,b\n1,2', { columns: { state: 'a', label: 'a' } }),
 		)
-		expect(isLearnError(duplicateColumns) && duplicateColumns.code).toBe('ARGUMENT')
+		expect(isInferError(duplicateColumns) && duplicateColumns.code).toBe('ARGUMENT')
 		const emptyColumn = captureError(() =>
 			readTrainerCSV('state,label\na,b', { columns: { state: '' } }),
 		)
-		expect(isLearnError(emptyColumn) && emptyColumn.code).toBe('ARGUMENT')
+		expect(isInferError(emptyColumn) && emptyColumn.code).toBe('ARGUMENT')
 		const extraOptionKey = captureError(() =>
 			readTrainerCSV('state,label\na,b', {
 				columns: Object.assign({ state: 'state', label: 'label' }, { unknown: 'x' }),
 			}),
 		)
-		expect(isLearnError(extraOptionKey) && extraOptionKey.code).toBe('ARGUMENT')
+		expect(isInferError(extraOptionKey) && extraOptionKey.code).toBe('ARGUMENT')
 	})
 })
 
@@ -1382,11 +1382,11 @@ describe('collectJudgmentRows', () => {
 			collectJudgmentRows([...judgments, choice], { question: REFUND_QUESTION }),
 		)
 		const key = captureError(() => collectJudgmentRows([stray], { question: TOPIC_QUESTION }))
-		expect(isLearnError(form) && form.code).toBe('ARGUMENT')
-		expect(isLearnError(form) && form.context?.['judgment']).toBe(judgments.length)
-		expect(isLearnError(form) && form.message).toMatch(/^The judgment at index 13, "refund", /)
-		expect(isLearnError(key) && key.code).toBe('ARGUMENT')
-		expect(isLearnError(key) && key.message).toMatch(/does not fit its choice question/)
+		expect(isInferError(form) && form.code).toBe('ARGUMENT')
+		expect(isInferError(form) && form.context?.['judgment']).toBe(judgments.length)
+		expect(isInferError(form) && form.message).toMatch(/^The judgment at index 13, "refund", /)
+		expect(isInferError(key) && key.code).toBe('ARGUMENT')
+		expect(isInferError(key) && key.message).toMatch(/does not fit its choice question/)
 		expect(collectJudgmentRows([choice], { question: TOPIC_QUESTION }).rows).toStrictEqual([])
 	})
 
@@ -1395,10 +1395,10 @@ describe('collectJudgmentRows', () => {
 		const question = captureError(() => collectJudgmentRows(judgments, { question: narrow }))
 		const options = { question: REFUND_QUESTION, filter: 'reviewer' }
 		const filter = captureError(() => Reflect.apply(collectJudgmentRows, undefined, [[], options]))
-		expect(isLearnError(question) && question.code).toBe('ARGUMENT')
-		expect(isLearnError(question) && question.message).toMatch(/is not a judge question/)
-		expect(isLearnError(filter) && filter.code).toBe('ARGUMENT')
-		expect(isLearnError(filter) && filter.message).toMatch(/filter is a function/)
+		expect(isInferError(question) && question.code).toBe('ARGUMENT')
+		expect(isInferError(question) && question.message).toMatch(/is not a judge question/)
+		expect(isInferError(filter) && filter.code).toBe('ARGUMENT')
+		expect(isInferError(filter) && filter.message).toMatch(/filter is a function/)
 	})
 
 	it('reads an empty list as no rows, and leaves the records unchanged', () => {
@@ -1574,12 +1574,12 @@ describe('traceHead', () => {
 			weights: { ...weights, scale: Float32Array.of(0, 1) },
 			state: 'a',
 		}).catch((caught: unknown) => caught)
-		expect(isLearnError(binding) && binding.code).toBe('BINDING')
-		expect(isLearnError(empty) && empty.code).toBe('ARGUMENT')
-		expect(isLearnError(over) && over.code).toBe('ARGUMENT')
-		expect(isLearnError(aborted) && aborted.code).toBe('ABORT')
-		expect(isLearnError(badDepth) && badDepth.code).toBe('ARGUMENT')
-		expect(isLearnError(badScale) && badScale.code).toBe('ARGUMENT')
+		expect(isInferError(binding) && binding.code).toBe('BINDING')
+		expect(isInferError(empty) && empty.code).toBe('ARGUMENT')
+		expect(isInferError(over) && over.code).toBe('ARGUMENT')
+		expect(isInferError(aborted) && aborted.code).toBe('ABORT')
+		expect(isInferError(badDepth) && badDepth.code).toBe('ARGUMENT')
+		expect(isInferError(badScale) && badScale.code).toBe('ARGUMENT')
 	})
 
 	it('refuses non-finite matrix, bias, mean, scale, and calibration biases before running embeds', async () => {
@@ -1791,9 +1791,9 @@ describe('countFlips', () => {
 		const shortAfter = captureError(() =>
 			countFlips({ expected: ['a', 'b'], before: ['a', 'b'], after: ['a'] }),
 		)
-		expect(isLearnError(empty) && empty.code).toBe('ARGUMENT')
-		expect(isLearnError(shortBefore) && shortBefore.code).toBe('ARGUMENT')
-		expect(isLearnError(shortAfter) && shortAfter.code).toBe('ARGUMENT')
+		expect(isInferError(empty) && empty.code).toBe('ARGUMENT')
+		expect(isInferError(shortBefore) && shortBefore.code).toBe('ARGUMENT')
+		expect(isInferError(shortAfter) && shortAfter.code).toBe('ARGUMENT')
 	})
 })
 
@@ -1836,14 +1836,14 @@ describe('countChanges', () => {
 				{ before: ['a'], after: ['a'], formats: { before: 'BF16', after: 'F32' } },
 			]),
 		)
-		expect(isLearnError(invalid) && invalid.code).toBe('ARGUMENT')
+		expect(isInferError(invalid) && invalid.code).toBe('ARGUMENT')
 	})
 
 	it('refuses empty or mismatched-length arrays with the ARGUMENT code', () => {
 		const empty = captureError(() => countChanges({ before: [], after: [] }))
 		const mismatch = captureError(() => countChanges({ before: ['a', 'b'], after: ['a'] }))
-		expect(isLearnError(empty) && empty.code).toBe('ARGUMENT')
-		expect(isLearnError(mismatch) && mismatch.code).toBe('ARGUMENT')
+		expect(isInferError(empty) && empty.code).toBe('ARGUMENT')
+		expect(isInferError(mismatch) && mismatch.code).toBe('ARGUMENT')
 	})
 })
 
@@ -1868,10 +1868,10 @@ describe('checkRowProvenance', () => {
 				Object.entries(localProvenance).filter(([key]) => key !== field),
 			)
 			const missing = captureError(() => Reflect.apply(checkRowProvenance, undefined, [omitted]))
-			expect(isLearnError(blank) && blank.code).toBe('ARGUMENT')
-			expect(isLearnError(blank) && blank.context).toStrictEqual({ field })
-			expect(isLearnError(missing) && missing.code).toBe('ARGUMENT')
-			expect(isLearnError(missing) && missing.context).toStrictEqual({ field })
+			expect(isInferError(blank) && blank.code).toBe('ARGUMENT')
+			expect(isInferError(blank) && blank.context).toStrictEqual({ field })
+			expect(isInferError(missing) && missing.code).toBe('ARGUMENT')
+			expect(isInferError(missing) && missing.context).toStrictEqual({ field })
 		},
 	)
 
@@ -1890,13 +1890,13 @@ describe('checkRowProvenance', () => {
 			checkRowProvenance({ ...localProvenance, generator: label }),
 		)
 		const inSource = captureError(() => checkRowProvenance({ ...localProvenance, source: label }))
-		expect(isLearnError(inGenerator) && inGenerator.code).toBe('ARGUMENT')
-		expect(isLearnError(inGenerator) && inGenerator.context).toStrictEqual({
+		expect(isInferError(inGenerator) && inGenerator.code).toBe('ARGUMENT')
+		expect(isInferError(inGenerator) && inGenerator.context).toStrictEqual({
 			field: 'generator',
 			marker,
 		})
-		expect(isLearnError(inSource) && inSource.code).toBe('ARGUMENT')
-		expect(isLearnError(inSource) && inSource.context).toStrictEqual({ field: 'source', marker })
+		expect(isInferError(inSource) && inSource.code).toBe('ARGUMENT')
+		expect(isInferError(inSource) && inSource.context).toStrictEqual({ field: 'source', marker })
 	})
 
 	it.for([
@@ -1920,7 +1920,7 @@ describe('checkRowProvenance', () => {
 		'refuses obfuscated, spaced, or embedded hosted generator %o with the ARGUMENT code',
 		(generator) => {
 			const error = captureError(() => checkRowProvenance({ ...localProvenance, generator }))
-			expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+			expect(isInferError(error) && error.code).toBe('ARGUMENT')
 		},
 	)
 
@@ -2000,10 +2000,10 @@ describe('collectConversationRows', () => {
 				{ template: templateSource, provenance },
 			]),
 		)
-		expect(isLearnError(hosted) && hosted.code).toBe('ARGUMENT')
-		expect(isLearnError(badTemplate) && badTemplate.code).toBe('FORMAT')
-		expect(isLearnError(badSnapshot) && badSnapshot.code).toBe('ARGUMENT')
-		expect(isLearnError(nonArray) && nonArray.code).toBe('ARGUMENT')
+		expect(isInferError(hosted) && hosted.code).toBe('ARGUMENT')
+		expect(isInferError(badTemplate) && badTemplate.code).toBe('FORMAT')
+		expect(isInferError(badSnapshot) && badSnapshot.code).toBe('ARGUMENT')
+		expect(isInferError(nonArray) && nonArray.code).toBe('ARGUMENT')
 	})
 
 	it('preserves multimodal image attachments matching ChatTemplate.render byte-for-byte', () => {
@@ -2061,7 +2061,7 @@ describe('checkCheckpointId', () => {
 		'con.2',
 	])('refuses invalid checkpoint identifier %o with ARGUMENT', (id) => {
 		const error = captureError(() => checkCheckpointId(id))
-		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+		expect(isInferError(error) && error.code).toBe('ARGUMENT')
 	})
 })
 
@@ -2132,7 +2132,7 @@ describe('buildCheckpointGGUF', () => {
 	it('refuses invalid checkpoint structures with ARGUMENT', () => {
 		const invalid = { ...sampleCheckpoint, step: -1 }
 		const error = captureError(() => buildCheckpointGGUF(invalid))
-		expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+		expect(isInferError(error) && error.code).toBe('ARGUMENT')
 	})
 })
 
@@ -2427,10 +2427,10 @@ describe('stepCheckpointAdam', () => {
 		const badStep = captureError(() => stepCheckpointAdam(valid, Float32Array.of(1, 2), 0, 0.1))
 		const badRate = captureError(() => stepCheckpointAdam(valid, Float32Array.of(1, 2), 1, -0.1))
 		expect([
-			isLearnError(badTarget) && badTarget.code,
-			isLearnError(badGradient) && badGradient.code,
-			isLearnError(badStep) && badStep.code,
-			isLearnError(badRate) && badRate.code,
+			isInferError(badTarget) && badTarget.code,
+			isInferError(badGradient) && badGradient.code,
+			isInferError(badStep) && badStep.code,
+			isInferError(badRate) && badRate.code,
 		]).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'ARGUMENT', 'ARGUMENT'])
 	})
 })
@@ -2448,8 +2448,8 @@ describe('stepRandom', () => {
 		const negative = captureError(() => stepRandom(-1))
 		const overflow = captureError(() => stepRandom(0x1_0000_0000))
 		expect([
-			isLearnError(negative) && negative.code,
-			isLearnError(overflow) && overflow.code,
+			isInferError(negative) && negative.code,
+			isInferError(overflow) && overflow.code,
 		]).toStrictEqual(['ARGUMENT', 'ARGUMENT'])
 	})
 })
@@ -2474,7 +2474,7 @@ describe('checkPEFTConfig', () => {
 		const nonLora = captureError(() => checkPEFTConfig({ ...valid, peft_type: 'IA3' }))
 		const badRank = captureError(() => checkPEFTConfig({ ...valid, r: 0 }))
 		expect(
-			[rslora, dora, bias, nonLora, badRank].map((e) => isLearnError(e) && e.code),
+			[rslora, dora, bias, nonLora, badRank].map((e) => isInferError(e) && e.code),
 		).toStrictEqual(['UNSUPPORTED', 'UNSUPPORTED', 'UNSUPPORTED', 'UNSUPPORTED', 'FORMAT'])
 	})
 })
@@ -2524,13 +2524,13 @@ describe('encodeQ80Values, encodeQ4KValues, and encodeGGUFValues', () => {
 		expect(maxBadError).toBeGreaterThan(1)
 
 		const badLength = captureError(() => encodeQ80Values(new Float32Array(30)))
-		expect(isLearnError(badLength) && badLength.code).toBe('ARGUMENT')
+		expect(isInferError(badLength) && badLength.code).toBe('ARGUMENT')
 		const nonFinite = captureError(() =>
 			encodeQ80Values(
 				Float32Array.from({ length: 32 }, (_, index) => (index === 5 ? Number.NaN : 0)),
 			),
 		)
-		expect(isLearnError(nonFinite) && nonFinite.code).toBe('ARGUMENT')
+		expect(isInferError(nonFinite) && nonFinite.code).toBe('ARGUMENT')
 	})
 
 	it('round-trips Q4_K superblocks through widenTensor across mixed, zero, constant-positive, and constant-negative inputs', () => {
@@ -2572,7 +2572,7 @@ describe('encodeQ80Values, encodeQ4KValues, and encodeGGUFValues', () => {
 		expect(computeCosine(mixed, corruptedDecoded)).toBeLessThan(0.5)
 
 		const badLength = captureError(() => encodeQ4KValues(new Float32Array(128)))
-		expect(isLearnError(badLength) && badLength.code).toBe('ARGUMENT')
+		expect(isInferError(badLength) && badLength.code).toBe('ARGUMENT')
 		const nonFinite = captureError(() =>
 			encodeQ4KValues(
 				Float32Array.from({ length: 256 }, (_, index) =>
@@ -2580,7 +2580,7 @@ describe('encodeQ80Values, encodeQ4KValues, and encodeGGUFValues', () => {
 				),
 			),
 		)
-		expect(isLearnError(nonFinite) && nonFinite.code).toBe('ARGUMENT')
+		expect(isInferError(nonFinite) && nonFinite.code).toBe('ARGUMENT')
 	})
 
 	it('dispatches encodeGGUFValues across F32, BF16, Q8_0, and Q4_K identically to each encoder', () => {
@@ -2605,7 +2605,7 @@ describe('permuteHeadBlocks', () => {
 			Float32Array.of(1, 2, 3, 4),
 		)
 		const bad = captureError(() => permuteHeadBlocks(Float32Array.of(1, 2), 1, 3, 2, 1, true))
-		expect(isLearnError(bad) && bad.code).toBe('ARGUMENT')
+		expect(isInferError(bad) && bad.code).toBe('ARGUMENT')
 	})
 })
 
@@ -2649,8 +2649,8 @@ describe('deinterleaveRotary', () => {
 		}
 		const oddHead = captureError(() => deinterleaveRotary(new Uint8Array(6), 2, 1))
 		const badHeads = captureError(() => deinterleaveRotary(new Uint8Array(4), 0, 1))
-		expect(isLearnError(oddHead) && oddHead.code).toBe('ARGUMENT')
-		expect(isLearnError(badHeads) && badHeads.code).toBe('ARGUMENT')
+		expect(isInferError(oddHead) && oddHead.code).toBe('ARGUMENT')
+		expect(isInferError(badHeads) && badHeads.code).toBe('ARGUMENT')
 	})
 })
 
@@ -2689,7 +2689,7 @@ describe('permuteRotaryPair', () => {
 				false,
 			),
 		)
-		expect(isLearnError(mismatchedRows) && mismatchedRows.code).toBe('BINDING')
+		expect(isInferError(mismatchedRows) && mismatchedRows.code).toBe('BINDING')
 	})
 })
 
@@ -2701,11 +2701,11 @@ describe('checkAdapterArchitecture', () => {
 		).not.toThrow()
 		for (const target of ['attn_q', 'attn_k'] as const) {
 			const error = captureError(() => checkAdapterArchitecture('llama', [target], undefined))
-			expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+			expect(isInferError(error) && error.code).toBe('ARGUMENT')
 		}
 		for (const target of ['attn_qkv', 'attn_gate', 'ssm_alpha', 'ssm_beta', 'ssm_out'] as const) {
 			const error = captureError(() => checkAdapterArchitecture('qwen35', [target], undefined))
-			expect(isLearnError(error) && error.code).toBe('ARGUMENT')
+			expect(isInferError(error) && error.code).toBe('ARGUMENT')
 		}
 	})
 })
@@ -2754,7 +2754,7 @@ describe('buildSafetensors and readSafetensorsHeader', () => {
 				{ name: 'w', format: 'F32', shape: [1], bytes: new Uint8Array(4) },
 			]),
 		)
-		expect(isLearnError(dup) && dup.code).toBe('ARGUMENT')
+		expect(isInferError(dup) && dup.code).toBe('ARGUMENT')
 	})
 })
 
@@ -3481,7 +3481,7 @@ describe('countFormatChanges', () => {
 				adaptedWithoutBase,
 				adaptedWithoutRef,
 				nothingToCompare,
-			].map((error) => isLearnError(error) && error.code),
+			].map((error) => isInferError(error) && error.code),
 		).toStrictEqual([
 			'ARGUMENT',
 			'ARGUMENT',
@@ -4490,7 +4490,7 @@ describe('Finetuner helpers and traceSections', () => {
 					section: { layers: [0] },
 				}),
 			)
-			expect(isLearnError(badCombo) && badCombo.code).toBe('ARGUMENT')
+			expect(isInferError(badCombo) && badCombo.code).toBe('ARGUMENT')
 
 			const spans = admitFinetuneRows(rows, handle.tokenizer, 64)
 			expect(spans).toHaveLength(4)
@@ -4534,7 +4534,7 @@ describe('Finetuner helpers and traceSections', () => {
 					64,
 				),
 			)
-			expect(isLearnError(hosted) && hosted.code).toBe('ARGUMENT')
+			expect(isInferError(hosted) && hosted.code).toBe('ARGUMENT')
 		} finally {
 			await handle.destroy()
 		}

@@ -1,16 +1,16 @@
-import type { ThreadHostInterface } from '@orkestrel/learn'
+import type { ThreadHostInterface } from '@orkestrel/infer'
 import {
 	computeMixers,
 	createBackbone,
 	createHead,
-	createLearnJudge,
+	createInferJudge,
 	createSerialExecutor,
 	digestBytes,
 	joinBytes,
 	MemorySource,
 	readSafetensors,
-} from '@orkestrel/learn'
-import { createGraphicsBackward, createWebThreadHost } from '@orkestrel/learn/browser'
+} from '@orkestrel/infer'
+import { createGraphicsBackward, createWebThreadHost } from '@orkestrel/infer/browser'
 import {
 	captureProduction,
 	createRecorder,
@@ -110,7 +110,7 @@ describe('heads on the tiny hybrid base in Chromium', () => {
 				expect(await digestBytes(result.bytes)).toBe(file)
 				const head = await createHead(new MemorySource(result.bytes), { backbone })
 				expect(head.record).toEqual(result.record)
-				const judge = createLearnJudge({ backbone, heads: [head] })
+				const judge = createInferJudge({ backbone, heads: [head] })
 				const state = requireValue(TOPIC_ROWS[0]).state
 				const request = { state, questions: { topic: TOPIC_QUESTION } }
 				const answer = await judge.ask(request, new AbortController().signal)

@@ -1,5 +1,5 @@
-import { createBackbone, createSerialExecutor } from '@orkestrel/learn'
-import { createFileSource } from '@orkestrel/learn/server'
+import { createBackbone, createSerialExecutor } from '@orkestrel/infer'
+import { createFileSource } from '@orkestrel/infer/server'
 import { createScratch } from '@orkestrel/test/server'
 import { mergeGGUF, writeByteSink } from '@src/core'
 import { buildFileByteSink, writeMergedGGUFFile } from '@src/server'

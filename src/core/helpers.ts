@@ -25,7 +25,7 @@ import type {
 	TokenizerInterface,
 	TokenSpan,
 	TrainPlan,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import type {
 	TemplateDocument,
 	TemplateFillValues,
@@ -155,7 +155,7 @@ import {
 	isSectionFormat,
 	isSectionTarget,
 	joinBytes,
-	LearnError,
+	InferError,
 	matchesCount,
 	matchesElements,
 	matchesTokenBound,
@@ -187,7 +187,7 @@ import {
 	UTF8_ENCODER,
 	widenHalf,
 	widenTensor,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import { createNDJSONParser } from '@orkestrel/ndjson'
 import {
 	compileTemplate,
@@ -278,48 +278,48 @@ import {
 export function resolveTrainerSettings(options: TrainerOptions): TrainerSettings {
 	const { backbone, depth, question, target } = options
 	if (!isJudgeQuestion(question)) {
-		throw new LearnError(
+		throw new InferError(
 			'The trainer question is not a judge question: pass a choice, a score, or a noul as @orkestrel/agent defines them.',
 			{ code: 'ARGUMENT' },
 		)
 	}
 	const labels = collectQuestionKeys(question)
 	if (labels.some((label) => label.length === 0)) {
-		throw new LearnError(
+		throw new InferError(
 			'The trainer question offers an empty candidate key; a head names each label by a non-empty key.',
 			{ code: 'ARGUMENT', context: { labels: labels.length } },
 		)
 	}
 	const { layers } = backbone.architecture
 	if (!matchesCount(depth, 1) || depth > layers) {
-		throw new LearnError(
+		throw new InferError(
 			`The trainer depth is ${depth}; the backbone embeds at an integer depth from 1 to ${layers}.`,
 			{ code: 'ARGUMENT', context: { depth, layers } },
 		)
 	}
 	if (target !== undefined && question.form !== 'noul') {
-		throw new LearnError(
+		throw new InferError(
 			`The target ${quoteFaultText(target)} names the rows a noul's "true" reads, and the question is a ${question.form}; drop the target and label each row with one of the question's candidate keys.`,
 			{ code: 'ARGUMENT', context: { form: question.form } },
 		)
 	}
 	const folds = options.folds ?? TRAINER_FOLDS
 	if (!matchesCount(folds, TRAINER_FOLD_FLOOR)) {
-		throw new LearnError(
+		throw new InferError(
 			`The trainer runs ${folds} folds; it runs an integer of at least ${TRAINER_FOLD_FLOOR}, one of which holds the calibration rows.`,
 			{ code: 'ARGUMENT', context: { folds } },
 		)
 	}
 	const repeats = options.repeats ?? TRAINER_REPEATS
 	if (!matchesCount(repeats, 1)) {
-		throw new LearnError(`The trainer runs ${repeats} repeats; it runs a positive integer.`, {
+		throw new InferError(`The trainer runs ${repeats} repeats; it runs a positive integer.`, {
 			code: 'ARGUMENT',
 			context: { repeats },
 		})
 	}
 	const seed = options.seed ?? TRAINER_SEED
 	if (!Number.isSafeInteger(seed)) {
-		throw new LearnError(`The trainer seed is ${seed}; it is a safe integer.`, {
+		throw new InferError(`The trainer seed is ${seed}; it is a safe integer.`, {
 			code: 'ARGUMENT',
 			context: { seed },
 		})
@@ -329,13 +329,13 @@ export function resolveTrainerSettings(options: TrainerOptions): TrainerSettings
 		penalties.length === 0 ||
 		!penalties.every((penalty) => Number.isFinite(penalty) && penalty >= 0)
 	) {
-		throw new LearnError(
+		throw new InferError(
 			'The trainer penalties are one or more finite, non-negative L2 strengths.',
 			{ code: 'ARGUMENT', context: { penalties: penalties.length } },
 		)
 	}
 	if (options.threads !== undefined && typeof options.threads !== 'function') {
-		throw new LearnError(
+		throw new InferError(
 			'The trainer threads option is a function that creates a thread host, such as () => createNodeThreadHost({ size: 15 }).',
 			{ code: 'ARGUMENT' },
 		)
@@ -360,7 +360,7 @@ export function resolveTrainerSettings(options: TrainerOptions): TrainerSettings
  */
 export function admitRows(rows: readonly unknown[]): readonly TrainerRow[] {
 	if (rows.length === 0) {
-		throw new LearnError('The trainer received no rows; pass at least one row of each label.', {
+		throw new InferError('The trainer received no rows; pass at least one row of each label.', {
 			code: 'ARGUMENT',
 		})
 	}
@@ -370,7 +370,7 @@ export function admitRows(rows: readonly unknown[]): readonly TrainerRow[] {
 				? { state: row.state, label: row.label }
 				: { state: row.state, label: row.label, group: row.group }
 		}
-		throw new LearnError(renderRowRefusal(row, `The row at index ${index}`), {
+		throw new InferError(renderRowRefusal(row, `The row at index ${index}`), {
 			code: 'ARGUMENT',
 			context: { row: index },
 		})
@@ -446,14 +446,14 @@ export function encodeStates(
 ): ReadonlyArray<readonly number[]> {
 	return rows.map((row, index) => {
 		if (!matchesTokenBound(tokenizer, row.state, limit)) {
-			throw new LearnError(
+			throw new InferError(
 				`The row at index ${index} holds more UTF-8 bytes than ${limit} tokens of at most ${tokenizer.span} bytes can cover; the backbone embeds a state of 1 to ${limit} tokens.`,
 				{ code: 'ARGUMENT', context: { row: index, limit, span: tokenizer.span } },
 			)
 		}
 		const tokens = tokenizer.encode(row.state)
 		if (tokens.length === 0 || tokens.length > limit) {
-			throw new LearnError(
+			throw new InferError(
 				`The row at index ${index} encodes to ${tokens.length} tokens; the backbone embeds a state of 1 to ${limit} tokens.`,
 				{ code: 'ARGUMENT', context: { row: index, tokens: tokens.length, limit } },
 			)
@@ -488,7 +488,7 @@ export function inferRowLabels(
 		const label = target === undefined ? row.label : row.label === target ? 'true' : 'false'
 		const position = labels.indexOf(label)
 		if (position >= 0) return position
-		throw new LearnError(
+		throw new InferError(
 			`The row at index ${index} carries the label ${quoteFaultText(row.label)}, which the question does not offer; label each row with one of ${labels.map((name) => quoteFaultText(name)).join(', ')}.`,
 			{ code: 'ARGUMENT', context: { row: index } },
 		)
@@ -518,7 +518,7 @@ export function checkLabels(labels: readonly number[], settings: TrainerSettings
 	const empty = settings.labels.findIndex((_, position) => counts[position] === 0)
 	if (empty >= 0) {
 		const label = settings.labels[empty] ?? ''
-		throw new LearnError(
+		throw new InferError(
 			`No row reads the question's label ${quoteFaultText(label)}${settings.target === undefined || label !== 'true' ? '' : `, which the rows labelled ${quoteFaultText(settings.target)} read`}; the rows cover a question only when each of its labels has rows.`,
 			{ code: 'ARGUMENT', context: { label } },
 		)
@@ -527,7 +527,7 @@ export function checkLabels(labels: readonly number[], settings: TrainerSettings
 	if (short >= 0) {
 		const label = settings.labels[short] ?? ''
 		const rows = counts[short] ?? 0
-		throw new LearnError(
+		throw new InferError(
 			`The label ${quoteFaultText(label)} has ${rows} rows; ${settings.folds} folds need at least ${settings.folds} rows of each label, so pass more rows of it or run fewer folds.`,
 			{ code: 'ARGUMENT', context: { label, rows, folds: settings.folds } },
 		)
@@ -585,7 +585,7 @@ export function assignFolds(
 	groups?: ReadonlyArray<string | undefined>,
 ): readonly number[] {
 	if (groups !== undefined && groups.length !== strata.length) {
-		throw new LearnError(
+		throw new InferError(
 			`The fold assignment received ${groups.length} groups for ${strata.length} rows; pass one group entry per row.`,
 			{ code: 'ARGUMENT', context: { groups: groups.length, rows: strata.length } },
 		)
@@ -593,7 +593,7 @@ export function assignFolds(
 	if (groups !== undefined) {
 		const blank = groups.findIndex((group) => group !== undefined && group.length === 0)
 		if (blank >= 0) {
-			throw new LearnError(
+			throw new InferError(
 				`The group at index ${blank} is empty; a row group is a non-empty string or undefined.`,
 				{ code: 'ARGUMENT', context: { row: blank } },
 			)
@@ -613,7 +613,7 @@ export function assignFolds(
 		return strata.map((_, row) => places.get(row) ?? 0)
 	}
 	if (!matchesCount(folds, 1)) {
-		throw new LearnError(`The fold count is ${folds}; pass a positive integer.`, {
+		throw new InferError(`The fold count is ${folds}; pass a positive integer.`, {
 			code: 'ARGUMENT',
 			context: { folds },
 		})
@@ -627,7 +627,7 @@ export function assignFolds(
 	)
 	const distinct = grouped.size
 	if (distinct < folds) {
-		throw new LearnError(
+		throw new InferError(
 			`The rows hold ${distinct} distinct groups; ${folds} folds need at least ${folds} distinct groups.`,
 			{ code: 'ARGUMENT', context: { groups: distinct, folds } },
 		)
@@ -730,7 +730,7 @@ export function checkFolds(
 ): void {
 	if (groups !== undefined) {
 		if (groups.length !== assignment.length) {
-			throw new LearnError(
+			throw new InferError(
 				`The fold check received ${groups.length} groups for ${assignment.length} rows; pass one group entry per row.`,
 				{ code: 'ARGUMENT', context: { groups: groups.length, rows: assignment.length } },
 			)
@@ -750,7 +750,7 @@ export function checkFolds(
 					groups.flatMap((group, row) => (group === leaked ? [assignment[row] ?? -1] : [])),
 				),
 			].toSorted((one, two) => one - two)
-			throw new LearnError(
+			throw new InferError(
 				`The group ${quoteFaultText(leaked)} spans folds ${spanned.join(' and ')}; every row of one group must stay in one fold.`,
 				{ code: 'ARGUMENT', context: { group: leaked, folds: spanned } },
 			)
@@ -765,7 +765,7 @@ export function checkFolds(
 	)
 	const [gap] = gaps
 	if (gap === undefined) return
-	throw new LearnError(
+	throw new InferError(
 		`The label ${quoteFaultText(gap.label)} has no row in fold ${gap.fold}, because its rows span categories the folds stratify apart; pass more rows of it or run fewer folds.`,
 		{ code: 'ARGUMENT', context: { label: gap.label, fold: gap.fold } },
 	)
@@ -820,7 +820,7 @@ export function collectRows<T>(values: readonly T[], indexes: readonly number[])
 	return indexes.map((index) => {
 		const value = values[index]
 		if (value !== undefined) return value
-		throw new LearnError(`No row sits at index ${index} of ${values.length} rows.`, {
+		throw new InferError(`No row sits at index ${index} of ${values.length} rows.`, {
 			code: 'ARGUMENT',
 			context: { index, rows: values.length },
 		})
@@ -850,7 +850,7 @@ export function computeClassWeights(labels: readonly number[], classes: number):
 	)
 	const empty = counts.findIndex((count) => count === 0)
 	if (empty >= 0) {
-		throw new LearnError(
+		throw new InferError(
 			`Class ${empty} has no row among ${labels.length}; its inverse-frequency weight is undefined.`,
 			{ code: 'ARGUMENT', context: { label: empty } },
 		)
@@ -1268,13 +1268,13 @@ export function buildHeadWeights(
 export function checkFitterContext(context: FitterContext): void {
 	const { features, labels, classes } = context
 	if (!matchesCount(classes, 2)) {
-		throw new LearnError(
+		throw new InferError(
 			`The fitter context holds ${classes} classes; a head fits an integer of at least 2 labels.`,
 			{ code: 'ARGUMENT', context: { classes } },
 		)
 	}
 	if (features.length === 0 || labels.length !== features.length) {
-		throw new LearnError(
+		throw new InferError(
 			`The fitter context holds ${features.length} features and ${labels.length} labels; pass at least one row and one label per row.`,
 			{ code: 'ARGUMENT', context: { features: features.length, labels: labels.length } },
 		)
@@ -1282,14 +1282,14 @@ export function checkFitterContext(context: FitterContext): void {
 	const width = features[0]?.length ?? 0
 	const uneven = features.findIndex((feature) => feature.length !== width)
 	if (uneven >= 0) {
-		throw new LearnError(
+		throw new InferError(
 			`The feature at index ${uneven} holds ${features[uneven]?.length ?? 0} values and the first holds ${width}; every feature has one width.`,
 			{ code: 'ARGUMENT', context: { row: uneven, width } },
 		)
 	}
 	const stray = labels.findIndex((label) => !matchesCount(label, 0) || label >= classes)
 	if (stray >= 0) {
-		throw new LearnError(
+		throw new InferError(
 			`The label at index ${stray} is ${labels[stray] ?? Number.NaN}; each label is an integer from 0 to ${classes - 1}.`,
 			{ code: 'ARGUMENT', context: { row: stray } },
 		)
@@ -1321,7 +1321,7 @@ export function checkFitJobs(
 	for (const [index, job] of jobs.entries()) {
 		const { rows, penalty } = job
 		if (!Number.isFinite(penalty) || penalty < 0) {
-			throw new LearnError(
+			throw new InferError(
 				`Fit job ${index} has the penalty ${penalty}; a penalty is a finite, non-negative L2 strength.`,
 				{ code: 'ARGUMENT', context: { job: index } },
 			)
@@ -1331,7 +1331,7 @@ export function checkFitJobs(
 				!matchesCount(row, 0) || row >= labels.length || row <= (rows[place - 1] ?? -1),
 		)
 		if (disorder >= 0) {
-			throw new LearnError(
+			throw new InferError(
 				`Fit job ${index} lists ${rows[disorder] ?? Number.NaN} at place ${disorder}; a job lists row indexes from 0 to ${labels.length - 1}, strictly ascending.`,
 				{ code: 'ARGUMENT', context: { job: index, place: disorder } },
 			)
@@ -1340,7 +1340,7 @@ export function checkFitJobs(
 			(label) => !rows.some((row) => labels[row] === label),
 		)
 		if (missing !== undefined) {
-			throw new LearnError(
+			throw new InferError(
 				`Fit job ${index} fits on no row of label ${missing}; a job holds at least one row of every label, so each class weight is defined.`,
 				{ code: 'ARGUMENT', context: { job: index, label: missing } },
 			)
@@ -1425,7 +1425,7 @@ export function readFitWeights(results: Float64Array, job: number, setup: FitSet
 }
 
 /**
- * Computes a head's logits over feature rows, before calibration, as learn's head computes them.
+ * Computes a head's logits over feature rows, before calibration, as `@orkestrel/infer`'s head computes them.
  *
  * @remarks
  * Each feature element is standardized as `(value - mean) / scale` in double precision, and each
@@ -1465,11 +1465,11 @@ export function computeHeadLogits(
 }
 
 /**
- * Computes the calibrated distribution of each row's logits, as learn's head computes it.
+ * Computes the calibrated distribution of each row's logits, as `@orkestrel/infer`'s head computes it.
  *
  * @remarks
  * Each logit is divided by the temperature and shifted by its label's bias, and the softmax
- * subtracts the row's peak. If `strict` is `true`, it exponentiates through learn's `exponentiate`;
+ * subtracts the row's peak. If `strict` is `true`, it exponentiates through `@orkestrel/infer`'s `exponentiate`;
  * if `false`, through `Math.exp`.
  *
  * @param logits - The logits, row by row
@@ -1539,7 +1539,7 @@ export function poolOutcomes(
 		const row = rows[Math.floor(flat / width)] ?? -1
 		const entry = places.get(row)
 		if (entry === undefined) {
-			throw new LearnError(`Row ${row} sits in no fold's scored rows.`, {
+			throw new InferError(`Row ${row} sits in no fold's scored rows.`, {
 				code: 'ARGUMENT',
 				context: { row },
 			})
@@ -1591,7 +1591,7 @@ export function extractScores(
  */
 export function computeAUC(scores: readonly number[], positive: readonly boolean[]): number {
 	if (scores.length !== positive.length || !scores.every((score) => Number.isFinite(score))) {
-		throw new LearnError('An AUC reads one finite score per marked row.', {
+		throw new InferError('An AUC reads one finite score per marked row.', {
 			code: 'ARGUMENT',
 			context: { scores: scores.length, marks: positive.length },
 		})
@@ -1611,7 +1611,7 @@ export function computeAUC(scores: readonly number[], positive: readonly boolean
 	const positives = groups.reduce((total, group) => total + group.positives, 0)
 	const negatives = groups.reduce((total, group) => total + group.negatives, 0)
 	if (positives === 0 || negatives === 0) {
-		throw new LearnError(
+		throw new InferError(
 			`An AUC needs positive and negative rows; these marks hold ${positives} and ${negatives}.`,
 			{ code: 'ARGUMENT', context: { positives, negatives } },
 		)
@@ -1698,7 +1698,7 @@ export function computeAccuracy(
 export function selectPenalty(selection: readonly TrainerSelection[]): number {
 	const [first, ...rest] = selection
 	if (first === undefined) {
-		throw new LearnError('A penalty choice reads at least one strength.', { code: 'ARGUMENT' })
+		throw new InferError('A penalty choice reads at least one strength.', { code: 'ARGUMENT' })
 	}
 	return rest.reduce(
 		(best, entry) =>
@@ -1754,7 +1754,7 @@ export function buildOperatingTable(
  * @param logits - The rows' logits, row by row
  * @param labels - Each row's label index
  * @param classes - The number of labels
- * @param strict - If `true`, uses `@orkestrel/learn`'s arithmetic `exponentiate`; if `false`, uses `Math.exp`
+ * @param strict - If `true`, uses `@orkestrel/infer`'s arithmetic `exponentiate`; if `false`, uses `Math.exp`
  * @returns The gradient, laid out as the parameters
  *
  * @example
@@ -1815,13 +1815,13 @@ export function computeCalibrationGradient(
  * Runs `CALIBRATION_STEPS` Adam steps at `CALIBRATION_RATE` from a temperature of 1 and zero biases
  * on the objective `computeCalibrationGradient` states. The rows are the held rows a head's fit never
  * read. Label 0's bias is 0. When `strict` is `true`, every exponential runs through
- * `@orkestrel/learn`'s `exponentiate` so calibrated head files stay bit-equal across Node and
+ * `@orkestrel/infer`'s `exponentiate` so calibrated head files stay bit-equal across Node and
  * Chromium.
  *
  * @param logits - The rows' logits, row by row
  * @param labels - Each row's label index
  * @param classes - The number of labels
- * @param strict - If `true`, uses `@orkestrel/learn`'s arithmetic `exponentiate`; if `false`, uses `Math.exp`
+ * @param strict - If `true`, uses `@orkestrel/infer`'s arithmetic `exponentiate`; if `false`, uses `Math.exp`
  * @returns The calibration
  *
  * @example
@@ -1865,7 +1865,7 @@ export function fitCalibration(
  *
  * @remarks
  * The order of the rows is part of the digest, because it fixes the folds. Ungrouped datasets encode
- * identically to `[state, label]`. Rejects as learn's `digestBytes` states.
+ * identically to `[state, label]`. Rejects as `@orkestrel/infer`'s `digestBytes` states.
  *
  * @param rows - The rows
  * @returns The digest
@@ -1890,11 +1890,11 @@ export async function computeDatasetDigest(rows: readonly TrainerRow[]): Promise
 }
 
 /**
- * Computes a head file's name: its SHA-256 digest, which learn's `HeadInterface.digest` reports,
+ * Computes a head file's name: its SHA-256 digest, which `@orkestrel/infer`'s `HeadInterface.digest` reports,
  * followed by `HEAD_FILE_EXTENSION`.
  *
  * @remarks
- * Rejects as learn's `digestBytes` states.
+ * Rejects as `@orkestrel/infer`'s `digestBytes` states.
  *
  * @param bytes - The head file's bytes
  * @returns The name
@@ -1945,7 +1945,7 @@ export async function readTrainerRows(
 				? { state: record.state, label: record.label }
 				: { state: record.state, label: record.label, group: record.group }
 		}
-		throw new LearnError(renderRowRefusal(record, `Record ${index + 1}`), {
+		throw new InferError(renderRowRefusal(record, `Record ${index + 1}`), {
 			code: 'FORMAT',
 			context: { record: index + 1 },
 		})
@@ -1960,7 +1960,7 @@ export async function readTrainerRows(
  * Parses with `header: true`, `blanks: false`, `ragged: 'error'`, and `strict: true`, admitting
  * `(state, label)` or `(state, label, group)` headers by default, or custom header mappings through
  * `options.columns`. An empty `group` cell omits `group` on that row so mixed grouped and ungrouped
- * CSVs produce valid `TrainerRow` values. Throws `LearnError` with code `ARGUMENT` for invalid
+ * CSVs produce valid `TrainerRow` values. Throws `InferError` with code `ARGUMENT` for invalid
  * arguments, column mappings, or delimiters, and code `FORMAT` for malformed CSV syntax, missing
  * required headers, unexpected default columns, or rows failing `isTrainerRow`.
  *
@@ -1975,20 +1975,20 @@ export async function readTrainerRows(
  */
 export function readTrainerCSV(text: string, options?: TrainerCSVOptions): readonly TrainerRow[] {
 	if (!isString(text)) {
-		throw new LearnError('The CSV input must be a string.', { code: 'ARGUMENT' })
+		throw new InferError('The CSV input must be a string.', { code: 'ARGUMENT' })
 	}
 	if (options !== undefined && !isRecord(options)) {
-		throw new LearnError('The CSV options must be a plain object.', { code: 'ARGUMENT' })
+		throw new InferError('The CSV options must be a plain object.', { code: 'ARGUMENT' })
 	}
 	const columnsOption = options?.columns
 	if (columnsOption !== undefined) {
 		if (!isRecord(columnsOption)) {
-			throw new LearnError('The CSV columns mapping must be a plain object.', { code: 'ARGUMENT' })
+			throw new InferError('The CSV columns mapping must be a plain object.', { code: 'ARGUMENT' })
 		}
 		const allowedKeys = ['state', 'label', 'group']
 		const extraKeys = Object.keys(columnsOption).filter((key) => !allowedKeys.includes(key))
 		if (extraKeys.length > 0) {
-			throw new LearnError(
+			throw new InferError(
 				`The CSV columns mapping carries unsupported keys: ${extraKeys.map(quoteFaultText).join(', ')}.`,
 				{ code: 'ARGUMENT', context: { keys: extraKeys } },
 			)
@@ -1997,7 +1997,7 @@ export function readTrainerCSV(text: string, options?: TrainerCSVOptions): reado
 			if (Object.hasOwn(columnsOption, key)) {
 				const mapped = columnsOption[key]
 				if (!isString(mapped) || mapped.length === 0) {
-					throw new LearnError(`The CSV ${key} column mapping must be a non-empty string.`, {
+					throw new InferError(`The CSV ${key} column mapping must be a non-empty string.`, {
 						code: 'ARGUMENT',
 						context: { key },
 					})
@@ -2013,7 +2013,7 @@ export function readTrainerCSV(text: string, options?: TrainerCSVOptions): reado
 		(explicitGroup !== undefined &&
 			(explicitGroup === stateColumn || explicitGroup === labelColumn))
 	) {
-		throw new LearnError('The CSV column mappings for state, label, and group must be distinct.', {
+		throw new InferError('The CSV column mappings for state, label, and group must be distinct.', {
 			code: 'ARGUMENT',
 			context: {
 				state: stateColumn,
@@ -2024,7 +2024,7 @@ export function readTrainerCSV(text: string, options?: TrainerCSVOptions): reado
 	}
 	const delimiter = options?.delimiter
 	if (delimiter !== undefined && !isString(delimiter)) {
-		throw new LearnError('The CSV delimiter must be a single-character string.', {
+		throw new InferError('The CSV delimiter must be a single-character string.', {
 			code: 'ARGUMENT',
 		})
 	}
@@ -2039,7 +2039,7 @@ export function readTrainerCSV(text: string, options?: TrainerCSVOptions): reado
 	if (!parsedOutcome.success) {
 		const caught = parsedOutcome.error
 		if (isCSVError(caught)) {
-			throw new LearnError(caught.message, {
+			throw new InferError(caught.message, {
 				code: caught.code === 'INVALID_OPTION' ? 'ARGUMENT' : 'FORMAT',
 				cause: caught,
 				context: {
@@ -2059,7 +2059,7 @@ export function readTrainerCSV(text: string, options?: TrainerCSVOptions): reado
 			: [stateColumn, labelColumn, explicitGroup]
 	const missingColumns = requiredColumns.filter((column) => !columns.includes(column))
 	if (missingColumns.length > 0) {
-		throw new LearnError(
+		throw new InferError(
 			`The CSV header lacks required column ${missingColumns.map(quoteFaultText).join(', ')}.`,
 			{ code: 'FORMAT', context: { missing: missingColumns } },
 		)
@@ -2076,7 +2076,7 @@ export function readTrainerCSV(text: string, options?: TrainerCSVOptions): reado
 				: [stateColumn, labelColumn, groupColumn]
 		const unexpected = columns.filter((column) => !admitted.includes(column))
 		if (unexpected.length > 0) {
-			throw new LearnError(
+			throw new InferError(
 				`The CSV header carries unsupported column ${unexpected.map(quoteFaultText).join(', ')}.`,
 				{ code: 'FORMAT', context: { columns: unexpected } },
 			)
@@ -2095,7 +2095,7 @@ export function readTrainerCSV(text: string, options?: TrainerCSVOptions): reado
 				? { state: candidate.state, label: candidate.label }
 				: { state: candidate.state, label: candidate.label, group: candidate.group }
 		}
-		throw new LearnError(renderRowRefusal(candidate, `Row ${index + 1}`), {
+		throw new InferError(renderRowRefusal(candidate, `Row ${index + 1}`), {
 			code: 'FORMAT',
 			context: { row: index + 1 },
 		})
@@ -2163,13 +2163,13 @@ export function collectJudgmentRows(
 ): JudgmentRowResult {
 	const { question, filter } = options
 	if (!isJudgeQuestion(question)) {
-		throw new LearnError(
+		throw new InferError(
 			'The judgment question is not a judge question: pass the choice, score, or noul the records answer, as @orkestrel/agent defines them.',
 			{ code: 'ARGUMENT' },
 		)
 	}
 	if (filter !== undefined && typeof filter !== 'function') {
-		throw new LearnError(
+		throw new InferError(
 			"The judgment filter is a function that keeps a record when it returns true, such as (judgment) => judgment.model === 'reviewer'.",
 			{ code: 'ARGUMENT' },
 		)
@@ -2183,7 +2183,7 @@ export function collectJudgmentRows(
 		if (answer === undefined) return []
 		const faults = scanJudgmentTies(question, answer)
 		if (faults.length > 0) {
-			throw new LearnError(
+			throw new InferError(
 				`The judgment at index ${index}, ${quoteFaultText(id)}, holds an answer that does not fit its ${question.form} question (${describeFaults(faults)}); an answer holds the question's form, a probability in [0, 1] for each candidate, a choice's criteria keys, and a score's levels.`,
 				{ code: 'ARGUMENT', context: { judgment: index, faults } },
 			)
@@ -2226,27 +2226,27 @@ export async function traceHead(options: HeadTraceOptions): Promise<HeadTraceRes
 	const { backbone, record, weights, state, signal } = options
 	checkSignal(signal, 'The head trace')
 	if (record.base !== backbone.digest) {
-		throw new LearnError(
+		throw new InferError(
 			`The head binds base ${quoteFaultText(record.base)}, not backbone ${quoteFaultText(backbone.digest)}.`,
 			{ code: 'BINDING', context: { expected: record.base, actual: backbone.digest } },
 		)
 	}
 	if (record.pooling !== 'mean') {
-		throw new LearnError(
+		throw new InferError(
 			`The head pooling is ${quoteFaultText(record.pooling)}; tracing requires mean pooling.`,
 			{ code: 'ARGUMENT', context: { pooling: record.pooling } },
 		)
 	}
 	const { dimension, layers } = backbone.architecture
 	if (!matchesCount(record.depth, 1) || record.depth > layers) {
-		throw new LearnError(
+		throw new InferError(
 			`The head depth is ${record.depth}; the backbone embeds at an integer depth from 1 to ${layers}.`,
 			{ code: 'ARGUMENT', context: { depth: record.depth, layers } },
 		)
 	}
 	const classes = record.labels.length
 	if (classes < 2) {
-		throw new LearnError(`The head lists ${classes} labels; a head distributes over at least 2.`, {
+		throw new InferError(`The head lists ${classes} labels; a head distributes over at least 2.`, {
 			code: 'ARGUMENT',
 			context: { labels: classes },
 		})
@@ -2254,7 +2254,7 @@ export async function traceHead(options: HeadTraceOptions): Promise<HeadTraceRes
 	checkHeadWeights(weights, classes)
 	const { matrix, mean, scale } = weights
 	if (mean.length !== dimension) {
-		throw new LearnError(
+		throw new InferError(
 			`The head weights have width ${mean.length}; the backbone embeds width ${dimension}.`,
 			{ code: 'ARGUMENT', context: { classes, dimension, width: mean.length } },
 		)
@@ -2265,13 +2265,13 @@ export async function traceHead(options: HeadTraceOptions): Promise<HeadTraceRes
 		record.calibration.bias.length !== classes ||
 		!record.calibration.bias.every(Number.isFinite)
 	) {
-		throw new LearnError(
+		throw new InferError(
 			`The head calibration requires a positive finite temperature and ${classes} finite label biases.`,
 			{ code: 'ARGUMENT', context: { classes } },
 		)
 	}
 	if (!matchesTokenBound(backbone.tokenizer, state, backbone.limit)) {
-		throw new LearnError(
+		throw new InferError(
 			`The state holds more UTF-8 bytes than ${backbone.limit} tokens of at most ${backbone.tokenizer.span} bytes can cover; the backbone embeds a state of 1 to ${backbone.limit} tokens.`,
 			{ code: 'ARGUMENT', context: { limit: backbone.limit, span: backbone.tokenizer.span } },
 		)
@@ -2279,7 +2279,7 @@ export async function traceHead(options: HeadTraceOptions): Promise<HeadTraceRes
 	const tokenIds = backbone.tokenizer.encode(state)
 	const length = tokenIds.length
 	if (length === 0 || length > backbone.limit) {
-		throw new LearnError(
+		throw new InferError(
 			`The state encodes to ${length} tokens; the backbone embeds a state of 1 to ${backbone.limit} tokens.`,
 			{ code: 'ARGUMENT', context: { tokens: length, limit: backbone.limit } },
 		)
@@ -2293,7 +2293,7 @@ export async function traceHead(options: HeadTraceOptions): Promise<HeadTraceRes
 		})
 		const expected = length * dimension
 		if (packed.length !== expected) {
-			throw new LearnError(
+			throw new InferError(
 				`The backbone prefixes returned ${packed.length} feature values for ${length} tokens; expected ${expected}.`,
 				{ code: 'ARGUMENT', context: { tokens: length, dimension, actual: packed.length } },
 			)
@@ -2306,7 +2306,7 @@ export async function traceHead(options: HeadTraceOptions): Promise<HeadTraceRes
 			checkSignal(signal, 'The head trace')
 			const prefix = await backbone.embed(tokenIds.slice(0, end), record.depth, signal)
 			if (prefix.length !== dimension) {
-				throw new LearnError(
+				throw new InferError(
 					`The backbone returned ${prefix.length} feature values for prefix length ${end}; expected ${dimension}.`,
 					{ code: 'ARGUMENT', context: { prefix: end, dimension, actual: prefix.length } },
 				)
@@ -2369,7 +2369,7 @@ export function countFlips<T = string>(options: FlipCountOptions<T>): FlipCountR
 	const { expected, before, after } = options
 	const total = expected.length
 	if (total === 0 || before.length !== total || after.length !== total) {
-		throw new LearnError(
+		throw new InferError(
 			`The flip comparison received ${total} expected, ${before.length} baseline, and ${after.length} candidate entries; pass three non-empty arrays of one length.`,
 			{
 				code: 'ARGUMENT',
@@ -2438,7 +2438,7 @@ export function countChanges<T = string>(options: ChangeCountOptions<T>): Change
 	const { before, after, formats } = options
 	const total = before.length
 	if (total === 0 || after.length !== total) {
-		throw new LearnError(
+		throw new InferError(
 			`The change comparison received ${total} baseline and ${after.length} candidate entries; pass two non-empty arrays of one length.`,
 			{ code: 'ARGUMENT', context: { before: total, after: after.length } },
 		)
@@ -2449,7 +2449,7 @@ export function countChanges<T = string>(options: ChangeCountOptions<T>): Change
 			!isPrecisionFormat(formats.before) ||
 			!isPrecisionFormat(formats.after)
 		) {
-			throw new LearnError(
+			throw new InferError(
 				'The change comparison formats must name "BF16", "Q8_0", or "Q4_K_M" for both before and after.',
 				{ code: 'ARGUMENT' },
 			)
@@ -2494,39 +2494,39 @@ export function countFormatChanges<T = string>(
 	options: FormatChangeOptions<T>,
 ): FormatChangeResult {
 	if (!isRecord(options)) {
-		throw new LearnError('The format change options must be a plain object carrying base.', {
+		throw new InferError('The format change options must be a plain object carrying base.', {
 			code: 'ARGUMENT',
 		})
 	}
 	const reference: PrecisionFormat = options.reference ?? 'BF16'
 	if (!isPrecisionFormat(reference)) {
-		throw new LearnError(
+		throw new InferError(
 			`The reference format ${quoteFaultText(String(reference))} must be "BF16", "Q8_0", or "Q4_K_M".`,
 			{ code: 'ARGUMENT', context: { reference } },
 		)
 	}
 	if (!isRecord(options.base)) {
-		throw new LearnError('The format change base outputs must be a plain object keyed by format.', {
+		throw new InferError('The format change base outputs must be a plain object keyed by format.', {
 			code: 'ARGUMENT',
 		})
 	}
 	const badBaseKey = Object.keys(options.base).find((key) => !isPrecisionFormat(key))
 	if (badBaseKey !== undefined) {
-		throw new LearnError(
+		throw new InferError(
 			`The base format key ${quoteFaultText(badBaseKey)} is not one of "BF16", "Q8_0", or "Q4_K_M".`,
 			{ code: 'ARGUMENT', context: { format: badBaseKey } },
 		)
 	}
 	if (options.adapted !== undefined) {
 		if (!isRecord(options.adapted)) {
-			throw new LearnError(
+			throw new InferError(
 				'The format change adapted outputs must be a plain object keyed by format.',
 				{ code: 'ARGUMENT' },
 			)
 		}
 		const badAdaptedKey = Object.keys(options.adapted).find((key) => !isPrecisionFormat(key))
 		if (badAdaptedKey !== undefined) {
-			throw new LearnError(
+			throw new InferError(
 				`The adapted format key ${quoteFaultText(badAdaptedKey)} is not one of "BF16", "Q8_0", or "Q4_K_M".`,
 				{ code: 'ARGUMENT', context: { format: badAdaptedKey } },
 			)
@@ -2534,7 +2534,7 @@ export function countFormatChanges<T = string>(
 	}
 	const refBase = options.base[reference]
 	if (!isArray(refBase) || refBase.length === 0) {
-		throw new LearnError(
+		throw new InferError(
 			`The base outputs must include a non-empty array for reference format ${quoteFaultText(reference)}.`,
 			{ code: 'ARGUMENT', context: { reference } },
 		)
@@ -2542,14 +2542,14 @@ export function countFormatChanges<T = string>(
 	const total = refBase.length
 	const expected = options.expected
 	if (expected !== undefined && (!isArray(expected) || expected.length !== total)) {
-		throw new LearnError(
+		throw new InferError(
 			`The expected labels must hold ${total} entries matching reference format ${quoteFaultText(reference)}.`,
 			{ code: 'ARGUMENT', context: { expected: isArray(expected) ? expected.length : -1, total } },
 		)
 	}
 	const refAdapted = options.adapted?.[reference]
 	if (refAdapted !== undefined && (!isArray(refAdapted) || refAdapted.length !== total)) {
-		throw new LearnError(
+		throw new InferError(
 			`The adapted outputs for ${quoteFaultText(reference)} must hold ${total} entries.`,
 			{ code: 'ARGUMENT', context: { format: reference, total } },
 		)
@@ -2557,7 +2557,7 @@ export function countFormatChanges<T = string>(
 	for (const format of PRECISION_FORMATS) {
 		const baseSeries = options.base[format]
 		if (baseSeries !== undefined && (!isArray(baseSeries) || baseSeries.length !== total)) {
-			throw new LearnError(
+			throw new InferError(
 				`The base outputs for ${quoteFaultText(format)} must hold ${total} entries.`,
 				{ code: 'ARGUMENT', context: { format, total } },
 			)
@@ -2565,19 +2565,19 @@ export function countFormatChanges<T = string>(
 		const adaptedSeries = options.adapted?.[format]
 		if (adaptedSeries !== undefined) {
 			if (!isArray(adaptedSeries) || adaptedSeries.length !== total) {
-				throw new LearnError(
+				throw new InferError(
 					`The adapted outputs for ${quoteFaultText(format)} must hold ${total} entries.`,
 					{ code: 'ARGUMENT', context: { format, total } },
 				)
 			}
 			if (baseSeries === undefined) {
-				throw new LearnError(
+				throw new InferError(
 					`The adapted outputs include ${quoteFaultText(format)}, which is absent from base outputs.`,
 					{ code: 'ARGUMENT', context: { format } },
 				)
 			}
 			if (format !== reference && refAdapted === undefined) {
-				throw new LearnError(
+				throw new InferError(
 					`The adapted outputs include ${quoteFaultText(format)} without reference format ${quoteFaultText(reference)}.`,
 					{ code: 'ARGUMENT', context: { format, reference } },
 				)
@@ -2588,7 +2588,7 @@ export function countFormatChanges<T = string>(
 		(format) => format !== reference && options.base[format] !== undefined,
 	)
 	if (otherFormats.length === 0 && refAdapted === undefined) {
-		throw new LearnError(
+		throw new InferError(
 			`The format change comparison requires at least one other format beside ${quoteFaultText(reference)} or adapted outputs for ${quoteFaultText(reference)}.`,
 			{ code: 'ARGUMENT', context: { reference } },
 		)
@@ -2681,7 +2681,7 @@ export function countFormatChanges<T = string>(
  */
 export function checkRowProvenance(provenance: RowProvenance): void {
 	if (!isRecord(provenance)) {
-		throw new LearnError(
+		throw new InferError(
 			'The provenance is not a plain object; every row carries source, licence, generator, date, and digest.',
 			{ code: 'ARGUMENT' },
 		)
@@ -2756,7 +2756,7 @@ export function checkRowProvenance(provenance: RowProvenance): void {
 	for (const field of fields) {
 		const value = provenance[field]
 		if (!isString(value) || value.trim().length === 0) {
-			throw new LearnError(
+			throw new InferError(
 				`The provenance lacks a non-empty ${quoteFaultText(field)}; every row carries source, licence, generator, date, and digest.`,
 				{ code: 'ARGUMENT', context: { field } },
 			)
@@ -2771,7 +2771,7 @@ export function checkRowProvenance(provenance: RowProvenance): void {
 			.join('')
 			.toLowerCase()
 		if (normalized.trim().length === 0) {
-			throw new LearnError(
+			throw new InferError(
 				`The provenance lacks a non-empty ${quoteFaultText(field)}; every row carries source, licence, generator, date, and digest.`,
 				{ code: 'ARGUMENT', context: { field } },
 			)
@@ -2779,7 +2779,7 @@ export function checkRowProvenance(provenance: RowProvenance): void {
 		const matched = markers.find(([, pattern]) => pattern.test(normalized))
 		if (matched !== undefined) {
 			const [marker] = matched
-			throw new LearnError(
+			throw new InferError(
 				`The provenance ${field} ${quoteFaultText(value)} carries hosted-model marker ${quoteFaultText(marker)}; no row written or labelled by a hosted model may enter a fit.`,
 				{ code: 'ARGUMENT', context: { field, marker } },
 			)
@@ -2796,7 +2796,7 @@ export function checkRowProvenance(provenance: RowProvenance): void {
  * any row, validates every snapshot with `isConversationSnapshot` and a non-empty `id`, and emits
  * one `{ prompt, completion, group, provenance }` row per non-empty assistant turn that follows at
  * least one preceding message, with `group` set to `snapshot.id`. Template compilation or evaluation
- * failures translate `TemplateError` into `LearnError` (`FORMAT` for syntax or subset refusals,
+ * failures translate `TemplateError` into `InferError` (`FORMAT` for syntax or subset refusals,
  * `ARGUMENT` for evaluation refusals).
  *
  * @param snapshots - The conversation snapshots to collect from, in order
@@ -2817,7 +2817,7 @@ export function collectConversationRows(
 	options: ConversationRowOptions,
 ): readonly ConversationRow[] {
 	if (!isRecord(options)) {
-		throw new LearnError(
+		throw new InferError(
 			'The conversation row options must be a plain object carrying template and provenance.',
 			{ code: 'ARGUMENT' },
 		)
@@ -2831,7 +2831,7 @@ export function collectConversationRows(
 		digest: options.provenance.digest,
 	}
 	if (options.context !== undefined && !isRecord(options.context)) {
-		throw new LearnError('The conversation row context option must be a plain object.', {
+		throw new InferError('The conversation row context option must be a plain object.', {
 			code: 'ARGUMENT',
 		})
 	}
@@ -2840,7 +2840,7 @@ export function collectConversationRows(
 	if (compiled !== undefined && !compiled.success) {
 		const code =
 			isTemplateError(compiled.error) && compiled.error.code === 'FORMAT' ? 'FORMAT' : 'ARGUMENT'
-		throw new LearnError(
+		throw new InferError(
 			`The conversation template failed to compile: ${compiled.error instanceof Error ? compiled.error.message : String(compiled.error)}`,
 			{ code, cause: compiled.error },
 		)
@@ -2852,20 +2852,20 @@ export function collectConversationRows(
 			typeof Reflect.get(tree, 'evaluate') !== 'function' ||
 			!isTemplateDocument(Reflect.get(tree, 'document')))
 	) {
-		throw new LearnError(
+		throw new InferError(
 			'The conversation template must be a Jinja template string or a TemplateTreeInterface.',
 			{ code: 'ARGUMENT' },
 		)
 	}
 	if (!isArray(snapshots)) {
-		throw new LearnError(
+		throw new InferError(
 			'The conversation snapshots must be an array of ConversationSnapshot values.',
 			{ code: 'ARGUMENT' },
 		)
 	}
 	const checkedSnapshots = snapshots.map((snapshot, index) => {
 		if (!isConversationSnapshot(snapshot) || snapshot.id.length === 0) {
-			throw new LearnError(
+			throw new InferError(
 				`The conversation snapshot at index ${index} is not a valid ConversationSnapshot with a non-empty id.`,
 				{ code: 'ARGUMENT', context: { snapshot: index } },
 			)
@@ -2891,7 +2891,7 @@ export function collectConversationRows(
 					isTemplateError(rendered.error) && rendered.error.code === 'FORMAT'
 						? 'FORMAT'
 						: 'ARGUMENT'
-				throw new LearnError(
+				throw new InferError(
 					`The conversation template failed on ${quoteFaultText(snapshot.id)} turn ${turnIndex}: ${rendered.error instanceof Error ? rendered.error.message : String(rendered.error)}`,
 					{ code, cause: rendered.error, context: { group: snapshot.id, turn: turnIndex } },
 				)
@@ -2919,7 +2919,7 @@ export function collectConversationRows(
  */
 export function checkCheckpointId(id: string): void {
 	if (!isCheckpointId(id)) {
-		throw new LearnError(
+		throw new InferError(
 			`The checkpoint identifier ${quoteFaultText(String(id))} is invalid; use 1 to 128 ASCII letters, digits, hyphens, underscores, or interior periods.`,
 			{ code: 'ARGUMENT', context: { id: String(id) } },
 		)
@@ -2948,14 +2948,14 @@ export function checkCheckpointId(id: string): void {
  */
 export function buildCheckpointGGUF(checkpoint: Checkpoint): Uint8Array<ArrayBuffer> {
 	if (!isCheckpoint(checkpoint)) {
-		throw new LearnError(
+		throw new InferError(
 			'The checkpoint record is invalid: verify mode, base and dataset digests, non-negative counters, finite seed, uint32 rng, JSON config, and non-empty unique F32 target triples.',
 			{ code: 'ARGUMENT' },
 		)
 	}
 	const canonicalConfig = canonicalStringify(checkpoint.config)
 	if (canonicalConfig === undefined) {
-		throw new LearnError('The checkpoint config cannot serialize to canonical JSON.', {
+		throw new InferError('The checkpoint config cannot serialize to canonical JSON.', {
 			code: 'ARGUMENT',
 		})
 	}
@@ -3064,35 +3064,35 @@ export async function readCheckpointGGUF(
 	const { metadata, tensors } = header
 	const fileType = readMetadataString(metadata, CHECKPOINT_KEYS.type)
 	if (fileType !== CHECKPOINT_TYPE) {
-		throw new LearnError(
+		throw new InferError(
 			`The GGUF general.type is ${quoteFaultText(String(fileType))}; expected ${quoteFaultText(CHECKPOINT_TYPE)}.`,
 			{ code: 'FORMAT', context: { type: fileType } },
 		)
 	}
 	const version = readMetadataInteger(metadata, CHECKPOINT_KEYS.version)
 	if (version !== CHECKPOINT_VERSION) {
-		throw new LearnError(
+		throw new InferError(
 			`The checkpoint version is ${String(version)}; expected ${CHECKPOINT_VERSION}.`,
 			{ code: 'FORMAT', context: { version } },
 		)
 	}
 	const mode = readMetadataString(metadata, CHECKPOINT_KEYS.mode)
 	if (!isCheckpointMode(mode)) {
-		throw new LearnError(
+		throw new InferError(
 			`The checkpoint mode is ${quoteFaultText(String(mode))}; expected "adapter" or "section".`,
 			{ code: 'FORMAT', context: { mode } },
 		)
 	}
 	const base = readMetadataString(metadata, CHECKPOINT_KEYS.base)
 	if (base === undefined || !SHA256_PATTERN.test(base)) {
-		throw new LearnError(
+		throw new InferError(
 			`The checkpoint base digest ${quoteFaultText(String(base))} is missing or malformed.`,
 			{ code: 'FORMAT', context: { key: CHECKPOINT_KEYS.base } },
 		)
 	}
 	const dataset = readMetadataString(metadata, CHECKPOINT_KEYS.dataset)
 	if (dataset === undefined || !SHA256_PATTERN.test(dataset)) {
-		throw new LearnError(
+		throw new InferError(
 			`The checkpoint dataset digest ${quoteFaultText(String(dataset))} is missing or malformed.`,
 			{ code: 'FORMAT', context: { key: CHECKPOINT_KEYS.dataset } },
 		)
@@ -3108,21 +3108,21 @@ export async function readCheckpointGGUF(
 		cursor === undefined ||
 		cursor < 0
 	) {
-		throw new LearnError(
+		throw new InferError(
 			'The checkpoint counters step, epoch, and cursor must be non-negative safe integers.',
 			{ code: 'FORMAT', context: { step, epoch, cursor } },
 		)
 	}
 	const seed = readMetadataNumber(metadata, CHECKPOINT_KEYS.seed)
 	if (seed === undefined || !isFiniteNumber(seed)) {
-		throw new LearnError(`The checkpoint seed ${String(seed)} must be a finite number.`, {
+		throw new InferError(`The checkpoint seed ${String(seed)} must be a finite number.`, {
 			code: 'FORMAT',
 			context: { seed },
 		})
 	}
 	const rng = readMetadataInteger(metadata, CHECKPOINT_KEYS.rng)
 	if (rng === undefined || rng < 0 || rng > 0xffff_ffff) {
-		throw new LearnError(
+		throw new InferError(
 			`The checkpoint rng state ${String(rng)} must be an unsigned 32-bit integer.`,
 			{
 				code: 'FORMAT',
@@ -3132,7 +3132,7 @@ export async function readCheckpointGGUF(
 	}
 	const fold = readMetadataInteger(metadata, CHECKPOINT_KEYS.fold)
 	if (fold !== undefined && (!isSafeInteger(fold) || fold < 0)) {
-		throw new LearnError(
+		throw new InferError(
 			`The checkpoint fold ${fold} must be a non-negative integer when present.`,
 			{ code: 'FORMAT', context: { fold } },
 		)
@@ -3143,7 +3143,7 @@ export async function readCheckpointGGUF(
 		parsedConfig === undefined ? undefined : canonicalStringify(parsedConfig)
 	const config = canonicalConfigText === undefined ? undefined : parseJSON(canonicalConfigText)
 	if (!isBoundedJSONRecord(config)) {
-		throw new LearnError('The checkpoint config must be a valid JSON object.', {
+		throw new InferError('The checkpoint config must be a valid JSON object.', {
 			code: 'FORMAT',
 			context: { key: CHECKPOINT_KEYS.config },
 		})
@@ -3155,14 +3155,14 @@ export async function readCheckpointGGUF(
 		targetNames.some((name) => name.length === 0 || name.includes('\0')) ||
 		new Set(targetNames).size !== targetNames.length
 	) {
-		throw new LearnError(
+		throw new InferError(
 			'The checkpoint targets list must hold one or more unique non-empty target names.',
 			{ code: 'FORMAT', context: { key: CHECKPOINT_KEYS.targets } },
 		)
 	}
 	const tensorMap = new Map(tensors.map((tensor) => [tensor.name, tensor] as const))
 	if (tensorMap.size !== tensors.length || tensors.length !== targetNames.length * 3) {
-		throw new LearnError(
+		throw new InferError(
 			`The checkpoint holds ${tensors.length} tensors (${tensorMap.size} unique); expected ${targetNames.length * 3} tensors for ${targetNames.length} targets.`,
 			{ code: 'FORMAT', context: { tensors: tensors.length, targets: targetNames.length } },
 		)
@@ -3176,13 +3176,13 @@ export async function readCheckpointGGUF(
 		const tripleTensors = tripleNames.map((tensorName) => {
 			const tensor = tensorMap.get(tensorName)
 			if (tensor === undefined) {
-				throw new LearnError(`The checkpoint lacks tensor ${quoteFaultText(tensorName)}.`, {
+				throw new InferError(`The checkpoint lacks tensor ${quoteFaultText(tensorName)}.`, {
 					code: 'FORMAT',
 					context: { target: name, tensor: tensorName },
 				})
 			}
 			if (tensor.format !== 'F32') {
-				throw new LearnError(
+				throw new InferError(
 					`The checkpoint tensor ${quoteFaultText(tensorName)} has dtype ${tensor.format}; expected F32.`,
 					{ code: 'FORMAT', context: { tensor: tensorName, format: tensor.format } },
 				)
@@ -3194,7 +3194,7 @@ export async function readCheckpointGGUF(
 				!isSafeInteger(tensor.dimensions[1]) ||
 				tensor.dimensions[1] < 1
 			) {
-				throw new LearnError(
+				throw new InferError(
 					`The checkpoint tensor ${quoteFaultText(tensorName)} must have positive 2D dimensions.`,
 					{ code: 'FORMAT', context: { tensor: tensorName, dimensions: tensor.dimensions } },
 				)
@@ -3209,7 +3209,7 @@ export async function readCheckpointGGUF(
 			!matchesElements(paramTensor.dimensions, firstTensor.dimensions) ||
 			!matchesElements(paramTensor.dimensions, secondTensor.dimensions)
 		) {
-			throw new LearnError(
+			throw new InferError(
 				`The checkpoint target ${quoteFaultText(name)} has mismatched triple tensor dimensions.`,
 				{ code: 'FORMAT', context: { target: name } },
 			)
@@ -3218,7 +3218,7 @@ export async function readCheckpointGGUF(
 		const [parameters, first, second] = tripleNames.map((tensorName) => {
 			const values = readNamedTensor(bytes, header, tensorName, [columns, rows])
 			if (!values.every(Number.isFinite)) {
-				throw new LearnError(
+				throw new InferError(
 					`The checkpoint tensor ${quoteFaultText(tensorName)} contains non-finite values.`,
 					{ code: 'FORMAT', context: { tensor: tensorName } },
 				)
@@ -3226,7 +3226,7 @@ export async function readCheckpointGGUF(
 			return values
 		})
 		if (parameters === undefined || first === undefined || second === undefined) {
-			throw new LearnError(
+			throw new InferError(
 				`The checkpoint target ${quoteFaultText(name)} triple could not be read.`,
 				{
 					code: 'FORMAT',
@@ -3237,13 +3237,13 @@ export async function readCheckpointGGUF(
 		return { name, rows, columns, parameters, first, second }
 	})
 	if (options.base !== undefined && base !== options.base) {
-		throw new LearnError(
+		throw new InferError(
 			`The checkpoint binds base ${quoteFaultText(base)}, not expected ${quoteFaultText(options.base)}.`,
 			{ code: 'BINDING', context: { field: 'base', expected: options.base, actual: base } },
 		)
 	}
 	if (options.dataset !== undefined && dataset !== options.dataset) {
-		throw new LearnError(
+		throw new InferError(
 			`The checkpoint binds dataset ${quoteFaultText(dataset)}, not expected ${quoteFaultText(options.dataset)}.`,
 			{
 				code: 'BINDING',
@@ -3294,26 +3294,26 @@ export function stepCheckpointAdam(
 	rate: number,
 ): CheckpointTarget {
 	if (!isCheckpointTarget(target)) {
-		throw new LearnError('The checkpoint target is invalid.', { code: 'ARGUMENT' })
+		throw new InferError('The checkpoint target is invalid.', { code: 'ARGUMENT' })
 	}
 	if (
 		!isFloat32Array(gradient) ||
 		gradient.length !== target.parameters.length ||
 		!gradient.every(Number.isFinite)
 	) {
-		throw new LearnError(
+		throw new InferError(
 			`The gradient must be a finite Float32Array of length ${target.parameters.length}.`,
 			{ code: 'ARGUMENT', context: { expected: target.parameters.length } },
 		)
 	}
 	if (!isSafeInteger(step) || step < 1) {
-		throw new LearnError(`The Adam step ${step} must be a positive integer.`, {
+		throw new InferError(`The Adam step ${step} must be a positive integer.`, {
 			code: 'ARGUMENT',
 			context: { step },
 		})
 	}
 	if (!isFiniteNumber(rate) || rate < 0) {
-		throw new LearnError(`The learning rate ${rate} must be a finite non-negative number.`, {
+		throw new InferError(`The learning rate ${rate} must be a finite non-negative number.`, {
 			code: 'ARGUMENT',
 			context: { rate },
 		})
@@ -3364,7 +3364,7 @@ export function stepCheckpointAdam(
  */
 export function stepRandom(state: number): readonly [value: number, next: number] {
 	if (!isSafeInteger(state) || state < 0 || state > 0xffff_ffff) {
-		throw new LearnError(`The generator state ${state} must be an unsigned 32-bit integer.`, {
+		throw new InferError(`The generator state ${state} must be an unsigned 32-bit integer.`, {
 			code: 'ARGUMENT',
 			context: { state },
 		})
@@ -3393,19 +3393,19 @@ export function stepRandom(state: number): readonly [value: number, next: number
  */
 export function checkPEFTConfig(value: unknown): PEFTConfig {
 	if (!isRecord(value)) {
-		throw new LearnError('The PEFT adapter configuration must be a plain object.', {
+		throw new InferError('The PEFT adapter configuration must be a plain object.', {
 			code: 'FORMAT',
 		})
 	}
 	const peftType = value['peft_type']
 	if (!isString(peftType)) {
-		throw new LearnError('The PEFT adapter configuration requires a string peft_type.', {
+		throw new InferError('The PEFT adapter configuration requires a string peft_type.', {
 			code: 'FORMAT',
 			context: { field: 'peft_type' },
 		})
 	}
 	if (peftType !== 'LORA') {
-		throw new LearnError(
+		throw new InferError(
 			`The PEFT adapter declares peft_type ${quoteFaultText(peftType)}; only "LORA" is supported.`,
 			{ code: 'UNSUPPORTED', context: { field: 'peft_type', value: peftType } },
 		)
@@ -3413,13 +3413,13 @@ export function checkPEFTConfig(value: unknown): PEFTConfig {
 	if (Object.hasOwn(value, 'use_rslora')) {
 		const rslora = value['use_rslora']
 		if (typeof rslora !== 'boolean') {
-			throw new LearnError('The PEFT adapter field use_rslora must be a boolean when present.', {
+			throw new InferError('The PEFT adapter field use_rslora must be a boolean when present.', {
 				code: 'FORMAT',
 				context: { field: 'use_rslora' },
 			})
 		}
 		if (rslora) {
-			throw new LearnError('Rank-stabilized LoRA (use_rslora: true) is unsupported.', {
+			throw new InferError('Rank-stabilized LoRA (use_rslora: true) is unsupported.', {
 				code: 'UNSUPPORTED',
 				context: { field: 'use_rslora', value: true },
 			})
@@ -3428,13 +3428,13 @@ export function checkPEFTConfig(value: unknown): PEFTConfig {
 	if (Object.hasOwn(value, 'use_dora')) {
 		const dora = value['use_dora']
 		if (typeof dora !== 'boolean') {
-			throw new LearnError('The PEFT adapter field use_dora must be a boolean when present.', {
+			throw new InferError('The PEFT adapter field use_dora must be a boolean when present.', {
 				code: 'FORMAT',
 				context: { field: 'use_dora' },
 			})
 		}
 		if (dora) {
-			throw new LearnError('Weight-decomposed LoRA (use_dora: true) is unsupported.', {
+			throw new InferError('Weight-decomposed LoRA (use_dora: true) is unsupported.', {
 				code: 'UNSUPPORTED',
 				context: { field: 'use_dora', value: true },
 			})
@@ -3442,27 +3442,27 @@ export function checkPEFTConfig(value: unknown): PEFTConfig {
 	}
 	const bias = value['bias']
 	if (!isString(bias)) {
-		throw new LearnError('The PEFT adapter configuration requires a string bias.', {
+		throw new InferError('The PEFT adapter configuration requires a string bias.', {
 			code: 'FORMAT',
 			context: { field: 'bias' },
 		})
 	}
 	if (bias !== 'none') {
-		throw new LearnError(
+		throw new InferError(
 			`The PEFT adapter declares bias ${quoteFaultText(bias)}; only "none" is supported.`,
 			{ code: 'UNSUPPORTED', context: { field: 'bias', value: bias } },
 		)
 	}
 	const rank = value['r']
 	if (!isSafeInteger(rank) || rank < 1) {
-		throw new LearnError('The PEFT adapter rank r must be a positive integer.', {
+		throw new InferError('The PEFT adapter rank r must be a positive integer.', {
 			code: 'FORMAT',
 			context: { field: 'r' },
 		})
 	}
 	const alpha = value['lora_alpha']
 	if (!isFiniteNumber(alpha) || alpha <= 0) {
-		throw new LearnError('The PEFT adapter lora_alpha must be a positive finite number.', {
+		throw new InferError('The PEFT adapter lora_alpha must be a positive finite number.', {
 			code: 'FORMAT',
 			context: { field: 'lora_alpha' },
 		})
@@ -3473,14 +3473,14 @@ export function checkPEFTConfig(value: unknown): PEFTConfig {
 		modules.length === 0 ||
 		!modules.every((entry): entry is string => isString(entry) && entry.length > 0)
 	) {
-		throw new LearnError('The PEFT adapter target_modules must be a non-empty list of strings.', {
+		throw new InferError('The PEFT adapter target_modules must be a non-empty list of strings.', {
 			code: 'FORMAT',
 			context: { field: 'target_modules' },
 		})
 	}
 	const taskType = Object.hasOwn(value, 'task_type') ? value['task_type'] : undefined
 	if (taskType !== undefined && !isString(taskType)) {
-		throw new LearnError('The PEFT adapter field task_type must be a string when present.', {
+		throw new InferError('The PEFT adapter field task_type must be a string when present.', {
 			code: 'FORMAT',
 			context: { field: 'task_type' },
 		})
@@ -3489,7 +3489,7 @@ export function checkPEFTConfig(value: unknown): PEFTConfig {
 		? value['base_model_name_or_path']
 		: undefined
 	if (baseModel !== undefined && !isString(baseModel)) {
-		throw new LearnError(
+		throw new InferError(
 			'The PEFT adapter field base_model_name_or_path must be a string when present.',
 			{ code: 'FORMAT', context: { field: 'base_model_name_or_path' } },
 		)
@@ -3512,7 +3512,7 @@ export function checkPEFTConfig(value: unknown): PEFTConfig {
  * `BF16` bytes.
  *
  * @remarks
- * Uses `@orkestrel/learn`'s `narrowHalf` for `F16` conversion and IEEE 754 round-to-nearest-ties-to-even
+ * Uses `@orkestrel/infer`'s `narrowHalf` for `F16` conversion and IEEE 754 round-to-nearest-ties-to-even
  * for `BF16` conversion.
  *
  * @param values - The single-precision values to encode
@@ -3561,9 +3561,9 @@ export function encodeSafetensorsValues(
  * little-endian IEEE 754 binary16 scale followed by 32 signed 8-bit quants).
  *
  * @remarks
- * Uses `@orkestrel/learn`'s `narrowHalf`, `widenHalf`, and `roundAway` so blocks match `GGUF_BLOCKS.Q8_0`
+ * Uses `@orkestrel/infer`'s `narrowHalf`, `widenHalf`, and `roundAway` so blocks match `GGUF_BLOCKS.Q8_0`
  * and decode identically through `widenTensor(bytes, 'Q8_0')` and llama.cpp's `dequantize_row_q8_0`.
- * Throws `LearnError` with code `ARGUMENT` when `values.length` is not divisible by 32 or any value
+ * Throws `InferError` with code `ARGUMENT` when `values.length` is not divisible by 32 or any value
  * is non-finite.
  *
  * @param values - The finite single-precision weights (length divisible by 32)
@@ -3577,7 +3577,7 @@ export function encodeSafetensorsValues(
 export function encodeQ80Values(values: Float32Array): Uint8Array<ArrayBuffer> {
 	const { elements, bytes: blockBytes } = GGUF_BLOCKS.Q8_0
 	if (values.length % elements !== 0) {
-		throw new LearnError(
+		throw new InferError(
 			`A Q8_0 tensor holds a multiple of ${elements} values; it received ${values.length}.`,
 			{ code: 'ARGUMENT', context: { format: 'Q8_0', values: values.length, block: elements } },
 		)
@@ -3593,7 +3593,7 @@ export function encodeQ80Values(values: Float32Array): Uint8Array<ArrayBuffer> {
 		for (let index = 0; index < elements; index += 1) {
 			const value = values[valueOffset + index] ?? 0
 			if (!Number.isFinite(value)) {
-				throw new LearnError(
+				throw new InferError(
 					`The Q8_0 value at index ${valueOffset + index} must be finite; it received ${String(value)}.`,
 					{ code: 'ARGUMENT', context: { format: 'Q8_0', index: valueOffset + index } },
 				)
@@ -3625,8 +3625,8 @@ export function encodeQ80Values(values: Float32Array): Uint8Array<ArrayBuffer> {
  *
  * @remarks
  * Uses 1-step least-squares scale and minimum refinement per 32-element sub-block and packs scales
- * and nibbles to match `@orkestrel/learn`'s `decodeQ4K` and llama.cpp's `dequantize_row_q4_K`.
- * Throws `LearnError` with code `ARGUMENT` when `values.length` is not divisible by 256 or any value
+ * and nibbles to match `@orkestrel/infer`'s `decodeQ4K` and llama.cpp's `dequantize_row_q4_K`.
+ * Throws `InferError` with code `ARGUMENT` when `values.length` is not divisible by 256 or any value
  * is non-finite.
  *
  * @param values - The finite single-precision weights (length divisible by 256)
@@ -3640,7 +3640,7 @@ export function encodeQ80Values(values: Float32Array): Uint8Array<ArrayBuffer> {
 export function encodeQ4KValues(values: Float32Array): Uint8Array<ArrayBuffer> {
 	const { elements, bytes: blockBytes } = GGUF_BLOCKS.Q4_K
 	if (values.length % elements !== 0) {
-		throw new LearnError(
+		throw new InferError(
 			`A Q4_K tensor holds a multiple of ${elements} values; it received ${values.length}.`,
 			{ code: 'ARGUMENT', context: { format: 'Q4_K', values: values.length, block: elements } },
 		)
@@ -3666,7 +3666,7 @@ export function encodeQ4KValues(values: Float32Array): Uint8Array<ArrayBuffer> {
 			for (let lane = 0; lane < 32; lane += 1) {
 				const value = values[subOffset + lane] ?? 0
 				if (!Number.isFinite(value)) {
-					throw new LearnError(
+					throw new InferError(
 						`The Q4_K value at index ${subOffset + lane} must be finite; it received ${String(value)}.`,
 						{ code: 'ARGUMENT', context: { format: 'Q4_K', index: subOffset + lane } },
 					)
@@ -3827,7 +3827,7 @@ export function permuteHeadBlocks(
 		heads % keys !== 0 ||
 		values.length !== outer * heads * block
 	) {
-		throw new LearnError(
+		throw new InferError(
 			'The head permutation extents are invalid for the supplied tensor slice.',
 			{
 				code: 'ARGUMENT',
@@ -3893,7 +3893,7 @@ export function permuteDeltaPair(
 		!isSafeInteger(head) ||
 		head < 1
 	) {
-		throw new LearnError('The delta architecture head counts are invalid for permutation.', {
+		throw new InferError('The delta architecture head counts are invalid for permutation.', {
 			code: 'FORMAT',
 			context: { keys, values, head },
 		})
@@ -3902,7 +3902,7 @@ export function permuteDeltaPair(
 		const prefixRows = 2 * keys * head
 		const expectedRows = prefixRows + values * head
 		if (pair.rows !== expectedRows) {
-			throw new LearnError(
+			throw new InferError(
 				`The attn_qkv pair ${quoteFaultText(pair.name)} has ${pair.rows} rows; expected ${expectedRows}.`,
 				{ code: 'BINDING', context: { name: pair.name, rows: pair.rows, expected: expectedRows } },
 			)
@@ -3924,7 +3924,7 @@ export function permuteDeltaPair(
 	if (pair.target === 'attn_gate') {
 		const expectedRows = values * head
 		if (pair.rows !== expectedRows) {
-			throw new LearnError(
+			throw new InferError(
 				`The attn_gate pair ${quoteFaultText(pair.name)} has ${pair.rows} rows; expected ${expectedRows}.`,
 				{ code: 'BINDING', context: { name: pair.name, rows: pair.rows, expected: expectedRows } },
 			)
@@ -3936,7 +3936,7 @@ export function permuteDeltaPair(
 	}
 	if (pair.target === 'ssm_alpha' || pair.target === 'ssm_beta') {
 		if (pair.rows !== values) {
-			throw new LearnError(
+			throw new InferError(
 				`The ${pair.target} pair ${quoteFaultText(pair.name)} has ${pair.rows} rows; expected ${values}.`,
 				{ code: 'BINDING', context: { name: pair.name, rows: pair.rows, expected: values } },
 			)
@@ -3949,7 +3949,7 @@ export function permuteDeltaPair(
 	if (pair.target === 'ssm_out') {
 		const expectedColumns = values * head
 		if (pair.columns !== expectedColumns) {
-			throw new LearnError(
+			throw new InferError(
 				`The ssm_out pair ${quoteFaultText(pair.name)} has ${pair.columns} columns; expected ${expectedColumns}.`,
 				{
 					code: 'BINDING',
@@ -3967,7 +3967,7 @@ export function permuteDeltaPair(
 
 /**
  * Reorders rows of a GGUF adjacent-pair rotary projection back into Hugging Face split-half
- * order, inverting `@orkestrel/learn`'s `interleaveRotary`.
+ * order, inverting `@orkestrel/infer`'s `interleaveRotary`.
  *
  * @remarks
  * Maps GGUF row `2j` and `2j + 1` inside each head of size `head` back to split-half rows `j` and
@@ -3990,7 +3990,7 @@ export function deinterleaveRotary(
 	row: number,
 ): Uint8Array<ArrayBuffer> {
 	if (!isSafeInteger(heads) || heads < 1 || !isSafeInteger(row) || row < 1) {
-		throw new LearnError(
+		throw new InferError(
 			`A rotary projection requires positive integer heads (${heads}) and row byte width (${row}).`,
 			{ code: 'ARGUMENT', context: { bytes: bytes.length, heads, row } },
 		)
@@ -3998,7 +3998,7 @@ export function deinterleaveRotary(
 	const rows = bytes.length / row
 	const head = rows / heads
 	if (!Number.isInteger(rows) || !Number.isInteger(head) || head < 2 || head % 2 !== 0) {
-		throw new LearnError(
+		throw new InferError(
 			`A rotary projection of ${bytes.length} bytes in rows of ${row} does not split into ${heads} heads of an even size.`,
 			{ code: 'ARGUMENT', context: { bytes: bytes.length, heads, row } },
 		)
@@ -4018,7 +4018,7 @@ export function deinterleaveRotary(
  * Hugging Face split-half order and GGUF adjacent-pair order.
  *
  * @remarks
- * Uses `@orkestrel/learn`'s `interleaveRotary` when `interleaved` is `true` (PEFT to GGUF) and
+ * Uses `@orkestrel/infer`'s `interleaveRotary` when `interleaved` is `true` (PEFT to GGUF) and
  * `deinterleaveRotary` when `interleaved` is `false` (GGUF to PEFT or safetensors merge), with
  * `architecture.queries` heads on `attn_q` and `architecture.groups` heads on `attn_k`. Returns
  * `pair` unchanged when `architecture` is absent, when the family is non-interleaved (`qwen35`),
@@ -4047,7 +4047,7 @@ export function permuteRotaryPair(
 	const heads = pair.target === 'attn_q' ? architecture.queries : architecture.groups
 	const expectedRows = heads * architecture.head
 	if (pair.rows !== expectedRows) {
-		throw new LearnError(
+		throw new InferError(
 			`The ${pair.target} pair ${quoteFaultText(pair.name)} has ${pair.rows} rows; expected ${expectedRows}.`,
 			{ code: 'BINDING', context: { name: pair.name, rows: pair.rows, expected: expectedRows } },
 		)
@@ -4097,7 +4097,7 @@ export function checkAdapterArchitecture(
 						target === 'ssm_out',
 				)
 	if (requiredTarget !== undefined) {
-		throw new LearnError(
+		throw new InferError(
 			`Converting or merging ${quoteFaultText(family)} target ${quoteFaultText(requiredTarget)} requires the base architecture option to preserve head layout.`,
 			{ code: 'ARGUMENT', context: { family, target: requiredTarget } },
 		)
@@ -4142,7 +4142,7 @@ export function addLoRAStrip(
 		base.length !== rowCount * columns ||
 		!isFiniteNumber(factor)
 	) {
-		throw new LearnError('The LoRA merge strip extents or factor are invalid.', {
+		throw new InferError('The LoRA merge strip extents or factor are invalid.', {
 			code: 'ARGUMENT',
 			context: { rowStart, rowCount, rows, columns, length: base.length, factor },
 		})
@@ -4197,7 +4197,7 @@ export function buildSafetensors(
 		const entry = entries[index]
 		if (entry === undefined) continue
 		if (!isString(entry.name) || entry.name.length === 0 || entry.name === '__metadata__') {
-			throw new LearnError(
+			throw new InferError(
 				`The safetensors tensor name ${quoteFaultText(entry.name)} is invalid.`,
 				{
 					code: 'ARGUMENT',
@@ -4206,7 +4206,7 @@ export function buildSafetensors(
 			)
 		}
 		if (seen.has(entry.name)) {
-			throw new LearnError(
+			throw new InferError(
 				`The safetensors tensor name ${quoteFaultText(entry.name)} is duplicated.`,
 				{
 					code: 'ARGUMENT',
@@ -4216,7 +4216,7 @@ export function buildSafetensors(
 		}
 		seen.add(entry.name)
 		if (!SAFETENSORS_FORMATS.some((admitted) => admitted === entry.format)) {
-			throw new LearnError(
+			throw new InferError(
 				`The safetensors tensor ${quoteFaultText(entry.name)} declares unsupported format ${quoteFaultText(entry.format)}.`,
 				{ code: 'ARGUMENT', context: { name: entry.name, format: entry.format } },
 			)
@@ -4225,7 +4225,7 @@ export function buildSafetensors(
 			!isArray(entry.shape) ||
 			!entry.shape.every((extent) => isSafeInteger(extent) && extent >= 0)
 		) {
-			throw new LearnError(
+			throw new InferError(
 				`The safetensors tensor ${quoteFaultText(entry.name)} carries an invalid shape.`,
 				{ code: 'ARGUMENT', context: { name: entry.name } },
 			)
@@ -4233,7 +4233,7 @@ export function buildSafetensors(
 		const elements = entry.shape.reduce((product, extent) => product * extent, 1)
 		const expectedBytes = elements * GGUF_BLOCKS[entry.format].bytes
 		if (!isSafeInteger(expectedBytes) || entry.bytes.byteLength !== expectedBytes) {
-			throw new LearnError(
+			throw new InferError(
 				`The safetensors tensor ${quoteFaultText(entry.name)} carries ${entry.bytes.byteLength} bytes; expected ${expectedBytes}.`,
 				{
 					code: 'ARGUMENT',
@@ -4257,7 +4257,7 @@ export function buildSafetensors(
 	if (metadata !== undefined) {
 		const metaPairs = Object.entries(metadata)
 		if (!metaPairs.every(([, value]) => isString(value))) {
-			throw new LearnError('Safetensors __metadata__ values must be strings.', { code: 'ARGUMENT' })
+			throw new InferError('Safetensors __metadata__ values must be strings.', { code: 'ARGUMENT' })
 		}
 		if (metaPairs.length > 0) {
 			headerEntries.push(['__metadata__', Object.fromEntries(metaPairs)])
@@ -4271,7 +4271,7 @@ export function buildSafetensors(
 	}
 	const headerBytes = UTF8_ENCODER.encode(JSON.stringify(Object.fromEntries(headerEntries)))
 	if (headerBytes.byteLength > SAFETENSORS_HEADER_LIMIT) {
-		throw new LearnError(
+		throw new InferError(
 			`The safetensors header spans ${headerBytes.byteLength} bytes, past the ${SAFETENSORS_HEADER_LIMIT}-byte limit.`,
 			{ code: 'ARGUMENT', context: { length: headerBytes.byteLength } },
 		)
@@ -4289,7 +4289,7 @@ export function buildSafetensors(
 
 /**
  * Serializes validated LoRA adapter options or an `AdapterInterface` into GGUF v3 adapter bytes
- * readable by `@orkestrel/learn`'s `readAdapter` and `llama-server --lora`.
+ * readable by `@orkestrel/infer`'s `readAdapter` and `llama-server --lora`.
  *
  * @remarks
  * Writes `general.type = "adapter"`, `adapter.type = "lora"`, `general.architecture`,
@@ -4311,7 +4311,7 @@ export function buildAdapterGGUF(
 	checkAdapterOptions(options)
 	const mismatchedAlpha = options.pairs.find((pair) => pair.alpha !== options.alpha)
 	if (mismatchedAlpha !== undefined) {
-		throw new LearnError(
+		throw new InferError(
 			`The adapter pair ${quoteFaultText(mismatchedAlpha.name)} carries alpha ${mismatchedAlpha.alpha}, differing from adapter alpha ${options.alpha}.`,
 			{
 				code: 'UNSUPPORTED',
@@ -4401,7 +4401,7 @@ export function buildAdapterPEFT(
 ): PEFTBundle {
 	checkAdapterOptions(options)
 	if (conversion.family !== undefined && conversion.family !== options.family) {
-		throw new LearnError(
+		throw new InferError(
 			`The conversion family ${quoteFaultText(conversion.family)} disagrees with adapter family ${quoteFaultText(options.family)}.`,
 			{ code: 'BINDING', context: { expected: conversion.family, actual: options.family } },
 		)
@@ -4416,12 +4416,12 @@ export function buildAdapterPEFT(
 	}
 	const [firstPair] = options.pairs
 	if (firstPair === undefined) {
-		throw new LearnError('The adapter holds no LoRA pairs.', { code: 'ARGUMENT' })
+		throw new InferError('The adapter holds no LoRA pairs.', { code: 'ARGUMENT' })
 	}
 	const rank = firstPair.rank
 	const mismatchedRank = options.pairs.find((pair) => pair.rank !== rank)
 	if (mismatchedRank !== undefined) {
-		throw new LearnError(
+		throw new InferError(
 			`The adapter pair ${quoteFaultText(mismatchedRank.name)} has rank ${mismatchedRank.rank}, differing from PEFT rank ${rank}.`,
 			{
 				code: 'UNSUPPORTED',
@@ -4431,7 +4431,7 @@ export function buildAdapterPEFT(
 	}
 	const mismatchedAlpha = options.pairs.find((pair) => pair.alpha !== options.alpha)
 	if (mismatchedAlpha !== undefined) {
-		throw new LearnError(
+		throw new InferError(
 			`The adapter pair ${quoteFaultText(mismatchedAlpha.name)} carries alpha ${mismatchedAlpha.alpha}, differing from adapter alpha ${options.alpha}.`,
 			{
 				code: 'UNSUPPORTED',
@@ -4454,7 +4454,7 @@ export function buildAdapterPEFT(
 	for (const rawPair of ordered) {
 		const spec = PEFT_TARGET_SPECS[rawPair.target]
 		if (!spec.families.includes(options.family)) {
-			throw new LearnError(
+			throw new InferError(
 				`The LoRA target ${quoteFaultText(rawPair.target)} is not admitted by family ${quoteFaultText(options.family)}.`,
 				{ code: 'BINDING', context: { target: rawPair.target, family: options.family } },
 			)
@@ -4523,21 +4523,21 @@ export async function readAdapterPEFT(
 ): Promise<AdapterOptions> {
 	checkSignal(options.signal, 'The PEFT adapter read')
 	if (!isObject(bundle)) {
-		throw new LearnError('The PEFT bundle must be an object carrying config and weights.', {
+		throw new InferError('The PEFT bundle must be an object carrying config and weights.', {
 			code: 'FORMAT',
 		})
 	}
 	const config = checkPEFTConfig(Reflect.get(bundle, 'config'))
 	const weights: unknown = Reflect.get(bundle, 'weights')
 	if (!isUint8Array(weights)) {
-		throw new LearnError('The PEFT bundle requires Uint8Array weights.', { code: 'FORMAT' })
+		throw new InferError('The PEFT bundle requires Uint8Array weights.', { code: 'FORMAT' })
 	}
 	if (
 		options.family !== undefined &&
 		options.architecture !== undefined &&
 		options.family !== options.architecture.family
 	) {
-		throw new LearnError(
+		throw new InferError(
 			`The conversion family ${quoteFaultText(options.family)} disagrees with architecture family ${quoteFaultText(options.architecture.family)}.`,
 			{
 				code: 'BINDING',
@@ -4546,14 +4546,14 @@ export async function readAdapterPEFT(
 		)
 	}
 	if (options.base !== undefined && !SHA256_PATTERN.test(options.base)) {
-		throw new LearnError(
+		throw new InferError(
 			`The base digest ${quoteFaultText(options.base)} must be a 64-character lowercase SHA-256 hex string.`,
 			{ code: 'ARGUMENT', context: { base: options.base } },
 		)
 	}
 	const [tensors, dataStart] = readSafetensors(weights)
 	if (tensors.length === 0) {
-		throw new LearnError('The PEFT safetensors file holds no LoRA tensors.', { code: 'FORMAT' })
+		throw new InferError('The PEFT safetensors file holds no LoRA tensors.', { code: 'FORMAT' })
 	}
 	const moduleToTarget = new Map<string, AdapterTarget>(
 		ADAPTER_TARGETS.map((target) => [PEFT_TARGET_SPECS[target].module, target]),
@@ -4581,21 +4581,21 @@ export async function readAdapterPEFT(
 			modulePath === undefined ||
 			(side !== 'A' && side !== 'B')
 		) {
-			throw new LearnError(
+			throw new InferError(
 				`The PEFT tensor ${quoteFaultText(tensor.name)} does not name a supported LoRA target pair.`,
 				{ code: 'FORMAT', context: { name: tensor.name } },
 			)
 		}
 		const target = moduleToTarget.get(modulePath)
 		if (target === undefined) {
-			throw new LearnError(
+			throw new InferError(
 				`The PEFT tensor ${quoteFaultText(tensor.name)} names unsupported module ${quoteFaultText(modulePath)}.`,
 				{ code: 'FORMAT', context: { name: tensor.name, module: modulePath } },
 			)
 		}
 		const layer = Number(rawLayer)
 		if (!isSafeInteger(layer) || layer < 0) {
-			throw new LearnError(
+			throw new InferError(
 				`The PEFT tensor ${quoteFaultText(tensor.name)} names an out-of-range layer index.`,
 				{ code: 'FORMAT', context: { name: tensor.name, layer: rawLayer } },
 			)
@@ -4610,7 +4610,7 @@ export async function readAdapterPEFT(
 			!isSafeInteger(dim1) ||
 			dim1 < 1
 		) {
-			throw new LearnError(
+			throw new InferError(
 				`The PEFT tensor ${quoteFaultText(tensor.name)} has extents [${tensor.dimensions.join(', ')}]; LoRA tensors are 2D with positive extents.`,
 				{ code: 'FORMAT', context: { name: tensor.name, dimensions: tensor.dimensions } },
 			)
@@ -4620,7 +4620,7 @@ export async function readAdapterPEFT(
 		const name = `blk.${layer}.${target}.weight`
 		const prior = grouped.get(name)
 		if ((side === 'A' && prior?.a !== undefined) || (side === 'B' && prior?.b !== undefined)) {
-			throw new LearnError(
+			throw new InferError(
 				`The PEFT adapter holds a duplicate lora_${side} tensor for ${quoteFaultText(name)}.`,
 				{ code: 'FORMAT', context: { name, side } },
 			)
@@ -4638,7 +4638,7 @@ export async function readAdapterPEFT(
 		options.family ??
 		(languageModelFlags.length > 0 || qwenOnlyFlags.length > 0 ? 'qwen35' : 'llama')
 	if (family === 'llama' && (languageModelFlags.length > 0 || qwenOnlyFlags.length > 0)) {
-		throw new LearnError(
+		throw new InferError(
 			'The PEFT adapter contains Qwen3.5 prefix or Gated DeltaNet targets incompatible with llama.',
 			{ code: 'BINDING', context: { family } },
 		)
@@ -4656,7 +4656,7 @@ export async function readAdapterPEFT(
 	const pairs: AdapterPair[] = []
 	for (const [name, entry] of ordered) {
 		if (entry.a === undefined || entry.b === undefined) {
-			throw new LearnError(
+			throw new InferError(
 				`The PEFT adapter pair ${quoteFaultText(name)} is incomplete; every LoRA target requires both lora_A and lora_B.`,
 				{ code: 'FORMAT', context: { name } },
 			)
@@ -4671,7 +4671,7 @@ export async function readAdapterPEFT(
 			rankA !== rankB ||
 			rankA !== config.r
 		) {
-			throw new LearnError(
+			throw new InferError(
 				`The PEFT adapter pair ${quoteFaultText(name)} has ranks (${String(rankA)}, ${String(rankB)}) disagreeing with config r=${config.r}.`,
 				{ code: 'FORMAT', context: { name, rankA, rankB, expected: config.r } },
 			)
@@ -4691,7 +4691,7 @@ export async function readAdapterPEFT(
 			entry.b.format,
 		)
 		if (!down.every(Number.isFinite) || !up.every(Number.isFinite)) {
-			throw new LearnError(
+			throw new InferError(
 				`The PEFT adapter pair ${quoteFaultText(name)} holds a non-finite weight value.`,
 				{ code: 'FORMAT', context: { name } },
 			)
@@ -4738,7 +4738,7 @@ export async function readAdapterPEFT(
  * Converts a GGUF v3 LoRA adapter into a Hugging Face `PEFTBundle`.
  *
  * @remarks
- * Reads the GGUF adapter through `@orkestrel/learn`'s `readAdapter`, checks optional family and
+ * Reads the GGUF adapter through `@orkestrel/infer`'s `readAdapter`, checks optional family and
  * architecture binding, deinterleaves `llama` `attn_q` and `attn_k` rotary `up` rows, applies the
  * inverse 4B value-head permutation when `options.architecture` has `delta.values !== delta.keys`,
  * refuses omitting `options.architecture` with `ARGUMENT` for `llama` `attn_q`/`attn_k` or
@@ -4816,7 +4816,7 @@ export async function writeByteSink(
 	signal?: AbortSignal,
 ): Promise<number> {
 	if (!isByteSink(sink)) {
-		throw new LearnError('The destination must implement ByteSinkInterface.', { code: 'ARGUMENT' })
+		throw new InferError('The destination must implement ByteSinkInterface.', { code: 'ARGUMENT' })
 	}
 	checkSignal(signal, 'The byte sink write')
 	const sizes: number[] = []
@@ -4841,7 +4841,7 @@ export async function writeByteSink(
  *
  * @remarks
  * Validates the 8-byte little-endian header length, the `SAFETENSORS_HEADER_LIMIT` ceiling,
- * well-formed UTF-8 JSON, every tensor descriptor through `@orkestrel/learn`'s `readSafetensorsEntry`,
+ * well-formed UTF-8 JSON, every tensor descriptor through `@orkestrel/infer`'s `readSafetensorsEntry`,
  * and non-overlapping byte ranges through `findTensorOverlap`.
  *
  * @param source - The safetensors byte source
@@ -4864,7 +4864,7 @@ export async function readSafetensorsHeader(
 }> {
 	checkSignal(signal, 'The safetensors header read')
 	if (source.size < 8) {
-		throw new LearnError(
+		throw new InferError(
 			`The safetensors file holds ${source.size} bytes, fewer than its 8-byte header length.`,
 			{ code: 'FORMAT', context: { size: source.size } },
 		)
@@ -4876,7 +4876,7 @@ export async function readSafetensorsHeader(
 	)
 	const maxLength = Math.min(SAFETENSORS_HEADER_LIMIT, source.size - 8)
 	if (declared > BigInt(maxLength)) {
-		throw new LearnError(
+		throw new InferError(
 			`The safetensors header declares ${declared} bytes, past the file or the ${SAFETENSORS_HEADER_LIMIT}-byte limit.`,
 			{ code: 'FORMAT', context: { length: String(declared) } },
 		)
@@ -4885,11 +4885,11 @@ export async function readSafetensorsHeader(
 	const headerBytes = await source.read(8, headerLength, signal)
 	const decoded = attempt(() => new TextDecoder('utf-8', { fatal: true }).decode(headerBytes))
 	if (!decoded.success) {
-		throw new LearnError('The safetensors header is not well-formed UTF-8.', { code: 'FORMAT' })
+		throw new InferError('The safetensors header is not well-formed UTF-8.', { code: 'FORMAT' })
 	}
 	const parsed = parseJSON(decoded.value)
 	if (!isRecord(parsed)) {
-		throw new LearnError('The safetensors header must be a JSON object.', { code: 'FORMAT' })
+		throw new InferError('The safetensors header must be a JSON object.', { code: 'FORMAT' })
 	}
 	const dataStart = 8 + headerLength
 	const available = source.size - dataStart
@@ -4898,7 +4898,7 @@ export async function readSafetensorsHeader(
 		rawMetadata !== undefined &&
 		(!isRecord(rawMetadata) || !Object.values(rawMetadata).every(isString))
 	) {
-		throw new LearnError('The safetensors __metadata__ member must map strings to strings.', {
+		throw new InferError('The safetensors __metadata__ member must map strings to strings.', {
 			code: 'FORMAT',
 		})
 	}
@@ -4915,7 +4915,7 @@ export async function readSafetensorsHeader(
 		.map(([name, entry]) => readSafetensorsEntry(name, entry, available))
 	const overlap = findTensorOverlap(tensors)
 	if (overlap !== undefined) {
-		throw new LearnError(
+		throw new InferError(
 			`The safetensors entry ${quoteFaultText(overlap.name)} overlaps another entry.`,
 			{ code: 'FORMAT', context: { name: overlap.name } },
 		)
@@ -4959,40 +4959,40 @@ export async function* mergeSafetensors(
 	const { source, adapter, section, architecture, base, signal } = options
 	checkSignal(signal, 'The safetensors merge')
 	if (adapter === undefined && section === undefined) {
-		throw new LearnError('The safetensors merge requires at least one of adapter or section.', {
+		throw new InferError('The safetensors merge requires at least one of adapter or section.', {
 			code: 'ARGUMENT',
 		})
 	}
 	if (adapter !== undefined && section !== undefined && adapter.family !== section.family) {
-		throw new LearnError(
+		throw new InferError(
 			`The adapter targets family ${quoteFaultText(adapter.family)}, while the section targets ${quoteFaultText(section.family)}.`,
 			{ code: 'BINDING', context: { adapter: adapter.family, section: section.family } },
 		)
 	}
 	const scale = options.scale ?? adapter?.scale ?? 1
 	if (!isFiniteNumber(scale)) {
-		throw new LearnError(`The merge scale ${scale} must be a finite number.`, {
+		throw new InferError(`The merge scale ${scale} must be a finite number.`, {
 			code: 'ARGUMENT',
 			context: { scale },
 		})
 	}
 	const chunkBytes = options.chunk ?? MERGE_CHUNK_BYTES
 	if (!isSafeInteger(chunkBytes) || chunkBytes < 1) {
-		throw new LearnError(`The merge chunk size ${chunkBytes} must be a positive integer.`, {
+		throw new InferError(`The merge chunk size ${chunkBytes} must be a positive integer.`, {
 			code: 'ARGUMENT',
 			context: { chunk: chunkBytes },
 		})
 	}
 	const stripRows = options.strip ?? MERGE_ROW_STRIP
 	if (!isSafeInteger(stripRows) || stripRows < 1) {
-		throw new LearnError(`The merge strip height ${stripRows} must be a positive integer.`, {
+		throw new InferError(`The merge strip height ${stripRows} must be a positive integer.`, {
 			code: 'ARGUMENT',
 			context: { strip: stripRows },
 		})
 	}
 	if (adapter !== undefined) {
 		if (base !== undefined && adapter.base !== undefined && adapter.base !== base) {
-			throw new LearnError(
+			throw new InferError(
 				`The adapter binds to base ${quoteFaultText(adapter.base)}; the safetensors base is ${quoteFaultText(base)}.`,
 				{ code: 'BINDING', context: { base: adapter.base, expected: base } },
 			)
@@ -5008,7 +5008,7 @@ export async function* mergeSafetensors(
 	}
 	if (section !== undefined) {
 		if (base !== undefined && section.base !== undefined && section.base !== base) {
-			throw new LearnError(
+			throw new InferError(
 				`The section patch binds to base ${quoteFaultText(section.base)}; the safetensors base is ${quoteFaultText(base)}.`,
 				{ code: 'BINDING', context: { base: section.base, expected: base } },
 			)
@@ -5027,7 +5027,7 @@ export async function* mergeSafetensors(
 						entry.target === 'ssm_out',
 			)
 			if (sensitive !== undefined) {
-				throw new LearnError(
+				throw new InferError(
 					`Merging ${quoteFaultText(section.family)} section target ${quoteFaultText(sensitive.target)} into safetensors requires the base architecture option to preserve head layout.`,
 					{ code: 'ARGUMENT', context: { family: section.family, target: sensitive.target } },
 				)
@@ -5045,7 +5045,7 @@ export async function* mergeSafetensors(
 		for (const rawPair of adapter.pairs) {
 			const spec = PEFT_TARGET_SPECS[rawPair.target]
 			if (!spec.families.includes(adapter.family)) {
-				throw new LearnError(
+				throw new InferError(
 					`The LoRA target ${quoteFaultText(rawPair.target)} is not admitted by family ${quoteFaultText(adapter.family)}.`,
 					{ code: 'BINDING', context: { target: rawPair.target, family: adapter.family } },
 				)
@@ -5059,14 +5059,14 @@ export async function* mergeSafetensors(
 				byName.get(canonicalName) ??
 				(adapter.family === 'qwen35' ? byName.get(aliasName) : undefined)
 			if (matched === undefined) {
-				throw new LearnError(
+				throw new InferError(
 					`The base safetensors file lacks target tensor ${quoteFaultText(canonicalName)}.`,
 					{ code: 'BINDING', context: { name: canonicalName, pair: rawPair.name } },
 				)
 			}
 			const [columns, rows] = matched.dimensions
 			if (matched.dimensions.length !== 2 || columns !== rawPair.columns || rows !== rawPair.rows) {
-				throw new LearnError(
+				throw new InferError(
 					`The adapter pair ${quoteFaultText(rawPair.name)} has shape [${rawPair.columns}, ${rawPair.rows}]; the base tensor ${quoteFaultText(matched.name)} has [${matched.dimensions.join(', ')}].`,
 					{
 						code: 'BINDING',
@@ -5095,7 +5095,7 @@ export async function* mergeSafetensors(
 		for (const rawEntry of section.entries) {
 			const spec = SECTION_SAFETENSORS_SPECS[rawEntry.target]
 			if (!spec.families.includes(section.family)) {
-				throw new LearnError(
+				throw new InferError(
 					`The section target ${quoteFaultText(rawEntry.target)} is not admitted by family ${quoteFaultText(section.family)}.`,
 					{ code: 'BINDING', context: { target: rawEntry.target, family: section.family } },
 				)
@@ -5124,7 +5124,7 @@ export async function* mergeSafetensors(
 							...permuted,
 							values: Float32Array.from(permuted.values, (value) => {
 								if (value >= 0) {
-									throw new LearnError(
+									throw new InferError(
 										`The section target ${quoteFaultText(rawEntry.name)} holds non-negative decay ${value}; Hugging Face A_log requires negative ssm_a.`,
 										{ code: 'FORMAT', context: { name: rawEntry.name, value } },
 									)
@@ -5152,7 +5152,7 @@ export async function* mergeSafetensors(
 						continue
 					}
 				}
-				throw new LearnError(
+				throw new InferError(
 					`The base safetensors file lacks target tensor ${quoteFaultText(canonicalName)}.`,
 					{ code: 'BINDING', context: { name: canonicalName, entry: rawEntry.name } },
 				)
@@ -5172,7 +5172,7 @@ export async function* mergeSafetensors(
 							matched.dimensions[0] === rawEntry.columns &&
 							matched.dimensions[1] === rawEntry.rows
 			if (!shapeMatches) {
-				throw new LearnError(
+				throw new InferError(
 					`The section entry ${quoteFaultText(rawEntry.name)} has shape [${rawEntry.columns}, ${rawEntry.rows}]; the base tensor ${quoteFaultText(matched.name)} has [${matched.dimensions.join(', ')}].`,
 					{
 						code: 'BINDING',
@@ -5226,7 +5226,7 @@ export async function* mergeSafetensors(
 	}
 	const headerBytes = UTF8_ENCODER.encode(JSON.stringify(Object.fromEntries(headerEntries)))
 	if (headerBytes.byteLength > SAFETENSORS_HEADER_LIMIT) {
-		throw new LearnError(
+		throw new InferError(
 			`The merged safetensors header spans ${headerBytes.byteLength} bytes, past the ${SAFETENSORS_HEADER_LIMIT}-byte limit.`,
 			{ code: 'FORMAT', context: { length: headerBytes.byteLength } },
 		)
@@ -5288,14 +5288,14 @@ export async function* mergeSafetensors(
  * bounded.
  *
  * @remarks
- * Reads only the base GGUF header through `@orkestrel/learn`'s `readGGUF`, validates architecture,
+ * Reads only the base GGUF header through `@orkestrel/infer`'s `readGGUF`, validates architecture,
  * adapter binding (`checkAdapterBinding`), and section binding (`checkSectionBinding`) before
  * yielding any byte, copies all metadata verbatim, streams untargeted quantized tensors (`Q8_0`,
  * `Q4_K`, `Q6_K`, `Q5_0`, and float formats) byte-for-byte unchanged in `chunk`-byte slices, and
  * replaces full-rank `section` tensors, adds scaled LoRA `adapter` deltas, or both row-strip by
  * row-strip into `format` (`'F32'` default, `'BF16'`, `'Q8_0'`, or `'Q4_K'`) aligned to the file's
  * GGUF alignment. 1D section tensors (normalization gains, biases, and decay factors) and 4-tap
- * convolutions keep `'F32'` when `format` is quantized so `@orkestrel/learn` and `llama.cpp` load
+ * convolutions keep `'F32'` when `format` is quantized so `@orkestrel/infer` and `llama.cpp` load
  * them cleanly. When both `section` and `adapter` target the same tensor, `section` replaces the
  * base weight first and `adapter` adds its scaled delta on top.
  *
@@ -5315,40 +5315,40 @@ export async function* mergeGGUF(
 	const { source, adapter, section, base, signal } = options
 	checkSignal(signal, 'The GGUF merge')
 	if (adapter === undefined && section === undefined) {
-		throw new LearnError('The GGUF merge requires at least one of adapter or section.', {
+		throw new InferError('The GGUF merge requires at least one of adapter or section.', {
 			code: 'ARGUMENT',
 		})
 	}
 	if (adapter !== undefined && section !== undefined && adapter.family !== section.family) {
-		throw new LearnError(
+		throw new InferError(
 			`The adapter targets family ${quoteFaultText(adapter.family)}, while the section targets ${quoteFaultText(section.family)}.`,
 			{ code: 'BINDING', context: { adapter: adapter.family, section: section.family } },
 		)
 	}
 	const format: MergeGGUFFormat = options.format ?? 'F32'
 	if (!isMergeGGUFFormat(format)) {
-		throw new LearnError(
+		throw new InferError(
 			`The GGUF merge format ${quoteFaultText(String(format))} must be "F32", "BF16", "Q8_0", or "Q4_K".`,
 			{ code: 'ARGUMENT', context: { format } },
 		)
 	}
 	const scale = options.scale ?? adapter?.scale ?? 1
 	if (!isFiniteNumber(scale)) {
-		throw new LearnError(`The merge scale ${scale} must be a finite number.`, {
+		throw new InferError(`The merge scale ${scale} must be a finite number.`, {
 			code: 'ARGUMENT',
 			context: { scale },
 		})
 	}
 	const chunkBytes = options.chunk ?? MERGE_CHUNK_BYTES
 	if (!isSafeInteger(chunkBytes) || chunkBytes < 1) {
-		throw new LearnError(`The merge chunk size ${chunkBytes} must be a positive integer.`, {
+		throw new InferError(`The merge chunk size ${chunkBytes} must be a positive integer.`, {
 			code: 'ARGUMENT',
 			context: { chunk: chunkBytes },
 		})
 	}
 	const stripRows = options.strip ?? MERGE_ROW_STRIP
 	if (!isSafeInteger(stripRows) || stripRows < 1) {
-		throw new LearnError(`The merge strip height ${stripRows} must be a positive integer.`, {
+		throw new InferError(`The merge strip height ${stripRows} must be a positive integer.`, {
 			code: 'ARGUMENT',
 			context: { strip: stripRows },
 		})
@@ -5372,7 +5372,7 @@ export async function* mergeGGUF(
 		for (const pair of adapter.pairs) {
 			const baseTensor = byName.get(pair.name)
 			if (baseTensor === undefined) {
-				throw new LearnError(
+				throw new InferError(
 					`The base GGUF file lacks target tensor ${quoteFaultText(pair.name)}.`,
 					{ code: 'BINDING', context: { name: pair.name } },
 				)
@@ -5382,7 +5382,7 @@ export async function* mergeGGUF(
 				baseTensor.dimensions[0] !== pair.columns ||
 				baseTensor.dimensions[1] !== pair.rows
 			) {
-				throw new LearnError(
+				throw new InferError(
 					`The adapter pair ${quoteFaultText(pair.name)} has shape [${pair.columns}, ${pair.rows}]; the base GGUF tensor has [${baseTensor.dimensions.join(', ')}].`,
 					{
 						code: 'BINDING',
@@ -5395,14 +5395,14 @@ export async function* mergeGGUF(
 				)
 			}
 			if (!MERGE_SOURCE_FORMATS.includes(baseTensor.format)) {
-				throw new LearnError(
+				throw new InferError(
 					`The targeted base GGUF tensor ${quoteFaultText(pair.name)} uses unsupported format ${quoteFaultText(baseTensor.format)}.`,
 					{ code: 'UNSUPPORTED', context: { name: pair.name, format: baseTensor.format } },
 				)
 			}
 			const block = GGUF_BLOCKS[baseTensor.format]
 			if (pair.columns % block.elements !== 0) {
-				throw new LearnError(
+				throw new InferError(
 					`The targeted base GGUF tensor ${quoteFaultText(pair.name)} has width ${pair.columns}, not divisible by ${block.elements}.`,
 					{
 						code: 'FORMAT',
@@ -5412,7 +5412,7 @@ export async function* mergeGGUF(
 			}
 			const outBlock = GGUF_BLOCKS[format]
 			if (scale !== 0 && pair.columns % outBlock.elements !== 0) {
-				throw new LearnError(
+				throw new InferError(
 					`The merged ${format} tensor ${quoteFaultText(pair.name)} has width ${pair.columns}, not divisible by ${outBlock.elements}.`,
 					{
 						code: 'FORMAT',
@@ -5439,7 +5439,7 @@ export async function* mergeGGUF(
 					) {
 						const outBlock = GGUF_BLOCKS[format]
 						if (entry.columns % outBlock.elements !== 0) {
-							throw new LearnError(
+							throw new InferError(
 								`The merged ${format} tensor ${quoteFaultText(entry.name)} has width ${entry.columns}, not divisible by ${outBlock.elements}.`,
 								{
 									code: 'FORMAT',
@@ -5456,7 +5456,7 @@ export async function* mergeGGUF(
 						continue
 					}
 				}
-				throw new LearnError(
+				throw new InferError(
 					`The base GGUF file lacks target tensor ${quoteFaultText(entry.name)}.`,
 					{ code: 'BINDING', context: { name: entry.name } },
 				)
@@ -5468,7 +5468,7 @@ export async function* mergeGGUF(
 						baseTensor.dimensions[0] === entry.columns &&
 						baseTensor.dimensions[1] === entry.rows
 			if (!dimsMatch) {
-				throw new LearnError(
+				throw new InferError(
 					`The section entry ${quoteFaultText(entry.name)} has shape [${entry.columns}, ${entry.rows}]; the base GGUF tensor has [${baseTensor.dimensions.join(', ')}].`,
 					{
 						code: 'BINDING',
@@ -5483,7 +5483,7 @@ export async function* mergeGGUF(
 			const keepFloat = entry.rows === 1 || entry.target === 'ssm_conv1d'
 			const outBlock = GGUF_BLOCKS[format]
 			if (!keepFloat && entry.columns % outBlock.elements !== 0) {
-				throw new LearnError(
+				throw new InferError(
 					`The merged ${format} tensor ${quoteFaultText(entry.name)} has width ${entry.columns}, not divisible by ${outBlock.elements}.`,
 					{
 						code: 'FORMAT',
@@ -5562,7 +5562,7 @@ export async function* mergeGGUF(
 		},
 	)
 	if (matchedOffset === undefined) {
-		throw new LearnError('The base GGUF header tensor table could not be located verbatim.', {
+		throw new InferError('The base GGUF header tensor table could not be located verbatim.', {
 			code: 'FORMAT',
 		})
 	}
@@ -5678,7 +5678,7 @@ export async function* mergeGGUF(
  */
 export async function refitTracedHead(options: RefitHeadOptions): Promise<RefitHeadResult> {
 	if (!isRecord(options)) {
-		throw new LearnError('The head refit options must be a plain object.', { code: 'ARGUMENT' })
+		throw new InferError('The head refit options must be a plain object.', { code: 'ARGUMENT' })
 	}
 	const {
 		backbone,
@@ -5699,19 +5699,19 @@ export async function refitTracedHead(options: RefitHeadOptions): Promise<RefitH
 	checkSignal(signal, 'The head refit')
 	const weight = options.weight ?? 1
 	if (!matchesCount(weight, 1)) {
-		throw new LearnError(`The refit augmentation weight is ${weight}; pass a positive integer.`, {
+		throw new InferError(`The refit augmentation weight is ${weight}; pass a positive integer.`, {
 			code: 'ARGUMENT',
 			context: { weight },
 		})
 	}
 	if (record.base !== backbone.digest) {
-		throw new LearnError(
+		throw new InferError(
 			`The head binds base ${quoteFaultText(record.base)}, not backbone ${quoteFaultText(backbone.digest)}.`,
 			{ code: 'BINDING', context: { expected: record.base, actual: backbone.digest } },
 		)
 	}
 	if (record.pooling !== 'mean') {
-		throw new LearnError(
+		throw new InferError(
 			`The head pooling is ${quoteFaultText(record.pooling)}; traced refitting requires mean pooling.`,
 			{ code: 'ARGUMENT', context: { pooling: record.pooling } },
 		)
@@ -5733,7 +5733,7 @@ export async function refitTracedHead(options: RefitHeadOptions): Promise<RefitH
 		record.labels.length !== classes ||
 		record.labels.some((label, index) => label !== settings.labels[index])
 	) {
-		throw new LearnError(
+		throw new InferError(
 			'The head record labels do not match the candidate labels of the question.',
 			{ code: 'ARGUMENT', context: { record: record.labels.length, question: classes } },
 		)
@@ -5741,7 +5741,7 @@ export async function refitTracedHead(options: RefitHeadOptions): Promise<RefitH
 	checkHeadWeights(weights, classes)
 	const { dimension } = backbone.architecture
 	if (weights.mean.length !== dimension) {
-		throw new LearnError(
+		throw new InferError(
 			`The head weights have width ${weights.mean.length}; the backbone embeds width ${dimension}.`,
 			{ code: 'ARGUMENT', context: { classes, dimension, width: weights.mean.length } },
 		)
@@ -5752,7 +5752,7 @@ export async function refitTracedHead(options: RefitHeadOptions): Promise<RefitH
 		record.calibration.bias.length !== classes ||
 		!record.calibration.bias.every(Number.isFinite)
 	) {
-		throw new LearnError(
+		throw new InferError(
 			`The head calibration requires a positive finite temperature and ${classes} finite label biases.`,
 			{ code: 'ARGUMENT', context: { classes } },
 		)
@@ -5872,7 +5872,7 @@ export async function calibrateAdapter(
 	options: AdapterCalibrationOptions,
 ): Promise<AdapterCalibrationResult> {
 	if (!isRecord(options)) {
-		throw new LearnError('The adapter calibration options must be a plain object.', {
+		throw new InferError('The adapter calibration options must be a plain object.', {
 			code: 'ARGUMENT',
 		})
 	}
@@ -5880,12 +5880,12 @@ export async function calibrateAdapter(
 	checkSignal(signal, 'The adapter calibration')
 	checkAdapterOptions(adapter)
 	if (typeof adapter.scaled !== 'function') {
-		throw new LearnError('The adapter must expose a scaled(scale) zero-copy view method.', {
+		throw new InferError('The adapter must expose a scaled(scale) zero-copy view method.', {
 			code: 'ARGUMENT',
 		})
 	}
 	if (typeof evaluate !== 'function') {
-		throw new LearnError('The adapter calibration evaluate option must be a function.', {
+		throw new InferError('The adapter calibration evaluate option must be a function.', {
 			code: 'ARGUMENT',
 		})
 	}
@@ -5896,28 +5896,28 @@ export async function calibrateAdapter(
 		!scales.every((scale) => isFiniteNumber(scale)) ||
 		new Set(scales).size !== scales.length
 	) {
-		throw new LearnError(
+		throw new InferError(
 			'The adapter calibration scales must be a non-empty array of unique finite numbers.',
 			{ code: 'ARGUMENT', context: { scales: isArray(scales) ? scales.length : -1 } },
 		)
 	}
 	const folds = options.folds ?? TRAINER_FOLDS
 	if (!matchesCount(folds, 2)) {
-		throw new LearnError(
+		throw new InferError(
 			`The adapter calibration runs ${folds} folds; pass an integer of at least 2.`,
 			{ code: 'ARGUMENT', context: { folds } },
 		)
 	}
 	const fold = options.fold ?? 0
 	if (!isSafeInteger(fold) || fold < 0 || fold >= folds) {
-		throw new LearnError(
+		throw new InferError(
 			`The held fold index is ${fold}; pass an integer from 0 to ${folds - 1}.`,
 			{ code: 'ARGUMENT', context: { fold, folds } },
 		)
 	}
 	const seed = options.seed ?? TRAINER_SEED
 	if (!Number.isSafeInteger(seed)) {
-		throw new LearnError(`The adapter calibration seed is ${seed}; pass a safe integer.`, {
+		throw new InferError(`The adapter calibration seed is ${seed}; pass a safe integer.`, {
 			code: 'ARGUMENT',
 			context: { seed },
 		})
@@ -5936,7 +5936,7 @@ export async function calibrateAdapter(
 		assignment.length !== admitted.length ||
 		!assignment.every((value) => isSafeInteger(value) && value >= 0 && value < folds)
 	) {
-		throw new LearnError(
+		throw new InferError(
 			`The fold assignment must hold ${admitted.length} integer fold indexes from 0 to ${folds - 1}.`,
 			{
 				code: 'ARGUMENT',
@@ -5959,7 +5959,7 @@ export async function calibrateAdapter(
 	const expected: readonly string[] =
 		options.expected === undefined ? heldRows.map((row) => row.label) : [...options.expected]
 	if (expected.length !== held.length || !expected.every(isString)) {
-		throw new LearnError(
+		throw new InferError(
 			`The expected held-fold labels must hold ${held.length} strings matching the held fold.`,
 			{ code: 'ARGUMENT', context: { expected: expected.length, held: held.length } },
 		)
@@ -5971,7 +5971,7 @@ export async function calibrateAdapter(
 			baselineProvided.length !== held.length ||
 			!baselineProvided.every(isString))
 	) {
-		throw new LearnError(
+		throw new InferError(
 			`The baseline held-fold predictions must hold ${held.length} strings matching the held fold.`,
 			{
 				code: 'ARGUMENT',
@@ -5993,13 +5993,13 @@ export async function calibrateAdapter(
 			cachedZero.predictions.length !== held.length ||
 			!cachedZero.predictions.every(isString)
 		) {
-			throw new LearnError(
+			throw new InferError(
 				`The baseline evaluation at scale 0 must return ${held.length} string predictions.`,
 				{ code: 'ARGUMENT', context: { scale: 0, held: held.length } },
 			)
 		}
 		if (cachedZero.score !== undefined && !isFiniteNumber(cachedZero.score)) {
-			throw new LearnError('The baseline evaluation score at scale 0 must be a finite number.', {
+			throw new InferError('The baseline evaluation score at scale 0 must be a finite number.', {
 				code: 'ARGUMENT',
 				context: { scale: 0 },
 			})
@@ -6020,13 +6020,13 @@ export async function calibrateAdapter(
 			evaluation.predictions.length !== held.length ||
 			!evaluation.predictions.every(isString)
 		) {
-			throw new LearnError(
+			throw new InferError(
 				`The evaluation at scale ${scale} must return ${held.length} string predictions.`,
 				{ code: 'ARGUMENT', context: { scale, held: held.length } },
 			)
 		}
 		if (evaluation.score !== undefined && !isFiniteNumber(evaluation.score)) {
-			throw new LearnError(`The evaluation score at scale ${scale} must be a finite number.`, {
+			throw new InferError(`The evaluation score at scale ${scale} must be a finite number.`, {
 				code: 'ARGUMENT',
 				context: { scale },
 			})
@@ -6091,7 +6091,7 @@ export async function calibrateAdapter(
  */
 export async function diffWeights(options: WeightDiffOptions): Promise<WeightDiffResult> {
 	if (!isRecord(options)) {
-		throw new LearnError(
+		throw new InferError(
 			'The weight diff options must be a plain object carrying before and after.',
 			{
 				code: 'ARGUMENT',
@@ -6106,21 +6106,21 @@ export async function diffWeights(options: WeightDiffOptions): Promise<WeightDif
 		!isObject(after) ||
 		typeof Reflect.get(after, 'read') !== 'function'
 	) {
-		throw new LearnError(
+		throw new InferError(
 			'The weight diff before and after inputs must implement ByteSourceInterface.',
 			{ code: 'ARGUMENT' },
 		)
 	}
 	const chunkBytes = options.chunk ?? MERGE_CHUNK_BYTES
 	if (!isSafeInteger(chunkBytes) || chunkBytes < 1) {
-		throw new LearnError(`The weight diff chunk size ${chunkBytes} must be a positive integer.`, {
+		throw new InferError(`The weight diff chunk size ${chunkBytes} must be a positive integer.`, {
 			code: 'ARGUMENT',
 			context: { chunk: chunkBytes },
 		})
 	}
 	const stripRows = options.strip ?? MERGE_ROW_STRIP
 	if (!isSafeInteger(stripRows) || stripRows < 1) {
-		throw new LearnError(`The weight diff strip height ${stripRows} must be a positive integer.`, {
+		throw new InferError(`The weight diff strip height ${stripRows} must be a positive integer.`, {
 			code: 'ARGUMENT',
 			context: { strip: stripRows },
 		})
@@ -6133,7 +6133,7 @@ export async function diffWeights(options: WeightDiffOptions): Promise<WeightDif
 	const beforeNames = new Set(beforeHeader.tensors.map((tensor) => tensor.name))
 	const extra = afterHeader.tensors.find((tensor) => !beforeNames.has(tensor.name))
 	if (extra !== undefined) {
-		throw new LearnError(
+		throw new InferError(
 			`The candidate GGUF file carries extra tensor ${quoteFaultText(extra.name)} absent from baseline.`,
 			{ code: 'BINDING', context: { name: extra.name } },
 		)
@@ -6142,7 +6142,7 @@ export async function diffWeights(options: WeightDiffOptions): Promise<WeightDif
 		beforeHeader.tensors.map((left) => {
 			const right = afterByName.get(left.name)
 			if (right === undefined) {
-				throw new LearnError(
+				throw new InferError(
 					`The candidate GGUF file lacks baseline tensor ${quoteFaultText(left.name)}.`,
 					{ code: 'BINDING', context: { name: left.name } },
 				)
@@ -6151,7 +6151,7 @@ export async function diffWeights(options: WeightDiffOptions): Promise<WeightDif
 				left.dimensions.length !== right.dimensions.length ||
 				left.dimensions.some((extent, index) => extent !== right.dimensions[index])
 			) {
-				throw new LearnError(
+				throw new InferError(
 					`The tensor ${quoteFaultText(left.name)} has dimensions [${left.dimensions.join(', ')}] in baseline and [${right.dimensions.join(', ')}] in candidate.`,
 					{
 						code: 'BINDING',
@@ -6205,13 +6205,13 @@ export async function diffWeights(options: WeightDiffOptions): Promise<WeightDif
 			continue
 		}
 		if (!MERGE_SOURCE_FORMATS.includes(left.format)) {
-			throw new LearnError(
+			throw new InferError(
 				`The baseline tensor ${quoteFaultText(left.name)} uses unsupported format ${quoteFaultText(left.format)}.`,
 				{ code: 'UNSUPPORTED', context: { name: left.name, format: left.format } },
 			)
 		}
 		if (!MERGE_SOURCE_FORMATS.includes(right.format)) {
-			throw new LearnError(
+			throw new InferError(
 				`The candidate tensor ${quoteFaultText(right.name)} uses unsupported format ${quoteFaultText(right.format)}.`,
 				{ code: 'UNSUPPORTED', context: { name: right.name, format: right.format } },
 			)
@@ -6220,7 +6220,7 @@ export async function diffWeights(options: WeightDiffOptions): Promise<WeightDif
 		const leftBlock = GGUF_BLOCKS[left.format]
 		const rightBlock = GGUF_BLOCKS[right.format]
 		if (elements % leftBlock.elements !== 0 || elements % rightBlock.elements !== 0) {
-			throw new LearnError(
+			throw new InferError(
 				`The tensor ${quoteFaultText(left.name)} element count ${elements} is not aligned to its format blocks.`,
 				{
 					code: 'FORMAT',
@@ -6410,12 +6410,12 @@ export async function combineAdapters(
 	const signal = options?.signal
 	checkSignal(signal, 'The adapter combine')
 	if (!isArray(entries) || entries.length === 0) {
-		throw new LearnError('The adapter combine requires at least one adapter entry.', {
+		throw new InferError('The adapter combine requires at least one adapter entry.', {
 			code: 'ARGUMENT',
 		})
 	}
 	if (options !== undefined && !isRecord(options)) {
-		throw new LearnError('The adapter combine options must be a plain object.', {
+		throw new InferError('The adapter combine options must be a plain object.', {
 			code: 'ARGUMENT',
 		})
 	}
@@ -6424,14 +6424,14 @@ export async function combineAdapters(
 		explicitBase !== undefined &&
 		(!isString(explicitBase) || !SHA256_PATTERN.test(explicitBase))
 	) {
-		throw new LearnError(
+		throw new InferError(
 			`The adapter combine base digest ${quoteFaultText(String(explicitBase))} must be a 64-character lowercase SHA-256 hex string.`,
 			{ code: 'ARGUMENT', context: { base: explicitBase } },
 		)
 	}
 	const checkedEntries = entries.map((entry, index) => {
 		if (!isRecord(entry) || !isObject(entry.adapter)) {
-			throw new LearnError(`The adapter combine entry at index ${index} must carry an adapter.`, {
+			throw new InferError(`The adapter combine entry at index ${index} must carry an adapter.`, {
 				code: 'ARGUMENT',
 				context: { entry: index },
 			})
@@ -6439,7 +6439,7 @@ export async function combineAdapters(
 		checkAdapterOptions(entry.adapter)
 		const weight = entry.weight ?? 1
 		if (!isFiniteNumber(weight)) {
-			throw new LearnError(
+			throw new InferError(
 				`The adapter combine weight at index ${index} is ${weight}; pass a finite number.`,
 				{ code: 'ARGUMENT', context: { entry: index, weight } },
 			)
@@ -6448,14 +6448,14 @@ export async function combineAdapters(
 	})
 	const [firstEntry] = checkedEntries
 	if (firstEntry === undefined) {
-		throw new LearnError('The adapter combine requires at least one adapter entry.', {
+		throw new InferError('The adapter combine requires at least one adapter entry.', {
 			code: 'ARGUMENT',
 		})
 	}
 	const family = firstEntry.adapter.family
 	const mismatchedFamily = checkedEntries.find((entry) => entry.adapter.family !== family)
 	if (mismatchedFamily !== undefined) {
-		throw new LearnError(
+		throw new InferError(
 			`The adapters target incompatible families ${quoteFaultText(family)} and ${quoteFaultText(mismatchedFamily.adapter.family)}.`,
 			{ code: 'BINDING', context: { expected: family, actual: mismatchedFamily.adapter.family } },
 		)
@@ -6470,13 +6470,13 @@ export async function combineAdapters(
 	if (explicitBase !== undefined) {
 		const wrongBase = declaredBases.find((base) => base !== explicitBase)
 		if (wrongBase !== undefined) {
-			throw new LearnError(
+			throw new InferError(
 				`An input adapter binds base ${quoteFaultText(wrongBase)}, differing from expected base ${quoteFaultText(explicitBase)}.`,
 				{ code: 'BINDING', context: { expected: explicitBase, actual: wrongBase } },
 			)
 		}
 	} else if (declaredBases.length > 1) {
-		throw new LearnError(
+		throw new InferError(
 			`The input adapters bind conflicting bases ${declaredBases.map(quoteFaultText).join(' and ')}.`,
 			{ code: 'BINDING', context: { bases: declaredBases } },
 		)
@@ -6484,7 +6484,7 @@ export async function combineAdapters(
 	const resolvedBase = explicitBase ?? declaredBases[0]
 	const outAlpha = options?.alpha ?? firstEntry.adapter.alpha
 	if (!isFiniteNumber(outAlpha) || outAlpha <= 0) {
-		throw new LearnError(
+		throw new InferError(
 			`The combined adapter alpha is ${outAlpha}; pass a positive finite number.`,
 			{ code: 'ARGUMENT', context: { alpha: outAlpha } },
 		)
@@ -6517,7 +6517,7 @@ export async function combineAdapters(
 		const bucket = grouped.get(name) ?? []
 		const [head] = bucket
 		if (head === undefined) {
-			throw new LearnError(`The combined target ${quoteFaultText(name)} holds no pairs.`, {
+			throw new InferError(`The combined target ${quoteFaultText(name)} holds no pairs.`, {
 				code: 'ARGUMENT',
 				context: { name },
 			})
@@ -6530,7 +6530,7 @@ export async function combineAdapters(
 				item.pair.columns !== columns ||
 				item.pair.rows !== rows
 			) {
-				throw new LearnError(
+				throw new InferError(
 					`The adapters disagree on shape for ${quoteFaultText(name)}: [${columns}, ${rows}] vs [${item.pair.columns}, ${item.pair.rows}].`,
 					{
 						code: 'BINDING',
@@ -6564,7 +6564,7 @@ export async function combineAdapters(
 				}
 				const value = Math.fround(scaleFactor * sum)
 				if (!Number.isFinite(value)) {
-					throw new LearnError(
+					throw new InferError(
 						`The combined up projection for ${quoteFaultText(name)} overflowed single precision.`,
 						{ code: 'ARGUMENT', context: { name } },
 					)
@@ -6579,7 +6579,7 @@ export async function combineAdapters(
 			!isSafeInteger(totalRank * columns) ||
 			!isSafeInteger(rows * totalRank)
 		) {
-			throw new LearnError(
+			throw new InferError(
 				`The combined rank ${totalRank} for ${quoteFaultText(name)} exceeds safe integer limits.`,
 				{ code: 'ARGUMENT', context: { name, rank: totalRank } },
 			)
@@ -6598,7 +6598,7 @@ export async function combineAdapters(
 				for (let col = 0; col < item.pair.rank; col += 1) {
 					const value = Math.fround(factor * (item.pair.up[srcRow + col] ?? 0))
 					if (!Number.isFinite(value)) {
-						throw new LearnError(
+						throw new InferError(
 							`The combined up projection for ${quoteFaultText(name)} overflowed single precision.`,
 							{ code: 'ARGUMENT', context: { name } },
 						)
@@ -6678,7 +6678,7 @@ export function permuteSectionEntry(
 		const heads = entry.target === 'attn_q' ? architecture.queries : architecture.groups
 		const expectedRows = heads * architecture.head
 		if (entry.rows !== expectedRows) {
-			throw new LearnError(
+			throw new InferError(
 				`The ${entry.target} section entry ${quoteFaultText(entry.name)} has ${entry.rows} rows; expected ${expectedRows}.`,
 				{
 					code: 'BINDING',
@@ -6709,7 +6709,7 @@ export function permuteSectionEntry(
 		!isSafeInteger(head) ||
 		head < 1
 	) {
-		throw new LearnError('The delta architecture head counts are invalid for permutation.', {
+		throw new InferError('The delta architecture head counts are invalid for permutation.', {
 			code: 'FORMAT',
 			context: { keys, values, head },
 		})
@@ -6718,7 +6718,7 @@ export function permuteSectionEntry(
 		const prefixRows = 2 * keys * head
 		const expectedRows = prefixRows + values * head
 		if (entry.rows !== expectedRows) {
-			throw new LearnError(
+			throw new InferError(
 				`The ${entry.target} section entry ${quoteFaultText(entry.name)} has ${entry.rows} rows; expected ${expectedRows}.`,
 				{
 					code: 'BINDING',
@@ -6743,7 +6743,7 @@ export function permuteSectionEntry(
 	if (entry.target === 'attn_gate') {
 		const expectedRows = values * head
 		if (entry.rows !== expectedRows) {
-			throw new LearnError(
+			throw new InferError(
 				`The attn_gate section entry ${quoteFaultText(entry.name)} has ${entry.rows} rows; expected ${expectedRows}.`,
 				{
 					code: 'BINDING',
@@ -6758,7 +6758,7 @@ export function permuteSectionEntry(
 	}
 	if (entry.target === 'ssm_alpha' || entry.target === 'ssm_beta') {
 		if (entry.rows !== values) {
-			throw new LearnError(
+			throw new InferError(
 				`The ${entry.target} section entry ${quoteFaultText(entry.name)} has ${entry.rows} rows; expected ${values}.`,
 				{ code: 'BINDING', context: { name: entry.name, rows: entry.rows, expected: values } },
 			)
@@ -6770,7 +6770,7 @@ export function permuteSectionEntry(
 	}
 	if (entry.target === 'ssm_dt' || entry.target === 'ssm_a') {
 		if (entry.columns !== values) {
-			throw new LearnError(
+			throw new InferError(
 				`The ${entry.target} section entry ${quoteFaultText(entry.name)} has ${entry.columns} columns; expected ${values}.`,
 				{
 					code: 'BINDING',
@@ -6786,7 +6786,7 @@ export function permuteSectionEntry(
 	if (entry.target === 'ssm_out') {
 		const expectedColumns = values * head
 		if (entry.columns !== expectedColumns) {
-			throw new LearnError(
+			throw new InferError(
 				`The ssm_out section entry ${quoteFaultText(entry.name)} has ${entry.columns} columns; expected ${expectedColumns}.`,
 				{
 					code: 'BINDING',
@@ -6805,7 +6805,7 @@ export function permuteSectionEntry(
 /**
  * Serializes validated full-rank section patch options or a live `SectionInterface` into a GGUF v3
  * section patch file (`general.type = "patch"`, `orkestrel.patch.version = 1`, optional
- * `orkestrel.base`) readable by `readSectionGGUF` and `@orkestrel/learn`'s `createSection`.
+ * `orkestrel.base`) readable by `readSectionGGUF` and `@orkestrel/infer`'s `createSection`.
  *
  * @remarks
  * Admits `'F32'` (default), `'BF16'`, and `'Q8_0'`. When `format` is `'Q8_0'`, 1D tensors and
@@ -6835,7 +6835,7 @@ export function buildSectionGGUF(
 	}
 	checkSectionOptions(normalized)
 	if (!isSectionFormat(format)) {
-		throw new LearnError(
+		throw new InferError(
 			`The section patch format ${quoteFaultText(String(format))} must be "F32", "BF16", or "Q8_0".`,
 			{ code: 'ARGUMENT', context: { format } },
 		)
@@ -6899,7 +6899,7 @@ export function buildSectionGGUF(
  *
  * @remarks
  * Delegates GGUF v3 decoding (`general.type = "patch"`, `orkestrel.patch.version = 1`, `F32`/`BF16`/
- * `Q8_0` widening) to `@orkestrel/learn`'s `readSection`, wraps the result in `new Section(...)`,
+ * `Q8_0` widening) to `@orkestrel/infer`'s `readSection`, wraps the result in `new Section(...)`,
  * and verifies `options.architecture` and `options.base` through `checkSectionBinding` (refusing
  * mismatches with `BINDING`). Works identically in Node and Chromium.
  *
@@ -6927,7 +6927,7 @@ export async function readSectionGGUF(
 		patch.base !== undefined &&
 		patch.base !== options.base
 	) {
-		throw new LearnError(
+		throw new InferError(
 			`The section patch binds to base ${quoteFaultText(patch.base)}, not expected ${quoteFaultText(options.base)}.`,
 			{ code: 'BINDING', context: { patch: patch.base, expected: options.base } },
 		)
@@ -6964,25 +6964,25 @@ export function computeFinetunerRate(
 	schedule: FinetunerSchedule,
 ): number {
 	if (!matchesCount(step, 1) || !matchesCount(total, 1)) {
-		throw new LearnError(
+		throw new InferError(
 			`The step (${step}) and total (${total}) must be positive safe integers.`,
 			{ code: 'ARGUMENT', context: { step, total } },
 		)
 	}
 	if (!isFiniteNumber(rate) || rate < 0) {
-		throw new LearnError(`The learning rate ${rate} must be a non-negative finite number.`, {
+		throw new InferError(`The learning rate ${rate} must be a non-negative finite number.`, {
 			code: 'ARGUMENT',
 			context: { rate },
 		})
 	}
 	if (!isSafeInteger(warmup) || warmup < 0) {
-		throw new LearnError(`The warmup step count ${warmup} must be a non-negative integer.`, {
+		throw new InferError(`The warmup step count ${warmup} must be a non-negative integer.`, {
 			code: 'ARGUMENT',
 			context: { warmup },
 		})
 	}
 	if (!isFinetunerSchedule(schedule)) {
-		throw new LearnError(
+		throw new InferError(
 			`The learning rate schedule ${quoteFaultText(String(schedule))} must be "cosine" or "constant".`,
 			{ code: 'ARGUMENT', context: { schedule } },
 		)
@@ -7017,17 +7017,17 @@ export function computeFinetunerRate(
  */
 export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSettings {
 	if (!isRecord(options)) {
-		throw new LearnError('The finetuner options must be a plain object.', { code: 'ARGUMENT' })
+		throw new InferError('The finetuner options must be a plain object.', { code: 'ARGUMENT' })
 	}
 	const { mode, architecture, base, optimizer, loop, adapter, section, checkpoint } = options
 	if (!isCheckpointMode(mode)) {
-		throw new LearnError(
+		throw new InferError(
 			`The finetuner mode ${quoteFaultText(String(mode))} must be "adapter" or "section".`,
 			{ code: 'ARGUMENT', context: { mode } },
 		)
 	}
 	if (!isString(base) || !SHA256_PATTERN.test(base)) {
-		throw new LearnError(
+		throw new InferError(
 			`The finetuner base digest ${quoteFaultText(String(base))} must be a 64-character lowercase SHA-256 hex digest.`,
 			{ code: 'ARGUMENT', context: { base } },
 		)
@@ -7041,49 +7041,49 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 	const warmup = optimizer?.warmup ?? FINETUNER_WARMUP
 	const schedule = optimizer?.schedule ?? 'cosine'
 	if (!isFiniteNumber(rate) || rate < 0) {
-		throw new LearnError(`The optimizer rate ${rate} must be a non-negative finite number.`, {
+		throw new InferError(`The optimizer rate ${rate} must be a non-negative finite number.`, {
 			code: 'ARGUMENT',
 			context: { rate },
 		})
 	}
 	if (!isFiniteNumber(decay) || decay < 0) {
-		throw new LearnError(`The optimizer decay ${decay} must be a non-negative finite number.`, {
+		throw new InferError(`The optimizer decay ${decay} must be a non-negative finite number.`, {
 			code: 'ARGUMENT',
 			context: { decay },
 		})
 	}
 	if (!isFiniteNumber(first) || first < 0 || first >= 1) {
-		throw new LearnError(`The optimizer first moment ${first} must lie in [0, 1).`, {
+		throw new InferError(`The optimizer first moment ${first} must lie in [0, 1).`, {
 			code: 'ARGUMENT',
 			context: { first },
 		})
 	}
 	if (!isFiniteNumber(second) || second < 0 || second >= 1) {
-		throw new LearnError(`The optimizer second moment ${second} must lie in [0, 1).`, {
+		throw new InferError(`The optimizer second moment ${second} must lie in [0, 1).`, {
 			code: 'ARGUMENT',
 			context: { second },
 		})
 	}
 	if (!isFiniteNumber(epsilon) || epsilon <= 0) {
-		throw new LearnError(`The optimizer epsilon ${epsilon} must be a positive finite number.`, {
+		throw new InferError(`The optimizer epsilon ${epsilon} must be a positive finite number.`, {
 			code: 'ARGUMENT',
 			context: { epsilon },
 		})
 	}
 	if (!isFiniteNumber(clip) || clip < 0) {
-		throw new LearnError(`The optimizer clip ${clip} must be a non-negative finite number.`, {
+		throw new InferError(`The optimizer clip ${clip} must be a non-negative finite number.`, {
 			code: 'ARGUMENT',
 			context: { clip },
 		})
 	}
 	if (!isSafeInteger(warmup) || warmup < 0) {
-		throw new LearnError(`The optimizer warmup ${warmup} must be a non-negative integer.`, {
+		throw new InferError(`The optimizer warmup ${warmup} must be a non-negative integer.`, {
 			code: 'ARGUMENT',
 			context: { warmup },
 		})
 	}
 	if (!isFinetunerSchedule(schedule)) {
-		throw new LearnError(
+		throw new InferError(
 			`The optimizer schedule ${quoteFaultText(String(schedule))} must be "cosine" or "constant".`,
 			{ code: 'ARGUMENT', context: { schedule } },
 		)
@@ -7097,57 +7097,57 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 	const folds = loop?.folds
 	const fold = loop?.fold
 	if (!matchesCount(epochs, 1)) {
-		throw new LearnError(`The loop epochs ${epochs} must be a positive integer.`, {
+		throw new InferError(`The loop epochs ${epochs} must be a positive integer.`, {
 			code: 'ARGUMENT',
 			context: { epochs },
 		})
 	}
 	if (!matchesCount(batch, 1)) {
-		throw new LearnError(`The loop batch size ${batch} must be a positive integer.`, {
+		throw new InferError(`The loop batch size ${batch} must be a positive integer.`, {
 			code: 'ARGUMENT',
 			context: { batch },
 		})
 	}
 	if (!matchesCount(segment, 1)) {
-		throw new LearnError(`The loop segment width ${segment} must be a positive integer.`, {
+		throw new InferError(`The loop segment width ${segment} must be a positive integer.`, {
 			code: 'ARGUMENT',
 			context: { segment },
 		})
 	}
 	if (!matchesCount(limit, 2)) {
-		throw new LearnError(`The loop token limit ${limit} must be an integer of at least 2.`, {
+		throw new InferError(`The loop token limit ${limit} must be an integer of at least 2.`, {
 			code: 'ARGUMENT',
 			context: { limit },
 		})
 	}
 	if (steps !== undefined && !matchesCount(steps, 1)) {
-		throw new LearnError(`The loop steps cap ${steps} must be a positive integer.`, {
+		throw new InferError(`The loop steps cap ${steps} must be a positive integer.`, {
 			code: 'ARGUMENT',
 			context: { steps },
 		})
 	}
 	if (!isSafeInteger(seed) || seed < 0 || seed > 0xffff_ffff) {
-		throw new LearnError(`The loop seed ${seed} must be an unsigned 32-bit integer.`, {
+		throw new InferError(`The loop seed ${seed} must be an unsigned 32-bit integer.`, {
 			code: 'ARGUMENT',
 			context: { seed },
 		})
 	}
 	if (folds !== undefined) {
 		if (!matchesCount(folds, 2)) {
-			throw new LearnError(`The loop folds count ${folds} must be an integer of at least 2.`, {
+			throw new InferError(`The loop folds count ${folds} must be an integer of at least 2.`, {
 				code: 'ARGUMENT',
 				context: { folds },
 			})
 		}
 		const resolvedFold = fold ?? 0
 		if (!isSafeInteger(resolvedFold) || resolvedFold < 0 || resolvedFold >= folds) {
-			throw new LearnError(
+			throw new InferError(
 				`The loop fold ${resolvedFold} must be an integer from 0 to ${folds - 1}.`,
 				{ code: 'ARGUMENT', context: { fold: resolvedFold, folds } },
 			)
 		}
 	} else if (fold !== undefined) {
-		throw new LearnError('The loop fold option requires loop.folds to be set.', {
+		throw new InferError('The loop fold option requires loop.folds to be set.', {
 			code: 'ARGUMENT',
 			context: { fold },
 		})
@@ -7161,19 +7161,19 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 	checkTrainPlan(plan, architecture)
 	if (checkpoint !== undefined) {
 		if (!isRecord(checkpoint) || !isObject(checkpoint.store)) {
-			throw new LearnError('The checkpoint configuration requires a CheckpointStoreInterface.', {
+			throw new InferError('The checkpoint configuration requires a CheckpointStoreInterface.', {
 				code: 'ARGUMENT',
 			})
 		}
 		checkCheckpointId(checkpoint.id)
 		if (!matchesCount(checkpoint.every, 1)) {
-			throw new LearnError(
+			throw new InferError(
 				`The checkpoint interval ${checkpoint.every} must be a positive integer.`,
 				{ code: 'ARGUMENT', context: { every: checkpoint.every } },
 			)
 		}
 		if (checkpoint.resume !== undefined && !isBoolean(checkpoint.resume)) {
-			throw new LearnError('The checkpoint resume flag must be a boolean.', { code: 'ARGUMENT' })
+			throw new InferError('The checkpoint resume flag must be a boolean.', { code: 'ARGUMENT' })
 		}
 	}
 	return {
@@ -7233,7 +7233,7 @@ export function admitFinetuneRows(
 	template?: ChatTemplateInterface | TemplateTreeInterface | TemplateDocument | string,
 ): readonly TokenSpan[] {
 	if (!isArray(rows) || rows.length === 0) {
-		throw new LearnError('The finetuner received no rows; pass at least one supervised row.', {
+		throw new InferError('The finetuner received no rows; pass at least one supervised row.', {
 			code: 'ARGUMENT',
 		})
 	}
@@ -7257,7 +7257,7 @@ export function admitFinetuneRows(
 			: undefined
 	return rows.map((row, index) => {
 		if (!isFinetuneRow(row)) {
-			throw new LearnError(
+			throw new InferError(
 				`The finetune row at index ${index} is malformed: pass either "prompt" or "messages", a string "completion", optional non-empty "group"/"label", and a local "provenance".`,
 				{ code: 'ARGUMENT', context: { row: index } },
 			)
@@ -7271,7 +7271,7 @@ export function admitFinetuneRows(
 			!matchesTokenBound(tokenizer, promptText, limit) ||
 			!matchesTokenBound(tokenizer, row.completion, limit)
 		) {
-			throw new LearnError(
+			throw new InferError(
 				`The finetune row at index ${index} exceeds the ${limit}-token UTF-8 bound.`,
 				{ code: 'ARGUMENT', context: { row: index, limit } },
 			)
@@ -7279,20 +7279,20 @@ export function admitFinetuneRows(
 		const promptTokens = tokenizer.encode(promptText)
 		const completionTokens = tokenizer.encode(row.completion)
 		if (promptTokens.length === 0) {
-			throw new LearnError(
+			throw new InferError(
 				`The finetune row at index ${index} encoded an empty prompt; prompt masking requires at least 1 prompt token.`,
 				{ code: 'ARGUMENT', context: { row: index } },
 			)
 		}
 		if (completionTokens.length === 0) {
-			throw new LearnError(
+			throw new InferError(
 				`The finetune row at index ${index} encoded an empty completion; loss requires at least 1 completion token.`,
 				{ code: 'ARGUMENT', context: { row: index } },
 			)
 		}
 		const total = promptTokens.length + completionTokens.length
 		if (total > limit) {
-			throw new LearnError(
+			throw new InferError(
 				`The finetune row at index ${index} encodes to ${total} tokens, past the limit of ${limit}.`,
 				{ code: 'ARGUMENT', context: { row: index, tokens: total, limit } },
 			)
@@ -7336,14 +7336,14 @@ export function renderFinetunePrompt(
 			}),
 		)
 		if (!evaluated.success) {
-			throw new LearnError(
+			throw new InferError(
 				`The finetune row at index ${rowIndex} failed template rendering: ${isTemplateError(evaluated.error) ? evaluated.error.message : String(evaluated.error)}`,
 				{ code: 'ARGUMENT', context: { row: rowIndex }, cause: evaluated.error },
 			)
 		}
 		return evaluated.value
 	}
-	throw new LearnError(
+	throw new InferError(
 		`The finetune row at index ${rowIndex} carries messages, which require options.template.`,
 		{ code: 'ARGUMENT', context: { row: rowIndex } },
 	)
@@ -7401,7 +7401,7 @@ export async function traceSections(options: SectionTraceOptions): Promise<Secti
 	const { backward, architecture, examples, layers, targets, norms, segment, signal } = options
 	checkSignal(signal, 'The section trace')
 	if (!isArray(examples) || examples.length === 0) {
-		throw new LearnError('Section tracing requires at least one development TokenSpan example.', {
+		throw new InferError('Section tracing requires at least one development TokenSpan example.', {
 			code: 'ARGUMENT',
 		})
 	}

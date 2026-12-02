@@ -8,7 +8,7 @@ import type {
 	ParameterState,
 	TokenizerInterface,
 	TrainPlan,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import type { TemplateDocument, TemplateTreeInterface } from '@orkestrel/template'
 import type {
 	Checkpoint,
@@ -28,11 +28,11 @@ import {
 	Adapter,
 	checkSignal,
 	digestBytes,
-	LearnError,
+	InferError,
 	MemorySource,
 	readSection,
 	Section,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import {
 	admitFinetuneRows,
 	assignFolds,
@@ -49,7 +49,7 @@ import {
 
 /**
  * Drives cross-host LoRA adapter fine-tuning and static surgical or LISA rotating full-rank
- * section retraining over an `@orkestrel/learn` `BackwardInterface`.
+ * section retraining over an `@orkestrel/infer` `BackwardInterface`.
  *
  * @remarks
  * Validates options at construction through `resolveFinetunerSettings`, enforces local row
@@ -290,7 +290,7 @@ export class Finetuner implements FinetunerInterface {
 			this.#emitter.emit('done', result)
 			return result
 		}
-		throw new LearnError(
+		throw new InferError(
 			`The backward engine exported a payload incompatible with mode "${settings.mode}".`,
 			{ code: 'FORMAT', context: { mode: settings.mode } },
 		)
@@ -323,7 +323,7 @@ export class Finetuner implements FinetunerInterface {
 		const held = assignment.flatMap((assigned, index) => (assigned === heldFold ? [index] : []))
 		const train = assignment.flatMap((assigned, index) => (assigned === heldFold ? [] : [index]))
 		if (train.length === 0) {
-			throw new LearnError(`Holding fold ${heldFold} out of ${folds} leaves no training rows.`, {
+			throw new InferError(`Holding fold ${heldFold} out of ${folds} leaves no training rows.`, {
 				code: 'ARGUMENT',
 				context: { fold: heldFold, folds },
 			})
@@ -376,13 +376,13 @@ export class Finetuner implements FinetunerInterface {
 			...(signal === undefined ? {} : { signal }),
 		})
 		if (loaded.mode !== this.#settings.mode) {
-			throw new LearnError(
+			throw new InferError(
 				`The checkpoint mode is "${loaded.mode}", not expected "${this.#settings.mode}".`,
 				{ code: 'BINDING', context: { expected: this.#settings.mode, actual: loaded.mode } },
 			)
 		}
 		if (loaded.fold !== this.#settings.loop.fold) {
-			throw new LearnError(
+			throw new InferError(
 				`The checkpoint fold is ${String(loaded.fold)}, not expected ${String(this.#settings.loop.fold)}.`,
 				{ code: 'BINDING', context: { expected: this.#settings.loop.fold, actual: loaded.fold } },
 			)

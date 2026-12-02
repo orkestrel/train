@@ -6,10 +6,10 @@ import { createIndexedDBDatabase, supportsIndexedDB } from '@orkestrel/indexeddb
 import {
 	buildSourceError,
 	checkSignal,
-	isLearnError,
-	LearnError,
+	isInferError,
+	InferError,
 	quoteFaultText,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import { checkCheckpointId, isCheckpointId } from '@src/core'
 import { CHECKPOINT_DATABASE_NAME, CHECKPOINT_STORE_NAME, CHECKPOINT_STORES } from '../constants.js'
 
@@ -19,7 +19,7 @@ import { CHECKPOINT_DATABASE_NAME, CHECKPOINT_STORE_NAME, CHECKPOINT_STORES } fr
  * @remarks
  * Refuses construction with the `HOST` code when the page provides no `indexedDB` capability.
  * Validates every checkpoint identifier against `CHECKPOINT_ID_PATTERN` before issuing database
- * requests, and surfaces IndexedDB faults as `LearnError` (`SOURCE` code) or `ABORT` when
+ * requests, and surfaces IndexedDB faults as `InferError` (`SOURCE` code) or `ABORT` when
  * cancelled.
  *
  * @example
@@ -41,18 +41,18 @@ export class IndexedDBCheckpointStore implements CheckpointStoreInterface {
 	 */
 	constructor(options: IndexedDBCheckpointStoreOptions = {}) {
 		if (!isRecord(options)) {
-			throw new LearnError('The IndexedDB checkpoint store options must be a plain object.', {
+			throw new InferError('The IndexedDB checkpoint store options must be a plain object.', {
 				code: 'ARGUMENT',
 			})
 		}
 		const { name = CHECKPOINT_DATABASE_NAME } = options
 		if (!isString(name) || name.trim().length === 0) {
-			throw new LearnError('An IndexedDB checkpoint store requires a non-empty database name.', {
+			throw new InferError('An IndexedDB checkpoint store requires a non-empty database name.', {
 				code: 'ARGUMENT',
 			})
 		}
 		if (!supportsIndexedDB()) {
-			throw new LearnError('The page offers no IndexedDB, which a checkpoint store persists in.', {
+			throw new InferError('The page offers no IndexedDB, which a checkpoint store persists in.', {
 				code: 'HOST',
 				context: { capability: 'indexedDB' },
 			})
@@ -69,7 +69,7 @@ export class IndexedDBCheckpointStore implements CheckpointStoreInterface {
 	async save(entry: CheckpointEntry, signal?: AbortSignal): Promise<void> {
 		checkSignal(signal, 'The checkpoint save')
 		if (!isRecord(entry) || !isUint8Array(entry['bytes'])) {
-			throw new LearnError('A checkpoint entry requires a valid id and Uint8Array bytes.', {
+			throw new InferError('A checkpoint entry requires a valid id and Uint8Array bytes.', {
 				code: 'ARGUMENT',
 			})
 		}
@@ -103,7 +103,7 @@ export class IndexedDBCheckpointStore implements CheckpointStoreInterface {
 		if (record === undefined) return undefined
 		const bytes = record['bytes']
 		if (!isUint8Array(bytes)) {
-			throw new LearnError(`The stored checkpoint ${quoteFaultText(id)} holds malformed bytes.`, {
+			throw new InferError(`The stored checkpoint ${quoteFaultText(id)} holds malformed bytes.`, {
 				code: 'FORMAT',
 				context: { id },
 			})
@@ -183,10 +183,10 @@ export class IndexedDBCheckpointStore implements CheckpointStoreInterface {
 		checkSignal(signal, 'The checkpoint clear')
 	}
 
-	// Translates an IndexedDB failure into a typed LearnError, preserving abort priority.
-	#fail(cause: unknown, step: string, signal: AbortSignal | undefined): LearnError {
+	// Translates an IndexedDB failure into a typed InferError, preserving abort priority.
+	#fail(cause: unknown, step: string, signal: AbortSignal | undefined): InferError {
 		checkSignal(signal, `The checkpoint ${step}`)
-		if (isLearnError(cause)) return cause
+		if (isInferError(cause)) return cause
 		return buildSourceError(
 			cause,
 			`The IndexedDB checkpoint store failed to ${step}: ${cause instanceof Error ? cause.message : String(cause)}`,

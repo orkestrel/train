@@ -23,7 +23,7 @@ import type {
 	ThreadSetup,
 	TokenizerInterface,
 	WeightLayout,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import type { MatrixCase, MatrixSubject, MatrixValue } from '@orkestrel/test'
 import type {
 	AdamState,
@@ -72,9 +72,9 @@ import {
 	GGUF_KEYS,
 	GGUF_MAGIC,
 	GGUF_VERSION,
-	isLearnError,
+	isInferError,
 	joinBytes,
-	LearnError,
+	InferError,
 	MEMORY_PAGE,
 	MemorySource,
 	narrowHalf,
@@ -87,7 +87,7 @@ import {
 	widenHalf,
 	widenTensor,
 	writeWeights,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import {
 	captureProduction,
 	collect,
@@ -555,17 +555,17 @@ export function createTableBackbone(
 			options.record?.(state)
 			const feature = table.get(state)
 			if (feature === undefined) {
-				throw new LearnError(`The table holds no feature for ${JSON.stringify(state)}.`, {
+				throw new InferError(`The table holds no feature for ${JSON.stringify(state)}.`, {
 					code: 'ARGUMENT',
 				})
 			}
 			return Float32Array.from(feature)
 		},
 		async predict(): Promise<Float32Array> {
-			throw new LearnError(TABLE_REFUSAL, { code: 'FORMAT' })
+			throw new InferError(TABLE_REFUSAL, { code: 'FORMAT' })
 		},
 		generate(): AsyncGenerator<number, GenerationResult> {
-			throw new LearnError(TABLE_REFUSAL, { code: 'FORMAT' })
+			throw new InferError(TABLE_REFUSAL, { code: 'FORMAT' })
 		},
 		async destroy(): Promise<void> {},
 	}
@@ -981,13 +981,13 @@ export function createInertHost(size: number, record: InertHostHandler): ThreadH
 }
 
 /**
- * Extracts the code of the `LearnError` a settled outcome was rejected with.
+ * Extracts the code of the `InferError` a settled outcome was rejected with.
  *
  * @param outcome - The settled outcome
  * @returns The code, or undefined when the outcome fulfilled or rejected with another value
  */
 export function extractCode(outcome: Readonly<PromiseSettledResult<unknown>>): string | undefined {
-	return outcome.status === 'rejected' && isLearnError(outcome.reason)
+	return outcome.status === 'rejected' && isInferError(outcome.reason)
 		? outcome.reason.code
 		: undefined
 }
@@ -1531,7 +1531,7 @@ export async function collectAsyncBytes(
 	return joinBytes(await collect(chunks))
 }
 
-/** Holds one complete Hugging Face Llama checkpoint fixture ready for `@orkestrel/learn`'s `importBase`. */
+/** Holds one complete Hugging Face Llama checkpoint fixture ready for `@orkestrel/infer`'s `importBase`. */
 export interface SampleLlamaHFCheckpoint {
 	/** Holds the matching Llama architecture with `vocabulary = 257`. */
 	readonly architecture: Architecture
@@ -1547,7 +1547,7 @@ export interface SampleLlamaHFCheckpoint {
 
 /**
  * Builds a complete Hugging Face Llama checkpoint (`model.safetensors`, `config.json`, and
- * `tokenizer.json`) accepted by `@orkestrel/learn`'s `importBase` for semantic rotary equivalence
+ * `tokenizer.json`) accepted by `@orkestrel/infer`'s `importBase` for semantic rotary equivalence
  * proofs.
  */
 export function buildSampleLlamaHFCheckpoint(
@@ -1931,7 +1931,7 @@ export async function runCheckpointStoreMatrixCase(
 		const outcome =
 			settled.status === 'fulfilled'
 				? settled.value
-				: isLearnError(settled.reason)
+				: isInferError(settled.reason)
 					? settled.reason.code
 					: 'unexpected'
 		const to = (await handle.store.has(validId)) ? 'stored' : 'absent'
@@ -2041,7 +2041,7 @@ export function wrapBackbonePrefixes(
 			if (mode === 'short') return new Float32Array(inner.architecture.dimension)
 			const delegate = inner.prefixes
 			if (delegate === undefined) {
-				throw new LearnError('The wrapped backbone exposes no prefixes method.', {
+				throw new InferError('The wrapped backbone exposes no prefixes method.', {
 					code: 'UNSUPPORTED',
 				})
 			}
@@ -2749,7 +2749,7 @@ export async function runTrainerFinetuneMatrixCase(options: {
 
 		const outcome =
 			settled.status === 'rejected'
-				? isLearnError(settled.reason)
+				? isInferError(settled.reason)
 					? settled.reason.code
 					: 'unexpected'
 				: options.resume === 'matching'
@@ -2815,7 +2815,7 @@ export async function runTrainerCalibrateMatrixCase(options: {
 		)
 		const outcome =
 			settled.status === 'rejected'
-				? isLearnError(settled.reason)
+				? isInferError(settled.reason)
 					? settled.reason.code
 					: 'unexpected'
 				: settled.value.safe

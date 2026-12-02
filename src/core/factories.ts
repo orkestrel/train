@@ -7,7 +7,7 @@ import type {
 	TrainQueueResource,
 	TrainQueueResult,
 } from './types.js'
-import { checkSignal, joinBytes, LearnError } from '@orkestrel/learn'
+import { checkSignal, joinBytes, InferError } from '@orkestrel/infer'
 import { createWorker } from '@orkestrel/worker'
 import { Finetuner } from './finetuners/Finetuner.js'
 import {
@@ -91,7 +91,7 @@ export function createTrainQueue(
 			checkSignal(effective, `The ${input.job} job`)
 			if (input.job === 'finetune') {
 				if (resource.backward === undefined) {
-					throw new LearnError(
+					throw new InferError(
 						'The pooled training resource lacks a backward engine required for a finetune job.',
 						{ code: 'ARGUMENT', context: { job: input.job } },
 					)
@@ -107,7 +107,7 @@ export function createTrainQueue(
 			if (input.job === 'trace') {
 				const backbone = input.options.backbone ?? resource.backbone
 				if (backbone === undefined) {
-					throw new LearnError(
+					throw new InferError(
 						'The pooled training resource lacks a backbone required for a trace job.',
 						{ code: 'ARGUMENT', context: { job: input.job } },
 					)
@@ -117,7 +117,7 @@ export function createTrainQueue(
 			}
 			if (input.job === 'sections') {
 				if (resource.backward === undefined) {
-					throw new LearnError(
+					throw new InferError(
 						'The pooled training resource lacks a backward engine required for a sections job.',
 						{ code: 'ARGUMENT', context: { job: input.job } },
 					)

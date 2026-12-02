@@ -2,11 +2,11 @@ import {
 	createBackbone,
 	createSerialExecutor,
 	digestBytes,
-	isLearnError,
+	isInferError,
 	MemorySource,
 	readSafetensors,
-} from '@orkestrel/learn'
-import { createFileSource } from '@orkestrel/learn/server'
+} from '@orkestrel/infer'
+import { createFileSource } from '@orkestrel/infer/server'
 import { captureProduction, requireValue } from '@orkestrel/test'
 import { createScratch } from '@orkestrel/test/server'
 import {
@@ -73,13 +73,13 @@ describe('readRowFile', () => {
 		try {
 			const path = scratch.write('wrong.ndjson', '{"state":"s","label":"l","id":1}\n')
 			const wrong: unknown = await readRowFile(path).catch((caught: unknown) => caught)
-			expect(isLearnError(wrong) && wrong.code).toBe('FORMAT')
+			expect(isInferError(wrong) && wrong.code).toBe('FORMAT')
 			const absent = join(scratch.path, 'absent.ndjson')
 			const missing: unknown = await readRowFile(absent).catch((caught: unknown) => caught)
 			expect(missing).toMatchObject({ code: 'ENOENT' })
 			const signal = AbortSignal.abort()
 			const aborted: unknown = await readRowFile(path, signal).catch((caught: unknown) => caught)
-			expect(isLearnError(aborted) && aborted.code).toBe('ABORT')
+			expect(isInferError(aborted) && aborted.code).toBe('ABORT')
 		} finally {
 			scratch.destroy()
 		}

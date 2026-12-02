@@ -1,4 +1,4 @@
-import { createBackbone, createSerialExecutor, MemorySource } from '@orkestrel/learn'
+import { createBackbone, createSerialExecutor, MemorySource } from '@orkestrel/infer'
 import { captureProduction, createRecorder, requireValue } from '@orkestrel/test'
 import { createWorker } from '@orkestrel/worker'
 import type { TrainQueueResource } from '@src/core'

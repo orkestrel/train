@@ -1,6 +1,6 @@
-import type { ThreadHostInterface } from '@orkestrel/learn'
-import { createBackbone, createSerialExecutor, digestBytes, MemorySource } from '@orkestrel/learn'
-import { createNodeThreadHost } from '@orkestrel/learn/server'
+import type { ThreadHostInterface } from '@orkestrel/infer'
+import { createBackbone, createSerialExecutor, digestBytes, MemorySource } from '@orkestrel/infer'
+import { createNodeThreadHost } from '@orkestrel/infer/server'
 import {
 	captureProduction,
 	createRecorder,

@@ -1,6 +1,6 @@
 import type { StudyHeadroomReport } from './types.ts'
-import { createBackbone, createThreadExecutor } from '@orkestrel/learn'
-import { createFileSource, createNodeThreadHost } from '@orkestrel/learn/server'
+import { createBackbone, createThreadExecutor } from '@orkestrel/infer'
+import { createFileSource, createNodeThreadHost } from '@orkestrel/infer/server'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'

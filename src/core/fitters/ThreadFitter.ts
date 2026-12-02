@@ -1,6 +1,6 @@
-import type { HeadWeights, ThreadHostInterface } from '@orkestrel/learn'
+import type { HeadWeights, ThreadHostInterface } from '@orkestrel/infer'
 import type { FitJob, FitSetup, FitterContext, FitterInterface } from '../types.js'
-import { checkSignal, LearnError, yieldTurn } from '@orkestrel/learn'
+import { checkSignal, InferError, yieldTurn } from '@orkestrel/infer'
 import { FIT_BATCH, FIT_PROGRAM, FIT_SLICE, FIT_SLOTS } from '../constants.js'
 import { buildFitSetup, checkFitJobs, checkFitterContext, readFitWeights } from '../helpers.js'
 
@@ -49,7 +49,7 @@ export class ThreadFitter implements FitterInterface {
 	 */
 	constructor(host: ThreadHostInterface) {
 		if (typeof SharedArrayBuffer !== 'function') {
-			throw new LearnError(
+			throw new InferError(
 				'A thread fitter shares its rows with the workers through a SharedArrayBuffer, which this host lacks; on a page, serve the document with Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp, or fit without threads.',
 				{ code: 'HOST' },
 			)
@@ -65,10 +65,10 @@ export class ThreadFitter implements FitterInterface {
 	 */
 	async start(context: FitterContext, signal?: AbortSignal): Promise<void> {
 		if (this.#destroyed) {
-			throw new LearnError('The fitter has been destroyed.', { code: 'DESTROYED' })
+			throw new InferError('The fitter has been destroyed.', { code: 'DESTROYED' })
 		}
 		if (this.#setup !== undefined) {
-			throw new LearnError('The fitter has already started; destroy it and create another.', {
+			throw new InferError('The fitter has already started; destroy it and create another.', {
 				code: 'ARGUMENT',
 			})
 		}
@@ -90,20 +90,20 @@ export class ThreadFitter implements FitterInterface {
 		const setup = this.#setup
 		if (setup === undefined) {
 			throw this.#destroyed
-				? new LearnError('The fitter has been destroyed.', { code: 'DESTROYED' })
-				: new LearnError('The fitter has not started; start it with the rows its jobs read.', {
+				? new InferError('The fitter has been destroyed.', { code: 'DESTROYED' })
+				: new InferError('The fitter has not started; start it with the rows its jobs read.', {
 						code: 'ARGUMENT',
 					})
 		}
 		const control = new Int32Array(setup.control)
 		if (Atomics.load(control, FIT_SLOTS.ready) < this.#host.size) {
-			throw new LearnError(
+			throw new InferError(
 				'Not every worker of the thread fitter is running, because its start failed; destroy it and create another.',
 				{ code: 'THREAD' },
 			)
 		}
 		if (Atomics.load(control, FIT_SLOTS.halt) !== 0) {
-			throw new LearnError(
+			throw new InferError(
 				'The thread fitter halted its workers after an abort or a failed job; destroy it and create another.',
 				{ code: 'THREAD' },
 			)
@@ -157,7 +157,7 @@ export class ThreadFitter implements FitterInterface {
 			const units = new Uint16Array(setup.message)
 			const end = units.indexOf(0)
 			const text = String.fromCharCode(...units.subarray(0, end < 0 ? units.length : end))
-			throw new LearnError(`Fit job ${first + fault - 1} threw on a worker thread: ${text}`, {
+			throw new InferError(`Fit job ${first + fault - 1} threw on a worker thread: ${text}`, {
 				code: 'THREAD',
 				context: { job: first + fault - 1 },
 			})

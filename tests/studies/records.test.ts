@@ -1,7 +1,7 @@
 import type { TrainerSettings } from '@orkestrel/train'
 import { isRecord, parseJSON } from '@orkestrel/contract'
-import { createBackbone, createThreadExecutor, isLearnError } from '@orkestrel/learn'
-import { createFileSource, createNodeThreadHost } from '@orkestrel/learn/server'
+import { createBackbone, createThreadExecutor, isInferError } from '@orkestrel/infer'
+import { createFileSource, createNodeThreadHost } from '@orkestrel/infer/server'
 import { captureError } from '@orkestrel/test'
 import {
 	assignFolds,
@@ -121,7 +121,7 @@ describe('Claim C14 sealed studies/records baseline and side-package isolation',
 				digest: '0'.repeat(64),
 			}),
 		)
-		expect(isLearnError(badProvenanceError) && badProvenanceError.code).toBe('ARGUMENT')
+		expect(isInferError(badProvenanceError) && badProvenanceError.code).toBe('ARGUMENT')
 
 		// Group-preserving fold assignment holds across combined train domains, held-out test, and keep.
 		const trainRows = STUDY_RECORDS_TRAIN_DOMAINS.flatMap((domain) => bundle.rowsByDomain[domain])
@@ -136,7 +136,7 @@ describe('Claim C14 sealed studies/records baseline and side-package isolation',
 		const leakError = captureError(() =>
 			checkFolds(leakedAssignment, trainStrata, FOLD_SETTINGS, trainGroups),
 		)
-		expect(isLearnError(leakError) && leakError.code).toBe('ARGUMENT')
+		expect(isInferError(leakError) && leakError.code).toBe('ARGUMENT')
 
 		// Keep domain `permit` meets N >= 160 and countFlips 0-flip bound <= 0.01875.
 		const permitRows = bundle.rowsByDomain.permit

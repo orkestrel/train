@@ -5,7 +5,7 @@ import type {
 	MergeSafetensorsOptions,
 	TrainerRow,
 } from '@src/core'
-import { checkSignal } from '@orkestrel/learn'
+import { checkSignal } from '@orkestrel/infer'
 import {
 	computeHeadName,
 	mergeGGUF,
@@ -48,7 +48,7 @@ export async function readRowFile(
  * Writes a head file into a directory under its content name, and returns its path.
  *
  * @remarks
- * The name is `computeHeadName` of the bytes, the digest learn's head reports, so writing the same
+ * The name is `computeHeadName` of the bytes, the digest `@orkestrel/infer`'s head reports, so writing the same
  * head twice leaves one file. The bytes go to a fresh temporary file beside it that is then renamed
  * over the name, so a reader never sees a partial head; on a failure the temporary file is removed and
  * the write's failure rethrown, never one from that removal. Rejects with the file system's error when

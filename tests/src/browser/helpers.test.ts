@@ -2,10 +2,10 @@ import {
 	createBackbone,
 	createSerialExecutor,
 	digestBytes,
-	isLearnError,
+	isInferError,
 	MemorySource,
 	readSafetensors,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import { captureProduction, requireValue } from '@orkestrel/test'
 import {
 	buildByteStream,
@@ -67,7 +67,7 @@ describe('readStreamText', () => {
 		const pending = readStreamText(stream, controller.signal).catch((caught: unknown) => caught)
 		controller.abort()
 		const error: unknown = await pending
-		expect(isLearnError(error) && error.code).toBe('ABORT')
+		expect(isInferError(error) && error.code).toBe('ABORT')
 	})
 })
 
@@ -80,12 +80,12 @@ describe('readRowStream', () => {
 	it('refuses a record that is not a row, and an aborted read', async () => {
 		const wrong = new Blob(['{"state":"s","label":"l","id":1}\n'])
 		const refused: unknown = await readRowStream(wrong).catch((caught: unknown) => caught)
-		expect(isLearnError(refused) && refused.code).toBe('FORMAT')
+		expect(isInferError(refused) && refused.code).toBe('FORMAT')
 		const signal = AbortSignal.abort()
 		const aborted: unknown = await readRowStream(new Blob([text]), signal).catch(
 			(caught: unknown) => caught,
 		)
-		expect(isLearnError(aborted) && aborted.code).toBe('ABORT')
+		expect(isInferError(aborted) && aborted.code).toBe('ABORT')
 	})
 
 	it('reads CSV training rows uniformly in Chromium through readTrainerCSV', async () => {

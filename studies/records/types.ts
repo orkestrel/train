@@ -1,6 +1,6 @@
 import type { LogicalDefinition } from '@orkestrel/reason'
 import type { Glossary } from '@orkestrel/interpret'
-import type { Digest } from '@orkestrel/learn'
+import type { Digest } from '@orkestrel/infer'
 import type { RowProvenance } from '@orkestrel/train'
 
 /** Names the split a study domain belongs to: training, held-out test, or regression keep. */

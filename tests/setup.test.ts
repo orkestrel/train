@@ -4,13 +4,13 @@ import {
 	createBackbone,
 	createSerialExecutor,
 	importBase,
-	isLearnError,
-	LearnError,
+	isInferError,
+	InferError,
 	MemorySource,
 	readArchitecture,
 	readGGUF,
 	readGGUFHeader,
-} from '@orkestrel/learn'
+} from '@orkestrel/infer'
 import { captureProduction, createRecorder } from '@orkestrel/test'
 import { buildFeatureMatrix, FIT_RATE, isCheckpoint, readSafetensorsHeader } from '@src/core'
 import { describe, expect, it } from 'vitest'
@@ -98,7 +98,7 @@ describe('createTableBackbone', () => {
 	it('refuses a state the table lacks', async () => {
 		const backbone = createTableBackbone([['a', Float32Array.of(1)]])
 		const error: unknown = await backbone.embed([122], 1).catch((caught: unknown) => caught)
-		expect(isLearnError(error) && error.code === 'ARGUMENT').toBe(true)
+		expect(isInferError(error) && error.code === 'ARGUMENT').toBe(true)
 	})
 
 	it('names no end token and gives each token the UTF-8 bytes of its character', () => {
@@ -122,7 +122,7 @@ describe('createTableBackbone', () => {
 		expect(outcomes.map((outcome) => extractCode(outcome))).toStrictEqual(['FORMAT', 'FORMAT'])
 		const messages = outcomes.map(
 			(outcome) =>
-				outcome.status === 'rejected' && isLearnError(outcome.reason) && outcome.reason.message,
+				outcome.status === 'rejected' && isInferError(outcome.reason) && outcome.reason.message,
 		)
 		expect(messages).toStrictEqual([TABLE_REFUSAL, TABLE_REFUSAL])
 	})
@@ -322,7 +322,7 @@ describe('createInertHost', () => {
 
 describe('extractCode', () => {
 	it('reads the code of a learn refusal, and nothing from any other outcome', async () => {
-		const refusal = new LearnError('Refused.', { code: 'THREAD' })
+		const refusal = new InferError('Refused.', { code: 'THREAD' })
 		const refused = await captureProduction(() => Promise.reject(refusal))
 		const plain = await captureProduction(() => Promise.reject(new Error('plain')))
 		const kept = await captureProduction(() => Promise.resolve(7))

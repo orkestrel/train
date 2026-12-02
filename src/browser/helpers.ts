@@ -5,7 +5,7 @@ import type {
 	MergeSafetensorsOptions,
 	TrainerRow,
 } from '@src/core'
-import { checkSignal, digestBytes, MemorySource } from '@orkestrel/learn'
+import { checkSignal, digestBytes, MemorySource } from '@orkestrel/infer'
 import {
 	checkCheckpointId,
 	CHECKPOINT_FILE_EXTENSION,
@@ -86,7 +86,7 @@ export async function readRowStream(
  * Builds the `File` a page hands back for a head file, named by its content.
  *
  * @remarks
- * The name is `computeHeadName` of the bytes, the digest learn's head reports, and the type is
+ * The name is `computeHeadName` of the bytes, the digest `@orkestrel/infer`'s head reports, and the type is
  * `HEAD_FILE_TYPE`. A page can store it or offer it for download through an object URL.
  *
  * @param bytes - The head file's bytes

@@ -1,7 +1,7 @@
 import type { CheckpointEntry, CheckpointStoreInterface } from '@src/core'
 import type { FileCheckpointStoreOptions } from '../types.js'
 import { isCodedError, isRecord, isString, isUint8Array } from '@orkestrel/contract'
-import { checkSignal, LearnError } from '@orkestrel/learn'
+import { checkSignal, InferError } from '@orkestrel/infer'
 import { checkCheckpointId, CHECKPOINT_FILE_EXTENSION, isCheckpointId } from '@src/core'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -40,7 +40,7 @@ export class FileCheckpointStore implements CheckpointStoreInterface {
 			!isString(options.directory) ||
 			options.directory.trim().length === 0
 		) {
-			throw new LearnError(
+			throw new InferError(
 				'A file checkpoint store requires a non-empty directory path in options.directory.',
 				{ code: 'ARGUMENT' },
 			)
@@ -57,7 +57,7 @@ export class FileCheckpointStore implements CheckpointStoreInterface {
 	async save(entry: CheckpointEntry, signal?: AbortSignal): Promise<void> {
 		checkSignal(signal, 'The checkpoint save')
 		if (!isRecord(entry) || !isUint8Array(entry['bytes'])) {
-			throw new LearnError('A checkpoint entry requires a valid id and Uint8Array bytes.', {
+			throw new InferError('A checkpoint entry requires a valid id and Uint8Array bytes.', {
 				code: 'ARGUMENT',
 			})
 		}

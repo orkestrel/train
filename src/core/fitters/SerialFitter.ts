@@ -1,6 +1,6 @@
-import type { HeadWeights } from '@orkestrel/learn'
+import type { HeadWeights } from '@orkestrel/infer'
 import type { AdamState, FitJob, FitTask, FitterContext, FitterInterface } from '../types.js'
-import { checkSignal, LearnError, yieldTurn } from '@orkestrel/learn'
+import { checkSignal, InferError, yieldTurn } from '@orkestrel/infer'
 import { FIT_RATE, FIT_STEPS } from '../constants.js'
 import {
 	buildFeatureMatrix,
@@ -48,10 +48,10 @@ export class SerialFitter implements FitterInterface {
 	 */
 	async start(context: FitterContext, signal?: AbortSignal): Promise<void> {
 		if (this.#destroyed) {
-			throw new LearnError('The fitter has been destroyed.', { code: 'DESTROYED' })
+			throw new InferError('The fitter has been destroyed.', { code: 'DESTROYED' })
 		}
 		if (this.#context !== undefined) {
-			throw new LearnError('The fitter has already started; destroy it and create another.', {
+			throw new InferError('The fitter has already started; destroy it and create another.', {
 				code: 'ARGUMENT',
 			})
 		}
@@ -75,8 +75,8 @@ export class SerialFitter implements FitterInterface {
 		const context = this.#context
 		if (context === undefined) {
 			throw this.#destroyed
-				? new LearnError('The fitter has been destroyed.', { code: 'DESTROYED' })
-				: new LearnError('The fitter has not started; start it with the rows its jobs read.', {
+				? new InferError('The fitter has been destroyed.', { code: 'DESTROYED' })
+				: new InferError('The fitter has not started; start it with the rows its jobs read.', {
 						code: 'ARGUMENT',
 					})
 		}

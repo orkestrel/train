@@ -32,6 +32,7 @@ const optimizeDeps = {
 		'@orkestrel/ndjson',
 		'@orkestrel/template',
 		'@orkestrel/worker',
+		'@orkestrel/infer/browser',
 	],
 }
 

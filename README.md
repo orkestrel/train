@@ -13,8 +13,8 @@ GGUF LoRA adapters (`mode: 'adapter'`) and full-rank `Section` patches (`mode: '
 block rotation), converts adapters to and from Hugging Face PEFT safetensors (`ggufToPEFT` /
 `peftToGGUF`), streams merged checkpoints (`mergeGGUF` `Q8_0`/`Q4_K`/`BF16`/`F32` and
 `mergeSafetensors`), provides resumable GGUF v3 checkpoints (`FileCheckpointStore` and
-`IndexedDBCheckpointStore`), traces head errors and rankable sections (`traceHead` /
-`traceSections`), refits heads (`refitTracedHead`), calibrates adapter scales (`calibrateAdapter`),
+`IndexedDBCheckpointStore`), traces head errors, rankable sections, and negative flips (`traceHead` /
+`traceSections` / `countFlips`), refits heads (`refitTracedHead`), calibrates adapter scales (`calibrateAdapter`),
 combines adapters (`combineAdapters`), and diffs weights (`diffWeights`). `@orkestrel/train` runs on
 any host, `@orkestrel/train/server` adds Node worker fitting and file checkpointing/merges, and
 `@orkestrel/train/browser` adds Chromium WebGPU `GraphicsBackward` training, IndexedDB checkpoints,

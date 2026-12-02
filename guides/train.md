@@ -873,7 +873,7 @@ streaming merge (Claims `S4-C5` and `S4-C6`):
   WebGPU-trained adapter and section artifacts offline in Chromium within `<= 1e-4` logit difference
   and preserve unchanged tensors at zero scale.
 
-The sealed `studies/records/` pipeline in [`tests/studies/step4.test.ts`](../tests/studies/step4.test.ts)
+The sealed `studies/records/` pipeline in [`tests/services/ollama/finetune.test.ts`](../tests/services/ollama/finetune.test.ts)
 verifies `studies/records/seal.json` SHA-256 `a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3`
 intact, trains strictly on `berth`, `loan`, and `lease` rows passing `checkRowProvenance`, and holds
 out `shipment.jsonl` (all `40 / 40` verdicts and all `40 / 40` rewords) and `permit.jsonl`

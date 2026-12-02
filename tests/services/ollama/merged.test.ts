@@ -19,7 +19,7 @@ const RSS_CEILING_BYTES = 512 * 1024 * 1024
 const GGUF_RSS_DELTA_CEILING_BYTES = 150 * 1024 * 1024
 const QWEN35_Q80_SIZE_CEILING_BYTES = 825 * 1024 * 1024
 
-describe('Claim C8 live Ollama 0.40.19 merged GGUF serving', () => {
+describe('live Ollama merged GGUF serving', () => {
 	const handles: Array<Awaited<ReturnType<typeof startIsolatedOllama>>> = []
 
 	beforeAll(async () => {
@@ -32,7 +32,7 @@ describe('Claim C8 live Ollama 0.40.19 merged GGUF serving', () => {
 		}
 	}, 30_000)
 
-	it('serves F32, Q8_0, and Q4_K merged Qwen3.5-0.8B within 1.02x Q8_0 size, under 150 MiB RSS delta and 512 MiB total RSS, matching learn dynamic Backbone + Adapter', async () => {
+	it('serves F32, Q8_0, and Q4_K merged Qwen3.5-0.8B within 1.02x Q8_0 size, under 150 MiB RSS delta and 512 MiB total RSS, matching infer dynamic Backbone + Adapter', async () => {
 		const [daemon] = handles
 		if (daemon === undefined) throw new Error('Isolated Ollama daemon was not started.')
 		const scratch = createScratch()

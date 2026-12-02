@@ -44,7 +44,7 @@ const FOLD_SETTINGS: TrainerSettings = Object.freeze({
 	penalties: [0.1],
 })
 
-describe('Claim C14 sealed studies/records baseline and side-package isolation', () => {
+describe('sealed studies/records baseline and side-package isolation', () => {
 	it('reproduces every sealed JSONL SHA-256 and manifest digest bit-for-bit from the deterministic generator', () => {
 		const seal = readStudySealManifest(RECORDS_DIR)
 		const regenerated = generateStudyRecordsBundle(seal.seed)

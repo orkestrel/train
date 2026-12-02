@@ -62,8 +62,8 @@ import { dirname, join } from 'node:path'
 import { chromium } from 'playwright'
 import { createServer as createViteServer } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { StudyPromptSpec, StudyRecordRow } from '../../studies/records/index.ts'
-import { resolveBrowser, resolvePinnedBrowser } from '../../configs/browsers.js'
+import type { StudyPromptSpec, StudyRecordRow } from '../../../studies/records/index.ts'
+import { resolveBrowser, resolvePinnedBrowser } from '../../../configs/browsers.js'
 import {
 	computeStudyWordOverlap,
 	generateStudyRecordsBundle,
@@ -80,9 +80,9 @@ import {
 	STUDY_RECORDS_TRAIN_DOMAINS,
 	STUDY_RECORDS_VERDICT_MAX_TOKENS,
 	verifyStudySeal,
-} from '../../studies/records/index.ts'
-import { srcBrowser } from '../../vite.config.js'
-import { computeCosine, viewBytes } from '../setup.js'
+} from '../../../studies/records/index.ts'
+import { srcBrowser } from '../../../vite.config.js'
+import { computeCosine, viewBytes } from '../../setup.js'
 import {
 	computeFileSHA256,
 	findEphemeralLoopbackPort,
@@ -93,7 +93,7 @@ import {
 	resolveSmolLM2Q4KMPath,
 	startIsolatedOllama,
 	TRAIN_WORKSPACE_ROOT,
-} from '../setupOllama.js'
+} from '../../setupOllama.js'
 
 const RECORDS_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/records')
 const SEAL_DIGEST = 'a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3'
@@ -603,7 +603,7 @@ async function openStudyWebGpuSession(): Promise<StudyWebGpuSession> {
 		configFile: false,
 		root: TRAIN_WORKSPACE_ROOT,
 		...(project.resolve === undefined ? {} : { resolve: project.resolve }),
-		...(project.optimizeDeps === undefined ? {} : { optimizeDeps: project.optimizeDeps }),
+		optimizeDeps: { ...(project.optimizeDeps ?? {}), noDiscovery: true },
 		publicDir: false,
 		cacheDir: join(TRAIN_WORKSPACE_ROOT, 'tmp/harness-vite'),
 		logLevel: 'error',
@@ -642,7 +642,7 @@ async function openStudyWebGpuSession(): Promise<StudyWebGpuSession> {
 	})
 	const page: Page = await browser.newPage()
 	page.on('pageerror', (error) => {
-		console.error('[step4:pageerror]', error.message)
+		console.error('[finetune:pageerror]', error.message)
 	})
 	await page.goto(`${viteOrigin}/`, { waitUntil: 'load' })
 	await page.waitForFunction('globalThis.studyGpuReady === true', undefined, { timeout: 60_000 })
@@ -1166,7 +1166,7 @@ function loadSmolLM2BF16Bytes(): Uint8Array<ArrayBuffer> {
 	)
 }
 
-describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => {
+describe('sealed fine-tuning pipeline and four-runtime interop', () => {
 	const daemonHandles: Array<Awaited<ReturnType<typeof startIsolatedOllama>>> = []
 	const gpuHandles: StudyWebGpuSession[] = []
 
@@ -1184,7 +1184,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 		}
 	}, 30_000)
 
-	it('proves seal integrity, O(L) traceHead speedup, refitTracedHead on lease, and traceSections block ranking (S4-C8)', async () => {
+	it('proves seal integrity, O(L) traceHead speedup, refitTracedHead on lease, and traceSections block ranking', async () => {
 		const [gpu] = gpuHandles
 		if (gpu === undefined) throw new Error('WebGPU study session was not started.')
 		const seal = readStudySealManifest(RECORDS_DIR)
@@ -1302,7 +1302,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			}
 
 			console.info(
-				'[step4:s4-c8]',
+				'[finetune:s4-c8]',
 				JSON.stringify({
 					seal: seal.digest,
 					traceTokens: traceTokens.length,
@@ -1330,7 +1330,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 		}
 	}, 240_000)
 
-	it('calibrates a held-fold adapter with zero copies and zero leaks and records BF16 vs Q8_0 vs Q4_K_M shifts (S4-C9)', async () => {
+	it('calibrates a held-fold adapter with zero copies and zero leaks and records BF16 vs Q8_0 vs Q4_K_M shifts', async () => {
 		const [gpu] = gpuHandles
 		if (gpu === undefined) throw new Error('WebGPU study session was not started.')
 		const seal = readStudySealManifest(RECORDS_DIR)
@@ -1519,7 +1519,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			expect(adaptedRewordQ80.meanOverlap).toBeGreaterThan(baseRewordQ80.meanOverlap)
 
 			console.info(
-				'[step4:s4-c9]',
+				'[finetune:s4-c9]',
 				JSON.stringify({
 					foldTrainMs: foldFit.trainMs,
 					selectedScale: calibrated.scale,
@@ -1564,7 +1564,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 		}
 	}, 300_000)
 
-	it('beats headroom on sealed SmolLM2-135M q8_0 adapter and section fits with four-runtime interop (S4-C10, S4-C11, S4-C16)', async () => {
+	it('beats headroom on sealed SmolLM2-135M q8_0 adapter and section fits with four-runtime interop', async () => {
 		const [daemon] = daemonHandles
 		const [gpu] = gpuHandles
 		if (daemon === undefined || gpu === undefined) {
@@ -1604,7 +1604,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			verdicts: permitVerdicts,
 		})
 		console.info(
-			'[step4:smollm2:base]',
+			'[finetune:smollm2:base]',
 			JSON.stringify({
 				sliceVerdict: baseSlice.verdictAccuracy,
 				sliceParseable: baseSlice.verdictParseableRate,
@@ -1658,7 +1658,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			after: adapterPermit.verdictPredictions,
 		})
 		console.info(
-			'[step4:smollm2:adapter]',
+			'[finetune:smollm2:adapter]',
 			JSON.stringify({
 				trainMs: adapterRun.trainMs,
 				sliceVerdict: adapterSlice.verdictAccuracy,
@@ -1732,7 +1732,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			after: sectionPermit.verdictPredictions,
 		})
 		console.info(
-			'[step4:smollm2:section]',
+			'[finetune:smollm2:section]',
 			JSON.stringify({
 				trainMs: sectionRun.trainMs,
 				sliceVerdict: sectionSlice.verdictAccuracy,
@@ -1933,7 +1933,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 				expect(combinedShip.rewordMeanOverlap).toBeGreaterThan(baseShip.rewordMeanOverlap)
 
 				console.info(
-					'[step4:smollm2]',
+					'[finetune:smollm2]',
 					JSON.stringify({
 						adapterTrainMs: adapterRun.trainMs,
 						sectionTrainMs: sectionRun.trainMs,
@@ -2000,7 +2000,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 		}
 	}, 600_000)
 
-	it('beats headroom on sealed Qwen3.5-0.8B q8_0 adapter and section fits with zero permit flips and four-runtime interop (S4-C10, S4-C11, S4-C16)', async () => {
+	it('beats headroom on sealed Qwen3.5-0.8B q8_0 adapter and section fits with zero permit flips and four-runtime interop', async () => {
 		const [daemon] = daemonHandles
 		const [gpu] = gpuHandles
 		if (daemon === undefined || gpu === undefined) {
@@ -2047,7 +2047,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			verdicts: permitVerdicts,
 		})
 		console.info(
-			'[step4:qwen35:base]',
+			'[finetune:qwen35:base]',
 			JSON.stringify({
 				sliceVerdict: baseSlice.verdictAccuracy,
 				sliceReword: baseSlice.rewordMeanOverlap,
@@ -2073,7 +2073,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			loop: { epochs: 4, batch: 4, steps: 32, segment: 64, limit: 256, seed: seal.seed },
 		})
 		console.info(
-			'[step4:qwen35:verdictFit]',
+			'[finetune:qwen35:verdictFit]',
 			JSON.stringify({ trainMs: verdictRun.trainMs, lastLoss: verdictRun.lastLoss }),
 		)
 		const rewordRun = await gpu.finetune({
@@ -2089,7 +2089,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			loop: { epochs: 2, batch: 4, steps: 8, segment: 64, limit: 256, seed: seal.seed + 1 },
 		})
 		console.info(
-			'[step4:qwen35:rewordFit]',
+			'[finetune:qwen35:rewordFit]',
 			JSON.stringify({ trainMs: rewordRun.trainMs, lastLoss: rewordRun.lastLoss }),
 		)
 
@@ -2132,7 +2132,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			after: adapterPermit.verdictPredictions,
 		})
 		console.info(
-			'[step4:qwen35:adapter]',
+			'[finetune:qwen35:adapter]',
 			JSON.stringify({
 				verdictTrainMs: verdictRun.trainMs,
 				rewordTrainMs: rewordRun.trainMs,
@@ -2210,7 +2210,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			after: sectionPermit.verdictPredictions,
 		})
 		console.info(
-			'[step4:qwen35:section]',
+			'[finetune:qwen35:section]',
 			JSON.stringify({
 				sectionTrainMs: sectionRun.trainMs,
 				sliceVerdict: sectionSlice.verdictAccuracy,
@@ -2345,7 +2345,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 				expect(buildAdapterGGUF(trainedAdapter)).toStrictEqual(trainedAdapterBytes)
 
 				console.info(
-					'[step4:qwen35]',
+					'[finetune:qwen35]',
 					JSON.stringify({
 						verdictTrainMs: verdictRun.trainMs,
 						rewordTrainMs: rewordRun.trainMs,

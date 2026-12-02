@@ -179,6 +179,8 @@ export class Finetuner implements FinetunerInterface {
 		let epochTokens = 0
 		for (let stepOffset = 0; stepOffset < remainingSteps; stepOffset += 1) {
 			checkSignal(signal, 'The fine-tuning')
+			const metered = this.#emitter.count('metric') > 0
+			const begun = metered ? performance.now() : 0
 			const [batch, epochFinished] = this.#drawBatch(trainIndices, settings.loop.batch)
 			await this.#backward.zero()
 			let batchLossWeighted = 0
@@ -188,7 +190,11 @@ export class Finetuner implements FinetunerInterface {
 				const rowIndex = batch[slot]
 				const span = rowIndex === undefined ? undefined : spans[rowIndex]
 				if (span === undefined) continue
+				const accumulating = metered ? performance.now() : 0
 				const reading = await this.#backward.accumulate(span, signal)
+				if (metered) {
+					this.#emitter.emit('metric', 'accumulate', performance.now() - accumulating)
+				}
 				batchLossWeighted += reading.loss * reading.count
 				batchTokens += reading.count
 			}
@@ -201,6 +207,7 @@ export class Finetuner implements FinetunerInterface {
 				settings.optimizer.warmup,
 				settings.optimizer.schedule,
 			)
+			const updating = metered ? performance.now() : 0
 			const norm = await this.#backward.step(
 				{
 					step: nextStep,
@@ -214,6 +221,14 @@ export class Finetuner implements FinetunerInterface {
 				},
 				signal,
 			)
+			if (metered) {
+				const interval = settings.section?.interval
+				const rotates =
+					settings.mode === 'section' && interval !== undefined && nextStep % interval === 0
+				const finished = performance.now()
+				this.#emitter.emit('metric', rotates ? 'rotation' : 'update', finished - updating)
+				this.#emitter.emit('metric', 'step', finished - begun)
+			}
 			this.#step = nextStep
 			const stepLoss = batchTokens > 0 ? batchLossWeighted / batchTokens : 0
 			totalLossWeighted += batchLossWeighted

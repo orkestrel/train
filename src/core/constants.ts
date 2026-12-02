@@ -952,6 +952,16 @@ export const FINETUNER_LIMIT = 2048
 export const FINETUNER_SEED = 0
 
 /**
+ * Lists every boundary timing metric name emitted by `Finetuner`, in milliseconds.
+ *
+ * @example
+ * ```ts
+ * TRAIN_METRICS.includes('step') // true
+ * ```
+ */
+export const TRAIN_METRICS = Object.freeze(['step', 'accumulate', 'update', 'rotation'] as const)
+
+/**
  * Holds the `general.type` value written into every GGUF v3 section patch file.
  *
  * @example

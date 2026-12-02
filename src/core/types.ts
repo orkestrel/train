@@ -23,6 +23,7 @@ import type {
 	TokenizerInterface,
 	TokenSpan,
 } from '@orkestrel/infer'
+import type { TRAIN_METRICS } from './constants.js'
 import type { PoolOptions } from '@orkestrel/pool'
 import type { QueueEventMap, QueueStoreInterface } from '@orkestrel/queue'
 import type {
@@ -1939,6 +1940,16 @@ export interface FinetunerSettings {
 }
 
 /**
+ * Names one runtime boundary timing emitted by `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * const name: TrainMetricName = 'update'
+ * ```
+ */
+export type TrainMetricName = (typeof TRAIN_METRICS)[number]
+
+/**
  * Carries the payload emitted when a `Finetuner` starts or resumes execution.
  *
  * @example
@@ -2039,6 +2050,8 @@ export type FinetunerEventMap = {
 	readonly checkpoint: readonly [event: FinetunerCheckpointEvent]
 	/** Emitted once after export completes. */
 	readonly done: readonly [result: FinetunerResult]
+	/** Emitted, while a listener holds it, with one boundary timing in milliseconds. */
+	readonly metric: readonly [name: TrainMetricName, value: number]
 }
 
 /**

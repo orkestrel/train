@@ -1,5 +1,10 @@
 import type { AdapterOptions, SectionOptions } from '@orkestrel/infer'
-import type { FinetuneRow, FinetunerCheckpointEvent, FinetunerStepEvent } from '@src/core'
+import type {
+	FinetuneRow,
+	FinetunerCheckpointEvent,
+	FinetunerStepEvent,
+	TrainMetricName,
+} from '@src/core'
 import {
 	ChatTemplate,
 	digestBytes,
@@ -10,7 +15,13 @@ import {
 } from '@orkestrel/infer'
 import { compileTemplate } from '@orkestrel/template'
 import { captureError, captureProduction, createRecorder, requireValue } from '@orkestrel/test'
-import { buildCheckpointGGUF, Finetuner, readCheckpointGGUF, readSectionGGUF } from '@src/core'
+import {
+	buildCheckpointGGUF,
+	Finetuner,
+	readCheckpointGGUF,
+	readSectionGGUF,
+	TRAIN_METRICS,
+} from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
 	buildFinetuneRows,
@@ -597,4 +608,80 @@ describe('Finetuner', () => {
 			}
 		},
 	)
+
+	it('emits every boundary metric name with a finite non-negative value in a LISA section run', async () => {
+		const handle = await createKernelBackwardHandle(buildTinyBase())
+		try {
+			const names: TrainMetricName[] = []
+			const values: number[] = []
+			const finetuner = new Finetuner({
+				mode: 'section',
+				backward: handle.backward,
+				tokenizer: handle.tokenizer,
+				architecture: handle.architecture,
+				base: handle.base,
+				rows: buildFinetuneRows(4),
+				section: { blocks: 1, interval: 2, targets: ['ffn_down'], norms: true },
+				optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 4, batch: 2, steps: 4, seed: 53 },
+			})
+			finetuner.emitter.on('metric', (name, value) => {
+				names.push(name)
+				values.push(value)
+			})
+			await finetuner.execute()
+			expect(new Set(names)).toStrictEqual(new Set(TRAIN_METRICS))
+			expect(names.filter((name) => name === 'step')).toHaveLength(4)
+			expect(names.filter((name) => name === 'rotation')).toHaveLength(2)
+			expect(names.filter((name) => name === 'update')).toHaveLength(2)
+			expect(names.filter((name) => name === 'accumulate')).toHaveLength(8)
+			expect(values.every((value) => Number.isFinite(value) && value >= 0)).toBe(true)
+		} finally {
+			await handle.destroy()
+		}
+	})
+
+	it('yields bit-identical bytes and history with and without a metric listener', async () => {
+		const baseBytes = buildTinyBase()
+		const metered = await createKernelBackwardHandle(baseBytes)
+		const silent = await createKernelBackwardHandle(baseBytes)
+		try {
+			const rows = buildFinetuneRows(4)
+			const timings: number[] = []
+			const meteredRun = new Finetuner({
+				mode: 'section',
+				backward: metered.backward,
+				tokenizer: metered.tokenizer,
+				architecture: metered.architecture,
+				base: metered.base,
+				rows,
+				section: { blocks: 1, interval: 2, targets: ['ffn_down'], norms: true },
+				optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 4, batch: 2, steps: 4, seed: 53 },
+			})
+			meteredRun.emitter.on('metric', (_name, value) => {
+				timings.push(value)
+			})
+			const silentRun = new Finetuner({
+				mode: 'section',
+				backward: silent.backward,
+				tokenizer: silent.tokenizer,
+				architecture: silent.architecture,
+				base: silent.base,
+				rows,
+				section: { blocks: 1, interval: 2, targets: ['ffn_down'], norms: true },
+				optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 4, batch: 2, steps: 4, seed: 53 },
+			})
+			const withListener = await meteredRun.execute()
+			const withoutListener = await silentRun.execute()
+			expect(timings.length).toBeGreaterThan(0)
+			expect(silentRun.emitter.count('metric')).toBe(0)
+			expect(await digestBytes(withListener.bytes)).toBe(await digestBytes(withoutListener.bytes))
+			expect(withListener.history).toStrictEqual(withoutListener.history)
+		} finally {
+			await metered.destroy()
+			await silent.destroy()
+		}
+	})
 })

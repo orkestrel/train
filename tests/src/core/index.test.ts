@@ -60,6 +60,7 @@ describe('src core entry', () => {
 			'TRAINER_PENALTIES',
 			'TRAINER_REPEATS',
 			'TRAINER_SEED',
+			'TRAIN_METRICS',
 			'ThreadFitter',
 			'Trainer',
 			'addLoRAStrip',

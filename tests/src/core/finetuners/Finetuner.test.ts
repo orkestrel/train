@@ -641,6 +641,68 @@ describe('Finetuner', () => {
 		}
 	})
 
+	it('emits metric names in exact positional order and before each step event', async () => {
+		const handle = await createKernelBackwardHandle(buildTinyBase())
+		try {
+			const trace: string[] = []
+			const finetuner = new Finetuner({
+				mode: 'section',
+				backward: handle.backward,
+				tokenizer: handle.tokenizer,
+				architecture: handle.architecture,
+				base: handle.base,
+				rows: buildFinetuneRows(4),
+				section: { blocks: 1, interval: 2, targets: ['ffn_down'], norms: true },
+				optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 4, batch: 1, steps: 4, seed: 53 },
+			})
+			finetuner.emitter.on('metric', (name) => {
+				trace.push(`metric:${name}`)
+			})
+			finetuner.emitter.on('step', (event) => {
+				trace.push(`step:${event.step}`)
+			})
+			await finetuner.execute()
+			const names = trace
+				.filter((entry) => entry.startsWith('metric:'))
+				.map((entry) => entry.slice(7))
+			expect(names).toStrictEqual([
+				'accumulate',
+				'update',
+				'step',
+				'accumulate',
+				'rotation',
+				'step',
+				'accumulate',
+				'update',
+				'step',
+				'accumulate',
+				'rotation',
+				'step',
+			])
+			expect(trace).toStrictEqual([
+				'metric:accumulate',
+				'metric:update',
+				'metric:step',
+				'step:1',
+				'metric:accumulate',
+				'metric:rotation',
+				'metric:step',
+				'step:2',
+				'metric:accumulate',
+				'metric:update',
+				'metric:step',
+				'step:3',
+				'metric:accumulate',
+				'metric:rotation',
+				'metric:step',
+				'step:4',
+			])
+		} finally {
+			await handle.destroy()
+		}
+	})
+
 	it('yields bit-identical bytes and history with and without a metric listener', async () => {
 		const baseBytes = buildTinyBase()
 		const metered = await createKernelBackwardHandle(baseBytes)

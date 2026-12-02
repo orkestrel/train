@@ -553,6 +553,13 @@ v3 checkpointing every `checkpoint.every` steps, and bit-exact `resume` (`BINDIN
 `base` or `dataset`) work identically on Node (`ThreadBackward` + `FileCheckpointStore`) and offline
 browsers (`KernelBackward` + `IndexedDBCheckpointStore`).
 
+When a listener subscribes to `metric`, `Finetuner` emits boundary timings in milliseconds from
+`TRAIN_METRICS`: `'accumulate'` once per batch example, then `'update'` for the optimizer step or
+`'rotation'` when that step is a section rotation step (`section.interval` divides the step), then
+`'step'` for the whole step. `'rotation'` times the full optimizer step including LISA block
+rotation. Every `metric` event of a step is emitted before its `step` event and before the internal
+step counter advances.
+
 `buildSectionGGUF` and `readSectionGGUF` serialize and reload full-rank section patches
 (`general.type = "patch"`, `orkestrel.patch.version = 1`, `F32`/`BF16`/`Q8_0`) ready for
 `Backbone.section`, while `mergeGGUF` and `mergeSafetensors` merge either `adapter`, `section`, or

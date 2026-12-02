@@ -1302,7 +1302,7 @@ describe('sealed fine-tuning pipeline and four-runtime interop', () => {
 			}
 
 			console.info(
-				'[finetune:s4-c8]',
+				'[finetune qwen35 lora]',
 				JSON.stringify({
 					seal: seal.digest,
 					traceTokens: traceTokens.length,
@@ -1519,7 +1519,7 @@ describe('sealed fine-tuning pipeline and four-runtime interop', () => {
 			expect(adaptedRewordQ80.meanOverlap).toBeGreaterThan(baseRewordQ80.meanOverlap)
 
 			console.info(
-				'[finetune:s4-c9]',
+				'[finetune qwen35 qlora]',
 				JSON.stringify({
 					foldTrainMs: foldFit.trainMs,
 					selectedScale: calibrated.scale,

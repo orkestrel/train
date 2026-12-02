@@ -1,4 +1,4 @@
-// Verifies that the dedicated Ollama executable (`STUDY_OLLAMA`) and the sibling `../learn`
+// Verifies that the dedicated Ollama executable (`STUDY_OLLAMA`) and the sibling `../infer`
 // reference GGUF files exist before any live-service proof runs. Throws loudly when any prerequisite
 // is absent.
 import { existsSync } from 'node:fs'

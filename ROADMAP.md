@@ -7,7 +7,7 @@ The user ruled this sequence on 2026-11-20 as the training half of a finished pa
 the threaded fit, and training rows from Agent's judgments are in place. Every item holds `@orkestrel/infer`'s
 `.orkestrel/learn/tenets.md`.
 
-Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), and Step 4 (`5a2d038`, `VERDICT: PASS`; closing items 2, 3, 4, 5, 8, 11a, 12, and 14 alongside `@orkestrel/infer` items 6, 9, 11, 20a, 22, and the forward/diagnostic portions of item 23) are closed. Closed items leave this file without reusing their numbers. Per `orkestrel-publish` (`../scaffold/.agents/skills/orkestrel-publish/references/release.md:24-26`), committed `package-lock.json` (`f57ba70`) lags `package.json` while the runtime dependency answers `404` on npm; lockfile regeneration and `npm ci` proof land right after `@orkestrel/infer` publishes in Step 5.
+Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step 4 (`5a2d038`, `VERDICT: PASS`; closing items 2, 3, 4, 5, 8, 11a, 12, and 14 alongside `@orkestrel/infer` items 6, 9, 11, 20a, 22, and the forward/diagnostic portions of item 23), and Step 5 (`50da0e7`, `@orkestrel/train@0.0.1` and `@orkestrel/infer@0.0.1` live on npm) are closed. Closed items leave this file without reusing their numbers. Steps **6a–10** cover `0.0.2+`.
 
 - **6.** After items 1 to 3 close, on the user's word and preceded by items 18–21, take an outside dataset in as training rows, FinQA
   first (`@orkestrel/infer`'s `.orkestrel/learn/research/subjective.md`): the provenance line beside each
@@ -39,8 +39,8 @@ Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), and 
   storage (`@orkestrel/infer`'s `.orkestrel/learn/research/ssd-paging.md`), read on a sealed set (`@orkestrel/infer`'s
   `.orkestrel/learn/research/clustering-moe.md`; `3 to 4 hours` after `@orkestrel/infer`'s Step 8 runtime MoE and
   pager foundation lands).
-- **15.** **Tiny custom micro-models (<10M parameters) trained from scratch** (after step 5
-  publication): initialize and train bespoke small task-specific micro-models (<10M parameters)
+- **15.** **Tiny custom micro-models (<10M parameters) trained from scratch** (Step 9, consumer-triggered
+  after `0.0.1`): initialize and train bespoke small task-specific micro-models (<10M parameters)
   from random weights with `AdamW` in pure TypeScript over step 4's backward pass (`Muon` permanently
   excluded on anisotropic inputs per `math-physics-frontiers.md` `P7`), offering both standard `SwiGLU`
   GGUF export and a 6-scalar layerwise `Safe [3/2]` Padé rational activation (`>= 3`-seed equality bar on
@@ -58,18 +58,16 @@ Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), and 
   recipe-choosing / full-model fine-tuning beyond Step 4's LoRA and surgical/LISA `Finetuner` deferred until
   concrete downstream consumer or `<10M` scratch needs trigger them.
 - **18.** **Opt-in seeded stochastic rounding in `Q8_0` `mergeGGUF` & real-model `BF16` LISA re-read**
-  (Step 7, `1 to 1.5 hours`, after `@orkestrel/infer` item `33`): expose `stochastic: true` in `encodeQ80Values` /
+  (Step 7a, `1 to 1.5 hours`, after `@orkestrel/infer` item `33`): expose `stochastic: true` in `encodeQ80Values` /
   `mergeGGUF` (exact zero-delta preservation; removed if nearest already recovers `>= 95%` of `F32` merge gain)
   and re-run Step 4's `SmolLM2-135M` `BF16` LISA fit under `#33` (`>= 0.650` reword, `>= 15/16` prompts);
   keep Track B importance-sampled LISA triggered only if `BF16` `SR` leaves a gap against LoRA.
-- **19.** **Uncancelled Empirical-Fisher `traceSections`** (Step 7, `1.5 to 2 hours`): accumulate per-example
+- **19.** **Uncancelled Empirical-Fisher `traceSections`** (Step 7a, `1.5 to 2 hours`): accumulate per-example
   squared gradient norms `F = sum_i ||g_i||_2^2` alongside `M = ||sum_i g_i||_2^2` and coherence `M / (N * F)`
   in `[0, 1]` inside `traceSections`, eliminating opposite-polarity cancellation with zero stored gradients.
-- **20.** **Anytime betting `e`-process early rejection & Venn–Abers ambiguity width** (Step 7, `2.5 to 3.5 hours`):
+- **20.** **Anytime betting `e`-process early rejection & Venn–Abers ambiguity width** (Step 7a, `2.5 to 3.5 hours`):
   add a sequential betting `e`-process companion to `countFlips` (`calibrateAdapter` `earlyStop: true`, rejecting
   `0.15`-rate bad scales within `<= 40` mean rows while keeping all `160` rows for safety acceptance), and pair
   Venn–Abers `[p_0, p_1]` ambiguity width with `fitCalibration` / `Head` (`width` abstention must beat Platt-margin
   and shuffled controls on top 20% widest intervals or be removed).
-- **21.** **Training bottleneck trace names & quality telemetry** (Step 6/7, `1 to 1.5 hours`, after
-  `@orkestrel/infer` item `30`): forward `trace` rotation/step timings, `ECE`, `Brier`, Venn–Abers width,
-  `e`-values, Empirical-Fisher norms, and `diffWeights` spectral metrics into `studies/collectBottlenecks.ts`.
+- **21.** **Training bottleneck telemetry names & quality collection** (Step 6a runtime hook alongside `@orkestrel/infer` item `30`, then Step 7a quality metrics; `1 to 1.5 hours` total, resolved against `traceHead`/`traceSections` naming): forward rotation/step timings, `ECE`, `Brier`, Venn–Abers width, `e`-values, Empirical-Fisher norms, and `diffWeights` spectral metrics into `studies/collectBottlenecks.ts`.

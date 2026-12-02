@@ -28,28 +28,28 @@ import { fileURLToPath } from 'node:url'
 /** Resolves the workspace root of `@orkestrel/train`. */
 export const TRAIN_WORKSPACE_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 
-/** Resolves the pinned SmolLM2-135M-Instruct Q8_0 GGUF file from the sibling `../learn` checkout. */
+/** Resolves the pinned SmolLM2-135M-Instruct Q8_0 GGUF file from the sibling `../infer` checkout. */
 export const OLLAMA_SMOLLM2_PATH = resolve(
 	TRAIN_WORKSPACE_ROOT,
-	'../learn/tmp/ref/ollama-smollm2/135m-instruct-q8_0/model.gguf',
+	'../infer/tmp/ref/ollama-smollm2/135m-instruct-q8_0/model.gguf',
 )
 
-/** Resolves the pinned SmolLM2-135M-Instruct Q4_K_M GGUF file from the sibling `../learn` checkout. */
+/** Resolves the pinned SmolLM2-135M-Instruct Q4_K_M GGUF file from the sibling `../infer` checkout. */
 export const OLLAMA_SMOLLM2_Q4KM_PATH = resolve(
 	TRAIN_WORKSPACE_ROOT,
-	'../learn/tmp/ref/ollama-smollm2/135m-instruct-q4_K_M/model.gguf',
+	'../infer/tmp/ref/ollama-smollm2/135m-instruct-q4_K_M/model.gguf',
 )
 
-/** Resolves the pinned SmolLM2-135M-Instruct BF16 checkpoint directory from the sibling `../learn` checkout. */
+/** Resolves the pinned SmolLM2-135M-Instruct BF16 checkpoint directory from the sibling `../infer` checkout. */
 export const OLLAMA_SMOLLM2_BF16_DIR = resolve(
 	TRAIN_WORKSPACE_ROOT,
-	'../learn/tmp/ref/smollm2-135m-instruct',
+	'../infer/tmp/ref/smollm2-135m-instruct',
 )
 
-/** Resolves the pinned Qwen3.5-0.8B Q8_0 GGUF file from the sibling `../learn` checkout. */
+/** Resolves the pinned Qwen3.5-0.8B Q8_0 GGUF file from the sibling `../infer` checkout. */
 export const OLLAMA_QWEN35_PATH = resolve(
 	TRAIN_WORKSPACE_ROOT,
-	'../learn/tmp/ref/qwen35/model.gguf',
+	'../infer/tmp/ref/qwen35/model.gguf',
 )
 
 /**

@@ -25,8 +25,12 @@ const optimizeDeps = {
 		'@orkestrel/test/browser',
 		'@orkestrel/agent',
 		'@orkestrel/contract',
+		'@orkestrel/csv',
+		'@orkestrel/indexeddb',
 		'@orkestrel/learn',
 		'@orkestrel/ndjson',
+		'@orkestrel/template',
+		'@orkestrel/worker',
 	],
 }
 

@@ -34,7 +34,13 @@ import {
 } from '@orkestrel/learn'
 import { isNDJSONError } from '@orkestrel/ndjson'
 import { compileTemplate, createTemplateTree } from '@orkestrel/template'
-import { captureError, captureProduction, createRecorder, requireValue } from '@orkestrel/test'
+import {
+	captureError,
+	captureProduction,
+	createRecorder,
+	requireValue,
+	sliceChunks,
+} from '@orkestrel/test'
 import {
 	ADAPTER_CALIBRATION_SCALES,
 	addLoRAStrip,
@@ -1135,7 +1141,7 @@ describe('readTrainerRows', () => {
 	]
 
 	it('reads rows from one chunk, from split chunks, and from a last line with no line feed', async () => {
-		const split = iterateChunks([first.slice(0, 9), `${first.slice(9)}\n\n`, second])
+		const split = iterateChunks(sliceChunks(`${first}\n\n${second}`, 9))
 		const grouped = '{"state":"user: grouped","label":"chatter","group":"conv-9"}'
 		expect(await readTrainerRows([`${first}\n${second}\n`])).toStrictEqual(expected)
 		expect(await readTrainerRows(split)).toStrictEqual(expected)

@@ -71,7 +71,7 @@ export class FileCheckpointStore implements CheckpointStoreInterface {
 			checkSignal(signal, 'The checkpoint save')
 			await rename(part, target)
 		} catch (error) {
-			// Ensure no partial or aborted temporary file remains beside committed checkpoints.
+			// Remove any partial or aborted temporary file beside committed checkpoints.
 			await rm(part, { force: true, maxRetries: 3 }).catch(() => undefined)
 			checkSignal(signal, 'The checkpoint save')
 			throw error

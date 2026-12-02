@@ -1,17 +1,10 @@
 import type { ConversationSnapshot } from '@orkestrel/agent'
 import type { Architecture, ExecutorContext, GGUFValue } from '@orkestrel/learn'
-import type {
-	Matrix,
-	MatrixCase,
-	MatrixReasonEngine,
-	MatrixSubject,
-	MatrixValue,
-} from '@orkestrel/test'
+import type { MatrixCase, MatrixReasonEngine, MatrixSubject } from '@orkestrel/test'
 import type {
 	Checkpoint,
 	CheckpointMode,
 	CheckpointTarget,
-	FinetunerOptions,
 	RowProvenance,
 	SafetensorsWriteEntry,
 	TrainerSettings,
@@ -60,7 +53,6 @@ import {
 	buildAdapterGGUF,
 	buildCheckpointGGUF,
 	buildSafetensors,
-	calibrateAdapter,
 	CHECKPOINT_KEYS,
 	CHECKPOINT_MODES,
 	CHECKPOINT_VERSION,
@@ -68,7 +60,6 @@ import {
 	collectConversationRows,
 	deinterleaveRotary,
 	encodeSafetensorsValues,
-	Finetuner,
 	ggufToPEFT,
 	inferRowLabels,
 	inferStrata,
@@ -84,19 +75,15 @@ import {
 } from '@src/core'
 import type { BackwardTestHandle } from './setup.js'
 import {
-	buildFinetuneRows,
 	buildSampleAdapter,
 	buildSampleCheckpoint,
 	buildSampleLlamaHFCheckpoint,
 	buildTinyBase,
-	CHECKPOINT_MATRIX_ID_STATES,
+	CHECKPOINT_MATRIX_IDENTIFIERS,
 	CHECKPOINT_MATRIX_SIGNALS,
 	CHOICE_QUESTION,
 	collectAsyncBytes,
-	createKernelBackwardHandle,
-	createMemoryCheckpointStore,
 	createTableBackbone,
-	FINETUNE_LOCAL_PROVENANCE,
 	TINY_ARCHITECTURE,
 	TINY_HYBRID_ARCHITECTURE,
 	TINY_QWEN35_EQUAL_ARCHITECTURE,
@@ -123,7 +110,7 @@ export const PROVENANCE_MARKERS: readonly string[] = Object.freeze([
 	'google',
 	'xai',
 	'claude',
-	'gpt-',
+	'gpt',
 	'gemini',
 	'grok',
 	'chatgpt',
@@ -132,7 +119,7 @@ export const PROVENANCE_MARKERS: readonly string[] = Object.freeze([
 /** Lists every `snapshot` condition value modeled in the provenance matrix. */
 export const PROVENANCE_SNAPSHOT_STATES: readonly string[] = Object.freeze(['valid', 'invalid'])
 
-/** Lists every `rowGroup` condition value modeled in the provenance matrix. */
+/** Lists every `group` condition value modeled in the provenance matrix. */
 export const PROVENANCE_ROW_GROUPS: readonly string[] = Object.freeze([
 	'absent',
 	'valid',
@@ -140,7 +127,7 @@ export const PROVENANCE_ROW_GROUPS: readonly string[] = Object.freeze([
 	'nonstring',
 ])
 
-/** Lists every `groupCount` condition value modeled in the provenance matrix. */
+/** Lists every `groups` condition value modeled in the provenance matrix. */
 export const PROVENANCE_GROUP_COUNTS: readonly string[] = Object.freeze([
 	'sufficient',
 	'insufficient',
@@ -149,7 +136,7 @@ export const PROVENANCE_GROUP_COUNTS: readonly string[] = Object.freeze([
 /** Lists every `leak` condition value modeled in the provenance matrix. */
 export const PROVENANCE_LEAK_STATES: readonly string[] = Object.freeze(['intact', 'leaked'])
 
-/** Lists every `labelFold` condition value modeled in the provenance matrix. */
+/** Lists every `labels` condition value modeled in the provenance matrix. */
 export const PROVENANCE_LABEL_FOLDS: readonly string[] = Object.freeze(['covered', 'gap'])
 
 /** Maps domain concepts in `why` prose to the condition columns that must ground them. */
@@ -158,14 +145,14 @@ export const PROVENANCE_SPOKEN_RULES: ReadonlyArray<
 > = Object.freeze([
 	[/\bmissing\b|\bblank\b|\bcomplete\b/iu, ['fields']],
 	[
-		/\bhosted\b|\bmarker\b|\blocal\b|\banthropic\b|\bopenai\b|\bgoogle\b|\bxai\b|\bclaude\b|gpt-|\bgemini\b|\bgrok\b|\bchatgpt\b/iu,
+		/\bhosted\b|\bmarker\b|\blocal\b|\banthropic\b|\bopenai\b|\bgoogle\b|\bxai\b|\bclaude\b|\bgpt\b|\bgemini\b|\bgrok\b|\bchatgpt\b/iu,
 		['marker'],
 	],
 	[/\bsnapshot\b|\bsnapshots\b/iu, ['snapshot']],
-	[/\bungrouped\b|\bvalidly grouped\b|\bempty\b|\bnon-string\b/iu, ['rowGroup']],
-	[/\bdistinct groups\b|\binsufficient\b|\bsufficient\b/iu, ['groupCount']],
+	[/\bungrouped\b|\bvalidly grouped\b|\bempty\b|\bnon-string\b/iu, ['group']],
+	[/\bdistinct groups\b|\binsufficient\b|\bsufficient\b/iu, ['groups']],
 	[/\bleak\b|\bspans multiple\b|\bintact\b/iu, ['leak']],
-	[/\bhead label\b|\bfold gap\b|\bcovered labels\b/iu, ['labelFold']],
+	[/\bhead label\b|\bfold gap\b|\bcovered labels\b/iu, ['labels']],
 ])
 
 /** Holds a clean local provenance record admitted by `checkRowProvenance`. */
@@ -279,10 +266,10 @@ export function runProvenanceAdmissionCase(options: {
 
 /** Runs one real group-fold admission combination through `admitRows`, `assignFolds`, and `checkFolds`. */
 export function runGroupFoldAdmissionCase(options: {
-	readonly rowGroup: 'absent' | 'valid' | 'empty' | 'nonstring'
-	readonly groupCount: 'sufficient' | 'insufficient'
+	readonly group: 'absent' | 'valid' | 'empty' | 'nonstring'
+	readonly groups: 'sufficient' | 'insufficient'
 	readonly leak: 'intact' | 'leaked'
-	readonly labelFold: 'covered' | 'gap'
+	readonly labels: 'covered' | 'gap'
 }): MatrixCase {
 	const backbone = createTableBackbone([['a', Float32Array.of(1, 2)]], { layers: 2, limit: 32 })
 	const settings: TrainerSettings = resolveTrainerSettings({
@@ -295,11 +282,11 @@ export function runGroupFoldAdmissionCase(options: {
 	const baseGroups = ['g0', 'g1', 'g2', 'g0', 'g1', 'g2', 'g0', 'g1', 'g2']
 	const rawRows: readonly unknown[] = baseLabels.map((label, index) => {
 		const state = `row-${index}`
-		if (options.rowGroup === 'absent') return { state, label }
-		if (options.rowGroup === 'empty') return { state, label, group: index === 0 ? '' : 'g0' }
-		if (options.rowGroup === 'nonstring') return { state, label, group: index === 0 ? 7 : 'g0' }
+		if (options.group === 'absent') return { state, label }
+		if (options.group === 'empty') return { state, label, group: index === 0 ? '' : 'g0' }
+		if (options.group === 'nonstring') return { state, label, group: index === 0 ? 7 : 'g0' }
 		const group =
-			options.groupCount === 'insufficient'
+			options.groups === 'insufficient'
 				? index % 2 === 0
 					? 'g0'
 					: 'g1'
@@ -311,8 +298,8 @@ export function runGroupFoldAdmissionCase(options: {
 		const labels = inferRowLabels(admitted, settings)
 		const strata = inferStrata(admitted)
 		const groups =
-			options.rowGroup === 'absent'
-				? options.groupCount === 'insufficient'
+			options.group === 'absent'
+				? options.groups === 'insufficient'
 					? admitted.map((_, index) => (index % 2 === 0 ? 'g0' : 'g1'))
 					: options.leak === 'leaked'
 						? admitted.map((_, index) => baseGroups[index])
@@ -320,30 +307,30 @@ export function runGroupFoldAdmissionCase(options: {
 				: admitted.map((row) => row.group)
 		const assigned = assignFolds(strata, settings.folds, 7, groups)
 		const checkedAssignment =
-			options.leak === 'leaked' && options.labelFold === 'gap'
+			options.leak === 'leaked' && options.labels === 'gap'
 				? [0, 1, 2, 1, 1, 2, 0, 1, 2]
 				: options.leak === 'leaked'
 					? [0, 1, 2, 1, 0, 2, 0, 1, 2]
-					: options.labelFold === 'gap'
+					: options.labels === 'gap'
 						? [0, 1, 2, 0, 1, 1, 0, 1, 2]
 						: assigned
 		const checkedGroups =
 			options.leak === 'leaked'
 				? (groups ?? admitted.map((_, index) => baseGroups[index]))
-				: options.labelFold === 'gap'
+				: options.labels === 'gap'
 					? undefined
 					: groups
 		checkFolds(checkedAssignment, labels, settings, checkedGroups)
 	})
 	const outcome = error === undefined ? 'admitted' : isLearnError(error) ? error.code : 'unexpected'
 	return {
-		label: `fold/${options.rowGroup}/${options.groupCount}/${options.leak}/${options.labelFold}`,
+		label: `fold/${options.group}/${options.groups}/${options.leak}/${options.labels}`,
 		subject: {
 			surface: 'fold',
-			rowGroup: options.rowGroup,
-			groupCount: options.groupCount,
+			group: options.group,
+			groups: options.groups,
 			leak: options.leak,
-			labelFold: options.labelFold,
+			labels: options.labels,
 		},
 		observed: { outcome },
 	}
@@ -362,63 +349,22 @@ export function collectProvenanceMatrixCases(): readonly MatrixCase[] {
 			),
 		),
 	)
-	const foldCases = PROVENANCE_ROW_GROUPS.flatMap((rowGroup) =>
-		PROVENANCE_GROUP_COUNTS.flatMap((groupCount) =>
+	const foldCases = PROVENANCE_ROW_GROUPS.flatMap((group) =>
+		PROVENANCE_GROUP_COUNTS.flatMap((groups) =>
 			PROVENANCE_LEAK_STATES.flatMap((leak) =>
-				PROVENANCE_LABEL_FOLDS.map((labelFold) =>
+				PROVENANCE_LABEL_FOLDS.map((labels) =>
 					runGroupFoldAdmissionCase({
-						rowGroup:
-							rowGroup === 'absent' || rowGroup === 'valid' || rowGroup === 'empty'
-								? rowGroup
-								: 'nonstring',
-						groupCount: groupCount === 'sufficient' ? 'sufficient' : 'insufficient',
+						group:
+							group === 'absent' || group === 'valid' || group === 'empty' ? group : 'nonstring',
+						groups: groups === 'sufficient' ? 'sufficient' : 'insufficient',
 						leak: leak === 'intact' ? 'intact' : 'leaked',
-						labelFold: labelFold === 'covered' ? 'covered' : 'gap',
+						labels: labels === 'covered' ? 'covered' : 'gap',
 					}),
 				),
 			),
 		),
 	)
 	return filterMatrixDistinct([...provenanceCases, ...foldCases])
-}
-
-/** Clones a matrix with the named row removed for planted negative-control testing. */
-export function cloneProvenanceMatrixWithoutRow(matrix: Matrix, id: string): Matrix {
-	return {
-		...matrix,
-		rows: matrix.rows.filter((row) => row.id !== id),
-	}
-}
-
-/** Clones a matrix with a duplicate row carrying a conflicting outcome for negative-control testing. */
-export function cloneProvenanceMatrixWithConflict(
-	matrix: Matrix,
-	sourceId: string,
-	duplicateId: string,
-	key: string,
-	value: MatrixValue,
-): Matrix {
-	const source = requireValue(
-		matrix.rows.find((row) => row.id === sourceId),
-		`Missing matrix row: ${sourceId}`,
-	)
-	const conflicting = {
-		...source,
-		id: duplicateId,
-		outcomes: source.outcomes.map((outcome) => (outcome.key === key ? { key, value } : outcome)),
-	}
-	return {
-		...matrix,
-		rows: [...matrix.rows, conflicting],
-	}
-}
-
-/** Clones a matrix with one row's `why` prose rewritten for ungrounded-prose negative controls. */
-export function cloneProvenanceMatrixWithWhy(matrix: Matrix, id: string, why: string): Matrix {
-	return {
-		...matrix,
-		rows: matrix.rows.map((row) => (row.id === id ? { ...row, why } : row)),
-	}
 }
 
 /** Lists every surface modeled in `tests/fixtures/matrices/checkpoint.md`. */
@@ -436,19 +382,19 @@ export const CHECKPOINT_MATRIX_FOLDS: ReadonlyArray<'present' | 'omitted'> = Obj
 /** Lists every `format` condition value modeled in the checkpoint matrix. */
 export const CHECKPOINT_MATRIX_FORMATS: readonly string[] = Object.freeze([
 	'valid',
-	'badHeader',
-	'badType',
-	'badVersion',
-	'missingMoment',
-	'badDtype',
-	'shapeMismatch',
-	'badCounter',
-	'nonFinite',
+	'header',
+	'general',
+	'version',
+	'moment',
+	'dtype',
+	'shape',
+	'counter',
+	'nonfinite',
 ])
 
 /** Lists every `binding` condition value modeled in the checkpoint matrix. */
-export const CHECKPOINT_MATRIX_BINDINGS: ReadonlyArray<'matched' | 'wrongBase' | 'wrongDataset'> =
-	Object.freeze(['matched', 'wrongBase', 'wrongDataset'])
+export const CHECKPOINT_MATRIX_BINDINGS: ReadonlyArray<'matched' | 'base' | 'dataset'> =
+	Object.freeze(['matched', 'base', 'dataset'])
 
 /** Lists every `backend` condition value modeled in the checkpoint matrix. */
 export const CHECKPOINT_MATRIX_BACKENDS: ReadonlyArray<'file' | 'indexeddb'> = Object.freeze([
@@ -468,7 +414,7 @@ export const CHECKPOINT_SPOKEN_RULES: ReadonlyArray<
 	],
 	[/\bwrong base\b|\bwrong dataset\b|\bmismatches expected\b|\bbindings match\b/iu, ['binding']],
 	[/\babort signal\b/iu, ['signal']],
-	[/\bempty\b|\btraversal\b|\bslash\b|\bunsafe\b|\bvalid identifier\b/iu, ['idState']],
+	[/\bempty\b|\btraversal\b|\bslash\b|\bunsafe\b|\bvalid identifier\b/iu, ['identifier']],
 	[/\babsent entry\b|\bstored entry\b|\babsent checkpoint\b/iu, ['from']],
 	[
 		/\bsaves\b|\bloading\b|\bloads\b|\bchecking presence\b|\bremoves\b|\blists\b|\bclears\b/iu,
@@ -489,18 +435,18 @@ export function buildCorruptCheckpointBytes(options: {
 	})
 	const validBytes = buildCheckpointGGUF(checkpoint)
 	if (options.format === 'valid') return validBytes
-	if (options.format === 'badHeader') return Uint8Array.of(0x42, 0x41, 0x44, 0x00, 1, 2, 3, 4)
+	if (options.format === 'header') return Uint8Array.of(0x42, 0x41, 0x44, 0x00, 1, 2, 3, 4)
 	const header = readGGUFHeader(validBytes)
 	const metadata = new Map<string, GGUFValue>(header.metadata)
-	if (options.format === 'badType') {
+	if (options.format === 'general') {
 		metadata.set(CHECKPOINT_KEYS.type, { encoding: 'string', value: 'model' })
 		return buildGGUF(metadata, [], new Uint8Array(0))
 	}
-	if (options.format === 'badVersion') {
+	if (options.format === 'version') {
 		metadata.set(CHECKPOINT_KEYS.version, { encoding: 'uint32', value: CHECKPOINT_VERSION + 1 })
 		return buildGGUF(metadata, [], new Uint8Array(0))
 	}
-	if (options.format === 'badCounter') {
+	if (options.format === 'counter') {
 		metadata.set(CHECKPOINT_KEYS.step, { encoding: 'int32', value: -1 })
 		return buildGGUF(metadata, [], new Uint8Array(0))
 	}
@@ -508,7 +454,7 @@ export function buildCorruptCheckpointBytes(options: {
 	const firstName = firstTarget?.name ?? 'target'
 	const columns = firstTarget?.columns ?? 3
 	const rows = firstTarget?.rows ?? 2
-	if (options.format === 'nonFinite') {
+	if (options.format === 'nonfinite') {
 		const rawTensors = checkpoint.targets.flatMap((target) => [
 			{
 				name: `param.${target.name}`,
@@ -526,7 +472,7 @@ export function buildCorruptCheckpointBytes(options: {
 				values: target.second,
 			},
 		])
-		const poisoned = rawTensors.map((entry, index) =>
+		const corrupted = rawTensors.map((entry, index) =>
 			index === 0
 				? {
 						...entry,
@@ -536,14 +482,14 @@ export function buildCorruptCheckpointBytes(options: {
 					}
 				: entry,
 		)
-		const ends = poisoned.map((_, index) =>
-			poisoned
+		const ends = corrupted.map((_, index) =>
+			corrupted
 				.slice(0, index + 1)
 				.reduce((total, item) => alignOffset(total + 4 * item.values.length, GGUF_ALIGNMENT), 0),
 		)
 		const data = new Uint8Array(ends.at(-1) ?? 0)
 		const view = new DataView(data.buffer)
-		for (const [index, item] of poisoned.entries()) {
+		for (const [index, item] of corrupted.entries()) {
 			const offset = ends[index - 1] ?? 0
 			for (let element = 0; element < item.values.length; element += 1) {
 				view.setFloat32(offset + 4 * element, item.values[element] ?? 0, true)
@@ -551,7 +497,7 @@ export function buildCorruptCheckpointBytes(options: {
 		}
 		return buildGGUF(
 			metadata,
-			poisoned.map((item, index) => ({
+			corrupted.map((item, index) => ({
 				name: item.name,
 				dimensions: item.dimensions,
 				format: 'F32',
@@ -561,17 +507,16 @@ export function buildCorruptCheckpointBytes(options: {
 		)
 	}
 	const rawData = validBytes.slice(header.offset)
-	if (options.format === 'missingMoment') {
+	if (options.format === 'moment') {
 		const filtered = header.tensors.filter((tensor) => tensor.name !== `adam.m.${firstName}`)
 		return buildGGUF(metadata, filtered, rawData)
 	}
-	if (options.format === 'badDtype') {
+	if (options.format === 'dtype') {
 		const modified = header.tensors.map((tensor) =>
 			tensor.name === `param.${firstName}` ? { ...tensor, format: 'F16' as const } : tensor,
 		)
 		return buildGGUF(metadata, modified, rawData)
 	}
-	// shapeMismatch
 	const mismatched = header.tensors.map((tensor) =>
 		tensor.name === `adam.v.${firstName}` ? { ...tensor, dimensions: [columns * rows, 1] } : tensor,
 	)
@@ -583,7 +528,7 @@ export async function runCheckpointCodecMatrixCase(options: {
 	readonly mode: CheckpointMode
 	readonly fold: 'present' | 'omitted'
 	readonly format: string
-	readonly binding: 'matched' | 'wrongBase' | 'wrongDataset'
+	readonly binding: 'matched' | 'base' | 'dataset'
 }): Promise<MatrixCase> {
 	const sample = buildSampleCheckpoint({
 		mode: options.mode,
@@ -595,8 +540,8 @@ export async function runCheckpointCodecMatrixCase(options: {
 		fold: options.fold,
 		format: options.format,
 	})
-	const expectedBase = options.binding === 'wrongBase' ? 'c'.repeat(64) : sample.base
-	const expectedDataset = options.binding === 'wrongDataset' ? 'd'.repeat(64) : sample.dataset
+	const expectedBase = options.binding === 'base' ? 'c'.repeat(64) : sample.base
+	const expectedDataset = options.binding === 'dataset' ? 'd'.repeat(64) : sample.dataset
 	const settled = await captureProduction(() =>
 		readCheckpointGGUF(new MemorySource(bytes), {
 			base: expectedBase,
@@ -643,14 +588,14 @@ export async function collectCheckpointCodecMatrixCases(): Promise<readonly Matr
 	return filterMatrixDistinct(cases)
 }
 
-/** Builds all transition-check guards covering `backend`, `idState`, and `signal` on `store`. */
+/** Builds all transition-check guards covering `backend`, `identifier`, and `signal` on `store`. */
 export function buildCheckpointStoreGuards(): readonly MatrixSubject[] {
 	return CHECKPOINT_MATRIX_BACKENDS.flatMap((backend) =>
-		CHECKPOINT_MATRIX_ID_STATES.flatMap((idState) =>
+		CHECKPOINT_MATRIX_IDENTIFIERS.flatMap((identifier) =>
 			CHECKPOINT_MATRIX_SIGNALS.map((signal) => ({
 				surface: 'store',
 				backend,
-				idState,
+				identifier,
 				signal,
 			})),
 		),
@@ -704,8 +649,11 @@ export function runCheckpointAdamSchedule(options: {
 export const ADAPTER_FORMAT_SURFACES: readonly string[] = Object.freeze(['bijection', 'merge'])
 
 /** Lists every `family` value modeled in the adapterFormat matrix. */
-export const ADAPTER_FORMAT_FAMILIES: ReadonlyArray<'llama' | 'qwen35Equal' | 'qwen35Grouped'> =
-	Object.freeze(['llama', 'qwen35Equal', 'qwen35Grouped'])
+export const ADAPTER_FORMAT_FAMILIES: ReadonlyArray<'llama' | 'equal' | 'grouped'> = Object.freeze([
+	'llama',
+	'equal',
+	'grouped',
+])
 
 /** Lists every `prefix` value modeled in the adapterFormat matrix. */
 export const ADAPTER_FORMAT_PREFIXES: ReadonlyArray<'canonical' | 'alias'> = Object.freeze([
@@ -715,8 +663,8 @@ export const ADAPTER_FORMAT_PREFIXES: ReadonlyArray<'canonical' | 'alias'> = Obj
 
 /** Lists every `option` value modeled in the adapterFormat matrix. */
 export const ADAPTER_FORMAT_OPTIONS: ReadonlyArray<
-	'standard' | 'rslora' | 'dora' | 'bias' | 'nonLora'
-> = Object.freeze(['standard', 'rslora', 'dora', 'bias', 'nonLora'])
+	'standard' | 'rslora' | 'dora' | 'bias' | 'other'
+> = Object.freeze(['standard', 'rslora', 'dora', 'bias', 'other'])
 
 /** Lists every `format` value modeled in the adapterFormat matrix. */
 export const ADAPTER_FORMAT_CONTAINERS: ReadonlyArray<'safetensors' | 'gguf'> = Object.freeze([
@@ -757,14 +705,14 @@ export const ADAPTER_FORMAT_SPOKEN_RULES: ReadonlyArray<
 
 /** Runs one PEFT <-> GGUF bijection matrix case through `ggufToPEFT` and `peftToGGUF`. */
 export async function runAdapterBijectionMatrixCase(options: {
-	readonly family: 'llama' | 'qwen35Equal' | 'qwen35Grouped'
+	readonly family: 'llama' | 'equal' | 'grouped'
 	readonly prefix: 'canonical' | 'alias'
-	readonly option: 'standard' | 'rslora' | 'dora' | 'bias' | 'nonLora'
+	readonly option: 'standard' | 'rslora' | 'dora' | 'bias' | 'other'
 }): Promise<MatrixCase> {
 	const architecture: Architecture =
 		options.family === 'llama'
 			? TINY_ARCHITECTURE
-			: options.family === 'qwen35Equal'
+			: options.family === 'equal'
 				? TINY_QWEN35_EQUAL_ARCHITECTURE
 				: TINY_HYBRID_ARCHITECTURE
 	const adapter = buildSampleAdapter(architecture, { rank: 4, alpha: 8 })
@@ -797,7 +745,7 @@ export async function runAdapterBijectionMatrixCase(options: {
 				? { ...canonicalBundle.config, use_dora: true }
 				: options.option === 'bias'
 					? { ...canonicalBundle.config, bias: 'all' }
-					: options.option === 'nonLora'
+					: options.option === 'other'
 						? { ...canonicalBundle.config, peft_type: 'IA3' }
 						: { ...canonicalBundle.config }
 	const bundle = { config: rawConfig, weights: rewrotePrefix }
@@ -897,7 +845,7 @@ export async function runAdapterBijectionMatrixCase(options: {
 					prefix: options.prefix,
 					option: options.option,
 				},
-				observed: { outcome: layoutMatches && maxDiff < 1e-5 ? 'roundTrip' : 'drifted' },
+				observed: { outcome: layoutMatches && maxDiff < 1e-5 ? 'exact' : 'drifted' },
 			}
 		} finally {
 			await refBackbone.destroy()
@@ -911,9 +859,9 @@ export async function runAdapterBijectionMatrixCase(options: {
 				: 'unexpected'
 			: !sameBytes
 				? 'drifted'
-				: options.family === 'qwen35Grouped'
+				: options.family === 'grouped'
 					? 'permuted'
-					: 'roundTrip'
+					: 'exact'
 	return {
 		label: `bijection/${options.family}/${options.prefix}/${options.option}`,
 		subject: {
@@ -1133,298 +1081,4 @@ export async function createThreadBackwardHandle(
 			await backward.destroy()
 		},
 	}
-}
-
-/** Lists `surface` values governed by `trainer.md`. */
-export const TRAINER_MATRIX_SURFACES = Object.freeze(['finetune', 'calibrate'] as const)
-/** Lists `mode` values governed by `trainer.md`. */
-export const TRAINER_MATRIX_MODES = Object.freeze(['adapter', 'section'] as const)
-/** Lists `rotation` values governed by `trainer.md`. */
-export const TRAINER_MATRIX_ROTATIONS = Object.freeze(['static', 'lisa'] as const)
-/** Lists `host` values governed by `trainer.md`. */
-export const TRAINER_MATRIX_HOSTS = Object.freeze(['cpu', 'webgpu'] as const)
-/** Lists `resume` values governed by `trainer.md`. */
-export const TRAINER_MATRIX_RESUMES = Object.freeze([
-	'fresh',
-	'matching',
-	'mismatchedBase',
-	'mismatchedDataset',
-] as const)
-/** Lists `provenance` values governed by `trainer.md`. */
-export const TRAINER_MATRIX_PROVENANCES = Object.freeze(['clean', 'hostedMarker'] as const)
-/** Lists `calibration` values governed by `trainer.md`. */
-export const TRAINER_MATRIX_CALIBRATIONS = Object.freeze([
-	'zeroFlipExists',
-	'allScalesFlip',
-] as const)
-/** Lists `signal` values governed by `trainer.md`. */
-export const TRAINER_MATRIX_SIGNALS = Object.freeze([
-	'active',
-	'abortedMidSegment',
-	'destroyed',
-] as const)
-
-/** Defines spoken-prose grounding rules audited against `trainer.md`. */
-export const TRAINER_MATRIX_SPOKEN_RULES: ReadonlyArray<
-	readonly [pattern: RegExp, fields: readonly string[]]
-> = Object.freeze([
-	[/\bLISA\b|\bstatic\b/u, ['rotation']],
-	[/\bhosted-model provenance\b|\bclean provenance\b/iu, ['provenance']],
-	[/\bbase or dataset digest\b|\bmatching\b|\bfresh\b/iu, ['resume']],
-	[/\babort signal\b|\bsignal is active\b|\bdestroyed\b/iu, ['signal']],
-	[/\bzero-flip\b|\bevery candidate\b/iu, ['calibration']],
-])
-
-/** Runs one live `Finetuner` matrix cell for `trainer.md`. */
-export async function runTrainerFinetuneMatrixCase(options: {
-	readonly mode: 'adapter' | 'section'
-	readonly rotation: 'static' | 'lisa'
-	readonly host: 'cpu'
-	readonly resume: 'fresh' | 'matching' | 'mismatchedBase' | 'mismatchedDataset'
-	readonly provenance: 'clean' | 'hostedMarker'
-	readonly signal: 'active' | 'abortedMidSegment' | 'destroyed'
-}): Promise<MatrixCase> {
-	const baseBytes = buildTinyBase()
-	const handle = await createKernelBackwardHandle(baseBytes)
-	const cleanRows = buildFinetuneRows(4)
-	const rows =
-		options.provenance === 'hostedMarker'
-			? [
-					{
-						prompt: 'q:',
-						completion: ' a',
-						provenance: { ...FINETUNE_LOCAL_PROVENANCE, generator: 'gpt-4o' },
-					},
-				]
-			: cleanRows
-	const subject: MatrixSubject = {
-		surface: 'finetune',
-		mode: options.mode,
-		rotation: options.rotation,
-		host: options.host,
-		resume: options.resume,
-		provenance: options.provenance,
-		signal: options.signal,
-	}
-	const label = `finetune/${options.mode}/${options.rotation}/${options.host}/${options.resume}/${options.provenance}/${options.signal}`
-
-	const modeOptions: Partial<FinetunerOptions> =
-		options.mode === 'adapter'
-			? {
-					adapter: { rank: 2, alpha: 4, targets: ['attn_q'] },
-					...(options.rotation === 'lisa'
-						? { section: { blocks: 1, interval: 2, targets: ['ffn_down'] } }
-						: {}),
-				}
-			: {
-					section:
-						options.rotation === 'lisa'
-							? { blocks: 1, interval: 2, targets: ['ffn_down'], norms: true }
-							: { layers: [0], targets: ['ffn_down'], norms: true },
-				}
-
-	try {
-		const store = createMemoryCheckpointStore()
-		const reference: { bytes?: Uint8Array<ArrayBuffer> } = {}
-		if (
-			options.resume !== 'fresh' &&
-			!(options.mode === 'adapter' && options.rotation === 'lisa') &&
-			options.provenance === 'clean'
-		) {
-			const seedHandle = await createKernelBackwardHandle(baseBytes)
-			const refHandle = await createKernelBackwardHandle(baseBytes)
-			try {
-				const refRun = await new Finetuner({
-					mode: options.mode,
-					backward: refHandle.backward,
-					tokenizer: refHandle.tokenizer,
-					architecture: refHandle.architecture,
-					base: refHandle.base,
-					rows: cleanRows,
-					...modeOptions,
-					optimizer: { rate: 0.01, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
-					loop: { epochs: 4, batch: 2, steps: 4, seed: 13 },
-				}).execute()
-				reference.bytes = refRun.bytes
-
-				const seedFinetuner = new Finetuner({
-					mode: options.mode,
-					backward: seedHandle.backward,
-					tokenizer: seedHandle.tokenizer,
-					architecture: seedHandle.architecture,
-					base: seedHandle.base,
-					rows: cleanRows,
-					...modeOptions,
-					optimizer: { rate: 0.01, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
-					loop: { epochs: 4, batch: 2, steps: 4, seed: 13 },
-					checkpoint: { store, id: 'matrix-ckpt', every: 2 },
-				})
-				const stopAtTwo = new AbortController()
-				seedFinetuner.emitter.on('checkpoint', (event) => {
-					if (event.step === 2) stopAtTwo.abort()
-				})
-				await captureProduction(() => seedFinetuner.execute(stopAtTwo.signal))
-
-				if (options.resume === 'mismatchedBase') {
-					const stored = requireValue(await store.load('matrix-ckpt'))
-					const decoded = await readCheckpointGGUF(new MemorySource(stored.bytes))
-					await store.save({
-						id: 'matrix-ckpt',
-						bytes: buildCheckpointGGUF({ ...decoded, base: 'f'.repeat(64) }),
-					})
-				}
-			} finally {
-				await seedHandle.destroy()
-				await refHandle.destroy()
-			}
-		}
-
-		const runRows =
-			options.resume === 'mismatchedDataset' && options.provenance === 'clean'
-				? buildFinetuneRows(6)
-				: rows
-
-		if (options.signal === 'destroyed') {
-			await handle.backward.destroy()
-		}
-
-		const controller = new AbortController()
-		const settled = await captureProduction(async () => {
-			const finetuner = new Finetuner({
-				mode: options.mode,
-				backward: handle.backward,
-				tokenizer: handle.tokenizer,
-				architecture: handle.architecture,
-				base: handle.base,
-				rows: runRows,
-				...modeOptions,
-				optimizer: { rate: 0.01, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
-				loop: { epochs: 4, batch: 2, steps: 4, seed: 13 },
-				...(options.resume === 'fresh'
-					? {}
-					: { checkpoint: { store, id: 'matrix-ckpt', every: 2, resume: true } }),
-			})
-			if (options.signal === 'abortedMidSegment') {
-				finetuner.emitter.on('step', () => {
-					controller.abort()
-				})
-			}
-			return finetuner.execute(controller.signal)
-		})
-
-		const outcome =
-			settled.status === 'rejected'
-				? isLearnError(settled.reason)
-					? settled.reason.code
-					: 'unexpected'
-				: options.resume === 'matching'
-					? reference.bytes !== undefined &&
-						settled.value.bytes.byteLength === reference.bytes.byteLength &&
-						settled.value.bytes.every((byte, index) => byte === reference.bytes?.[index])
-						? 'resumedBitExact'
-						: 'drifted'
-					: 'converged'
-
-		return { label, subject, observed: { outcome } }
-	} finally {
-		await handle.destroy()
-	}
-}
-
-/** Runs one live `calibrateAdapter` matrix cell for `trainer.md`. */
-export async function runTrainerCalibrateMatrixCase(options: {
-	readonly calibration: 'zeroFlipExists' | 'allScalesFlip'
-	readonly signal: 'active' | 'abortedMidSegment' | 'destroyed'
-}): Promise<MatrixCase> {
-	const adapter = buildSampleAdapter(TINY_ARCHITECTURE, { rank: 2, alpha: 4 })
-	const backbone = await createBackbone(new MemorySource(buildTinyBase()), {
-		executor: createSerialExecutor(),
-		strict: true,
-	})
-	const rows = [
-		{ state: 'user: refund one', label: 'a', group: 'g1' },
-		{ state: 'user: refund two', label: 'b', group: 'g1' },
-		{ state: 'user: chatter one', label: 'a', group: 'g2' },
-		{ state: 'user: chatter two', label: 'b', group: 'g2' },
-	]
-	try {
-		if (options.signal === 'destroyed') await backbone.destroy()
-		const controller = new AbortController()
-		const calls = { count: 0 }
-		const settled = await captureProduction(() =>
-			calibrateAdapter({
-				adapter,
-				rows,
-				folds: 2,
-				scales: [0.5, 1],
-				baseline: ['a', 'b'],
-				signal: controller.signal,
-				evaluate: async (scaled, held) => {
-					calls.count += 1
-					if (options.signal === 'destroyed') {
-						await backbone.predict([1, 2])
-					}
-					if (options.signal === 'abortedMidSegment' && calls.count === 1) {
-						controller.abort()
-					}
-					if (options.calibration === 'zeroFlipExists') {
-						return {
-							predictions: scaled.scale === 0.5 ? held.map((row) => row.label) : ['b', 'a'],
-						}
-					}
-					return { predictions: ['b', 'a'] }
-				},
-			}),
-		)
-		const outcome =
-			settled.status === 'rejected'
-				? isLearnError(settled.reason)
-					? settled.reason.code
-					: 'unexpected'
-				: settled.value.safe
-					? 'safeScale'
-					: 'unsafeBest'
-		return {
-			label: `calibrate/${options.calibration}/${options.signal}`,
-			subject: {
-				surface: 'calibrate',
-				calibration: options.calibration,
-				signal: options.signal,
-			},
-			observed: { outcome },
-		}
-	} finally {
-		await backbone.destroy()
-	}
-}
-
-/** Collects deduplicated live `MatrixCase` records covering every row of `trainer.md`. */
-export async function collectTrainerMatrixCases(): Promise<readonly MatrixCase[]> {
-	const finetuneCombos = TRAINER_MATRIX_MODES.flatMap((mode) =>
-		TRAINER_MATRIX_ROTATIONS.flatMap((rotation) =>
-			TRAINER_MATRIX_RESUMES.flatMap((resume) =>
-				TRAINER_MATRIX_PROVENANCES.flatMap((provenance) =>
-					TRAINER_MATRIX_SIGNALS.map((signal) => ({
-						mode,
-						rotation,
-						host: 'cpu' as const,
-						resume,
-						provenance,
-						signal,
-					})),
-				),
-			),
-		),
-	)
-	const calibrateCombos = TRAINER_MATRIX_CALIBRATIONS.flatMap((calibration) =>
-		TRAINER_MATRIX_SIGNALS.map((signal) => ({ calibration, signal })),
-	)
-	const cases: MatrixCase[] = []
-	for (const combo of finetuneCombos) {
-		cases.push(await runTrainerFinetuneMatrixCase(combo))
-	}
-	for (const combo of calibrateCombos) {
-		cases.push(await runTrainerCalibrateMatrixCase(combo))
-	}
-	return filterMatrixDistinct(cases)
 }

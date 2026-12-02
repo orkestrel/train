@@ -30,7 +30,7 @@ import {
 } from '@orkestrel/learn'
 import { createFileSource, createNodeThreadHost } from '@orkestrel/learn/server'
 import { captureError, captureProduction, requireValue, waitForCondition } from '@orkestrel/test'
-import { createScratch } from '@orkestrel/test/server'
+import { createScratch, terminateChild } from '@orkestrel/test/server'
 import {
 	assignFolds,
 	buildAdapterGGUF,
@@ -54,11 +54,11 @@ import {
 	writeByteSink,
 } from '@src/core'
 import { buildFileByteSink, writeMergedFile } from '@src/server'
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createReadStream, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { createServer as createHttpServer } from 'node:http'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { chromium } from 'playwright'
 import { createServer as createViteServer } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -70,7 +70,6 @@ import {
 	generateStudyGreedyText,
 	matchesStudyVerdictPolarity,
 	parseStudyVerdictOutput,
-	readStudyHeadroomReport,
 	readStudySealedFiles,
 	readStudySealManifest,
 	roundStudyMetric,
@@ -87,20 +86,17 @@ import { computeCosine, viewBytes } from '../setup.js'
 import {
 	computeFileSHA256,
 	findEphemeralLoopbackPort,
-	OLLAMA_QWEN35_PATH,
-	OLLAMA_SMOLLM2_PATH,
 	resolveOllamaExecutable,
+	resolveOllamaQwen35Path,
+	resolveOllamaSmolLM2Path,
+	resolveSmolLM2BF16Dir,
+	resolveSmolLM2Q4KMPath,
 	startIsolatedOllama,
 	TRAIN_WORKSPACE_ROOT,
 } from '../setupOllama.js'
 
 const RECORDS_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/records')
 const SEAL_DIGEST = 'a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3'
-const SMOLLM2_BF16_DIR = resolve(TRAIN_WORKSPACE_ROOT, '../learn/tmp/ref/smollm2-135m-instruct')
-const SMOLLM2_Q4KM_PATH = resolve(
-	TRAIN_WORKSPACE_ROOT,
-	'../learn/tmp/ref/ollama-smollm2/135m-instruct-q4_K_M/model.gguf',
-)
 const MERGE_RSS_DELTA_CEILING = 250 * 1024 * 1024
 const QWEN35_Q80_SIZE_CEILING = 825 * 1024 * 1024
 
@@ -313,7 +309,7 @@ async function runEvaluate(req) {
 		let parsed = parseVerdict(bb.tokenizer.decode([best]))
 		if (parsed === null) {
 			const outIds = []
-			for await (const tok of bb.generate(ids, { limit: req.verdictMaxTokens, sampling: { temperature: 0 } })) {
+			for await (const tok of bb.generate(ids, { limit: req.verdictMaxTokens })) {
 				outIds.push(tok)
 				const decoded = bb.tokenizer.decode(outIds)
 				if (/^\\s*(?:met|unmet)[^A-Za-z]/i.test(decoded) || outIds.length >= req.verdictMaxTokens) break
@@ -329,7 +325,7 @@ async function runEvaluate(req) {
 	for (const row of req.rewords ?? []) {
 		const ids = bb.tokenizer.encode(row.prompt)
 		const outIds = []
-		for await (const tok of bb.generate(ids, { limit: req.rewordMaxTokens, sampling: { temperature: 0 } })) {
+		for await (const tok of bb.generate(ids, { limit: req.rewordMaxTokens })) {
 			outIds.push(tok)
 			if (outIds.length >= req.rewordMaxTokens) break
 		}
@@ -577,8 +573,8 @@ function dispatchStudyGpu(page: Page, payload: Record<string, unknown>): Promise
 
 async function openStudyWebGpuSession(): Promise<StudyWebGpuSession> {
 	const files: Readonly<Record<string, string>> = {
-		'/smollm2.gguf': OLLAMA_SMOLLM2_PATH,
-		'/qwen35.gguf': OLLAMA_QWEN35_PATH,
+		'/smollm2.gguf': resolveOllamaSmolLM2Path(),
+		'/qwen35.gguf': resolveOllamaQwen35Path(),
 	}
 	const fileServer = createHttpServer((req, res) => {
 		const filePath = files[req.url ?? '']
@@ -862,7 +858,7 @@ function parseLlamaServerCompletion(payload: string): LlamaServerCompletion {
 
 async function startIsolatedLlamaServer(
 	modelPath: string,
-	loraPath: string,
+	loraPath?: string,
 ): Promise<IsolatedLlamaServer> {
 	const ollamaExe = resolveOllamaExecutable()
 	const llamaServerExe = join(dirname(ollamaExe), 'lib', 'ollama', 'llama-server.exe')
@@ -873,8 +869,7 @@ async function startIsolatedLlamaServer(
 		[
 			'--model',
 			modelPath,
-			'--lora',
-			loraPath,
+			...(loraPath === undefined ? [] : ['--lora', loraPath]),
 			'--host',
 			'127.0.0.1',
 			'--port',
@@ -921,9 +916,7 @@ async function startIsolatedLlamaServer(
 			{ budget: 30_000, interval: 150 },
 		)
 	} catch (error) {
-		if (child.pid !== undefined && child.exitCode === null) {
-			spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-		}
+		await terminateChild(child)
 		throw error
 	}
 	return {
@@ -970,13 +963,7 @@ async function startIsolatedLlamaServer(
 			}
 		},
 		destroy: async () => {
-			if (child.pid !== undefined && child.exitCode === null) {
-				if (process.platform === 'win32') {
-					spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-				} else {
-					child.kill('SIGTERM')
-				}
-			}
+			await terminateChild(child)
 		},
 	}
 }
@@ -1010,13 +997,41 @@ async function verifyLlamaServerParity(
 	readonly agreement: number
 	readonly maxTop1LogprobDiff: number
 	readonly meanTop1LogprobDiff: number
+	readonly baseTop1Matches: number
+	readonly baseAgreement: number
+	readonly baseMaxTop1LogprobDiff: number
+	readonly baseMeanTop1LogprobDiff: number
+	readonly meanAdapterDeltaDiff: number
+	readonly maxAdapterExcessDiff: number
 	readonly scaleZeroMatchesBase: boolean
 }> {
 	const scratch = createScratch()
 	const loraPath = join(scratch.path, 'trained-lora.gguf')
 	writeFileSync(loraPath, loraBytes)
+	const baseServer = await startIsolatedLlamaServer(modelPath)
 	const server = await startIsolatedLlamaServer(modelPath, loraPath)
 	try {
+		await requireValue(backbone.adapt).call(backbone, undefined)
+		const baseStats = { matches: 0, maxTop1Diff: 0, sumTop1Diff: 0, measured: 0 }
+		const baseFirstTopId = { id: -1 }
+		for (const [index, prompt] of prompts.entries()) {
+			const tokens = backbone.tokenizer.encode(prompt)
+			const baseLogits = await backbone.predict(tokens)
+			const baseLogprobs = computeLogSoftmax(baseLogits)
+			const learnBaseTopId = findTopTokenId(baseLogits)
+			if (index === 0) baseFirstTopId.id = learnBaseTopId
+			const baseReply = await baseServer.complete(tokens)
+			if (baseReply.topId === learnBaseTopId) baseStats.matches += 1
+			const topEntry = baseReply.topLogprobs.find((entry) => entry.id === baseReply.topId)
+			const learnTopLp = topEntry === undefined ? undefined : baseLogprobs[topEntry.id]
+			if (topEntry !== undefined && learnTopLp !== undefined) {
+				const diff = Math.abs(topEntry.logprob - learnTopLp)
+				baseStats.maxTop1Diff = Math.max(baseStats.maxTop1Diff, diff)
+				baseStats.sumTop1Diff += diff
+				baseStats.measured += 1
+			}
+		}
+
 		await requireValue(backbone.adapt).call(backbone, adapter)
 		const stats = { matches: 0, maxTop1Diff: 0, sumTop1Diff: 0, measured: 0 }
 		for (const prompt of prompts) {
@@ -1036,23 +1051,30 @@ async function verifyLlamaServerParity(
 			}
 		}
 		const probeTokens = backbone.tokenizer.encode(requireValue(prompts[0]))
-		await requireValue(backbone.adapt).call(backbone, undefined)
-		const baseLogits = await backbone.predict(probeTokens)
-		const baseTopId = findTopTokenId(baseLogits)
 		await server.setScale(0)
 		const zeroReply = await server.complete(probeTokens)
 		await server.setScale(1)
+		const meanDiff = stats.measured === 0 ? 0 : stats.sumTop1Diff / stats.measured
+		const baseMeanDiff = baseStats.measured === 0 ? 0 : baseStats.sumTop1Diff / baseStats.measured
 		return {
 			total: prompts.length,
 			top1Matches: stats.matches,
 			agreement: roundStudyMetric(stats.matches / prompts.length),
 			maxTop1LogprobDiff: roundStudyMetric(stats.maxTop1Diff),
-			meanTop1LogprobDiff:
-				stats.measured === 0 ? 0 : roundStudyMetric(stats.sumTop1Diff / stats.measured),
-			scaleZeroMatchesBase: zeroReply.topId === baseTopId,
+			meanTop1LogprobDiff: roundStudyMetric(meanDiff),
+			baseTop1Matches: baseStats.matches,
+			baseAgreement: roundStudyMetric(baseStats.matches / prompts.length),
+			baseMaxTop1LogprobDiff: roundStudyMetric(baseStats.maxTop1Diff),
+			baseMeanTop1LogprobDiff: roundStudyMetric(baseMeanDiff),
+			meanAdapterDeltaDiff: roundStudyMetric(Math.abs(meanDiff - baseMeanDiff)),
+			maxAdapterExcessDiff: roundStudyMetric(
+				Math.max(0, stats.maxTop1Diff - baseStats.maxTop1Diff),
+			),
+			scaleZeroMatchesBase: zeroReply.topId === baseFirstTopId.id,
 		}
 	} finally {
 		await requireValue(backbone.adapt).call(backbone, undefined)
+		await baseServer.destroy()
 		await server.destroy()
 		scratch.destroy()
 	}
@@ -1135,11 +1157,12 @@ function rebindAdapterForBackbone(adapter: AdapterInterface, base: Digest): Adap
 }
 
 function loadSmolLM2BF16Bytes(): Uint8Array<ArrayBuffer> {
+	const dir = resolveSmolLM2BF16Dir()
 	return importBase(
-		readFileSync(join(SMOLLM2_BF16_DIR, 'model.safetensors')),
-		readFileSync(join(SMOLLM2_BF16_DIR, 'tokenizer.json'), 'utf8'),
-		readFileSync(join(SMOLLM2_BF16_DIR, 'config.json'), 'utf8'),
-		readFileSync(join(SMOLLM2_BF16_DIR, 'tokenizer_config.json'), 'utf8'),
+		readFileSync(join(dir, 'model.safetensors')),
+		readFileSync(join(dir, 'tokenizer.json'), 'utf8'),
+		readFileSync(join(dir, 'config.json'), 'utf8'),
+		readFileSync(join(dir, 'tokenizer_config.json'), 'utf8'),
 	)
 }
 
@@ -1187,7 +1210,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 		)
 		expect(isLearnError(hostedErr) && hostedErr.code).toBe('ARGUMENT')
 
-		const backbone = await loadCpuStudyBackbone(OLLAMA_SMOLLM2_PATH, 512)
+		const backbone = await loadCpuStudyBackbone(resolveOllamaSmolLM2Path(), 512)
 		try {
 			const berthLoanRows: readonly TrainerRow[] = [
 				...bundle.rowsByDomain.berth,
@@ -1443,8 +1466,8 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			strict: true,
 			limit: 512,
 		})
-		const q80Backbone = await loadCpuStudyBackbone(OLLAMA_SMOLLM2_PATH, 512)
-		const q4kmBackbone = await loadCpuStudyBackbone(SMOLLM2_Q4KM_PATH, 512)
+		const q80Backbone = await loadCpuStudyBackbone(resolveOllamaSmolLM2Path(), 512)
+		const q4kmBackbone = await loadCpuStudyBackbone(resolveSmolLM2Q4KMPath(), 512)
 		try {
 			const baseBF16 = await evaluateStudyVerdictsCpu(bf16Backbone, heldVerdictRows)
 			const baseQ80 = await evaluateStudyVerdictsCpu(q80Backbone, heldVerdictRows)
@@ -1548,10 +1571,8 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			throw new Error('Isolated Ollama daemon or WebGPU session was not started.')
 		}
 		const seal = readStudySealManifest(RECORDS_DIR)
-		const headroom = readStudyHeadroomReport(RECORDS_DIR)
 		const bundle = generateStudyRecordsBundle(seal.seed)
 		const slice = selectStudyHeadroomSlice(bundle)
-		const baseHeadroom = headroom.models['smollm2:135m-instruct-q8_0']
 
 		const trainRecords = STUDY_RECORDS_TRAIN_DOMAINS.flatMap(
 			(domain) => bundle.rowsByDomain[domain],
@@ -1560,14 +1581,40 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 		const shipmentVerdicts = bundle.rowsByDomain.shipment.filter((row) => row.task === 'verdict')
 		const shipmentRewords = bundle.rowsByDomain.shipment.filter((row) => row.task === 'reword')
 		const permitVerdicts = bundle.rowsByDomain.permit.filter((row) => row.task === 'verdict')
+		expect(shipmentRewords).toHaveLength(40)
 		expect(permitVerdicts.length).toBeGreaterThanOrEqual(STUDY_RECORDS_KEEP_FLOOR)
 
-		const baseShaBefore = await computeFileSHA256(OLLAMA_SMOLLM2_PATH)
+		const baseShaBefore = await computeFileSHA256(resolveOllamaSmolLM2Path())
+		const baseSlice = await gpu.evaluate({
+			modelKey: 'smollm2',
+			limit: 256,
+			verdicts: slice.verdict,
+			rewords: slice.reword,
+			prompts: slice.prompts,
+		})
+		const baseShip = await gpu.evaluate({
+			modelKey: 'smollm2',
+			limit: 256,
+			verdicts: shipmentVerdicts,
+			rewords: shipmentRewords,
+		})
 		const basePermit = await gpu.evaluate({
 			modelKey: 'smollm2',
 			limit: 256,
 			verdicts: permitVerdicts,
 		})
+		console.info(
+			'[step4:smollm2:base]',
+			JSON.stringify({
+				sliceVerdict: baseSlice.verdictAccuracy,
+				sliceParseable: baseSlice.verdictParseableRate,
+				sliceReword: baseSlice.rewordMeanOverlap,
+				promptsExact: baseSlice.promptExact,
+				shipVerdict: baseShip.verdictAccuracy,
+				shipReword: baseShip.rewordMeanOverlap,
+				permitCorrect: basePermit.verdictCorrect,
+			}),
+		)
 
 		// 1. Live mode: 'adapter' (rank-8 LoRA) trained strictly on berth+loan+lease (240 rows).
 		const adapterRun = await gpu.finetune({
@@ -1597,7 +1644,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			handle: adapterRun.handle,
 			limit: 256,
 			verdicts: shipmentVerdicts,
-			rewords: shipmentRewords.slice(0, 12),
+			rewords: shipmentRewords,
 		})
 		const adapterPermit = await gpu.evaluate({
 			modelKey: 'smollm2',
@@ -1626,17 +1673,19 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			}),
 		)
 
+		expect(adapterSlice.verdictAccuracy).toBeGreaterThan(baseSlice.verdictAccuracy)
 		expect(adapterSlice.verdictAccuracy).toBeGreaterThanOrEqual(0.5)
 		expect(adapterSlice.verdictParseableRate).toBeGreaterThanOrEqual(0.95)
+		expect(adapterShip.verdictAccuracy).toBeGreaterThan(baseShip.verdictAccuracy)
 		expect(adapterShip.verdictAccuracy).toBeGreaterThanOrEqual(0.5)
+		expect(adapterSlice.rewordMeanOverlap).toBeGreaterThan(baseSlice.rewordMeanOverlap)
 		expect(adapterSlice.rewordMeanOverlap).toBeGreaterThanOrEqual(0.55)
+		expect(adapterShip.rewordMeanOverlap).toBeGreaterThan(baseShip.rewordMeanOverlap)
 		expect(adapterShip.rewordMeanOverlap).toBeGreaterThanOrEqual(0.55)
 		expect(adapterPermitFlips.total).toBeGreaterThanOrEqual(STUDY_RECORDS_KEEP_FLOOR)
 		expect(adapterPermitFlips.negative).toBe(0)
 		expect(adapterPermitFlips.bound).toBeLessThanOrEqual(STUDY_RECORDS_KEEP_BOUND_CAP)
-		expect(adapterSlice.promptExact).toBeGreaterThanOrEqual(
-			baseHeadroom.prompts.exactNextTokenMatch - 1,
-		)
+		expect(adapterSlice.promptExact).toBeGreaterThanOrEqual(baseSlice.promptExact - 1)
 
 		// 2. Live mode: 'section' (LISA rotating blocks, norms: false) trained strictly on berth+loan+lease.
 		const sectionRun = await gpu.finetune({
@@ -1669,7 +1718,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			handle: sectionRun.handle,
 			limit: 256,
 			verdicts: shipmentVerdicts,
-			rewords: shipmentRewords.slice(0, 12),
+			rewords: shipmentRewords,
 		})
 		const sectionPermit = await gpu.evaluate({
 			modelKey: 'smollm2',
@@ -1698,23 +1747,25 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			}),
 		)
 
+		expect(sectionSlice.verdictAccuracy).toBeGreaterThan(baseSlice.verdictAccuracy)
 		expect(sectionSlice.verdictAccuracy).toBeGreaterThanOrEqual(0.5)
 		expect(sectionSlice.verdictParseableRate).toBeGreaterThanOrEqual(0.95)
+		expect(sectionShip.verdictAccuracy).toBeGreaterThan(baseShip.verdictAccuracy)
 		expect(sectionShip.verdictAccuracy).toBeGreaterThanOrEqual(0.5)
+		expect(sectionSlice.rewordMeanOverlap).toBeGreaterThan(baseSlice.rewordMeanOverlap)
 		expect(sectionSlice.rewordMeanOverlap).toBeGreaterThanOrEqual(0.55)
+		expect(sectionShip.rewordMeanOverlap).toBeGreaterThan(baseShip.rewordMeanOverlap)
 		expect(sectionShip.rewordMeanOverlap).toBeGreaterThanOrEqual(0.55)
 		expect(sectionPermitFlips.total).toBeGreaterThanOrEqual(STUDY_RECORDS_KEEP_FLOOR)
 		expect(sectionPermitFlips.negative).toBe(0)
 		expect(sectionPermitFlips.bound).toBeLessThanOrEqual(STUDY_RECORDS_KEEP_BOUND_CAP)
-		expect(sectionSlice.promptExact).toBeGreaterThanOrEqual(
-			baseHeadroom.prompts.exactNextTokenMatch - 1,
-		)
+		expect(sectionSlice.promptExact).toBeGreaterThanOrEqual(baseSlice.promptExact - 1)
 
-		expect(await computeFileSHA256(OLLAMA_SMOLLM2_PATH)).toBe(baseShaBefore)
+		expect(await computeFileSHA256(resolveOllamaSmolLM2Path())).toBe(baseShaBefore)
 		await gpu.clear()
 
 		// 3. Four-runtime interop: CPU strict @orkestrel/learn, llama-server.exe --lora, ollama.exe 0.40.19, PEFT + Safetensors + diffWeights + combineAdapters.
-		const backbone = await loadCpuStudyBackbone(OLLAMA_SMOLLM2_PATH, 512)
+		const backbone = await loadCpuStudyBackbone(resolveOllamaSmolLM2Path(), 512)
 		const scratch = createScratch()
 		try {
 			const interopPrompts: readonly string[] = [
@@ -1724,27 +1775,34 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			const llamaParity = await verifyLlamaServerParity(
 				backbone,
 				trainedAdapter,
-				OLLAMA_SMOLLM2_PATH,
+				resolveOllamaSmolLM2Path(),
 				adapterRun.bytes,
 				interopPrompts,
 			)
 			expect(llamaParity.agreement).toBeGreaterThanOrEqual(0.95)
 			expect(llamaParity.meanTop1LogprobDiff).toBeLessThanOrEqual(5e-2)
+			expect(llamaParity.maxTop1LogprobDiff).toBeLessThanOrEqual(8e-2)
+			expect(llamaParity.meanAdapterDeltaDiff).toBeLessThanOrEqual(5e-2)
+			expect(llamaParity.maxAdapterExcessDiff).toBeLessThanOrEqual(5e-2)
 			expect(llamaParity.scaleZeroMatchesBase).toBe(true)
 
 			const mergedQ80Path = join(scratch.path, 'smollm2-adapter-q80.gguf')
 			const mergedSectionPath = join(scratch.path, 'smollm2-section-bf16.gguf')
-			const q80Merge = await measureStreamingMergeGGUF(OLLAMA_SMOLLM2_PATH, mergedQ80Path, {
+			const q80Merge = await measureStreamingMergeGGUF(resolveOllamaSmolLM2Path(), mergedQ80Path, {
 				adapter: trainedAdapter,
 				format: 'Q8_0',
 			})
 			expect(q80Merge.sizeRatio).toBeLessThanOrEqual(1.02)
 			expect(q80Merge.rssDelta).toBeLessThan(MERGE_RSS_DELTA_CEILING)
 
-			const sectionMerge = await measureStreamingMergeGGUF(OLLAMA_SMOLLM2_PATH, mergedSectionPath, {
-				section: trainedSection,
-				format: 'BF16',
-			})
+			const sectionMerge = await measureStreamingMergeGGUF(
+				resolveOllamaSmolLM2Path(),
+				mergedSectionPath,
+				{
+					section: trainedSection,
+					format: 'BF16',
+				},
+			)
 			expect(sectionMerge.rssDelta).toBeLessThan(MERGE_RSS_DELTA_CEILING)
 
 			const ollamaPrompt = requireValue(slice.prompts[4]).prompt
@@ -1806,7 +1864,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 				expect(reloadedSection.entries).toHaveLength(trainedSection.entries.length)
 
 				const mergedSfPath = join(scratch.path, 'smollm2-section.safetensors')
-				const baseSfPath = join(SMOLLM2_BF16_DIR, 'model.safetensors')
+				const baseSfPath = join(resolveSmolLM2BF16Dir(), 'model.safetensors')
 				await writeMergedFile(
 					mergedSfPath,
 					mergeSafetensors({
@@ -1823,7 +1881,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 				)
 
 				const weightDiff = await diffWeights({
-					before: await createFileSource(OLLAMA_SMOLLM2_PATH),
+					before: await createFileSource(resolveOllamaSmolLM2Path()),
 					after: await createFileSource(mergedSectionPath),
 				})
 				const sectionNames = new Set(trainedSection.entries.map((entry) => entry.name))
@@ -1862,24 +1920,32 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 					handle: combinedHandle,
 					limit: 256,
 					verdicts: shipmentVerdicts,
-					rewords: shipmentRewords.slice(0, 12),
+					rewords: shipmentRewords,
 				})
 				const combinedFlips = countFlips({
 					expected: shipmentVerdicts.map((row) => row.label),
-					before: shipmentVerdicts.map(() => 'unparseable'),
+					before: baseShip.verdictPredictions,
 					after: combinedShip.verdictPredictions,
 				})
 				expect(combinedFlips.positive).toBeGreaterThan(0)
 				expect(combinedFlips.negative).toBe(0)
-				expect(combinedShip.verdictAccuracy).toBeGreaterThanOrEqual(0.5)
-				expect(combinedShip.rewordMeanOverlap).toBeGreaterThanOrEqual(0.55)
+				expect(combinedShip.verdictAccuracy).toBeGreaterThan(baseShip.verdictAccuracy)
+				expect(combinedShip.rewordMeanOverlap).toBeGreaterThan(baseShip.rewordMeanOverlap)
 
 				console.info(
 					'[step4:smollm2]',
 					JSON.stringify({
 						adapterTrainMs: adapterRun.trainMs,
 						sectionTrainMs: sectionRun.trainMs,
-						basePermitCorrect: basePermit.verdictCorrect,
+						base: {
+							sliceVerdict: baseSlice.verdictAccuracy,
+							sliceParseable: baseSlice.verdictParseableRate,
+							sliceReword: baseSlice.rewordMeanOverlap,
+							promptsExact: baseSlice.promptExact,
+							shipVerdict: baseShip.verdictAccuracy,
+							shipReword: baseShip.rewordMeanOverlap,
+							permitCorrect: basePermit.verdictCorrect,
+						},
 						adapter: {
 							sliceVerdict: adapterSlice.verdictAccuracy,
 							sliceParseable: adapterSlice.verdictParseableRate,
@@ -1932,7 +1998,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			await backbone.destroy()
 			scratch.destroy()
 		}
-	}, 420_000)
+	}, 600_000)
 
 	it('beats headroom on sealed Qwen3.5-0.8B q8_0 adapter and section fits with zero permit flips and four-runtime interop (S4-C10, S4-C11, S4-C16)', async () => {
 		const [daemon] = daemonHandles
@@ -1942,10 +2008,8 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 		}
 		await gpu.clear()
 		const seal = readStudySealManifest(RECORDS_DIR)
-		const headroom = readStudyHeadroomReport(RECORDS_DIR)
 		const bundle = generateStudyRecordsBundle(seal.seed)
 		const slice = selectStudyHeadroomSlice(bundle)
-		const baseHeadroom = headroom.models['qwen3.5:0.8b']
 
 		const trainRecords = STUDY_RECORDS_TRAIN_DOMAINS.flatMap(
 			(domain) => bundle.rowsByDomain[domain],
@@ -1960,17 +2024,39 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 		const shipmentVerdicts = bundle.rowsByDomain.shipment.filter((row) => row.task === 'verdict')
 		const shipmentRewords = bundle.rowsByDomain.shipment.filter((row) => row.task === 'reword')
 		const permitVerdicts = bundle.rowsByDomain.permit.filter((row) => row.task === 'verdict')
+		expect(shipmentRewords).toHaveLength(40)
 		expect(permitVerdicts.length).toBeGreaterThanOrEqual(STUDY_RECORDS_KEEP_FLOOR)
 
-		const baseShaBefore = await computeFileSHA256(OLLAMA_QWEN35_PATH)
+		const baseShaBefore = await computeFileSHA256(resolveOllamaQwen35Path())
+		const baseSlice = await gpu.evaluate({
+			modelKey: 'qwen35',
+			limit: 256,
+			verdicts: slice.verdict,
+			rewords: slice.reword,
+			prompts: slice.prompts,
+		})
+		const baseShip = await gpu.evaluate({
+			modelKey: 'qwen35',
+			limit: 256,
+			verdicts: shipmentVerdicts,
+			rewords: shipmentRewords,
+		})
 		const basePermit = await gpu.evaluate({
 			modelKey: 'qwen35',
 			limit: 256,
 			verdicts: permitVerdicts,
 		})
 		console.info(
-			'[step4:qwen35:basePermit]',
-			JSON.stringify({ correct: basePermit.verdictCorrect, total: permitVerdicts.length }),
+			'[step4:qwen35:base]',
+			JSON.stringify({
+				sliceVerdict: baseSlice.verdictAccuracy,
+				sliceReword: baseSlice.rewordMeanOverlap,
+				promptsExact: baseSlice.promptExact,
+				shipVerdict: baseShip.verdictAccuracy,
+				shipReword: baseShip.rewordMeanOverlap,
+				permitCorrect: basePermit.verdictCorrect,
+				permitTotal: permitVerdicts.length,
+			}),
 		)
 
 		// 1. Live mode: 'adapter' composing decoupled verdict + reword LoRAs through combineAdapters into one unified GGUF.
@@ -2032,7 +2118,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			handle: unifiedHandle,
 			limit: 256,
 			verdicts: shipmentVerdicts,
-			rewords: shipmentRewords.slice(0, 12),
+			rewords: shipmentRewords,
 		})
 		const adapterPermit = await gpu.evaluate({
 			modelKey: 'qwen35',
@@ -2061,30 +2147,39 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			}),
 		)
 
+		expect(adapterSlice.verdictAccuracy).toBeGreaterThan(baseSlice.verdictAccuracy)
 		expect(adapterSlice.verdictAccuracy).toBeGreaterThanOrEqual(0.8)
+		expect(adapterShip.verdictAccuracy).toBeGreaterThan(baseShip.verdictAccuracy)
 		expect(adapterShip.verdictAccuracy).toBeGreaterThanOrEqual(0.8)
+		expect(adapterSlice.rewordMeanOverlap).toBeGreaterThan(baseSlice.rewordMeanOverlap)
 		expect(adapterSlice.rewordMeanOverlap).toBeGreaterThanOrEqual(0.8)
+		expect(adapterShip.rewordMeanOverlap).toBeGreaterThan(baseShip.rewordMeanOverlap)
 		expect(adapterShip.rewordMeanOverlap).toBeGreaterThanOrEqual(0.8)
 		expect(adapterPermitFlips.total).toBeGreaterThanOrEqual(STUDY_RECORDS_KEEP_FLOOR)
 		expect(adapterPermitFlips.negative).toBe(0)
 		expect(adapterPermitFlips.bound).toBeLessThanOrEqual(STUDY_RECORDS_KEEP_BOUND_CAP)
-		expect(adapterSlice.promptExact).toBeGreaterThanOrEqual(
-			baseHeadroom.prompts.exactNextTokenMatch - 1,
-		)
+		expect(adapterSlice.promptExact).toBeGreaterThanOrEqual(baseSlice.promptExact - 1)
 
-		// 2. Live mode: 'section' (surgical top-4 routing blocks, norms: false, ffn_down frozen to preserve factual prompts) trained strictly on berth+loan+lease.
+		// 2. Live mode: 'section' (layer 0 + all 6 attention blocks, norms: false, Q8_0, 4:1 mixed verdict+reword) trained strictly on berth+loan+lease.
+		const sectionMixedRows: readonly FinetuneRow[] = [
+			...trainVerdictRows,
+			...trainVerdictRows,
+			...trainVerdictRows,
+			...trainVerdictRows,
+			...trainRewordRows,
+		]
 		const sectionRun = await gpu.finetune({
 			modelKey: 'qwen35',
 			mode: 'section',
-			rows: trainRewordRows,
+			rows: sectionMixedRows,
 			section: {
-				layers: [20, 21, 22, 23],
-				targets: ['ssm_out', 'attn_output'],
+				layers: [0, 3, 7, 11, 15, 19, 23],
+				targets: ['attn_qkv', 'ssm_out', 'attn_q', 'attn_v', 'attn_output', 'ffn_down'],
 				norms: false,
-				format: 'BF16',
+				format: 'Q8_0',
 			},
-			optimizer: { rate: 4e-5, warmup: 2, schedule: 'cosine', clip: 1, decay: 0.01 },
-			loop: { epochs: 2, batch: 4, steps: 8, segment: 64, limit: 256, seed: seal.seed },
+			optimizer: { rate: 1.2e-5, warmup: 4, schedule: 'cosine', clip: 1, decay: 0.01 },
+			loop: { epochs: 4, batch: 4, steps: 40, segment: 64, limit: 256, seed: seal.seed },
 		})
 		const trainedSection = new Section(await readSection(new MemorySource(sectionRun.bytes)))
 
@@ -2101,7 +2196,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			handle: sectionRun.handle,
 			limit: 256,
 			verdicts: shipmentVerdicts,
-			rewords: shipmentRewords.slice(0, 12),
+			rewords: shipmentRewords,
 		})
 		const sectionPermit = await gpu.evaluate({
 			modelKey: 'qwen35',
@@ -2129,21 +2224,20 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			}),
 		)
 
-		expect(sectionSlice.rewordMeanOverlap).toBeGreaterThan(baseHeadroom.reword.meanTokenOverlap)
-		expect(sectionShip.rewordMeanOverlap).toBeGreaterThan(baseHeadroom.reword.meanTokenOverlap)
-		expect(sectionShip.verdictAccuracy).toBeGreaterThan(baseHeadroom.verdict.accuracy)
+		expect(sectionSlice.verdictAccuracy).toBeGreaterThan(baseSlice.verdictAccuracy)
+		expect(sectionShip.verdictAccuracy).toBeGreaterThan(baseShip.verdictAccuracy)
+		expect(sectionSlice.rewordMeanOverlap).toBeGreaterThan(baseSlice.rewordMeanOverlap)
+		expect(sectionShip.rewordMeanOverlap).toBeGreaterThan(baseShip.rewordMeanOverlap)
 		expect(sectionPermitFlips.total).toBeGreaterThanOrEqual(STUDY_RECORDS_KEEP_FLOOR)
 		expect(sectionPermitFlips.negative).toBe(0)
 		expect(sectionPermitFlips.bound).toBeLessThanOrEqual(STUDY_RECORDS_KEEP_BOUND_CAP)
-		expect(sectionSlice.promptExact).toBeGreaterThanOrEqual(
-			baseHeadroom.prompts.exactNextTokenMatch - 1,
-		)
+		expect(sectionSlice.promptExact).toBeGreaterThanOrEqual(baseSlice.promptExact - 1)
 
-		expect(await computeFileSHA256(OLLAMA_QWEN35_PATH)).toBe(baseShaBefore)
+		expect(await computeFileSHA256(resolveOllamaQwen35Path())).toBe(baseShaBefore)
 		await gpu.clear()
 
 		// 3. Four-runtime interop: CPU strict @orkestrel/learn, llama-server.exe --lora, ollama.exe 0.40.19 Q8_0 + section, PEFT bit-exact.
-		const backbone = await loadCpuStudyBackbone(OLLAMA_QWEN35_PATH, 512)
+		const backbone = await loadCpuStudyBackbone(resolveOllamaQwen35Path(), 512)
 		const scratch = createScratch()
 		try {
 			const interopPrompts: readonly string[] = [
@@ -2153,17 +2247,20 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			const llamaParity = await verifyLlamaServerParity(
 				backbone,
 				trainedAdapter,
-				OLLAMA_QWEN35_PATH,
+				resolveOllamaQwen35Path(),
 				trainedAdapterBytes,
 				interopPrompts,
 			)
 			expect(llamaParity.agreement).toBeGreaterThanOrEqual(0.95)
 			expect(llamaParity.meanTop1LogprobDiff).toBeLessThanOrEqual(5e-2)
+			expect(llamaParity.maxTop1LogprobDiff).toBeLessThanOrEqual(5e-2)
+			expect(llamaParity.meanAdapterDeltaDiff).toBeLessThanOrEqual(5e-2)
+			expect(llamaParity.maxAdapterExcessDiff).toBeLessThanOrEqual(5e-2)
 			expect(llamaParity.scaleZeroMatchesBase).toBe(true)
 
 			const mergedQ80Path = join(scratch.path, 'qwen35-adapter-q80.gguf')
 			const mergedSectionPath = join(scratch.path, 'qwen35-section-q80.gguf')
-			const q80Merge = await measureStreamingMergeGGUF(OLLAMA_QWEN35_PATH, mergedQ80Path, {
+			const q80Merge = await measureStreamingMergeGGUF(resolveOllamaQwen35Path(), mergedQ80Path, {
 				adapter: trainedAdapter,
 				format: 'Q8_0',
 			})
@@ -2171,10 +2268,14 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			expect(q80Merge.bytes).toBeLessThanOrEqual(QWEN35_Q80_SIZE_CEILING)
 			expect(q80Merge.rssDelta).toBeLessThan(MERGE_RSS_DELTA_CEILING)
 
-			const sectionMerge = await measureStreamingMergeGGUF(OLLAMA_QWEN35_PATH, mergedSectionPath, {
-				section: trainedSection,
-				format: 'Q8_0',
-			})
+			const sectionMerge = await measureStreamingMergeGGUF(
+				resolveOllamaQwen35Path(),
+				mergedSectionPath,
+				{
+					section: trainedSection,
+					format: 'Q8_0',
+				},
+			)
 			expect(sectionMerge.sizeRatio).toBeLessThanOrEqual(1.02)
 			expect(sectionMerge.rssDelta).toBeLessThan(MERGE_RSS_DELTA_CEILING)
 
@@ -2233,7 +2334,7 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 				expect(peftRoundTrip.maxByteDiff).toBe(0)
 
 				const weightDiff = await diffWeights({
-					before: await createFileSource(OLLAMA_QWEN35_PATH),
+					before: await createFileSource(resolveOllamaQwen35Path()),
 					after: await createFileSource(mergedSectionPath),
 				})
 				const sectionNames = new Set(trainedSection.entries.map((entry) => entry.name))
@@ -2249,7 +2350,14 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 						verdictTrainMs: verdictRun.trainMs,
 						rewordTrainMs: rewordRun.trainMs,
 						sectionTrainMs: sectionRun.trainMs,
-						basePermitCorrect: basePermit.verdictCorrect,
+						base: {
+							sliceVerdict: baseSlice.verdictAccuracy,
+							sliceReword: baseSlice.rewordMeanOverlap,
+							promptsExact: baseSlice.promptExact,
+							shipVerdict: baseShip.verdictAccuracy,
+							shipReword: baseShip.rewordMeanOverlap,
+							permitCorrect: basePermit.verdictCorrect,
+						},
 						adapter: {
 							sliceVerdict: adapterSlice.verdictAccuracy,
 							shipVerdict: adapterShip.verdictAccuracy,
@@ -2300,5 +2408,5 @@ describe('Step 4 sealed studies/records pipeline and four-runtime proof', () => 
 			await backbone.destroy()
 			scratch.destroy()
 		}
-	}, 1_300_000)
+	}, 2_400_000)
 })

@@ -1,7 +1,7 @@
 import type { AdapterInterface, AdapterPair, AdapterTarget } from '@orkestrel/learn'
-import type { ChildProcess } from 'node:child_process'
+import type { ChildHandle } from '@orkestrel/test/server'
 import type { IncomingMessage } from 'node:http'
-import { isRecord, isString, parseJSON, seededRandom } from '@orkestrel/contract'
+import { isArray, isRecord, isString, parseJSON, seededRandom } from '@orkestrel/contract'
 import {
 	Adapter,
 	ADAPTER_TARGET_SPECS,
@@ -12,13 +12,14 @@ import {
 } from '@orkestrel/learn'
 import { createFileSource } from '@orkestrel/learn/server'
 import { waitForCondition } from '@orkestrel/test'
+import { removeTree, terminateChild, terminatePid } from '@orkestrel/test/server'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createReadStream, existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { createReadStream, existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { request } from 'node:http'
 import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
@@ -33,11 +34,143 @@ export const OLLAMA_SMOLLM2_PATH = resolve(
 	'../learn/tmp/ref/ollama-smollm2/135m-instruct-q8_0/model.gguf',
 )
 
+/** Resolves the pinned SmolLM2-135M-Instruct Q4_K_M GGUF file from the sibling `../learn` checkout. */
+export const OLLAMA_SMOLLM2_Q4KM_PATH = resolve(
+	TRAIN_WORKSPACE_ROOT,
+	'../learn/tmp/ref/ollama-smollm2/135m-instruct-q4_K_M/model.gguf',
+)
+
+/** Resolves the pinned SmolLM2-135M-Instruct BF16 checkpoint directory from the sibling `../learn` checkout. */
+export const OLLAMA_SMOLLM2_BF16_DIR = resolve(
+	TRAIN_WORKSPACE_ROOT,
+	'../learn/tmp/ref/smollm2-135m-instruct',
+)
+
 /** Resolves the pinned Qwen3.5-0.8B Q8_0 GGUF file from the sibling `../learn` checkout. */
 export const OLLAMA_QWEN35_PATH = resolve(
 	TRAIN_WORKSPACE_ROOT,
 	'../learn/tmp/ref/qwen35/model.gguf',
 )
+
+/**
+ * Looks up a pulled model's GGUF blob path inside an Ollama store (`OLLAMA_MODELS` or
+ * `~/.ollama/models`) by library model name and tag.
+ *
+ * @param model - Library model name (for example, `'smollm2'` or `'qwen3.5'`)
+ * @param tag - Model tag (for example, `'135m-instruct-q8_0'` or `'0.8b'`)
+ * @param env - Environment map to inspect. Default: `process.env`
+ * @returns The existing blob file path, or `undefined` when absent
+ */
+export function resolveOllamaManifestBlob(
+	model: string,
+	tag: string,
+	env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+	const modelsRoot =
+		env['OLLAMA_MODELS'] !== undefined && env['OLLAMA_MODELS'].length > 0
+			? env['OLLAMA_MODELS']
+			: join(homedir(), '.ollama', 'models')
+	const manifestPath = join(modelsRoot, 'manifests', 'registry.ollama.ai', 'library', model, tag)
+	if (!existsSync(manifestPath)) return undefined
+	const parsed = parseJSON(readFileSync(manifestPath, 'utf8'))
+	if (!isRecord(parsed) || !isArray(parsed['layers'])) return undefined
+	const modelLayer = parsed['layers'].find(
+		(layer) =>
+			isRecord(layer) &&
+			layer['mediaType'] === 'application/vnd.ollama.image.model' &&
+			isString(layer['digest']),
+	)
+	if (!isRecord(modelLayer) || !isString(modelLayer['digest'])) return undefined
+	const blobPath = join(modelsRoot, 'blobs', modelLayer['digest'].replace(':', '-'))
+	return existsSync(blobPath) ? blobPath : undefined
+}
+
+/**
+ * Resolves a local study model file or directory from an explicit environment override, a pinned
+ * sibling checkout path, or a local Ollama manifest entry.
+ *
+ * @param options - Environment variable name, pinned sibling path, and optional Ollama manifest tag
+ * @param env - Environment map to inspect. Default: `process.env`
+ * @returns The verified existing filesystem path
+ */
+export function resolveStudyModelPath(
+	options: {
+		readonly envKey: string
+		readonly siblingPath: string
+		readonly ollama?: readonly [model: string, tag: string]
+	},
+	env: NodeJS.ProcessEnv = process.env,
+): string {
+	const override = env[options.envKey]
+	if (override !== undefined && override.length > 0) {
+		const resolved = resolve(override)
+		if (!existsSync(resolved)) {
+			throw new Error(
+				`The ${options.envKey} override points to a missing path: ${JSON.stringify(resolved)}.`,
+			)
+		}
+		return resolved
+	}
+	if (existsSync(options.siblingPath)) return options.siblingPath
+	if (options.ollama !== undefined) {
+		const blob = resolveOllamaManifestBlob(options.ollama[0], options.ollama[1], env)
+		if (blob !== undefined) return blob
+	}
+	const ollamaHint =
+		options.ollama === undefined
+			? ''
+			: ` or pull ${options.ollama[0]}:${options.ollama[1]} in Ollama`
+	throw new Error(
+		`Set ${options.envKey} to an existing model path, provide ${options.siblingPath}${ollamaHint}.`,
+	)
+}
+
+/** Resolves the SmolLM2-135M-Instruct Q8_0 GGUF file through `STUDY_SMOLLM2_GGUF`, sibling ref, or Ollama store. */
+export function resolveOllamaSmolLM2Path(env: NodeJS.ProcessEnv = process.env): string {
+	return resolveStudyModelPath(
+		{
+			envKey: 'STUDY_SMOLLM2_GGUF',
+			siblingPath: OLLAMA_SMOLLM2_PATH,
+			ollama: ['smollm2', '135m-instruct-q8_0'],
+		},
+		env,
+	)
+}
+
+/** Resolves the SmolLM2-135M-Instruct Q4_K_M GGUF file through `STUDY_SMOLLM2_Q4KM_GGUF`, sibling ref, or Ollama store. */
+export function resolveSmolLM2Q4KMPath(env: NodeJS.ProcessEnv = process.env): string {
+	return resolveStudyModelPath(
+		{
+			envKey: 'STUDY_SMOLLM2_Q4KM_GGUF',
+			siblingPath: OLLAMA_SMOLLM2_Q4KM_PATH,
+			ollama: ['smollm2', '135m-instruct-q4_K_M'],
+		},
+		env,
+	)
+}
+
+/** Resolves the SmolLM2-135M-Instruct BF16 checkpoint directory through `STUDY_SMOLLM2_BF16_DIR` or sibling ref. */
+export function resolveSmolLM2BF16Dir(env: NodeJS.ProcessEnv = process.env): string {
+	return resolveStudyModelPath(
+		{
+			envKey: 'STUDY_SMOLLM2_BF16_DIR',
+			siblingPath: OLLAMA_SMOLLM2_BF16_DIR,
+		},
+		env,
+	)
+}
+
+/** Resolves the Qwen3.5-0.8B Q8_0 GGUF file through `STUDY_QWEN35_GGUF`, sibling ref, or Ollama store. */
+export function resolveOllamaQwen35Path(env: NodeJS.ProcessEnv = process.env): string {
+	return resolveStudyModelPath(
+		{
+			envKey: 'STUDY_QWEN35_GGUF',
+			siblingPath: OLLAMA_QWEN35_PATH,
+			ollama: ['qwen3.5', '0.8b'],
+		},
+		env,
+	)
+}
 
 /** Holds the handle of one isolated ephemeral Ollama daemon bound to a dedicated loopback port. */
 export interface IsolatedOllamaHandle {
@@ -228,15 +361,18 @@ export async function uploadOllamaBlob(origin: string, filePath: string): Promis
  * @param child - Spawned Ollama child process
  * @param modelsDir - Temporary store directory owned by this child
  */
-export function stopIsolatedOllamaProcess(child: ChildProcess, modelsDir: string): void {
-	if (child.pid !== undefined && child.exitCode === null) {
-		if (process.platform === 'win32') {
+export async function stopIsolatedOllamaProcess(
+	child: ChildHandle,
+	modelsDir: string,
+): Promise<void> {
+	if (child.exitCode === null && child.signalCode === null) {
+		if (process.platform === 'win32' && child.pid !== undefined) {
 			spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-		} else {
-			child.kill('SIGTERM')
 		}
+		terminatePid(child.pid)
+		await terminateChild(child)
 	}
-	rmSync(modelsDir, { recursive: true, force: true })
+	removeTree(modelsDir)
 }
 
 /**
@@ -287,7 +423,7 @@ export async function startIsolatedOllama(
 			{ budget: timeout, interval: 150 },
 		)
 	} catch (error) {
-		stopIsolatedOllamaProcess(child, modelsDir)
+		await stopIsolatedOllamaProcess(child, modelsDir)
 		throw error
 	}
 	return {
@@ -320,7 +456,7 @@ export async function startIsolatedOllama(
 			return parseOllamaGenerateResponse(body)
 		},
 		destroy: async () => {
-			stopIsolatedOllamaProcess(child, modelsDir)
+			await stopIsolatedOllamaProcess(child, modelsDir)
 		},
 	}
 }

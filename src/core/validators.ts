@@ -71,7 +71,7 @@ export function isTrainerRow(value: unknown): value is TrainerRow {
  * @example
  * ```ts
  * isCheckpointId('run-1.step_10') // true
- * isCheckpointId('../escape') // false
+ * isCheckpointId('../parent') // false
  * ```
  */
 export function isCheckpointId(value: unknown): value is string {

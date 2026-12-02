@@ -97,7 +97,7 @@ export const FIT_STEPS = 300
 export const FIT_RATE = 0.01
 
 /**
- * Holds Adam's first moment decay and the gain of each new gradient.
+ * Holds Adam's first moment decay and the gain of each incoming gradient.
  *
  * @remarks
  * The gain is written as its own literal, 0.1, as the probes wrote it, because `1 - 0.9` rounds to
@@ -111,7 +111,7 @@ export const FIT_RATE = 0.01
 export const ADAM_FIRST = Object.freeze({ decay: 0.9, gain: 0.1 })
 
 /**
- * Holds Adam's second moment decay and the gain of each new squared gradient.
+ * Holds Adam's second moment decay and the gain of each incoming squared gradient.
  *
  * @example
  * ```ts
@@ -136,7 +136,7 @@ export const ADAM_EPSILON = 1e-8
  * @remarks
  * `generation` counts the batches the calling thread has posted, `count` holds the posted batch's job
  * count, `next` hands out job indexes through `Atomics.add`, `idle` counts the workers that have
- * claimed past the last job, `halt` is 1 once an abort or a fault stops the workers, `fault` holds one
+ * claimed past the last job, `halt` is 1 after an abort or a fault stops the workers, `fault` holds one
  * more than the index of the first job that threw, or 0, and `ready` counts the workers that started.
  *
  * @example
@@ -605,7 +605,7 @@ export const CHECKPOINT_TENSOR_PREFIXES = Object.freeze({
  * @example
  * ```ts
  * CHECKPOINT_ID_PATTERN.test('run-1.step_10') // true
- * CHECKPOINT_ID_PATTERN.test('../escape') // false
+ * CHECKPOINT_ID_PATTERN.test('../parent') // false
  * CHECKPOINT_ID_PATTERN.test('nul.step1') // false
  * ```
  */

@@ -1,6 +1,5 @@
 import { isConversationSnapshot } from '@orkestrel/agent'
 import { isLearnError } from '@orkestrel/learn'
-import { parseMatrix } from '@orkestrel/test'
 import { createScratch } from '@orkestrel/test/server'
 import { isCheckpoint } from '@src/core'
 import { createFileCheckpointStore } from '@src/server'
@@ -16,9 +15,6 @@ import {
 	buildCorruptCheckpointBytes,
 	buildPairedReasonRecords,
 	buildSampleSnapshot,
-	cloneProvenanceMatrixWithConflict,
-	cloneProvenanceMatrixWithoutRow,
-	cloneProvenanceMatrixWithWhy,
 	collectAdapterFormatMatrixCases,
 	collectCheckpointCodecMatrixCases,
 	collectProvenanceMatrixCases,
@@ -30,32 +26,6 @@ import {
 	runGroupFoldAdmissionCase,
 	runProvenanceAdmissionCase,
 } from './setupServer.js'
-
-const SAMPLE_MATRIX = parseMatrix(
-	'sample',
-	[
-		'# Sample',
-		'',
-		'How sample provenance rows clone.',
-		'',
-		'## Reading',
-		'',
-		'- One row is one rule.',
-		'',
-		'## Axes',
-		'',
-		'| column | part      | from         |',
-		'| ------ | --------- | ------------ |',
-		'| marker | condition | source label |',
-		'| outcome | outcome  | admission    |',
-		'',
-		'## Rows',
-		'',
-		'| id       | marker | outcome  | why             | state | today |',
-		'| -------- | ------ | -------- | --------------- | ----- | ----- |',
-		'| sample-1 | local  | admitted | Local is clean. | holds |       |',
-	].join('\n'),
-)
 
 describe('setupServer', () => {
 	it('builds a valid multi-turn conversation snapshot and paired reason records', () => {
@@ -79,45 +49,20 @@ describe('setupServer', () => {
 			snapshot: 'valid',
 		})
 		const foldCase = runGroupFoldAdmissionCase({
-			rowGroup: 'valid',
-			groupCount: 'sufficient',
+			group: 'valid',
+			groups: 'sufficient',
 			leak: 'intact',
-			labelFold: 'covered',
+			labels: 'covered',
 		})
 		const combined = collectProvenanceMatrixCases()
+		const diverged = cloneProvenanceCaseWithObserved(validCase, 'outcome', 'ARGUMENT')
 
 		expect(typeof engine.validate).toBe('function')
 		expect(typeof engine.reason).toBe('function')
 		expect(validCase.observed.outcome).toBe('admitted')
+		expect(diverged.observed.outcome).toBe('ARGUMENT')
 		expect(foldCase.observed.outcome).toBe('admitted')
 		expect(combined.length).toBe(92)
-	})
-
-	it('clones matrices and cases immutably for planted negative controls', () => {
-		const withoutRow = cloneProvenanceMatrixWithoutRow(SAMPLE_MATRIX, 'sample-1')
-		const withConflict = cloneProvenanceMatrixWithConflict(
-			SAMPLE_MATRIX,
-			'sample-1',
-			'sample-2',
-			'outcome',
-			'ARGUMENT',
-		)
-		const withWhy = cloneProvenanceMatrixWithWhy(SAMPLE_MATRIX, 'sample-1', 'Updated rationale.')
-		const sampleCase = runProvenanceAdmissionCase({
-			fields: 'complete',
-			marker: 'local',
-			snapshot: 'valid',
-		})
-		const diverged = cloneProvenanceCaseWithObserved(sampleCase, 'outcome', 'ARGUMENT')
-
-		expect(withoutRow.rows).toHaveLength(0)
-		expect(SAMPLE_MATRIX.rows).toHaveLength(1)
-		expect(withConflict.rows).toHaveLength(2)
-		expect(withConflict.rows[1]?.outcomes[0]).toEqual({ key: 'outcome', value: 'ARGUMENT' })
-		expect(withWhy.rows[0]?.why).toBe('Updated rationale.')
-		expect(SAMPLE_MATRIX.rows[0]?.why).toBe('Local is clean.')
-		expect(diverged.observed.outcome).toBe('ARGUMENT')
-		expect(sampleCase.observed.outcome).toBe('admitted')
 	})
 
 	it('builds sample checkpoints, corrupt GGUF variants, matrix cases, store guards, and Adam schedules', async () => {
@@ -131,7 +76,7 @@ describe('setupServer', () => {
 		const badBytes = buildCorruptCheckpointBytes({
 			mode: 'adapter',
 			fold: 'omitted',
-			format: 'badHeader',
+			format: 'header',
 		})
 		expect(badBytes.subarray(0, 4)).toStrictEqual(Uint8Array.of(0x42, 0x41, 0x44, 0x00))
 
@@ -154,7 +99,7 @@ describe('setupServer', () => {
 					store: createFileCheckpointStore({ directory: scratch.path }),
 					cleanup: () => undefined,
 				}),
-				{ from: 'absent', event: 'save', idState: 'valid', signal: 'active' },
+				{ from: 'absent', event: 'save', identifier: 'valid', signal: 'active' },
 			)
 			expect(storeCase.observed).toStrictEqual({ to: 'stored', outcome: 'saved' })
 			const storeCases = await collectCheckpointStoreMatrixCases('file', () => {
@@ -175,7 +120,7 @@ describe('setupServer', () => {
 		expect(isLearnError(new Error('plain'))).toBe(false)
 
 		const bijectionCase = await runAdapterBijectionMatrixCase({
-			family: 'qwen35Grouped',
+			family: 'grouped',
 			prefix: 'alias',
 			option: 'standard',
 		})

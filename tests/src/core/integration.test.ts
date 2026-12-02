@@ -11,10 +11,13 @@ import {
 	MemorySource,
 } from '@orkestrel/learn'
 import {
+	appendMatrixConflict,
 	buildMatrixDefinition,
 	captureError,
 	captureProduction,
 	collectMatrixOwed,
+	dropMatrixRow,
+	replaceMatrixWhy,
 	requireValue,
 	scanMatrix,
 	scanMatrixCases,
@@ -48,11 +51,12 @@ import {
 	buildSampleCheckpoint,
 	buildTinyBase,
 	CHECKPOINT_MATRIX_EVENTS,
-	CHECKPOINT_MATRIX_ID_STATES,
+	CHECKPOINT_MATRIX_IDENTIFIERS,
 	CHECKPOINT_MATRIX_PRESENCES,
 	CHECKPOINT_MATRIX_SIGNALS,
 	CHOICE_QUESTION,
 	cloneProvenanceCaseWithObserved,
+	collectTrainerMatrixCases,
 	createTableBackbone,
 	extractCode,
 	JUDGE_MODEL,
@@ -62,6 +66,15 @@ import {
 	TOPIC_QUESTION,
 	TOPIC_ROWS,
 	TOPIC_TEXTS,
+	TRAINER_MATRIX_CALIBRATIONS,
+	TRAINER_MATRIX_HOSTS,
+	TRAINER_MATRIX_MODES,
+	TRAINER_MATRIX_PROVENANCES,
+	TRAINER_MATRIX_RESUMES,
+	TRAINER_MATRIX_ROTATIONS,
+	TRAINER_MATRIX_SIGNALS,
+	TRAINER_MATRIX_SPOKEN_RULES,
+	TRAINER_MATRIX_SURFACES,
 	viewBytes,
 	viewWeightBytes,
 } from '../../setup.js'
@@ -85,13 +98,9 @@ import {
 	CHECKPOINT_MATRIX_MODES,
 	CHECKPOINT_MATRIX_SURFACES,
 	CHECKPOINT_SPOKEN_RULES,
-	cloneProvenanceMatrixWithConflict,
-	cloneProvenanceMatrixWithoutRow,
-	cloneProvenanceMatrixWithWhy,
 	collectAdapterFormatMatrixCases,
 	collectCheckpointCodecMatrixCases,
 	collectProvenanceMatrixCases,
-	collectTrainerMatrixCases,
 	CONVERSATION_PROMPT_TEMPLATE,
 	createProvenanceReasonEngine,
 	LOCAL_ROW_PROVENANCE,
@@ -106,15 +115,6 @@ import {
 	PROVENANCE_SPOKEN_RULES,
 	PROVENANCE_SURFACES,
 	runCheckpointAdamSchedule,
-	TRAINER_MATRIX_CALIBRATIONS,
-	TRAINER_MATRIX_HOSTS,
-	TRAINER_MATRIX_MODES,
-	TRAINER_MATRIX_PROVENANCES,
-	TRAINER_MATRIX_RESUMES,
-	TRAINER_MATRIX_ROTATIONS,
-	TRAINER_MATRIX_SIGNALS,
-	TRAINER_MATRIX_SPOKEN_RULES,
-	TRAINER_MATRIX_SURFACES,
 } from '../../setupServer.js'
 
 describe('src core integration', () => {
@@ -364,16 +364,14 @@ describe('src core provenance and fold matrix', () => {
 		expect(
 			scanMatrixUnlisted(PROVENANCE_MATRIX, 'snapshot', PROVENANCE_SNAPSHOT_STATES),
 		).toStrictEqual([])
-		expect(scanMatrixUnlisted(PROVENANCE_MATRIX, 'rowGroup', PROVENANCE_ROW_GROUPS)).toStrictEqual(
+		expect(scanMatrixUnlisted(PROVENANCE_MATRIX, 'group', PROVENANCE_ROW_GROUPS)).toStrictEqual([])
+		expect(scanMatrixUnlisted(PROVENANCE_MATRIX, 'groups', PROVENANCE_GROUP_COUNTS)).toStrictEqual(
 			[],
 		)
-		expect(
-			scanMatrixUnlisted(PROVENANCE_MATRIX, 'groupCount', PROVENANCE_GROUP_COUNTS),
-		).toStrictEqual([])
 		expect(scanMatrixUnlisted(PROVENANCE_MATRIX, 'leak', PROVENANCE_LEAK_STATES)).toStrictEqual([])
-		expect(
-			scanMatrixUnlisted(PROVENANCE_MATRIX, 'labelFold', PROVENANCE_LABEL_FOLDS),
-		).toStrictEqual([])
+		expect(scanMatrixUnlisted(PROVENANCE_MATRIX, 'labels', PROVENANCE_LABEL_FOLDS)).toStrictEqual(
+			[],
+		)
 		expect(scanMatrixCases(PROVENANCE_MATRIX, cases, 'today')).toStrictEqual([])
 		expect(scanMatrixCases(PROVENANCE_MATRIX, cases, 'ruled')).toStrictEqual([])
 		expect(scanMatrixSilent(PROVENANCE_MATRIX, subjects, 'outcome', 'today')).toStrictEqual([])
@@ -405,22 +403,22 @@ describe('src core provenance and fold matrix', () => {
 		expect(diverged.some((finding) => finding.rule === 'outcome')).toBe(true)
 
 		// 2. Dropped row control.
-		const withoutRow = cloneProvenanceMatrixWithoutRow(PROVENANCE_MATRIX, 'provenance-1')
+		const withoutRow = dropMatrixRow(PROVENANCE_MATRIX, 'provenance-1')
 		expect(scanMatrixSilent(withoutRow, subjects, 'outcome', 'today').length).toBeGreaterThan(0)
 		expect(scanMatrixCases(withoutRow, cases, 'today').some((f) => f.rule === 'outcome')).toBe(true)
 
 		// 3. Conflicting outcome control.
-		const conflicted = cloneProvenanceMatrixWithConflict(
+		const conflicted = appendMatrixConflict(
 			PROVENANCE_MATRIX,
 			'provenance-1',
-			'provenance-999',
 			'outcome',
 			'ARGUMENT',
+			'provenance-999',
 		)
 		expect(scanMatrix(conflicted).some((finding) => finding.rule === 'conflict')).toBe(true)
 
 		// 4. Ungrounded prose control.
-		const ungrounded = cloneProvenanceMatrixWithWhy(
+		const ungrounded = replaceMatrixWhy(
 			PROVENANCE_MATRIX,
 			'provenance-7',
 			'Refuses empty row groups when a fold gap occurs.',
@@ -594,7 +592,7 @@ describe('src core checkpoint resume and matrix', () => {
 			[],
 		)
 		expect(
-			scanMatrixUnlisted(CHECKPOINT_MATRIX, 'idState', CHECKPOINT_MATRIX_ID_STATES),
+			scanMatrixUnlisted(CHECKPOINT_MATRIX, 'identifier', CHECKPOINT_MATRIX_IDENTIFIERS),
 		).toStrictEqual([])
 		expect(
 			scanMatrixUnlisted(CHECKPOINT_MATRIX, 'signal', CHECKPOINT_MATRIX_SIGNALS),
@@ -638,21 +636,21 @@ describe('src core checkpoint resume and matrix', () => {
 		)
 		expect(diverged.some((finding) => finding.rule === 'outcome')).toBe(true)
 
-		const withoutRow = cloneProvenanceMatrixWithoutRow(CHECKPOINT_MATRIX, 'checkpoint-5')
+		const withoutRow = dropMatrixRow(CHECKPOINT_MATRIX, 'checkpoint-5')
 		expect(scanMatrixSilent(withoutRow, codecSubjects, 'outcome', 'today').length).toBeGreaterThan(
 			0,
 		)
 
-		const conflicted = cloneProvenanceMatrixWithConflict(
+		const conflicted = appendMatrixConflict(
 			CHECKPOINT_MATRIX,
 			'checkpoint-1',
-			'checkpoint-999',
 			'outcome',
 			'BINDING',
+			'checkpoint-999',
 		)
 		expect(scanMatrix(conflicted).some((finding) => finding.rule === 'conflict')).toBe(true)
 
-		const ungrounded = cloneProvenanceMatrixWithWhy(
+		const ungrounded = replaceMatrixWhy(
 			CHECKPOINT_MATRIX,
 			'checkpoint-6',
 			'Aborts any store operation for an empty identifier when the abort signal is aborted.',
@@ -717,28 +715,28 @@ describe('src core adapterFormat matrix', () => {
 		const cases = await collectAdapterFormatMatrixCases()
 		const subjects = cases.map((entry) => entry.subject)
 		const groupedCase = requireValue(
-			cases.find((entry) => entry.label === 'bijection/qwen35Grouped/canonical/standard'),
+			cases.find((entry) => entry.label === 'bijection/grouped/canonical/standard'),
 		)
 		const diverged = scanMatrixCases(
 			ADAPTER_FORMAT_MATRIX,
-			[cloneProvenanceCaseWithObserved(groupedCase, 'outcome', 'roundTrip')],
+			[cloneProvenanceCaseWithObserved(groupedCase, 'outcome', 'exact')],
 			'today',
 		)
 		expect(diverged.some((finding) => finding.rule === 'outcome')).toBe(true)
 
-		const withoutRow = cloneProvenanceMatrixWithoutRow(ADAPTER_FORMAT_MATRIX, 'adapterFormat-5')
+		const withoutRow = dropMatrixRow(ADAPTER_FORMAT_MATRIX, 'adapterFormat-5')
 		expect(scanMatrixSilent(withoutRow, subjects, 'outcome', 'today').length).toBeGreaterThan(0)
 
-		const conflicted = cloneProvenanceMatrixWithConflict(
+		const conflicted = appendMatrixConflict(
 			ADAPTER_FORMAT_MATRIX,
 			'adapterFormat-3',
-			'adapterFormat-999',
 			'outcome',
 			'BINDING',
+			'adapterFormat-999',
 		)
 		expect(scanMatrix(conflicted).some((finding) => finding.rule === 'conflict')).toBe(true)
 
-		const ungrounded = cloneProvenanceMatrixWithWhy(
+		const ungrounded = replaceMatrixWhy(
 			ADAPTER_FORMAT_MATRIX,
 			'adapterFormat-6',
 			'Aborts streaming safetensors merge for llama when the abort signal is aborted.',
@@ -803,19 +801,19 @@ describe('src core trainer matrix', () => {
 		)
 		expect(diverged.some((finding) => finding.rule === 'outcome')).toBe(true)
 
-		const withoutRow = cloneProvenanceMatrixWithoutRow(TRAINER_MATRIX, 'trainer-13')
+		const withoutRow = dropMatrixRow(TRAINER_MATRIX, 'trainer-13')
 		expect(scanMatrixSilent(withoutRow, subjects, 'outcome', 'today').length).toBeGreaterThan(0)
 
-		const conflicted = cloneProvenanceMatrixWithConflict(
+		const conflicted = appendMatrixConflict(
 			TRAINER_MATRIX,
 			'trainer-10',
-			'trainer-999',
 			'outcome',
 			'BINDING',
+			'trainer-999',
 		)
 		expect(scanMatrix(conflicted).some((finding) => finding.rule === 'conflict')).toBe(true)
 
-		const ungrounded = cloneProvenanceMatrixWithWhy(
+		const ungrounded = replaceMatrixWhy(
 			TRAINER_MATRIX,
 			'trainer-6',
 			'Aborts an adapter run when the zero-flip abort signal fires mid-segment with ABORT.',

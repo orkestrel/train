@@ -2905,7 +2905,7 @@ export function collectConversationRows(
 
 /**
  * Checks that a checkpoint identifier satisfies `CHECKPOINT_ID_PATTERN` and refuses malformed,
- * empty, or path-escaping identifiers.
+ * empty, or path-traversing identifiers.
  *
  * @remarks
  * Thrown with the `ARGUMENT` code when `id` fails `isCheckpointId`.
@@ -3267,7 +3267,7 @@ export async function readCheckpointGGUF(
 }
 
 /**
- * Advances one single-precision checkpoint target by one Adam optimizer step, returning new
+ * Advances one single-precision checkpoint target by one Adam optimizer step, returning fresh
  * `Float32Array` parameters and moments.
  *
  * @remarks
@@ -5647,7 +5647,7 @@ export async function* mergeGGUF(
 
 /**
  * Scores labelled development rows with an initial head, traces every misclassified row through
- * `traceHead`, refits a new head through `Trainer` over augmented training rows, and reports labelled
+ * `traceHead`, refits a replacement head through `Trainer` over augmented training rows, and reports labelled
  * flips through `countFlips`.
  *
  * @remarks

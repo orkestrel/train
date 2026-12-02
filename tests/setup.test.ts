@@ -614,7 +614,7 @@ describe('buildTinyBase', () => {
 					memoryStore.clear()
 				},
 			}),
-			{ from: 'absent', event: 'save', idState: 'valid', signal: 'active' },
+			{ from: 'absent', event: 'save', identifier: 'valid', signal: 'active' },
 		)
 		expect(storeCase.observed).toStrictEqual({ to: 'stored', outcome: 'saved' })
 		expect(cloneProvenanceCaseWithObserved(storeCase, 'outcome', 'ABORT').observed.outcome).toBe(

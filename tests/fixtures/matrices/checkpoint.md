@@ -4,6 +4,8 @@ How do the GGUF v3 checkpoint codec and host checkpoint stores admit, persist, t
 
 ## Reading
 
+Read each rule row by the following invariants:
+
 - Each row is one rule: all non-blank condition cells must match for the row to fire.
 - Blank condition cells impose no restriction on that column.
 - `holds` rows describe implemented behavior verified against `'ruled'` and `'today'`.
@@ -11,34 +13,40 @@ How do the GGUF v3 checkpoint codec and host checkpoint stores admit, persist, t
 
 ## Axes
 
-| column  | part      | from                                                                                                                                                                       |
-| ------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| surface | condition | `codec` or `store`                                                                                                                                                         |
-| mode    | condition | `Checkpoint.mode` (`adapter` or `section`)                                                                                                                                 |
-| fold    | condition | `orkestrel.checkpoint.fold` presence (`present` or `omitted`)                                                                                                              |
-| format  | condition | GGUF v3 structure checked by `readCheckpointGGUF` (`valid`, `badHeader`, `badType`, `badVersion`, `missingMoment`, `badDtype`, `shapeMismatch`, `badCounter`, `nonFinite`) |
-| binding | condition | expected resume digest check (`matched`, `wrongBase`, `wrongDataset`)                                                                                                      |
-| backend | condition | host store implementation (`file` for `FileCheckpointStore` or `indexeddb` for `IndexedDBCheckpointStore`)                                                                 |
-| from    | condition | prior entry presence in store (`absent` or `stored`)                                                                                                                       |
-| event   | condition | `CheckpointStoreInterface` operation (`save`, `load`, `has`, `list`, `remove`, `clear`)                                                                                    |
-| idState | condition | checkpoint id shape checked by `isCheckpointId` (`valid`, `empty`, `traversal`, `slash`, `unsafe`)                                                                         |
-| signal  | condition | `AbortSignal` state (`active` or `aborted`)                                                                                                                                |
-| to      | outcome   | post-operation entry presence in store (`absent` or `stored`)                                                                                                              |
-| outcome | outcome   | operation outcome (`admitted`, `FORMAT`, `BINDING`, `saved`, `loaded`, `missing`, `present`, `absent`, `listed`, `removed`, `cleared`, `ARGUMENT`, `ABORT`)                |
+The following table declares every condition and outcome column used in this matrix:
+
+| column     | part      | from                                                                                                                                                        |
+| ---------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| surface    | condition | `codec` or `store`                                                                                                                                          |
+| mode       | condition | `Checkpoint.mode` (`adapter` or `section`)                                                                                                                  |
+| fold       | condition | `orkestrel.checkpoint.fold` presence (`present` or `omitted`)                                                                                               |
+| format     | condition | GGUF v3 structure checked by `readCheckpointGGUF` (`valid`, `header`, `general`, `version`, `moment`, `dtype`, `shape`, `counter`, `nonfinite`)             |
+| binding    | condition | expected resume digest check (`matched`, `base`, `dataset`)                                                                                                 |
+| backend    | condition | host store implementation (`file` for `FileCheckpointStore` or `indexeddb` for `IndexedDBCheckpointStore`)                                                  |
+| from       | condition | prior entry presence in store (`absent` or `stored`)                                                                                                        |
+| event      | condition | `CheckpointStoreInterface` operation (`save`, `load`, `has`, `list`, `remove`, `clear`)                                                                     |
+| identifier | condition | checkpoint identifier shape checked by `isCheckpointId` (`valid`, `empty`, `traversal`, `slash`, `unsafe`)                                                  |
+| signal     | condition | `AbortSignal` state (`active` or `aborted`)                                                                                                                 |
+| to         | outcome   | post-operation entry presence in store (`absent` or `stored`)                                                                                               |
+| outcome    | outcome   | operation outcome (`admitted`, `FORMAT`, `BINDING`, `saved`, `loaded`, `missing`, `present`, `absent`, `listed`, `removed`, `cleared`, `ARGUMENT`, `ABORT`) |
 
 ## Codec admission
 
-| id           | surface | mode               | fold               | format                                     | binding                              | outcome  | why                                                                                                                       | state | today |
-| ------------ | ------- | ------------------ | ------------------ | ------------------------------------------ | ------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------- | ----- | ----- |
-| checkpoint-1 | codec   | adapter \| section | present \| omitted | valid                                      | matched                              | admitted | Admits an adapter or section GGUF checkpoint with fold present or omitted when format is valid and resume bindings match. | holds |       |
-| checkpoint-2 | codec   | adapter \| section | present \| omitted | badHeader \| badType \| badVersion         | matched \| wrongBase \| wrongDataset | FORMAT   | Refuses a malformed GGUF header, wrong general type, or unsupported checkpoint version with FORMAT before binding checks. | holds |       |
-| checkpoint-3 | codec   | adapter \| section | present \| omitted | missingMoment \| badDtype \| shapeMismatch | matched \| wrongBase \| wrongDataset | FORMAT   | Refuses a missing Adam moment tensor, non-F32 tensor dtype, or mismatched triple shape with FORMAT.                       | holds |       |
-| checkpoint-4 | codec   | adapter \| section | present \| omitted | badCounter \| nonFinite                    | matched \| wrongBase \| wrongDataset | FORMAT   | Refuses negative or fractional counters or non-finite tensor or seed values with FORMAT.                                  | holds |       |
-| checkpoint-5 | codec   | adapter \| section | present \| omitted | valid                                      | wrongBase \| wrongDataset            | BINDING  | Refuses a valid GGUF checkpoint whose base or dataset digest mismatches expected resume bindings with BINDING.            | holds |       |
+The following table rules GGUF v3 checkpoint decoding and resume-binding verification:
+
+| id           | surface | mode               | fold               | format                       | binding                    | outcome  | why                                                                                                                       | state | today |
+| ------------ | ------- | ------------------ | ------------------ | ---------------------------- | -------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------- | ----- | ----- |
+| checkpoint-1 | codec   | adapter \| section | present \| omitted | valid                        | matched                    | admitted | Admits an adapter or section GGUF checkpoint with fold present or omitted when format is valid and resume bindings match. | holds |       |
+| checkpoint-2 | codec   | adapter \| section | present \| omitted | header \| general \| version | matched \| base \| dataset | FORMAT   | Refuses a malformed GGUF header, wrong general type, or unsupported checkpoint version with FORMAT before binding checks. | holds |       |
+| checkpoint-3 | codec   | adapter \| section | present \| omitted | moment \| dtype \| shape     | matched \| base \| dataset | FORMAT   | Refuses a missing Adam moment tensor, non-F32 tensor dtype, or mismatched triple shape with FORMAT.                       | holds |       |
+| checkpoint-4 | codec   | adapter \| section | present \| omitted | counter \| nonfinite         | matched \| base \| dataset | FORMAT   | Refuses negative or fractional counters or non-finite tensor or seed values with FORMAT.                                  | holds |       |
+| checkpoint-5 | codec   | adapter \| section | present \| omitted | valid                        | base \| dataset            | BINDING  | Refuses a valid GGUF checkpoint whose base or dataset digest mismatches expected resume bindings with BINDING.            | holds |       |
 
 ## Store lifecycle
 
-| id            | surface | backend           | from             | event                                          | idState                               | signal  | to     | outcome  | why                                                                                                          | state | today |
+The following table rules checkpoint store transitions across file and IndexedDB backends:
+
+| id            | surface | backend           | from             | event                                          | identifier                            | signal  | to     | outcome  | why                                                                                                          | state | today |
 | ------------- | ------- | ----------------- | ---------------- | ---------------------------------------------- | ------------------------------------- | ------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------ | ----- | ----- |
 | checkpoint-6  | store   | file \| indexeddb | absent           | save \| load \| has \| list \| remove \| clear |                                       | aborted | absent | ABORT    | Aborts any store operation on an absent entry when the abort signal is already aborted and leaves it absent. | holds |       |
 | checkpoint-7  | store   | file \| indexeddb | stored           | save \| load \| has \| list \| remove \| clear |                                       | aborted | stored | ABORT    | Aborts any store operation on a stored entry when the abort signal is already aborted and leaves it stored.  | holds |       |

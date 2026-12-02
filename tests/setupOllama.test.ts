@@ -1,4 +1,6 @@
 import { createScratch } from '@orkestrel/test/server'
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
 	buildOllamaCreateBody,
@@ -8,6 +10,9 @@ import {
 	findEphemeralLoopbackPort,
 	parseOllamaGenerateResponse,
 	resolveOllamaExecutable,
+	resolveOllamaManifestBlob,
+	resolveStudyModelPath,
+	stopIsolatedOllamaProcess,
 } from './setupOllama.js'
 
 describe('setupOllama', () => {
@@ -62,5 +67,74 @@ describe('setupOllama', () => {
 		} finally {
 			scratch.destroy()
 		}
+	})
+
+	it('resolves study model paths from env overrides, sibling paths, or local Ollama manifests', () => {
+		const scratch = createScratch()
+		try {
+			const overrideFile = scratch.write('override.gguf', 'gguf')
+			const blobFile = scratch.write('models/blobs/sha256-deadbeef', 'blob')
+			scratch.write(
+				'models/manifests/registry.ollama.ai/library/demo/q8_0',
+				JSON.stringify({
+					layers: [{ mediaType: 'application/vnd.ollama.image.model', digest: 'sha256:deadbeef' }],
+				}),
+			)
+			expect(
+				resolveStudyModelPath(
+					{
+						envKey: 'STUDY_DEMO_GGUF',
+						siblingPath: `${overrideFile}.missing`,
+						ollama: ['demo', 'q8_0'],
+					},
+					{ STUDY_DEMO_GGUF: overrideFile },
+				),
+			).toBe(overrideFile)
+			expect(
+				resolveOllamaManifestBlob('demo', 'q8_0', { OLLAMA_MODELS: `${scratch.path}/models` }),
+			).toBe(blobFile)
+			expect(
+				resolveStudyModelPath(
+					{
+						envKey: 'STUDY_DEMO_GGUF',
+						siblingPath: `${overrideFile}.missing`,
+						ollama: ['demo', 'q8_0'],
+					},
+					{ OLLAMA_MODELS: `${scratch.path}/models` },
+				),
+			).toBe(blobFile)
+			expect(() =>
+				resolveStudyModelPath(
+					{
+						envKey: 'STUDY_DEMO_GGUF',
+						siblingPath: `${overrideFile}.missing`,
+					},
+					{ STUDY_DEMO_GGUF: `${overrideFile}.missing` },
+				),
+			).toThrow('STUDY_DEMO_GGUF')
+			expect(() =>
+				resolveStudyModelPath(
+					{
+						envKey: 'STUDY_DEMO_GGUF',
+						siblingPath: `${overrideFile}.missing`,
+						ollama: ['demo', 'missing'],
+					},
+					{ OLLAMA_MODELS: `${scratch.path}/models` },
+				),
+			).toThrow('STUDY_DEMO_GGUF')
+		} finally {
+			scratch.destroy()
+		}
+	})
+
+	it('terminates an isolated child process and removes its temporary store directory', async () => {
+		const scratch = createScratch({ files: { 'marker.txt': 'ok' } })
+		const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+			stdio: 'ignore',
+			windowsHide: true,
+		})
+		await stopIsolatedOllamaProcess(child, scratch.path)
+		expect(child.exitCode !== null || child.signalCode !== null).toBe(true)
+		expect(existsSync(scratch.path)).toBe(false)
 	})
 })

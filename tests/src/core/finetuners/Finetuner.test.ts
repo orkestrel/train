@@ -1,7 +1,15 @@
-import { ChatTemplate, digestBytes, isLearnError, MemorySource } from '@orkestrel/learn'
-import { compileTemplate } from '@orkestrel/template'
-import { captureError, captureProduction, requireValue } from '@orkestrel/test'
+import type { AdapterOptions, SectionOptions } from '@orkestrel/learn'
 import type { FinetuneRow, FinetunerCheckpointEvent, FinetunerStepEvent } from '@src/core'
+import {
+	ChatTemplate,
+	digestBytes,
+	isLearnError,
+	MemorySource,
+	readAdapter,
+	readSection,
+} from '@orkestrel/learn'
+import { compileTemplate } from '@orkestrel/template'
+import { captureError, captureProduction, createRecorder, requireValue } from '@orkestrel/test'
 import { buildCheckpointGGUF, Finetuner, readCheckpointGGUF, readSectionGGUF } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
@@ -14,6 +22,7 @@ import {
 	FINETUNE_LOCAL_PROVENANCE,
 	TINY_ARCHITECTURE,
 	TINY_HYBRID_ARCHITECTURE,
+	viewBytes,
 } from '../../../setup.js'
 
 const CONVERGENCE_LLAMA = {
@@ -471,4 +480,121 @@ describe('Finetuner', () => {
 			await handle.destroy()
 		}
 	})
+
+	it('matches serialized adapter digest while preserving zero-copy Float32Array pair buffers', async () => {
+		const baseBytes = buildSeededTinyBase(CONVERGENCE_LLAMA)
+		const handle = await createKernelBackwardHandle(baseBytes)
+		try {
+			const exports = createRecorder<readonly [AdapterOptions | SectionOptions]>()
+			const result = await new Finetuner({
+				mode: 'adapter',
+				backward: {
+					configure: (plan) => handle.backward.configure(plan),
+					zero: () => handle.backward.zero(),
+					accumulate: (example, signal) => handle.backward.accumulate(example, signal),
+					step: (options, signal) => handle.backward.step(options, signal),
+					snapshot: (signal) => handle.backward.snapshot(signal),
+					restore: (states, signal) => handle.backward.restore(states, signal),
+					export: async (signal) => {
+						const exported = await handle.backward.export(signal)
+						exports.handler(exported)
+						return exported
+					},
+					destroy: () => handle.backward.destroy(),
+				},
+				tokenizer: handle.tokenizer,
+				architecture: handle.architecture,
+				base: handle.base,
+				rows: buildFinetuneRows(2),
+				adapter: { rank: 4, alpha: 8, targets: ['attn_q', 'attn_v'] },
+				optimizer: { rate: 0.02, warmup: 1, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 2, batch: 2, steps: 2, seed: 37 },
+			}).execute()
+			const adapter = requireValue(result.adapter)
+			const reloaded = await readAdapter(new MemorySource(result.bytes))
+			const [rawExport] = requireValue(exports.calls[0])
+			const rawPairs = 'pairs' in rawExport ? rawExport.pairs : []
+			expect(rawPairs).toHaveLength(adapter.pairs.length)
+			expect(adapter.digest).toBe(reloaded.digest)
+			expect(adapter.digest).toBe(await digestBytes(result.bytes))
+			expect(
+				adapter.pairs.every((pair, index) => {
+					const rawPair = rawPairs[index]
+					return (
+						rawPair !== undefined &&
+						Object.is(pair.down, rawPair.down) &&
+						Object.is(pair.up, rawPair.up)
+					)
+				}),
+			).toBe(true)
+		} finally {
+			await handle.destroy()
+		}
+	})
+
+	it.for(['F32', 'BF16', 'Q8_0'] as const)(
+		'matches serialized section digest and tensor bytes for %s format and preserves zero-copy F32 buffers',
+		async (format) => {
+			const baseBytes = buildSeededTinyBase(CONVERGENCE_LLAMA)
+			const handle = await createKernelBackwardHandle(baseBytes)
+			try {
+				const exports = createRecorder<readonly [AdapterOptions | SectionOptions]>()
+				const result = await new Finetuner({
+					mode: 'section',
+					backward: {
+						configure: (plan) => handle.backward.configure(plan),
+						zero: () => handle.backward.zero(),
+						accumulate: (example, signal) => handle.backward.accumulate(example, signal),
+						step: (options, signal) => handle.backward.step(options, signal),
+						snapshot: (signal) => handle.backward.snapshot(signal),
+						restore: (states, signal) => handle.backward.restore(states, signal),
+						export: async (signal) => {
+							const exported = await handle.backward.export(signal)
+							exports.handler(exported)
+							return exported
+						},
+						destroy: () => handle.backward.destroy(),
+					},
+					tokenizer: handle.tokenizer,
+					architecture: handle.architecture,
+					base: handle.base,
+					rows: buildFinetuneRows(2),
+					section: {
+						layers: [0],
+						targets: ['ffn_down'],
+						norms: true,
+						format,
+					},
+					optimizer: { rate: 0.02, warmup: 1, schedule: 'constant', clip: 1, decay: 0 },
+					loop: { epochs: 2, batch: 2, steps: 2, seed: 37 },
+				}).execute()
+				const section = requireValue(result.section)
+				const reloaded = await readSection(new MemorySource(result.bytes))
+				const [rawExport] = requireValue(exports.calls[0])
+				const rawEntries = 'entries' in rawExport ? rawExport.entries : []
+				expect(rawEntries).toHaveLength(section.entries.length)
+				expect(section.digest).toBe(reloaded.digest)
+				expect(section.digest).toBe(await digestBytes(result.bytes))
+				expect(section.entries.map((entry) => entry.name)).toStrictEqual(
+					reloaded.entries.map((entry) => entry.name),
+				)
+				for (const [index, entry] of section.entries.entries()) {
+					const reloadedEntry = requireValue(reloaded.entries[index])
+					expect(viewBytes(entry.values)).toStrictEqual(viewBytes(reloadedEntry.values))
+				}
+				const ffnEntry = requireValue(section.entries.find((entry) => entry.target === 'ffn_down'))
+				const rawFfnEntry = requireValue(rawEntries.find((entry) => entry.target === 'ffn_down'))
+				expect(Object.is(ffnEntry.values, rawFfnEntry.values)).toBe(format === 'F32')
+				const bytesEqual =
+					viewBytes(ffnEntry.values).byteLength === viewBytes(rawFfnEntry.values).byteLength &&
+					viewBytes(ffnEntry.values).every(
+						(byte, offset) => byte === viewBytes(rawFfnEntry.values)[offset],
+					)
+				// Quantized formats alter ffn_down bytes relative to F32, proving non-vacuous parity.
+				expect(bytesEqual).toBe(format === 'F32')
+			} finally {
+				await handle.destroy()
+			}
+		},
+	)
 })

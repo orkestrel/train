@@ -46,6 +46,7 @@ import {
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import checkpointMatrixSource from '../../fixtures/matrices/checkpoint.md?raw'
+import trainerMatrixSource from '../../fixtures/matrices/trainer.md?raw'
 import {
 	buildClusterRows,
 	buildFinetuneRows,
@@ -56,6 +57,7 @@ import {
 	buildTinyBase,
 	cloneProvenanceCaseWithObserved,
 	collectCheckpointStoreMatrixCases,
+	collectTrainerMatrixCases,
 	computeCosine,
 	CONVERGENCE_LLAMA_ARCHITECTURE,
 	CONVERGENCE_QWEN35_ARCHITECTURE,
@@ -927,4 +929,51 @@ describe('WebGPU GraphicsBackward Finetuner parity, IndexedDB resume, and offlin
 			await sectionHandle.destroy()
 		}
 	}, 60_000)
+
+	it('passes all live WebGPU GraphicsBackward trainer matrix cells (trainer-1..trainer-13) and catches planted drift', async () => {
+		const trainerMatrix = parseMatrix('trainer', trainerMatrixSource)
+		const cases = await collectTrainerMatrixCases({
+			host: 'webgpu',
+			includeCalibrate: false,
+			createHandle: async (baseBytes) => {
+				const kernelHandle = await createKernelBackwardHandle(baseBytes)
+				const gpuBackward = await createGraphicsBackward({
+					context: kernelHandle.context,
+					weights: kernelHandle.weights,
+					base: kernelHandle.base,
+				})
+				return {
+					backward: gpuBackward,
+					context: kernelHandle.context,
+					weights: kernelHandle.weights,
+					architecture: kernelHandle.architecture,
+					tokenizer: kernelHandle.tokenizer,
+					base: kernelHandle.base,
+					destroy: async () => {
+						await gpuBackward.destroy()
+						await kernelHandle.destroy()
+					},
+				}
+			},
+		})
+		const subjects = cases.map((entry) => entry.subject)
+		expect(cases).toHaveLength(96)
+		expect(scanMatrixCases(trainerMatrix, cases, 'today')).toStrictEqual([])
+		expect(scanMatrixCases(trainerMatrix, cases, 'ruled')).toStrictEqual([])
+		expect(scanMatrixSilent(trainerMatrix, subjects, 'outcome', 'today')).toStrictEqual([])
+		// Every finetune row (trainer-1..trainer-13) fires live on WebGPU; only calibrate rows stay idle here.
+		expect(
+			scanMatrixIdle(trainerMatrix, subjects, 'today').map((finding) => finding.id),
+		).toStrictEqual(['trainer-14', 'trainer-15', 'trainer-16', 'trainer-17'])
+
+		const resumedCase = requireValue(
+			cases.find((entry) => entry.label === 'finetune/section/lisa/webgpu/matching/clean/active'),
+		)
+		const drifted = scanMatrixCases(
+			trainerMatrix,
+			[cloneProvenanceCaseWithObserved(resumedCase, 'outcome', 'converged')],
+			'today',
+		)
+		expect(drifted.some((finding) => finding.rule === 'outcome')).toBe(true)
+	}, 120_000)
 })

@@ -24,7 +24,15 @@ import type {
 } from '../types.js'
 import { isArray, isSafeInteger, isString } from '@orkestrel/contract'
 import { Emitter } from '@orkestrel/emitter'
-import { Adapter, checkSignal, LearnError, MemorySource, Section } from '@orkestrel/learn'
+import {
+	Adapter,
+	checkSignal,
+	digestBytes,
+	LearnError,
+	MemorySource,
+	readSection,
+	Section,
+} from '@orkestrel/learn'
 import {
 	admitFinetuneRows,
 	assignFolds,
@@ -241,8 +249,8 @@ export class Finetuner implements FinetunerInterface {
 		const exported = await this.#backward.export(signal)
 		const loss = totalTokens > 0 ? totalLossWeighted / totalTokens : 0
 		if (settings.mode === 'adapter' && 'pairs' in exported) {
-			const adapter = new Adapter(exported)
-			const bytes = buildAdapterGGUF(adapter)
+			const bytes = buildAdapterGGUF(exported)
+			const adapter = new Adapter({ ...exported, digest: await digestBytes(bytes) })
 			const result: FinetunerResult = {
 				mode: 'adapter',
 				step: this.#step,
@@ -260,8 +268,12 @@ export class Finetuner implements FinetunerInterface {
 			return result
 		}
 		if (settings.mode === 'section' && 'entries' in exported) {
-			const section = new Section(exported)
-			const bytes = buildSectionGGUF(section, settings.section?.format ?? 'F32')
+			const format = settings.section?.format ?? 'F32'
+			const bytes = buildSectionGGUF(exported, format)
+			const section =
+				format === 'F32'
+					? new Section({ ...exported, digest: await digestBytes(bytes) })
+					: new Section(await readSection(new MemorySource(bytes), signal))
 			const result: FinetunerResult = {
 				mode: 'section',
 				step: this.#step,

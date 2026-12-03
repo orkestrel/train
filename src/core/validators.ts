@@ -640,24 +640,19 @@ export function isCorrectionPrompt(value: unknown): value is CorrectionPrompt {
 		if (!isRecord(value)) return false
 		const allowed: readonly string[] = ['prompt', 'messages', 'group', 'label']
 		if (!Object.keys(value).every((key) => allowed.includes(key))) return false
-		const hasPrompt = Object.hasOwn(value, 'prompt') && value['prompt'] !== undefined
-		const hasMessages = Object.hasOwn(value, 'messages') && value['messages'] !== undefined
+		const prompt: unknown = Object.hasOwn(value, 'prompt') ? value['prompt'] : undefined
+		const messages: unknown = Object.hasOwn(value, 'messages') ? value['messages'] : undefined
+		const group: unknown = Object.hasOwn(value, 'group') ? value['group'] : undefined
+		const label: unknown = Object.hasOwn(value, 'label') ? value['label'] : undefined
+		const hasPrompt = prompt !== undefined
+		const hasMessages = messages !== undefined
 		if (hasPrompt === hasMessages) return false
-		if (hasPrompt && !isString(value['prompt'])) return false
-		if (
-			hasMessages &&
-			(!isArray(value['messages']) ||
-				value['messages'].length === 0 ||
-				!value['messages'].every(isRecord))
-		) {
+		if (hasPrompt && !isString(prompt)) return false
+		if (hasMessages && (!isArray(messages) || messages.length === 0 || !messages.every(isRecord))) {
 			return false
 		}
-		if (Object.hasOwn(value, 'group') && value['group'] !== undefined) {
-			if (!isString(value['group']) || value['group'].length === 0) return false
-		}
-		if (Object.hasOwn(value, 'label') && value['label'] !== undefined) {
-			if (!isString(value['label']) || value['label'].length === 0) return false
-		}
+		if (group !== undefined && (!isString(group) || group.length === 0)) return false
+		if (label !== undefined && (!isString(label) || label.length === 0)) return false
 		return true
 	})
 }

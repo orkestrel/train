@@ -75,11 +75,11 @@ const FENCE_LINES: readonly string[] = Object.freeze([
 	"extractNormalizedWords('Margin grew 12.5%!') // ['margin', 'grew', '12', '5']",
 	'signature.length // 64',
 	'admitted.paired // 2',
-	'deduped.exact // 1',
-	'deduped.rows.length // 1',
+	'deduplicated.exact // 1',
+	'deduplicated.rows.length // 1',
 	'overlap.clean // true',
 	'bootstrap.delta // 0.75',
-	'corrected.accepted // 1',
+	'corrected.promotions // 1',
 ])
 
 await new GuideCommand({
@@ -324,15 +324,17 @@ await new GuideCommand({
 				`${JSON.stringify({ index: 0, provenance: localProvenance })}\n${JSON.stringify({ index: 1, provenance: localProvenance })}\n`,
 			)
 			expect(admitted.paired).toBe(2)
-			const deduped = deduplicateFinetuneRows(admitted.rows, {
+			const deduplicated = deduplicateFinetuneRows(admitted.rows, {
 				bands: MINHASH_BANDS,
 				threshold: MINHASH_THRESHOLD,
 			})
-			expect(deduped.exact).toBe(1)
-			expect(deduped.rows.length).toBe(1)
+			expect(deduplicated.exact).toBe(1)
+			expect(deduplicated.rows.length).toBe(1)
 
 			const overlap = scanSealedOverlap(
-				['twelve distinct words appear inside this clean training example row'],
+				[
+					'fourteen distinct clean words appear inside this training example row with zero overlap here',
+				],
 				['thirteen separate sealed words live inside a held confirmation document set here'],
 				OVERLAP_WINDOW,
 			)
@@ -350,7 +352,7 @@ await new GuideCommand({
 			const corrected = await executeCheckedCorrection({
 				base: pinnedBase,
 				initial: 'base',
-				anchors: deduped.rows,
+				anchors: deduplicated.rows,
 				prompts: [{ prompt: 'user: Add 2 and 3.\nassistant: ', group: 'case-1' }],
 				provenance: localProvenance,
 				rounds: 1,
@@ -361,7 +363,7 @@ await new GuideCommand({
 				keep: { expected: ['ok', 'ok'], baseline: ['ok', 'ok'], predict: () => ['ok', 'ok'] },
 				unseen: { baseline: 0.5, score: () => 0.8 },
 			})
-			expect(corrected.accepted).toBe(1)
+			expect(corrected.promotions).toBe(1)
 		})
 
 		it('runs the flagship fence and the fences that continue it', async () => {

@@ -5372,14 +5372,14 @@ describe('extractNormalizedWords', () => {
 })
 
 describe('admitProvenanceRows', () => {
-	const provA = {
+	const firstProvenance = {
 		source: 'finqa-local',
 		licence: 'CC-BY-4.0',
 		generator: 'orkestrel-reason-local',
 		date: '2026-12-03',
 		digest: 'a'.repeat(64),
 	}
-	const provB = {
+	const secondProvenance = {
 		source: 'berth-local',
 		licence: 'MIT',
 		generator: 'orkestrel-local',
@@ -5392,7 +5392,7 @@ describe('admitProvenanceRows', () => {
 			prompt: 'user: First question.\nassistant: ',
 			completion: '10',
 			group: 'co-1',
-			provenance: { ...provA },
+			provenance: { ...firstProvenance },
 		}
 		const sidecarRow = {
 			prompt: 'user: Second question.\nassistant: ',
@@ -5403,27 +5403,26 @@ describe('admitProvenanceRows', () => {
 			messages: [{ id: 'msg-1', role: 'user' as const, content: 'Third question.' }],
 			completion: '30',
 			label: 'calc',
-			provenance: { ...provB },
+			provenance: { ...secondProvenance },
 		}
-		const ndjsonLedger = `${JSON.stringify({ index: 1, provenance: provB })}\r\n${JSON.stringify({ index: 2, provenance: provB })}`
+		const ndjsonLedger = `\n${JSON.stringify({ index: 1, provenance: secondProvenance })}\r\n\r\n${JSON.stringify({ index: 2, provenance: secondProvenance })}\n`
 		const admitted = admitProvenanceRows([inlineRow, sidecarRow, matchedRow], ndjsonLedger)
 		expect(admitted.rows).toHaveLength(3)
 		expect(admitted.paired).toBe(2)
 		expect(admitted.inline).toBe(1)
 		expect(admitted.sources).toStrictEqual(['berth-local', 'finqa-local'])
-		expect(admitted.rows[1]?.provenance).toStrictEqual(provB)
+		expect(admitted.rows[1]?.provenance).toStrictEqual(secondProvenance)
 		expect(admitted.rows[2]?.label).toBe('calc')
 
-		// Mutating caller inputs must not affect admitted rows.
 		inlineRow.provenance.source = 'mutated'
 		expect(admitted.rows[0]?.provenance.source).toBe('finqa-local')
 
-		const fromArray = admitProvenanceRows([sidecarRow], [{ index: 0, provenance: provA }])
+		const fromArray = admitProvenanceRows([sidecarRow], [{ index: 0, provenance: firstProvenance }])
 		expect(fromArray.paired).toBe(1)
 		expect(fromArray.inline).toBe(0)
 	})
 
-	it('refuses missing provenance, hosted markers, sidecar disagreements, duplicate or out-of-range indexes, and malformed ledgers', () => {
+	it('refuses missing provenance, hosted markers, sidecar disagreements, duplicate or out-of-range indexes, __proto__ keys, and malformed ledgers', () => {
 		const missing = captureError(() =>
 			admitProvenanceRows([{ prompt: 'user: Missing.\nassistant: ', completion: '0' }]),
 		)
@@ -5432,25 +5431,25 @@ describe('admitProvenanceRows', () => {
 		const hosted = captureError(() =>
 			admitProvenanceRows(
 				[{ prompt: 'user: Hosted.\nassistant: ', completion: '0' }],
-				[{ index: 0, provenance: { ...provA, generator: 'claude-sonnet' } }],
+				[{ index: 0, provenance: { ...firstProvenance, generator: 'claude-sonnet' } }],
 			),
 		)
 		expect(isInferError(hosted) && hosted.code).toBe('ARGUMENT')
 
 		const conflict = captureError(() =>
 			admitProvenanceRows(
-				[{ prompt: 'user: Conflict.\nassistant: ', completion: '0', provenance: provA }],
-				[{ index: 0, provenance: provB }],
+				[{ prompt: 'user: Conflict.\nassistant: ', completion: '0', provenance: firstProvenance }],
+				[{ index: 0, provenance: secondProvenance }],
 			),
 		)
 		expect(isInferError(conflict) && conflict.code).toBe('ARGUMENT')
 
 		const duplicate = captureError(() =>
 			admitProvenanceRows(
-				[{ prompt: 'user: Dup.\nassistant: ', completion: '0' }],
+				[{ prompt: 'user: Duplicate.\nassistant: ', completion: '0' }],
 				[
-					{ index: 0, provenance: provA },
-					{ index: 0, provenance: provA },
+					{ index: 0, provenance: firstProvenance },
+					{ index: 0, provenance: firstProvenance },
 				],
 			),
 		)
@@ -5459,7 +5458,7 @@ describe('admitProvenanceRows', () => {
 		const outOfRange = captureError(() =>
 			admitProvenanceRows(
 				[{ prompt: 'user: Range.\nassistant: ', completion: '0' }],
-				[{ index: 3, provenance: provA }],
+				[{ index: 3, provenance: firstProvenance }],
 			),
 		)
 		expect(isInferError(outOfRange) && outOfRange.code).toBe('ARGUMENT')
@@ -5471,6 +5470,15 @@ describe('admitProvenanceRows', () => {
 			),
 		)
 		expect(isInferError(badFormat) && badFormat.code).toBe('FORMAT')
+
+		const prototypeKey = captureError(() =>
+			admitProvenanceRows(
+				[{ prompt: 'user: Proto.\nassistant: ', completion: '0' }],
+				`{"index":0,"provenance":${JSON.stringify(firstProvenance)},"__proto__":{"polluted":true}}\n`,
+			),
+		)
+		expect(isInferError(prototypeKey) && prototypeKey.code).toBe('FORMAT')
+		expect(Object.hasOwn(Object.prototype, 'polluted')).toBe(false)
 	})
 })
 
@@ -5494,16 +5502,16 @@ describe('computeMinHashSignature', () => {
 		const empty = computeMinHashSignature('   !!!   ', { permutations: 8 })
 		expect(Array.from(empty)).toStrictEqual(Array.from({ length: 8 }, () => 0xffff_ffff))
 
-		const shortA = computeMinHashSignature('margin rose', { shingle: 5, permutations: 16 })
-		const shortB = computeMinHashSignature('revenue fell', { shingle: 5, permutations: 16 })
-		expect(Array.from(shortA)).not.toStrictEqual(Array.from(shortB))
+		const shortFirst = computeMinHashSignature('margin rose', { shingle: 5, permutations: 16 })
+		const shortSecond = computeMinHashSignature('revenue fell', { shingle: 5, permutations: 16 })
+		expect(Array.from(shortFirst)).not.toStrictEqual(Array.from(shortSecond))
 	})
 
 	it('refuses non-string text and invalid MinHash options with the ARGUMENT code', () => {
 		const badText = captureError(() => Reflect.apply(computeMinHashSignature, undefined, [123]))
 		expect(isInferError(badText) && badText.code).toBe('ARGUMENT')
-		const badOpts = captureError(() => computeMinHashSignature('hello world', { shingle: 0 }))
-		expect(isInferError(badOpts) && badOpts.code).toBe('ARGUMENT')
+		const badOptions = captureError(() => computeMinHashSignature('hello world', { shingle: 0 }))
+		expect(isInferError(badOptions) && badOptions.code).toBe('ARGUMENT')
 	})
 })
 
@@ -5542,8 +5550,6 @@ describe('deduplicateFinetuneRows', () => {
 			threshold: MINHASH_THRESHOLD,
 			atomic: true,
 		})
-		// Row 1 drops internally inside filing-a; row 3 near-duplicates row 0 so filing-b (rows 2 & 3)
-		// drops atomically; row 4 in filing-c survives because dropped row 2 never entered the index.
 		expect(atomic.kept).toStrictEqual([0, 4, 5])
 		expect(atomic.rows.map((row) => row.group)).toStrictEqual(['filing-a', 'filing-c', 'filing-d'])
 		expect(atomic.exact).toBe(1)
@@ -5560,6 +5566,25 @@ describe('deduplicateFinetuneRows', () => {
 		expect(nonAtomic.grouped).toBe(0)
 		expect(nonAtomic.exact).toBe(2)
 		expect(nonAtomic.near).toBe(1)
+	})
+
+	it('points every dropped witness in an atomically dropped group with internal duplicates to a kept row', () => {
+		const baseWords = Array.from({ length: 30 }, (_, index) => `base${index}`).join(' ')
+		const siblingWords = Array.from({ length: 20 }, (_, index) => `sibling${index}`).join(' ')
+		const rows: readonly FinetuneRow[] = [
+			{ prompt: baseWords, completion: '1', group: 'keep-group', provenance },
+			{ prompt: siblingWords, completion: '2', group: 'drop-group', provenance },
+			{ prompt: siblingWords.toUpperCase(), completion: '2', group: 'drop-group', provenance },
+			{ prompt: baseWords, completion: '1', group: 'drop-group', provenance },
+		]
+		const result = deduplicateFinetuneRows(rows, { atomic: true })
+		expect(result.kept).toStrictEqual([0])
+		expect(result.dropped.every((drop) => result.kept.includes(drop.match))).toBe(true)
+		expect(result.dropped.map((drop) => [drop.index, drop.match, drop.reason])).toStrictEqual([
+			[1, 0, 'group'],
+			[2, 0, 'group'],
+			[3, 0, 'exact'],
+		])
 	})
 
 	it('refuses invalid band divisors, thresholds, and malformed rows with the ARGUMENT code', () => {
@@ -5579,7 +5604,7 @@ describe('deduplicateFinetuneRows', () => {
 })
 
 describe('scanSealedOverlap', () => {
-	it('enforces the exact 13-word boundary without throwing and returns structured witnesses', () => {
+	it('enforces the exact 13-word boundary without throwing on overlap and returns structured witnesses', () => {
 		const sharedTwelve = Array.from({ length: 12 }, (_, index) => `term${index}`).join(' ')
 		const sharedThirteen = Array.from({ length: 13 }, (_, index) => `term${index}`).join(' ')
 		const sealed = [
@@ -5610,6 +5635,10 @@ describe('scanSealedOverlap', () => {
 		expect(cleanOnly.clean).toBe(true)
 		expect(cleanOnly.flagged).toStrictEqual([])
 		expect(cleanOnly.matches).toStrictEqual([])
+
+		const shortTexts = scanSealedOverlap(['only three words'], ['only three words'], OVERLAP_WINDOW)
+		expect(shortTexts.clean).toBe(true)
+		expect(shortTexts.matches).toStrictEqual([])
 	})
 
 	it('refuses non-string lists and non-positive windows with the ARGUMENT code', () => {
@@ -5646,26 +5675,29 @@ describe('computePairedBootstrap', () => {
 		expect(first.observations).toBe(20)
 		expect(first.clusters).toBe(20)
 
-		const zeroDiff = computePairedBootstrap([0.2, 0.5, 0.8], [0.2, 0.5, 0.8], {
+		const zeroDifference = computePairedBootstrap([0.2, 0.5, 0.8], [0.2, 0.5, 0.8], {
 			resamples: 100,
 			permutations: 100,
 		})
-		expect(zeroDiff.delta).toBe(0)
-		expect(zeroDiff.probability).toBe(1)
+		expect(zeroDifference.delta).toBe(0)
+		expect(zeroDifference.probability).toBe(1)
 
-		// Under strong intracluster correlation, cluster-aware resampling produces a wider CI than ungrouped resampling.
-		const corrGroups = Array.from({ length: 40 }, (_, index) => `filing-${Math.floor(index / 5)}`)
-		const corrBaseline = Array.from({ length: 40 }, () => 0)
-		const corrCandidate = Array.from({ length: 40 }, (_, index) =>
+		// Intracluster correlation widens the clustered interval relative to ungrouped resampling.
+		const correlatedGroups = Array.from(
+			{ length: 40 },
+			(_, index) => `filing-${Math.floor(index / 5)}`,
+		)
+		const correlatedBaseline = Array.from({ length: 40 }, () => 0)
+		const correlatedCandidate = Array.from({ length: 40 }, (_, index) =>
 			Math.floor(index / 5) % 2 === 0 ? 1 : -0.2,
 		)
-		const clustered = computePairedBootstrap(corrBaseline, corrCandidate, {
-			groups: corrGroups,
+		const clustered = computePairedBootstrap(correlatedBaseline, correlatedCandidate, {
+			groups: correlatedGroups,
 			resamples: 600,
 			permutations: 200,
 			seed: 11,
 		})
-		const ungrouped = computePairedBootstrap(corrBaseline, corrCandidate, {
+		const ungrouped = computePairedBootstrap(correlatedBaseline, correlatedCandidate, {
 			resamples: 600,
 			permutations: 200,
 			seed: 11,
@@ -5676,7 +5708,6 @@ describe('computePairedBootstrap', () => {
 			ungrouped.interval.upper - ungrouped.interval.lower,
 		)
 
-		// Across seeds, the label-shuffle null control probability stays roughly Uniform(0, 1) even under a maximal true effect.
 		const controlProbabilities = Array.from(
 			{ length: 40 },
 			(_, seed) =>
@@ -5693,6 +5724,41 @@ describe('computePairedBootstrap', () => {
 		expect(controlMean).toBeLessThan(0.65)
 		expect(Math.min(...controlProbabilities)).toBeLessThanOrEqual(0.25)
 		expect(Math.max(...controlProbabilities)).toBeGreaterThanOrEqual(0.75)
+	})
+
+	it('computes single-cluster, unequal-cluster-size, and tiny non-zero deltas with relative tolerance', () => {
+		const singleCluster = computePairedBootstrap([0, 0, 0], [1, 1, 1], {
+			groups: ['sole', 'sole', 'sole'],
+			resamples: 50,
+			permutations: 50,
+			seed: 2,
+		})
+		expect(singleCluster.clusters).toBe(1)
+		expect(singleCluster.delta).toBe(1)
+		expect(singleCluster.error).toBe(0)
+		expect(singleCluster.interval.lower).toBe(1)
+		expect(singleCluster.interval.upper).toBe(1)
+
+		const unequal = computePairedBootstrap([0, 0, 0, 0, 0], [1, 1, 1, 1, 0], {
+			groups: ['big', 'big', 'big', 'big', 'small'],
+			resamples: 200,
+			permutations: 200,
+			seed: 5,
+		})
+		expect(unequal.clusters).toBe(2)
+		expect(unequal.delta).toBeCloseTo(0.8, 12)
+		expect(unequal.interval.lower).toBeGreaterThanOrEqual(0)
+		expect(unequal.interval.upper).toBeLessThanOrEqual(1)
+
+		const tinyBaseline = Array.from({ length: 16 }, () => 0)
+		const tinyCandidate = Array.from({ length: 16 }, () => 1e-13)
+		const tiny = computePairedBootstrap(tinyBaseline, tinyCandidate, {
+			resamples: 100,
+			permutations: 300,
+			seed: 3,
+		})
+		expect(tiny.delta).toBeCloseTo(1e-13, 20)
+		expect(tiny.probability).toBeLessThan(0.05)
 	})
 
 	it('refuses empty, mismatched, non-finite, or misgrouped inputs with the ARGUMENT code', () => {
@@ -5731,7 +5797,7 @@ describe('executeCheckedCorrection', () => {
 		{ prompt: 'user: Solve item 2.\nassistant: ', group: 'prompt-2' },
 	]
 
-	it('accepts checked gain refit from pinned base and rejects a planted regression round via advanceFlipWager', async () => {
+	it('accepts checked gain refit from pinned base and rejects a planted regression round through advanceFlipWager', async () => {
 		const keepExpected = Array.from({ length: 20 }, () => 'ok')
 		const fitCalls: Array<{
 			readonly round: number
@@ -5773,10 +5839,9 @@ describe('executeCheckedCorrection', () => {
 
 		expect(result.base).toBe(pinnedBase)
 		expect(result.baseline).toBe(0.5)
-		expect(result.accepted).toBe(2)
+		expect(result.promotions).toBe(2)
 		expect(result.model).toBe('fitted-r3')
 		expect(result.score).toBe(0.85)
-		// Round 2 regressed on keep-set -> wager rejected -> Round 3 refits over anchors + Round 1 + Round 3 only.
 		expect(fitCalls).toStrictEqual([
 			{ round: 1, base: pinnedBase, count: 2 },
 			{ round: 2, base: pinnedBase, count: 3 },
@@ -5822,7 +5887,7 @@ describe('executeCheckedCorrection', () => {
 				score: () => 0.8,
 			},
 		})
-		expect(result.accepted).toBe(0)
+		expect(result.promotions).toBe(0)
 		expect(result.model).toBe('base')
 		expect(result.rounds.map((entry) => entry.reason)).toStrictEqual(['empty', 'flips', 'unseen'])
 	})
@@ -5873,5 +5938,123 @@ describe('executeCheckedCorrection', () => {
 			unseen: { baseline: 0.5, score: () => 0.9 },
 		}).catch((error: unknown) => error)
 		expect(isInferError(aborted) && aborted.code).toBe('ABORT')
+	})
+
+	it('refuses malformed callback outputs and negative unseen margins with the ARGUMENT code', async () => {
+		const negativeMargin = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors,
+			prompts,
+			provenance,
+			rounds: 1,
+			sample: () => [{ index: 0, completion: 'ok' }],
+			check: () => true,
+			fit: (_rows, base) => ({ model: 'm', base }),
+			keep: { expected: ['ok', 'ok'], baseline: ['ok', 'ok'], predict: () => ['ok', 'ok'] },
+			unseen: { baseline: 0.5, margin: -0.1, score: () => 0.9 },
+		}).catch((error: unknown) => error)
+		expect(isInferError(negativeMargin) && negativeMargin.code).toBe('ARGUMENT')
+
+		const stringBaseline = await Promise.resolve(
+			Reflect.apply(executeCheckedCorrection, undefined, [
+				{
+					base: pinnedBase,
+					initial: 'base',
+					anchors,
+					prompts,
+					provenance,
+					rounds: 1,
+					sample: () => [{ index: 0, completion: 'ok' }],
+					check: () => true,
+					fit: (_rows: readonly FinetuneRow[], base: string) => ({ model: 'm', base }),
+					keep: {
+						expected: ['o', 'k'],
+						predict: () => 'ok',
+					},
+					unseen: { baseline: 0.5, score: () => 0.9 },
+				},
+			]),
+		).catch((error: unknown) => error)
+		expect(isInferError(stringBaseline) && stringBaseline.code).toBe('ARGUMENT')
+
+		const nonArraySample = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors,
+			prompts,
+			provenance,
+			rounds: 1,
+			sample: () => Reflect.apply(Object, undefined, [{}]),
+			check: () => true,
+			fit: (_rows, base) => ({ model: 'm', base }),
+			keep: { expected: ['ok', 'ok'], baseline: ['ok', 'ok'], predict: () => ['ok', 'ok'] },
+			unseen: { baseline: 0.5, score: () => 0.9 },
+		}).catch((error: unknown) => error)
+		expect(isInferError(nonArraySample) && nonArraySample.code).toBe('ARGUMENT')
+
+		const badIndexSample = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors,
+			prompts,
+			provenance,
+			rounds: 1,
+			sample: () => [{ index: 99, completion: 'ok' }],
+			check: () => true,
+			fit: (_rows, base) => ({ model: 'm', base }),
+			keep: { expected: ['ok', 'ok'], baseline: ['ok', 'ok'], predict: () => ['ok', 'ok'] },
+			unseen: { baseline: 0.5, score: () => 0.9 },
+		}).catch((error: unknown) => error)
+		expect(isInferError(badIndexSample) && badIndexSample.code).toBe('ARGUMENT')
+
+		const nonBooleanCheck = await Promise.resolve(
+			Reflect.apply(executeCheckedCorrection, undefined, [
+				{
+					base: pinnedBase,
+					initial: 'base',
+					anchors,
+					prompts,
+					provenance,
+					rounds: 1,
+					sample: () => [{ index: 0, completion: 'ok' }],
+					check: () => 1,
+					fit: (_rows: readonly FinetuneRow[], base: string) => ({ model: 'm', base }),
+					keep: { expected: ['ok', 'ok'], baseline: ['ok', 'ok'], predict: () => ['ok', 'ok'] },
+					unseen: { baseline: 0.5, score: () => 0.9 },
+				},
+			]),
+		).catch((error: unknown) => error)
+		expect(isInferError(nonBooleanCheck) && nonBooleanCheck.code).toBe('ARGUMENT')
+
+		const malformedFit = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors,
+			prompts,
+			provenance,
+			rounds: 1,
+			sample: () => [{ index: 0, completion: 'ok' }],
+			check: () => true,
+			fit: () => Reflect.apply(Object, undefined, [{ model: 'm' }]),
+			keep: { expected: ['ok', 'ok'], baseline: ['ok', 'ok'], predict: () => ['ok', 'ok'] },
+			unseen: { baseline: 0.5, score: () => 0.9 },
+		}).catch((error: unknown) => error)
+		expect(isInferError(malformedFit) && malformedFit.code).toBe('ARGUMENT')
+
+		const nonFiniteScore = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors,
+			prompts,
+			provenance,
+			rounds: 1,
+			sample: () => [{ index: 0, completion: 'ok' }],
+			check: () => true,
+			fit: (_rows, base) => ({ model: 'm', base }),
+			keep: { expected: ['ok', 'ok'], baseline: ['ok', 'ok'], predict: () => ['ok', 'ok'] },
+			unseen: { baseline: 0.5, score: () => Number.NaN },
+		}).catch((error: unknown) => error)
+		expect(isInferError(nonFiniteScore) && nonFiniteScore.code).toBe('ARGUMENT')
 	})
 })

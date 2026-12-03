@@ -698,7 +698,7 @@ and checks every record through `checkRowProvenance`. The `extractNormalizedWord
 `computeMinHashSignature` functions feed `deduplicateFinetuneRows`, which removes exact canonical
 duplicates and seeded MinHash/LSH near-duplicates while keeping groups atomic by default. The
 `scanSealedOverlap` function indexes contiguous normalized word windows (default `OVERLAP_WINDOW`,
-`13`) over sealed texts and returns structured match witnesses without throwing. The
+`13`) over sealed texts and returns structured match witnesses without throwing on overlap. The
 `computePairedBootstrap` function computes cluster-aware paired mean deltas, percentile confidence
 intervals, two-sided cluster sign-flip probabilities, and a seeded label-shuffle null control. The
 `executeCheckedCorrection` function drives multi-round checked self-correction, sampling and
@@ -772,15 +772,15 @@ const admitted = admitProvenanceRows(
 	`${JSON.stringify({ index: 0, provenance: localProvenance })}\n${JSON.stringify({ index: 1, provenance: localProvenance })}\n`,
 )
 admitted.paired // 2
-const deduped = deduplicateFinetuneRows(admitted.rows, {
+const deduplicated = deduplicateFinetuneRows(admitted.rows, {
 	bands: MINHASH_BANDS,
 	threshold: MINHASH_THRESHOLD,
 })
-deduped.exact // 1
-deduped.rows.length // 1
+deduplicated.exact // 1
+deduplicated.rows.length // 1
 
 const overlap = scanSealedOverlap(
-	['twelve distinct words appear inside this clean training example row'],
+	['fourteen distinct clean words appear inside this training example row with zero overlap here'],
 	['thirteen separate sealed words live inside a held confirmation document set here'],
 	OVERLAP_WINDOW,
 )
@@ -798,7 +798,7 @@ const pinnedBase = 'f'.repeat(64)
 const corrected = await executeCheckedCorrection({
 	base: pinnedBase,
 	initial: 'base',
-	anchors: deduped.rows,
+	anchors: deduplicated.rows,
 	prompts: [{ prompt: 'user: Add 2 and 3.\nassistant: ', group: 'case-1' }],
 	provenance: localProvenance,
 	rounds: 1,
@@ -809,7 +809,7 @@ const corrected = await executeCheckedCorrection({
 	keep: { expected: ['ok', 'ok'], baseline: ['ok', 'ok'], predict: () => ['ok', 'ok'] },
 	unseen: { baseline: 0.5, score: () => 0.8 },
 })
-corrected.accepted // 1
+corrected.promotions // 1
 ```
 
 ### Train on Node
@@ -1542,7 +1542,7 @@ contracts, defaults, guards, and helpers, from [`types.ts`](../src/core/types.ts
 
 | Name                       | Kind      | Signature                                                                                                              | Summary                                                                                                                                                                                                          |
 | -------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ProvenanceRow`            | interface | `{ prompt?, messages?, completion, group?, label?, provenance? }`                                                      | Carries one supervised fine-tuning row prior to provenance admission, where `provenance` may be supplied inline or paired from a sidecar ledger.                                                                 |
+| `ProvenanceRow`            | interface | `{ prompt?, messages?, completion, group?, label?, provenance? }`                                                      | Carries one supervised fine-tuning row prior to provenance admission, where `provenance` can be supplied inline or paired from a sidecar ledger.                                                                 |
 | `ProvenanceEntry`          | interface | `{ index, provenance }`                                                                                                | Pairs one zero-based row index with its verified local provenance metadata in a sidecar ledger.                                                                                                                  |
 | `ProvenanceResult`         | interface | `{ rows, paired, inline, sources }`                                                                                    | Carries fine-tuning rows admitted after sidecar provenance pairing and `checkRowProvenance` verification.                                                                                                        |
 | `MinHashOptions`           | interface | `{ shingle?, permutations?, seed? }`                                                                                   | Configures seeded word-shingle MinHash signature generation.                                                                                                                                                     |
@@ -1564,7 +1564,7 @@ contracts, defaults, guards, and helpers, from [`types.ts`](../src/core/types.ts
 | `CorrectionReason`         | type      | `'empty' \| 'wager' \| 'flips' \| 'unseen'`                                                                            | Names why a checked self-correction round was rejected.                                                                                                                                                          |
 | `CorrectionRound`          | interface | `{ round, accepted, reason?, base, sampled, admitted, total, flips?, wager?, score?, delta?, model? }`                 | Carries one round's audit record from `executeCheckedCorrection`.                                                                                                                                                |
 | `CorrectionOptions`        | interface | `{ base, initial, anchors, prompts, provenance, rounds, seed?, sample, check, fit, keep, unseen, signal? }`            | Configures multi-round checked self-correction executed by `executeCheckedCorrection`.                                                                                                                           |
-| `CorrectionResult`         | interface | `{ model, base, baseline, score, rows, accepted, rounds }`                                                             | Carries the final accepted model, cumulative admitted rows, scores, and per-round audit trail returned by `executeCheckedCorrection`.                                                                            |
+| `CorrectionResult`         | interface | `{ model, base, baseline, score, rows, promotions, rounds }`                                                           | Carries the final accepted model, cumulative admitted rows, scores, and per-round audit trail returned by `executeCheckedCorrection`.                                                                            |
 | `MINHASH_SHINGLE`          | const     | `5`                                                                                                                    | Holds the default contiguous normalized word-shingle width for `computeMinHashSignature`.                                                                                                                        |
 | `MINHASH_PERMUTATIONS`     | const     | `64`                                                                                                                   | Holds the default hash permutation count for `computeMinHashSignature`.                                                                                                                                          |
 | `MINHASH_BANDS`            | const     | `16`                                                                                                                   | Holds the default locality-sensitive hashing band count for `deduplicateFinetuneRows`.                                                                                                                           |
@@ -1583,10 +1583,10 @@ contracts, defaults, guards, and helpers, from [`types.ts`](../src/core/types.ts
 | `isCorrectionPrompt`       | function  | `(value: unknown) => value is CorrectionPrompt`                                                                        | Checks whether a value is a structurally valid `CorrectionPrompt` carrying either a string `prompt` or a non-empty `messages` array, plus optional non-empty `group` and `label` strings.                        |
 | `isCorrectionCandidate`    | function  | `(value: unknown) => value is CorrectionCandidate`                                                                     | Checks whether a value is a structurally valid `CorrectionCandidate` carrying a non-negative safe-integer `index`, a string `completion`, and an optional valid `provenance` record.                             |
 | `extractNormalizedWords`   | function  | `(text: string) => readonly string[]`                                                                                  | Extracts lowercase Unicode-normalized alphanumeric word tokens from text.                                                                                                                                        |
-| `admitProvenanceRows`      | function  | `(rows: readonly ProvenanceRow[], ledger?: readonly ProvenanceEntry[] \| string) => ProvenanceResult`                  | Admits supervised fine-tuning rows paired with inline or sidecar JSONL provenance, verifying every record through `checkRowProvenance`.                                                                          |
+| `admitProvenanceRows`      | function  | `(rows: readonly ProvenanceRow[], ledger?: readonly ProvenanceEntry[] \| string) => ProvenanceResult`                  | Admits supervised fine-tuning rows paired with inline or sidecar NDJSON provenance, verifying every record through `checkRowProvenance`.                                                                         |
 | `computeMinHashSignature`  | function  | `(text: string, options?: MinHashOptions) => Uint32Array`                                                              | Computes a deterministic seeded word-shingle MinHash signature over normalized text.                                                                                                                             |
 | `deduplicateFinetuneRows`  | function  | `(rows: readonly FinetuneRow[], options?: DeduplicateOptions) => DeduplicateResult`                                    | Filters exact and seeded MinHash/LSH near-duplicate fine-tuning rows while preserving group integrity.                                                                                                           |
-| `scanSealedOverlap`        | function  | `(candidates: readonly string[], sealed: readonly string[], window?: number) => SealedOverlapResult`                   | Scans candidate texts for exact contiguous normalized word-window overlaps against sealed texts without throwing.                                                                                                |
+| `scanSealedOverlap`        | function  | `(candidates: readonly string[], sealed: readonly string[], window?: number) => SealedOverlapResult`                   | Scans candidate texts for exact contiguous normalized word-window overlaps against sealed texts without throwing on overlap.                                                                                     |
 | `computePairedBootstrap`   | function  | `(baseline: readonly number[], candidate: readonly number[], options?: BootstrapOptions) => BootstrapResult`           | Computes a cluster-aware paired bootstrap delta, percentile confidence interval, two-sided null probability, and seeded label-shuffle control.                                                                   |
 | `executeCheckedCorrection` | function  | `<TModel = unknown, TLabel = string>(options: CorrectionOptions<TModel, TLabel>) => Promise<CorrectionResult<TModel>>` | Executes multi-round checked self-correction, sampling and checking candidates, refitting from the pinned base, and gating each round on keep-set flips and unseen score.                                        |
 

@@ -849,15 +849,15 @@ describe('src core cleaning and checked self-correction pipeline', () => {
 				.join('\n')
 			const admitted = admitProvenanceRows(rawRows, ledger)
 			expect(admitted.paired).toBe(3)
-			const deduped = deduplicateFinetuneRows(admitted.rows)
-			expect(deduped.exact).toBe(1)
-			expect(deduped.rows).toHaveLength(2)
+			const deduplicated = deduplicateFinetuneRows(admitted.rows)
+			expect(deduplicated.exact).toBe(1)
+			expect(deduplicated.rows).toHaveLength(2)
 
 			const sealed = [
 				'sealed one two three four five six seven eight nine ten eleven twelve thirteen',
 			]
 			const overlap = scanSealedOverlap(
-				deduped.rows.map((row) => `${row.prompt ?? ''} ${row.completion}`),
+				deduplicated.rows.map((row) => `${row.prompt ?? ''} ${row.completion}`),
 				sealed,
 			)
 			expect(overlap.clean).toBe(true)
@@ -865,7 +865,7 @@ describe('src core cleaning and checked self-correction pipeline', () => {
 			const correction = await executeCheckedCorrection<{ readonly loss: number } | undefined>({
 				base: handle.base,
 				initial: undefined,
-				anchors: deduped.rows,
+				anchors: deduplicated.rows,
 				prompts: [{ prompt: 'iota kappa ', group: 'prompt-1' }],
 				provenance: FINETUNE_LOCAL_PROVENANCE,
 				rounds: 1,
@@ -897,19 +897,19 @@ describe('src core cleaning and checked self-correction pipeline', () => {
 					score: (model) => (model === undefined ? 0.5 : 0.8),
 				},
 			})
-			expect(correction.accepted).toBe(1)
+			expect(correction.promotions).toBe(1)
 			expect(correction.base).toBe(handle.base)
 			expect(correction.rows).toHaveLength(3)
 			expect(correction.model?.loss).toBeGreaterThan(0)
 
-			const boot = computePairedBootstrap([0, 0, 1, 0, 0, 0], [1, 1, 1, 1, 1, 0], {
+			const bootstrap = computePairedBootstrap([0, 0, 1, 0, 0, 0], [1, 1, 1, 1, 1, 0], {
 				groups: ['g1', 'g2', 'g3', 'g4', 'g5', 'g6'],
 				resamples: 200,
 				permutations: 200,
 				seed: 0,
 			})
-			expect(boot.delta).toBeCloseTo(4 / 6, 10)
-			expect(boot.interval.lower).toBeGreaterThan(0)
+			expect(bootstrap.delta).toBeCloseTo(4 / 6, 10)
+			expect(bootstrap.interval.lower).toBeGreaterThan(0)
 		} finally {
 			await handle.destroy()
 		}

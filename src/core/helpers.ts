@@ -7957,7 +7957,7 @@ export function extractNormalizedWords(text: string): readonly string[] {
 }
 
 /**
- * Admits supervised fine-tuning rows paired with inline or sidecar JSONL provenance, verifying
+ * Admits supervised fine-tuning rows paired with inline or sidecar NDJSON provenance, verifying
  * every record through `checkRowProvenance`.
  *
  * @remarks
@@ -8201,23 +8201,26 @@ export function computeMinHashSignature(text: string, options?: MinHashOptions):
 		salts[slot] = (raw | 1) >>> 0
 	}
 	const signature = new Uint32Array(permutations)
-	for (let perm = 0; perm < permutations; perm += 1) {
-		const base = perm * 4
-		const saltA = salts[base] ?? 1
-		const saltB = salts[base + 1] ?? 1
-		const saltC = salts[base + 2] ?? 1
-		const saltD = salts[base + 3] ?? 1
+	for (let permutation = 0; permutation < permutations; permutation += 1) {
+		const base = permutation * 4
+		const firstSalt = salts[base] ?? 1
+		const secondSalt = salts[base + 1] ?? 1
+		const thirdSalt = salts[base + 2] ?? 1
+		const fourthSalt = salts[base + 3] ?? 1
 		let minimum = 0xffff_ffff
 		for (let pair = 0; pair < hashes.length; pair += 2) {
-			const h1 = hashes[pair] ?? 0
-			const h2 = hashes[pair + 1] ?? 0
-			const combined = (Math.imul(h1 ^ saltA, saltB) + Math.imul(h2 ^ saltC, saltD)) >>> 0
-			const step1 = Math.imul(combined ^ (combined >>> 16), 0x7feb352d) >>> 0
-			const step2 = Math.imul(step1 ^ (step1 >>> 15), 0x846ca68b) >>> 0
-			const mixed = (step2 ^ (step2 >>> 16)) >>> 0
+			const firstHash = hashes[pair] ?? 0
+			const secondHash = hashes[pair + 1] ?? 0
+			const combined =
+				(Math.imul(firstHash ^ firstSalt, secondSalt) +
+					Math.imul(secondHash ^ thirdSalt, fourthSalt)) >>>
+				0
+			const firstMix = Math.imul(combined ^ (combined >>> 16), 0x7feb352d) >>> 0
+			const secondMix = Math.imul(firstMix ^ (firstMix >>> 15), 0x846ca68b) >>> 0
+			const mixed = (secondMix ^ (secondMix >>> 16)) >>> 0
 			if (mixed < minimum) minimum = mixed
 		}
-		signature[perm] = minimum
+		signature[permutation] = minimum
 	}
 	return signature
 }
@@ -8227,14 +8230,16 @@ export function computeMinHashSignature(text: string, options?: MinHashOptions):
  * integrity.
  *
  * @remarks
- * Normalizes each row's prompt (or rendered chat messages) plus completion into canonical text and
- * word shingles, detects exact canonical duplicates first, and retrieves near-duplicate candidates
- * through locality-sensitive hashing over `computeMinHashSignature` bands before verifying exact
- * shingle Jaccard similarity against `threshold`. Duplicate rows inside one group drop only the
- * later duplicate row. When `atomic` is `true` (default), any cross-group collision drops the
- * entire later group atomically so no group splits across kept and dropped subsets. Thrown when
- * `rows` is not an array of valid `FinetuneRow` records or `options` is malformed (code
- * `ARGUMENT`).
+ * Evaluates groups in order of first appearance (interleaved rows sharing one group are evaluated
+ * together at that group's first appearance; ungrouped rows evaluate individually). Within one
+ * group, exact canonical duplicates and near-duplicates drop only the later duplicate row while
+ * retaining the group. Across distinct groups, when `atomic` is `true` (default), any exact or
+ * near-duplicate collision against an earlier kept group drops every row of the colliding later
+ * group together with `match` pointing to the earlier kept row; when `atomic` is `false`, only
+ * colliding rows drop. Near-duplicate candidates are retrieved through locality-sensitive hashing
+ * over `computeMinHashSignature` bands and verified by exact shingle Jaccard similarity against
+ * `threshold`. Thrown when `rows` is not an array of valid `FinetuneRow` records or `options` is
+ * malformed (code `ARGUMENT`).
  *
  * @param rows - The fine-tuning rows to deduplicate
  * @param options - Optional MinHash signature, LSH band count, similarity threshold, and atomicity settings
@@ -8242,8 +8247,8 @@ export function computeMinHashSignature(text: string, options?: MinHashOptions):
  *
  * @example
  * ```ts
- * const dedup = deduplicateFinetuneRows([row, row])
- * dedup.exact // 1
+ * const deduplicated = deduplicateFinetuneRows([row, row])
+ * deduplicated.exact // 1
  * ```
  */
 export function deduplicateFinetuneRows(
@@ -8253,22 +8258,22 @@ export function deduplicateFinetuneRows(
 	if (!isArray(rows)) {
 		throw new InferError('The rows to deduplicate must be an array.', { code: 'ARGUMENT' })
 	}
-	const optOutcome = attempt(() =>
+	const optionOutcome = attempt(() =>
 		options === undefined ? undefined : isRecord(options) ? { ...options } : false,
 	)
-	const optSnapshot = optOutcome.success ? optOutcome.value : false
-	if (optSnapshot === false) {
+	const optionSnapshot = optionOutcome.success ? optionOutcome.value : false
+	if (optionSnapshot === false) {
 		throw new InferError('The deduplicate options must be a plain object.', { code: 'ARGUMENT' })
 	}
-	if (optSnapshot !== undefined) {
+	if (optionSnapshot !== undefined) {
 		const allowed: readonly string[] = ['signature', 'bands', 'threshold', 'atomic']
-		if (!Object.keys(optSnapshot).every((key) => allowed.includes(key))) {
+		if (!Object.keys(optionSnapshot).every((key) => allowed.includes(key))) {
 			throw new InferError('The deduplicate options carry an undeclared member.', {
 				code: 'ARGUMENT',
 			})
 		}
 	}
-	const signatureOption = optSnapshot?.['signature']
+	const signatureOption = optionSnapshot?.['signature']
 	if (signatureOption !== undefined && !isMinHashOptions(signatureOption)) {
 		throw new InferError(
 			'The deduplicate signature options must be a valid MinHashOptions record.',
@@ -8280,7 +8285,7 @@ export function deduplicateFinetuneRows(
 	const shingle = signatureOption?.shingle ?? MINHASH_SHINGLE
 	const permutations = signatureOption?.permutations ?? MINHASH_PERMUTATIONS
 	const seed = signatureOption?.seed ?? MINHASH_SEED
-	const bandsRaw = optSnapshot?.['bands']
+	const bandsRaw = optionSnapshot?.['bands']
 	const bands = bandsRaw === undefined ? MINHASH_BANDS : bandsRaw
 	if (!isSafeInteger(bands) || bands < 1 || permutations % bands !== 0) {
 		throw new InferError(
@@ -8288,7 +8293,7 @@ export function deduplicateFinetuneRows(
 			{ code: 'ARGUMENT', context: { permutations } },
 		)
 	}
-	const thresholdRaw = optSnapshot?.['threshold']
+	const thresholdRaw = optionSnapshot?.['threshold']
 	const threshold = thresholdRaw === undefined ? MINHASH_THRESHOLD : thresholdRaw
 	if (!isFiniteNumber(threshold) || threshold <= 0 || threshold > 1) {
 		throw new InferError(
@@ -8298,7 +8303,7 @@ export function deduplicateFinetuneRows(
 			},
 		)
 	}
-	const atomicRaw = optSnapshot?.['atomic']
+	const atomicRaw = optionSnapshot?.['atomic']
 	const atomic = atomicRaw === undefined ? true : atomicRaw
 	if (!isBoolean(atomic)) {
 		throw new InferError('The deduplicate atomic option must be a boolean.', { code: 'ARGUMENT' })
@@ -8356,11 +8361,11 @@ export function deduplicateFinetuneRows(
 							words.slice(start, start + shingle).join(' '),
 						),
 		)
-		const sig = computeMinHashSignature(combined, { shingle, permutations, seed })
+		const signature = computeMinHashSignature(combined, { shingle, permutations, seed })
 		const bandKeys = Array.from({ length: bands }, (_, band) => {
 			const start = band * rowsPerBand
 			const parts = Array.from({ length: rowsPerBand }, (__, offset) =>
-				String(sig[start + offset] ?? 0),
+				String(signature[start + offset] ?? 0),
 			)
 			return `${band}:${parts.join(',')}`
 		})
@@ -8374,12 +8379,12 @@ export function deduplicateFinetuneRows(
 	const groups = Map.groupBy(prepared, (entry) =>
 		entry.row.group === undefined ? `r:${entry.index}` : `g:${entry.row.group}`,
 	)
-	const decided = new Map<number, boolean>()
 	const decisions: Array<{
 		readonly kept: readonly number[]
 		readonly drops: readonly DeduplicateDrop[]
 	}> = []
 	for (const groupEntries of groups.values()) {
+		const keptBefore = new Set<number>(decisions.flatMap((decision) => decision.kept))
 		const internal = groupEntries.reduce<{
 			readonly unique: ReadonlyArray<(typeof prepared)[number]>
 			readonly drops: readonly DeduplicateDrop[]
@@ -8430,7 +8435,7 @@ export function deduplicateFinetuneRows(
 		)
 		const crossHits = internal.unique.map((entry) => {
 			const exactMatch = (exactBuckets.get(entry.exactKey) ?? []).find(
-				(candidate) => candidate.index !== entry.index && decided.get(candidate.index) === true,
+				(candidate) => candidate.index !== entry.index && keptBefore.has(candidate.index),
 			)
 			if (exactMatch !== undefined) {
 				return {
@@ -8448,7 +8453,7 @@ export function deduplicateFinetuneRows(
 					entry.bandKeys.flatMap((key) =>
 						(bandBuckets.get(key) ?? [])
 							.map((bucket) => bucket.index)
-							.filter((candidateIndex) => decided.get(candidateIndex) === true),
+							.filter((candidateIndex) => keptBefore.has(candidateIndex)),
 					),
 				),
 			].toSorted((left, right) => left - right)
@@ -8480,30 +8485,31 @@ export function deduplicateFinetuneRows(
 			}
 			return { entry, hit: undefined }
 		})
-		const firstCollision = crossHits.find((item) => item.hit !== undefined)?.hit
+		const firstCollision = crossHits.find((checked) => checked.hit !== undefined)?.hit
 		if (atomic && firstCollision !== undefined) {
-			const groupDrops: readonly DeduplicateDrop[] = [
-				...internal.drops,
-				...crossHits.map(({ entry, hit }): DeduplicateDrop =>
-					hit !== undefined
-						? hit
-						: {
-								index: entry.index,
-								match: firstCollision.match,
-								reason: 'group',
-								similarity: firstCollision.similarity,
-							},
+			const directByIndex = new Map<number, DeduplicateDrop>(
+				crossHits.flatMap(({ entry, hit }) =>
+					hit === undefined ? [] : ([[entry.index, hit]] as const),
 				),
-			]
-			for (const entry of groupEntries) decided.set(entry.index, false)
+			)
+			const groupDrops: readonly DeduplicateDrop[] = groupEntries.map(
+				(entry): DeduplicateDrop =>
+					directByIndex.get(entry.index) ?? {
+						index: entry.index,
+						match: firstCollision.match,
+						reason: 'group',
+						similarity: firstCollision.similarity,
+					},
+			)
 			decisions.push({ kept: [], drops: groupDrops })
 			continue
 		}
-		const keptEntries = crossHits.filter((item) => item.hit === undefined).map((item) => item.entry)
-		const crossDrops = crossHits.flatMap((item) => (item.hit === undefined ? [] : [item.hit]))
-		const keptIndexes = keptEntries.map((entry) => entry.index)
-		const keptLookup = new Set<number>(keptIndexes)
-		for (const entry of groupEntries) decided.set(entry.index, keptLookup.has(entry.index))
+		const keptIndexes = crossHits
+			.filter((checked) => checked.hit === undefined)
+			.map((checked) => checked.entry.index)
+		const crossDrops = crossHits.flatMap((checked) =>
+			checked.hit === undefined ? [] : [checked.hit],
+		)
 		decisions.push({ kept: keptIndexes, drops: [...internal.drops, ...crossDrops] })
 	}
 	const kept = decisions
@@ -8528,12 +8534,13 @@ export function deduplicateFinetuneRows(
 
 /**
  * Scans candidate texts for exact contiguous normalized word-window overlaps against sealed texts
- * without throwing.
+ * without throwing on overlap.
  *
  * @remarks
  * Normalizes both `candidates` and `sealed` through `extractNormalizedWords`, indexes every
  * contiguous `window`-word shingle present in `sealed`, and reports every matching candidate
- * window witness in ascending candidate and word-offset order. Thrown when `candidates` or
+ * window witness in ascending candidate and word-offset order. Texts containing fewer than
+ * `window` normalized words yield zero windows and produce no matches. Thrown when `candidates` or
  * `sealed` is not an array of strings or `window` is not a positive safe integer (code
  * `ARGUMENT`).
  *
@@ -8607,9 +8614,9 @@ export function scanSealedOverlap(
  * under `seededRandom(seed)` using the ratio estimator over resampled cluster sums and sizes, and
  * forms the percentile confidence interval at `confidence`. Computes the two-sided `probability`
  * through `permutations` cluster-level paired sign flips (`(1 + extreme) / (permutations + 1)`),
- * and produces one seeded paired cluster label-shuffle null control (`control`) whose probability
- * follows a uniform null distribution across seeds. Thrown when `baseline` or `candidate` is
- * empty, lengths disagree, any score is non-finite, or `options` is invalid (code `ARGUMENT`).
+ * and produces `control` as one seeded cluster sign-flip draw scored against `permutations`
+ * sign-flip permutations from the same stream. Thrown when `baseline` or `candidate` is empty,
+ * lengths disagree, any score is non-finite, or `options` is invalid (code `ARGUMENT`).
  *
  * @param baseline - The baseline observation scores
  * @param candidate - The paired candidate observation scores aligned with `baseline`
@@ -8643,27 +8650,27 @@ export function computePairedBootstrap(
 			{ code: 'ARGUMENT', context: { baseline: baseline.length, candidate: candidate.length } },
 		)
 	}
-	const optOutcome = attempt(() =>
+	const optionOutcome = attempt(() =>
 		options === undefined ? undefined : isRecord(options) ? { ...options } : false,
 	)
-	const optSnapshot = optOutcome.success ? optOutcome.value : false
-	if (optSnapshot !== undefined && !isBootstrapOptions(optSnapshot)) {
+	const optionSnapshot = optionOutcome.success ? optionOutcome.value : false
+	if (optionSnapshot !== undefined && !isBootstrapOptions(optionSnapshot)) {
 		throw new InferError(
 			'The bootstrap options must hold valid groups, positive resamples and permutations, confidence in (0, 1), and an unsigned 32-bit seed.',
 			{ code: 'ARGUMENT' },
 		)
 	}
-	const groups = optSnapshot?.groups
+	const groups = optionSnapshot?.groups
 	if (groups !== undefined && groups.length !== baseline.length) {
 		throw new InferError(
 			`The bootstrap received ${groups.length} groups for ${baseline.length} observations; pass one group entry per observation.`,
 			{ code: 'ARGUMENT', context: { groups: groups.length, observations: baseline.length } },
 		)
 	}
-	const resamples = optSnapshot?.resamples ?? BOOTSTRAP_RESAMPLES
-	const confidence = optSnapshot?.confidence ?? BOOTSTRAP_CONFIDENCE
-	const seed = optSnapshot?.seed ?? BOOTSTRAP_SEED
-	const permutations = optSnapshot?.permutations ?? BOOTSTRAP_PERMUTATIONS
+	const resamples = optionSnapshot?.resamples ?? BOOTSTRAP_RESAMPLES
+	const confidence = optionSnapshot?.confidence ?? BOOTSTRAP_CONFIDENCE
+	const seed = optionSnapshot?.seed ?? BOOTSTRAP_SEED
+	const permutations = optionSnapshot?.permutations ?? BOOTSTRAP_PERMUTATIONS
 	const observations = baseline.length
 	const grouped = Map.groupBy(
 		baseline.map((_, index) => index),
@@ -8672,34 +8679,30 @@ export function computePairedBootstrap(
 			return group === undefined ? `r:${index}` : `g:${group}`
 		},
 	)
-	const clusterDiffs = new Float64Array(grouped.size)
+	const clusterDifferences = new Float64Array(grouped.size)
 	const clusterSizes = new Float64Array(grouped.size)
 	const clusterLists = [...grouped.values()]
 	for (let cluster = 0; cluster < clusterLists.length; cluster += 1) {
 		const members = clusterLists[cluster] ?? []
-		let diffSum = 0
-		for (let pos = 0; pos < members.length; pos += 1) {
-			const row = members[pos] ?? 0
-			diffSum += (candidate[row] ?? 0) - (baseline[row] ?? 0)
+		let differenceSum = 0
+		for (let position = 0; position < members.length; position += 1) {
+			const row = members[position] ?? 0
+			differenceSum += (candidate[row] ?? 0) - (baseline[row] ?? 0)
 		}
-		clusterDiffs[cluster] = diffSum
+		clusterDifferences[cluster] = differenceSum
 		clusterSizes[cluster] = members.length
 	}
 	const clusters = clusterLists.length
 	const baselineMean = baseline.reduce((sum, value) => sum + value, 0) / observations
 	const candidateMean = candidate.reduce((sum, value) => sum + value, 0) / observations
 	const delta = candidateMean - baselineMean
-	const bootRandom = seededRandom(seed)
+	const bootstrapRandom = seededRandom(seed)
 	const draws = new Float64Array(resamples)
 	for (let draw = 0; draw < resamples; draw += 1) {
-		let sumDiff = 0
-		let sumSize = 0
-		for (let pick = 0; pick < clusters; pick += 1) {
-			const chosen = Math.floor(bootRandom() * clusters)
-			sumDiff += clusterDiffs[chosen] ?? 0
-			sumSize += clusterSizes[chosen] ?? 0
-		}
-		draws[draw] = sumSize > 0 ? sumDiff / sumSize : 0
+		const picks = Array.from({ length: clusters }, () => Math.floor(bootstrapRandom() * clusters))
+		const sumDifference = picks.reduce((sum, chosen) => sum + (clusterDifferences[chosen] ?? 0), 0)
+		const sumSize = picks.reduce((sum, chosen) => sum + (clusterSizes[chosen] ?? 0), 0)
+		draws[draw] = sumSize > 0 ? sumDifference / sumSize : 0
 	}
 	const sorted = Float64Array.from(draws).sort()
 	const alpha = 1 - confidence
@@ -8726,36 +8729,36 @@ export function computePairedBootstrap(
 		varianceSum += offset * offset
 	}
 	const error = resamples > 1 ? Math.sqrt(varianceSum / (resamples - 1)) : 0
-	const permRandom = seededRandom((seed ^ 0x517cc1b7) >>> 0)
+	const permutationRandom = seededRandom((seed ^ 0x517cc1b7) >>> 0)
 	const targetMagnitude = Math.abs(delta)
-	let extreme = 0
-	for (let perm = 0; perm < permutations; perm += 1) {
+	const targetFloor = targetMagnitude * (1 - 1e-12)
+	const extreme = Array.from({ length: permutations }, () => {
 		let signedSum = 0
 		for (let cluster = 0; cluster < clusters; cluster += 1) {
-			const sign = permRandom() < 0.5 ? -1 : 1
-			signedSum += sign * (clusterDiffs[cluster] ?? 0)
+			const sign = permutationRandom() < 0.5 ? -1 : 1
+			signedSum += sign * (clusterDifferences[cluster] ?? 0)
 		}
-		if (Math.abs(signedSum / observations) >= targetMagnitude - 1e-12) extreme += 1
-	}
+		return Math.abs(signedSum / observations) >= targetFloor ? 1 : 0
+	}).reduce<number>((sum, hit) => sum + hit, 0)
 	const probability = (1 + extreme) / (permutations + 1)
 	const controlSeed = (seed ^ 0x9e3779b9) >>> 0
 	const controlRandom = seededRandom(controlSeed)
 	let controlSum = 0
 	for (let cluster = 0; cluster < clusters; cluster += 1) {
 		const sign = controlRandom() < 0.5 ? -1 : 1
-		controlSum += sign * (clusterDiffs[cluster] ?? 0)
+		controlSum += sign * (clusterDifferences[cluster] ?? 0)
 	}
 	const controlDelta = controlSum / observations
 	const controlMagnitude = Math.abs(controlDelta)
-	let controlExtreme = 0
-	for (let perm = 0; perm < permutations; perm += 1) {
+	const controlFloor = controlMagnitude * (1 - 1e-12)
+	const controlExtreme = Array.from({ length: permutations }, () => {
 		let signedSum = 0
 		for (let cluster = 0; cluster < clusters; cluster += 1) {
 			const sign = controlRandom() < 0.5 ? -1 : 1
-			signedSum += sign * (clusterDiffs[cluster] ?? 0)
+			signedSum += sign * (clusterDifferences[cluster] ?? 0)
 		}
-		if (Math.abs(signedSum / observations) >= controlMagnitude - 1e-12) controlExtreme += 1
-	}
+		return Math.abs(signedSum / observations) >= controlFloor ? 1 : 0
+	}).reduce<number>((sum, hit) => sum + hit, 0)
 	const controlProbability = (1 + controlExtreme) / (permutations + 1)
 	return {
 		delta,
@@ -8939,20 +8942,21 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 			code: 'ARGUMENT',
 		})
 	}
-	if (unseen.margin !== undefined && !isFiniteNumber(unseen.margin)) {
-		throw new InferError('The unseen gain margin must be a finite number.', {
+	if (unseen.margin !== undefined && (!isFiniteNumber(unseen.margin) || unseen.margin < 0)) {
+		throw new InferError('The unseen gain margin must be a non-negative finite number.', {
 			code: 'ARGUMENT',
 		})
 	}
 	const keepExpected = [...keep.expected]
-	const keepBaseline =
-		keep.baseline !== undefined ? [...keep.baseline] : [...(await keep.predict(initial, 0, signal))]
-	if (keepBaseline.length !== keepExpected.length) {
+	const rawBaseline =
+		keep.baseline !== undefined ? keep.baseline : await keep.predict(initial, 0, signal)
+	if (!isArray(rawBaseline) || rawBaseline.length !== keepExpected.length) {
 		throw new InferError(
-			`The baseline keep predictions returned ${keepBaseline.length} entries; expected ${keepExpected.length}.`,
-			{ code: 'ARGUMENT', context: { actual: keepBaseline.length, expected: keepExpected.length } },
+			`The baseline keep predictions must return an array of ${keepExpected.length} entries.`,
+			{ code: 'ARGUMENT', context: { expected: keepExpected.length } },
 		)
 	}
+	const keepBaseline = [...rawBaseline]
 	checkSignal(signal, 'The checked correction')
 	const unseenBaseline =
 		unseen.baseline !== undefined ? unseen.baseline : await unseen.score(initial, 0, signal)
@@ -8965,7 +8969,8 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 		readonly round: CorrectionRound<TModel>
 		readonly added: readonly FinetuneRow[]
 	}> = []
-	for (let round = 1; round <= roundCount; round += 1) {
+	const roundNumbers = Array.from({ length: roundCount }, (_, index) => index + 1)
+	for (const round of roundNumbers) {
 		checkSignal(signal, 'The checked correction')
 		const latestAccepted = steps.findLast((entry) => entry.round.accepted)
 		const activeModel = latestAccepted?.round.model ?? initial
@@ -9019,7 +9024,7 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 				})
 			}
 			if (!verdict) continue
-			checkedLog.push({
+			const builtRow: FinetuneRow = {
 				...(prompt.prompt === undefined ? {} : { prompt: prompt.prompt }),
 				...(prompt.messages === undefined
 					? {}
@@ -9028,7 +9033,14 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 				...(prompt.group === undefined ? {} : { group: prompt.group }),
 				...(prompt.label === undefined ? {} : { label: prompt.label }),
 				provenance: candidate.provenance ?? ownedProvenance,
-			})
+			}
+			if (!isFinetuneRow(builtRow)) {
+				throw new InferError(
+					`Round ${round} candidate ${candidate.index} produced an invalid FinetuneRow.`,
+					{ code: 'ARGUMENT', context: { round, index: candidate.index } },
+				)
+			}
+			checkedLog.push(builtRow)
 		}
 		if (checkedLog.length === 0) {
 			steps.push({
@@ -9133,7 +9145,7 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 		baseline: unseenBaseline,
 		score: finalAccepted?.round.score ?? unseenBaseline,
 		rows: finalRows,
-		accepted: steps.filter((entry) => entry.round.accepted).length,
+		promotions: steps.filter((entry) => entry.round.accepted).length,
 		rounds: steps.map((entry) => entry.round),
 	}
 }

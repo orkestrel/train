@@ -2641,7 +2641,7 @@ export interface TrainQueueOptions {
 }
 
 /**
- * Carries one supervised fine-tuning row prior to provenance admission, where `provenance` may be
+ * Carries one supervised fine-tuning row prior to provenance admission, where `provenance` can be
  * supplied inline or paired from a sidecar ledger.
  *
  * @example
@@ -2780,7 +2780,7 @@ export interface DeduplicateDrop {
 	readonly match: number
 	/** Names why the row was dropped (`'exact'`, `'near'`, or `'group'`). */
 	readonly reason: DeduplicateReason
-	/** Holds the verified Jaccard similarity in `[0, 1]` between the colliding texts. */
+	/** Holds the verified shingle Jaccard similarity in `[0, 1]` of the triggering collision. */
 	readonly similarity: number
 }
 
@@ -3191,7 +3191,7 @@ export interface CorrectionResult<TModel = unknown> {
 	/** Holds the cumulative accepted fine-tuning rows (anchors plus all accepted checked rows). */
 	readonly rows: readonly FinetuneRow[]
 	/** Holds the count of rounds that passed every gate and updated the active model. */
-	readonly accepted: number
+	readonly promotions: number
 	/** Holds the per-round audit records in ascending round order. */
 	readonly rounds: ReadonlyArray<CorrectionRound<TModel>>
 }

@@ -335,7 +335,9 @@ await new GuideCommand({
 				[
 					'fourteen distinct clean words appear inside this training example row with zero overlap here',
 				],
-				['thirteen separate sealed words live inside a held confirmation document set here'],
+				[
+					'fourteen separate sealed words live inside a held confirmation document set for evaluation here',
+				],
 				OVERLAP_WINDOW,
 			)
 			expect(overlap.clean).toBe(true)

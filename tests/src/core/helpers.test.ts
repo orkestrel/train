@@ -5759,6 +5759,18 @@ describe('computePairedBootstrap', () => {
 		})
 		expect(tiny.delta).toBeCloseTo(1e-13, 20)
 		expect(tiny.probability).toBeLessThan(0.05)
+
+		const offsetSingle = computePairedBootstrap(
+			[1e6, 1e6, 1e6],
+			[1e6 + 1e-6, 1e6 + 1e-6, 1e6 + 1e-6],
+			{
+				groups: ['sole', 'sole', 'sole'],
+				resamples: 50,
+				permutations: 50,
+				seed: 4,
+			},
+		)
+		expect(offsetSingle.probability).toBe(1)
 	})
 
 	it('refuses empty, mismatched, non-finite, or misgrouped inputs with the ARGUMENT code', () => {

@@ -8379,12 +8379,14 @@ export function deduplicateFinetuneRows(
 	const groups = Map.groupBy(prepared, (entry) =>
 		entry.row.group === undefined ? `r:${entry.index}` : `g:${entry.row.group}`,
 	)
+	const groupList = [...groups.values()]
+	const keptMask = new Uint8Array(ownedRows.length)
 	const decisions: Array<{
 		readonly kept: readonly number[]
 		readonly drops: readonly DeduplicateDrop[]
 	}> = []
-	for (const groupEntries of groups.values()) {
-		const keptBefore = new Set<number>(decisions.flatMap((decision) => decision.kept))
+	for (let groupPosition = 0; groupPosition < groupList.length; groupPosition += 1) {
+		const groupEntries = groupList[groupPosition] ?? []
 		const internal = groupEntries.reduce<{
 			readonly unique: ReadonlyArray<(typeof prepared)[number]>
 			readonly drops: readonly DeduplicateDrop[]
@@ -8435,7 +8437,7 @@ export function deduplicateFinetuneRows(
 		)
 		const crossHits = internal.unique.map((entry) => {
 			const exactMatch = (exactBuckets.get(entry.exactKey) ?? []).find(
-				(candidate) => candidate.index !== entry.index && keptBefore.has(candidate.index),
+				(candidate) => candidate.index !== entry.index && keptMask[candidate.index] === 1,
 			)
 			if (exactMatch !== undefined) {
 				return {
@@ -8453,7 +8455,7 @@ export function deduplicateFinetuneRows(
 					entry.bandKeys.flatMap((key) =>
 						(bandBuckets.get(key) ?? [])
 							.map((bucket) => bucket.index)
-							.filter((candidateIndex) => keptBefore.has(candidateIndex)),
+							.filter((candidateIndex) => keptMask[candidateIndex] === 1),
 					),
 				),
 			].toSorted((left, right) => left - right)
@@ -8507,6 +8509,10 @@ export function deduplicateFinetuneRows(
 		const keptIndexes = crossHits
 			.filter((checked) => checked.hit === undefined)
 			.map((checked) => checked.entry.index)
+		for (let keptPosition = 0; keptPosition < keptIndexes.length; keptPosition += 1) {
+			const keptIndex = keptIndexes[keptPosition]
+			if (keptIndex !== undefined) keptMask[keptIndex] = 1
+		}
 		const crossDrops = crossHits.flatMap((checked) =>
 			checked.hit === undefined ? [] : [checked.hit],
 		)
@@ -8695,7 +8701,11 @@ export function computePairedBootstrap(
 	const clusters = clusterLists.length
 	const baselineMean = baseline.reduce((sum, value) => sum + value, 0) / observations
 	const candidateMean = candidate.reduce((sum, value) => sum + value, 0) / observations
-	const delta = candidateMean - baselineMean
+	let totalDifference = 0
+	for (let cluster = 0; cluster < clusters; cluster += 1) {
+		totalDifference += clusterDifferences[cluster] ?? 0
+	}
+	const delta = totalDifference / observations
 	const bootstrapRandom = seededRandom(seed)
 	const draws = new Float64Array(resamples)
 	for (let draw = 0; draw < resamples; draw += 1) {
@@ -8906,60 +8916,74 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 			code: 'ARGUMENT',
 		})
 	}
-	if (
-		!isRecord(keep) ||
-		!isArray(keep.expected) ||
-		keep.expected.length === 0 ||
-		!isFunction(keep.predict)
-	) {
+	if (!isRecord(keep)) {
+		throw new InferError(
+			'The correction keep gate must provide non-empty expected labels and a predict callback.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const {
+		expected: rawKeepExpected,
+		baseline: rawKeepBaseline,
+		wager: keepWager,
+		limit: keepLimit,
+		predict: keepPredict,
+	} = keep
+	if (!isArray(rawKeepExpected) || rawKeepExpected.length === 0 || !isFunction(keepPredict)) {
 		throw new InferError(
 			'The correction keep gate must provide non-empty expected labels and a predict callback.',
 			{ code: 'ARGUMENT' },
 		)
 	}
 	if (
-		keep.baseline !== undefined &&
-		(!isArray(keep.baseline) || keep.baseline.length !== keep.expected.length)
+		rawKeepBaseline !== undefined &&
+		(!isArray(rawKeepBaseline) || rawKeepBaseline.length !== rawKeepExpected.length)
 	) {
 		throw new InferError(
-			`The keep baseline length must match expected (${keep.expected.length}).`,
-			{ code: 'ARGUMENT', context: { expected: keep.expected.length } },
+			`The keep baseline length must match expected (${rawKeepExpected.length}).`,
+			{ code: 'ARGUMENT', context: { expected: rawKeepExpected.length } },
 		)
 	}
-	if (keep.limit !== undefined && (!isSafeInteger(keep.limit) || keep.limit < 0)) {
+	if (keepLimit !== undefined && (!isSafeInteger(keepLimit) || keepLimit < 0)) {
 		throw new InferError('The keep negative-flip limit must be a non-negative integer.', {
 			code: 'ARGUMENT',
 		})
 	}
-	const resolvedWager = resolveFlipWagerOptions(keep.wager)
-	if (!isRecord(unseen) || !isFunction(unseen.score)) {
+	const resolvedWager = resolveFlipWagerOptions(keepWager)
+	if (!isRecord(unseen)) {
 		throw new InferError('The correction unseen gate must provide a score callback.', {
 			code: 'ARGUMENT',
 		})
 	}
-	if (unseen.baseline !== undefined && !isFiniteNumber(unseen.baseline)) {
+	const { baseline: rawUnseenBaseline, margin: unseenMargin, score: unseenScore } = unseen
+	if (!isFunction(unseenScore)) {
+		throw new InferError('The correction unseen gate must provide a score callback.', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (rawUnseenBaseline !== undefined && !isFiniteNumber(rawUnseenBaseline)) {
 		throw new InferError('The unseen baseline score must be a finite number.', {
 			code: 'ARGUMENT',
 		})
 	}
-	if (unseen.margin !== undefined && (!isFiniteNumber(unseen.margin) || unseen.margin < 0)) {
+	if (unseenMargin !== undefined && (!isFiniteNumber(unseenMargin) || unseenMargin < 0)) {
 		throw new InferError('The unseen gain margin must be a non-negative finite number.', {
 			code: 'ARGUMENT',
 		})
 	}
-	const keepExpected = [...keep.expected]
-	const rawBaseline =
-		keep.baseline !== undefined ? keep.baseline : await keep.predict(initial, 0, signal)
-	if (!isArray(rawBaseline) || rawBaseline.length !== keepExpected.length) {
+	const keepExpected = [...rawKeepExpected]
+	const resolvedBaseline =
+		rawKeepBaseline !== undefined ? rawKeepBaseline : await keepPredict(initial, 0, signal)
+	if (!isArray(resolvedBaseline) || resolvedBaseline.length !== keepExpected.length) {
 		throw new InferError(
 			`The baseline keep predictions must return an array of ${keepExpected.length} entries.`,
 			{ code: 'ARGUMENT', context: { expected: keepExpected.length } },
 		)
 	}
-	const keepBaseline = [...rawBaseline]
+	const keepBaseline = [...resolvedBaseline]
 	checkSignal(signal, 'The checked correction')
 	const unseenBaseline =
-		unseen.baseline !== undefined ? unseen.baseline : await unseen.score(initial, 0, signal)
+		rawUnseenBaseline !== undefined ? rawUnseenBaseline : await unseenScore(initial, 0, signal)
 	if (!isFiniteNumber(unseenBaseline)) {
 		throw new InferError('The unseen baseline score callback must return a finite number.', {
 			code: 'ARGUMENT',
@@ -9073,7 +9097,7 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 				{ code: 'BINDING', context: { round, expected: base, actual: fitted.base } },
 			)
 		}
-		const keepPredictions = await keep.predict(fitted.model, round, signal)
+		const keepPredictions = await keepPredict(fitted.model, round, signal)
 		checkSignal(signal, 'The checked correction')
 		if (!isArray(keepPredictions) || keepPredictions.length !== keepExpected.length) {
 			throw new InferError(
@@ -9098,7 +9122,7 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 			(current, rowIndex) => advanceFlipWager(current, negativeSet.has(rowIndex), resolvedWager),
 			FLIP_WAGER_START,
 		)
-		const score = await unseen.score(fitted.model, round, signal)
+		const score = await unseenScore(fitted.model, round, signal)
 		checkSignal(signal, 'The checked correction')
 		if (!isFiniteNumber(score)) {
 			throw new InferError(`Round ${round} unseen score callback must return a finite number.`, {
@@ -9107,10 +9131,10 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 			})
 		}
 		const delta = score - activeScore
-		const unseenPassed = unseen.margin === undefined ? score > activeScore : delta >= unseen.margin
+		const unseenPassed = unseenMargin === undefined ? score > activeScore : delta >= unseenMargin
 		const reason: CorrectionReason | undefined = wager.rejected
 			? 'wager'
-			: keep.limit !== undefined && flips.negative > keep.limit
+			: keepLimit !== undefined && flips.negative > keepLimit
 				? 'flips'
 				: !unseenPassed
 					? 'unseen'

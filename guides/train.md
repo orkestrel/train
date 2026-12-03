@@ -781,7 +781,9 @@ deduplicated.rows.length // 1
 
 const overlap = scanSealedOverlap(
 	['fourteen distinct clean words appear inside this training example row with zero overlap here'],
-	['thirteen separate sealed words live inside a held confirmation document set here'],
+	[
+		'fourteen separate sealed words live inside a held confirmation document set for evaluation here',
+	],
 	OVERLAP_WINDOW,
 )
 overlap.clean // true

@@ -1,29 +1,19 @@
-// Step 7a bottleneck collector: runs a tiny deterministic base through every boundary the train
-// package times or scores and prints one JSON reading.
-//   - Finetuner: all six TRAIN_METRICS (step, accumulate, update, rotation, checkpoint, export)
-//   - Trainer + Head: expected calibration error (ECE) and Brier score
-//   - calibrateAdapter with a FlipWager: rows, evidence, rejected per scale
-//   - traceSections: empirical-Fisher trace and coherence
-//   - Venn-Abers width: PRUNE ruling from studies/generators/rehearseVenn.ts
-//   - Q8_0 mergeGGUF SR & BF16 LISA re-read (#18): PRUNE ruling from studies/generators/rehearseQ80.ts & Track B trigger
-// Build first, then run from the repository root:
-//   node --experimental-strip-types studies/collectBottlenecks.ts
+// Collects Finetuner timing metrics, head calibration errors, flip-wager calibration, section Fisher attribution, and recorded probe verdicts.
 
 import type { JudgeQuestion } from '@orkestrel/agent'
 import type {
 	Architecture,
 	BackwardInterface,
+	Digest,
 	ExecutorContext,
 	GGUFValue,
 	TokenizerInterface,
 } from '@orkestrel/infer'
-import type {
-	CheckpointEntry,
-	CheckpointStoreInterface,
-	FinetuneRow,
-	TrainerRow,
-	TrainMetricName,
-} from '@orkestrel/train'
+import type { FinetuneRow, TrainerRow, TrainMetricName } from '@orkestrel/train'
+import { existsSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { isRecord, isString, parseJSON } from '@orkestrel/contract'
 import {
 	alignOffset,
 	BLOCK_TENSORS,
@@ -42,6 +32,7 @@ import {
 	digestBytes,
 	GGUF_ALIGNMENT,
 	GGUF_KEYS,
+	joinBytes,
 	MEMORY_PAGE,
 	MemorySource,
 	readArchitecture,
@@ -49,14 +40,19 @@ import {
 	renderArchitectureKey,
 	writeWeights,
 } from '@orkestrel/infer'
+import { createRecorder } from '@orkestrel/test'
+import { createScratch } from '@orkestrel/test/server'
 import {
 	admitFinetuneRows,
 	calibrateAdapter,
+	diffWeights,
 	Finetuner,
+	mergeGGUF,
 	TRAIN_METRICS,
 	traceSections,
 	Trainer,
 } from '@orkestrel/train'
+import { createFileCheckpointStore } from '@orkestrel/train/server'
 
 const BOTTLENECK_ARCHITECTURE: Architecture = Object.freeze({
 	family: 'llama',
@@ -91,14 +87,40 @@ const BOTTLENECK_QUESTION: JudgeQuestion = Object.freeze({
 
 const BOTTLENECK_BINS = 5
 
+const PROBE_SPECS = Object.freeze([
+	Object.freeze({
+		key: 'vennAbers',
+		file: 'rehearseVenn.json',
+		probe: 'studies/generators/rehearseVenn.ts',
+	}),
+	Object.freeze({
+		key: 'q80Merge',
+		file: 'rehearseQ80.json',
+		probe: 'studies/generators/rehearseQ80.ts',
+	}),
+	Object.freeze({
+		key: 'bf16Lisa',
+		file: 'rehearseLisa.json',
+		probe: 'studies/generators/rehearseLisa.ts',
+	}),
+] as const)
+
 interface BottleneckHandle {
 	readonly backward: BackwardInterface
 	readonly tokenizer: TokenizerInterface
 	readonly architecture: Architecture
-	readonly base: string
+	readonly base: Digest
 	readonly destroy: () => Promise<void>
 }
 
+interface ProbeVerdictRecord {
+	readonly status: 'RECORDED' | 'UNREAD'
+	readonly probe: string
+	readonly verdict?: string
+	readonly source?: string
+}
+
+// Local tiny-base builder avoids importing @src/core-aliased tests/setup.ts under bare Node type stripping.
 function buildBottleneckBase(architecture: Architecture): Uint8Array<ArrayBuffer> {
 	const family = architecture.family
 	const mixers = computeMixers(architecture)
@@ -130,9 +152,11 @@ function buildBottleneckBase(architecture: Architecture): Uint8Array<ArrayBuffer
 			],
 			[0],
 		)
-	const ending = tensors.at(-1)
-	const data = new Float32Array(((offsets.at(-1) ?? 0) + (ending?.values.byteLength ?? 0)) / 4)
-	tensors.forEach((tensor, index) => data.set(tensor.values, (offsets[index] ?? 0) / 4))
+	const lastTensor = tensors.at(-1)
+	const payload = new Float32Array(
+		((offsets.at(-1) ?? 0) + (lastTensor?.values.byteLength ?? 0)) / 4,
+	)
+	tensors.forEach((tensor, index) => payload.set(tensor.values, (offsets[index] ?? 0) / 4))
 	const shape: ReadonlyArray<
 		readonly [name: Parameters<typeof renderArchitectureKey>[1], value: number]
 	> = [
@@ -167,7 +191,7 @@ function buildBottleneckBase(architecture: Architecture): Uint8Array<ArrayBuffer
 			format: 'F32',
 			offset: offsets[index] ?? 0,
 		})),
-		new Uint8Array(data.buffer),
+		new Uint8Array(payload.buffer),
 	)
 }
 
@@ -202,29 +226,32 @@ async function openBottleneckBackward(bytes: Uint8Array<ArrayBuffer>): Promise<B
 	}
 }
 
-function createBottleneckStore(): CheckpointStoreInterface {
-	const entries = new Map<string, Uint8Array<ArrayBuffer>>()
-	return {
-		save: (entry: CheckpointEntry) => {
-			entries.set(entry.id, entry.bytes.slice())
-			return Promise.resolve()
-		},
-		load: (id: string) => {
-			const stored = entries.get(id)
-			return Promise.resolve(stored === undefined ? undefined : { id, bytes: stored.slice() })
-		},
-		has: (id: string) => Promise.resolve(entries.has(id)),
-		list: () => Promise.resolve([...entries.keys()].toSorted()),
-		remove: (id: string) => {
-			entries.delete(id)
-			return Promise.resolve()
-		},
-		clear: () => {
-			entries.clear()
-			return Promise.resolve()
-		},
+function readRecordedProbeVerdict(
+	resultsDirectory: string,
+	filename: string,
+	probe: string,
+): ProbeVerdictRecord {
+	const filePath = resolve(resultsDirectory, filename)
+	if (!existsSync(filePath)) return { status: 'UNREAD', probe }
+	const parsed = parseJSON(readFileSync(filePath, 'utf8'))
+	if (!isRecord(parsed) || !isString(parsed['verdict'])) {
+		return { status: 'UNREAD', probe, source: filePath }
 	}
+	return { status: 'RECORDED', verdict: parsed['verdict'], probe, source: filePath }
 }
+
+const parsedArguments = parseArgs({
+	args: process.argv.slice(2),
+	options: {
+		results: { type: 'string' },
+	},
+	strict: true,
+	allowPositionals: false,
+})
+const resultsDirectory =
+	typeof parsedArguments.values.results === 'string'
+		? parsedArguments.values.results
+		: resolve('tmp', 'probes')
 
 const finetuneRows: readonly FinetuneRow[] = [
 	'refund one',
@@ -246,13 +273,16 @@ const trainerRows: readonly TrainerRow[] = Array.from({ length: 24 }, (_, index)
 }))
 
 const baseBytes = buildBottleneckBase(BOTTLENECK_ARCHITECTURE)
+const scratch = createScratch()
 const handle = await openBottleneckBackward(baseBytes)
 const backbone = await createBackbone(new MemorySource(baseBytes), {
 	executor: createSerialExecutor(),
 })
 try {
-	// Finetuner: LISA section run with checkpoints so all six boundary metrics fire.
-	const metrics = new Map<TrainMetricName, { count: number; total: number }>()
+	const metricRecorder = createRecorder<readonly [TrainMetricName, number]>()
+	const checkpointStore = createFileCheckpointStore({
+		directory: join(scratch.path, 'checkpoints'),
+	})
 	const finetuner = new Finetuner({
 		mode: 'section',
 		backward: handle.backward,
@@ -263,15 +293,20 @@ try {
 		section: { blocks: 1, interval: 2, targets: ['ffn_down'], norms: true },
 		optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
 		loop: { epochs: 4, batch: 2, steps: 4, seed: 53 },
-		checkpoint: { store: createBottleneckStore(), id: 'bottleneck-ckpt', every: 2 },
+		checkpoint: { store: checkpointStore, id: 'bottleneck-ckpt', every: 2 },
 	})
-	finetuner.emitter.on('metric', (name, value) => {
-		const reading = metrics.get(name) ?? { count: 0, total: 0 }
-		metrics.set(name, { count: reading.count + 1, total: reading.total + value })
-	})
+	finetuner.emitter.on('metric', metricRecorder.handler)
 	await finetuner.execute()
 
-	// Trainer + Head: ECE and Brier over the fitted rows.
+	const metricSummary = Object.fromEntries(
+		TRAIN_METRICS.map((name) => {
+			const values = metricRecorder.calls
+				.filter(([recordedName]) => recordedName === name)
+				.map(([, value]) => value)
+			return [name, { count: values.length, total: values.reduce((sum, value) => sum + value, 0) }]
+		}),
+	)
+
 	const fitted = await new Trainer({
 		backbone,
 		depth: 2,
@@ -312,7 +347,6 @@ try {
 	}, 0)
 	const brier = scored.reduce((sum, entry) => sum + entry.brier, 0) / scored.length
 
-	// calibrateAdapter with a wager over a real adapter and a scripted held-fold evaluator.
 	const tuned = await new Finetuner({
 		mode: 'adapter',
 		backward: handle.backward,
@@ -325,6 +359,18 @@ try {
 	}).execute()
 	const adapter = tuned.adapter
 	if (adapter === undefined) throw new Error('The adapter fine-tune exported no adapter.')
+	const mergedChunks: Array<Uint8Array<ArrayBuffer>> = []
+	for await (const chunk of mergeGGUF({
+		source: new MemorySource(baseBytes),
+		adapter,
+		format: 'F32',
+	})) {
+		mergedChunks.push(chunk)
+	}
+	const weightDiff = await diffWeights({
+		before: new MemorySource(baseBytes),
+		after: new MemorySource(joinBytes(mergedChunks)),
+	})
 	const calibrated = await calibrateAdapter({
 		adapter,
 		rows: trainerRows,
@@ -339,7 +385,6 @@ try {
 		}),
 	})
 
-	// traceSections: empirical-Fisher attribution over the fine-tuning rows.
 	const trace = await traceSections({
 		backward: handle.backward,
 		architecture: handle.architecture,
@@ -347,14 +392,18 @@ try {
 		targets: ['attn_q', 'ffn_down'],
 	})
 
-	const missing = TRAIN_METRICS.filter((name) => !metrics.has(name))
+	const missing = TRAIN_METRICS.filter((name) => (metricSummary[name]?.count ?? 0) === 0)
+	const recordedProbes = Object.fromEntries(
+		PROBE_SPECS.map((spec) => [
+			spec.key,
+			readRecordedProbeVerdict(resultsDirectory, spec.file, spec.probe),
+		]),
+	)
 	console.log(
 		JSON.stringify(
 			{
 				verdict: missing.length === 0 ? 'COLLECTED' : 'INCOMPLETE',
-				metrics: Object.fromEntries(
-					TRAIN_METRICS.map((name) => [name, metrics.get(name) ?? { count: 0, total: 0 }]),
-				),
+				metrics: metricSummary,
 				missing,
 				head: { rows: scored.length, ece, brier },
 				wager: calibrated.candidates.map((entry) => ({
@@ -365,6 +414,13 @@ try {
 					negative: entry.flips.negative,
 				})),
 				selected: { scale: calibrated.scale, safe: calibrated.safe },
+				weights: {
+					changed: weightDiff.changed,
+					unchanged: weightDiff.unchanged,
+					frobenius: weightDiff.frobenius,
+					relative: weightDiff.relative,
+					maximum: weightDiff.maximum,
+				},
 				trace: {
 					fisher: trace.fisher,
 					coherence: trace.coherence,
@@ -374,9 +430,7 @@ try {
 						coherence: block.coherence,
 					})),
 				},
-				vennAbers: { verdict: 'PRUNE', probe: 'studies/generators/rehearseVenn.ts' },
-				q80Merge: { verdict: 'PRUNE', probe: 'studies/generators/rehearseQ80.ts' },
-				bf16Lisa: { verdict: 'TRIGGER_TRACK_B', probe: 'studies/generators/rehearseLisa.ts' },
+				probes: recordedProbes,
 			},
 			null,
 			2,
@@ -386,4 +440,5 @@ try {
 } finally {
 	await handle.destroy()
 	await backbone.destroy()
+	scratch.destroy()
 }

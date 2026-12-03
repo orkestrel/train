@@ -1393,11 +1393,11 @@ describe('sealed fine-tuning pipeline and four-runtime interop', () => {
 						negative: refit.flips.negative,
 						wrong: refit.flips.wrong,
 					},
-					topSectionBlocks: sectionTrace.blocks.slice(0, 4).map((b) => ({
-						layer: b.layer,
-						norm: roundStudyMetric(b.norm),
-						fisher: roundStudyMetric(b.fisher),
-						coherence: roundStudyMetric(b.coherence),
+					topSectionBlocks: sectionTrace.blocks.slice(0, 4).map((block) => ({
+						layer: block.layer,
+						norm: roundStudyMetric(block.norm),
+						fisher: roundStudyMetric(block.fisher),
+						coherence: roundStudyMetric(block.coherence),
 					})),
 				}),
 			)
@@ -1406,7 +1406,7 @@ describe('sealed fine-tuning pipeline and four-runtime interop', () => {
 		}
 	}, 240_000)
 
-	it('proves the D109 consumer smoke: a judged head, a wagered calibration, and an exact zero-scale control', async () => {
+	it('proves the consumer smoke: a judged head, a wagered calibration, and an exact zero-scale control', async () => {
 		const seal = readStudySealManifest(RECORDS_DIR)
 		const bundle = generateStudyRecordsBundle(seal.seed)
 		const headRows: readonly TrainerRow[] = bundle.rowsByDomain.berth.map((row) => ({

@@ -28,6 +28,7 @@ import {
 	buildSampleCheckpoint,
 	buildSampleLlamaHFCheckpoint,
 	buildSampleSafetensorsBase,
+	buildSectionFinetunerOptions,
 	buildSeededGradients,
 	buildTinyBase,
 	buildUnitMatrix,
@@ -41,12 +42,12 @@ import {
 	computeCalibrationLoss,
 	computeColumnMeans,
 	computeWeightedLoss,
+	createFailingCheckpointStore,
 	createInertHost,
 	createKernelBackwardHandle,
 	createSingleReadSection,
 	createTableBackbone,
-	createThrowingArrayProxy,
-	HOSTILE_TO_STRING_VALUE,
+	createThrowingIterableArray,
 	encodeQ80GGUF,
 	extractCode,
 	FIT_CASES,
@@ -58,6 +59,8 @@ import {
 	QWEN35_4B_SAMPLE_ARCHITECTURE,
 	readSharedBuffer,
 	REFUND_QUESTION,
+	THROWING_TO_STRING_VALUE,
+	wrapFailingExportBackward,
 	reverseFitColumns,
 	reverseFitRows,
 	runCheckpointStoreMatrixCase,
@@ -667,6 +670,33 @@ describe('wrapBackbonePrefixes and wrapRecordingByteSource', () => {
 	})
 })
 
+describe('createFailingCheckpointStore', () => {
+	it('rejects every save call while delegating load and clear to the backing store', async () => {
+		const store = createFailingCheckpointStore()
+		const failed = await captureProduction(() =>
+			store.save({ id: 'ckpt-1', bytes: Uint8Array.of(1, 2, 3) }),
+		)
+		expect(failed.status).toBe('rejected')
+		expect(await store.load('ckpt-1')).toBeUndefined()
+		await store.clear()
+	})
+})
+
+describe('wrapFailingExportBackward', () => {
+	it('rejects export while forwarding configure, zero, and destroy to the inner backward engine', async () => {
+		const handle = await createKernelBackwardHandle(buildTinyBase())
+		const wrapped = wrapFailingExportBackward(handle.backward)
+		try {
+			await wrapped.configure({ mode: 'adapter', adapter: { rank: 2, alpha: 4 } })
+			await wrapped.zero()
+			const failed = await captureProduction(() => wrapped.export())
+			expect(failed.status).toBe('rejected')
+		} finally {
+			await wrapped.destroy()
+		}
+	})
+})
+
 describe('createSingleReadSection', () => {
 	it('returns each section property once and throws on a second read of any key', () => {
 		const section = createSingleReadSection()
@@ -686,10 +716,24 @@ describe('createSingleReadSection', () => {
 		expect(() => section.format).toThrow('format read more than once')
 		expect(() => section.stochastic).toThrow('stochastic read more than once')
 		expect(() => section.seed).toThrow('seed read more than once')
-		expect(() => [...createThrowingArrayProxy([1], 'iter throw')]).toThrow('iter throw')
-		expect(() => String(HOSTILE_TO_STRING_VALUE)).toThrow('boom')
 	})
+})
 
+describe('THROWING_TO_STRING_VALUE', () => {
+	it('throws when coerced with String', () => {
+		expect(() => String(THROWING_TO_STRING_VALUE)).toThrow('boom')
+	})
+})
+
+describe('createThrowingIterableArray', () => {
+	it('throws the configured message when spread or iterated', () => {
+		const items = createThrowingIterableArray([1], 'iter throw')
+		expect(Array.isArray(items)).toBe(true)
+		expect(() => [...items]).toThrow('iter throw')
+	})
+})
+
+describe('buildOptionsWithRawSection', () => {
 	it('clones FinetunerOptions with raw section without mutating base', async () => {
 		const handle = await createKernelBackwardHandle(buildTinyBase())
 		try {
@@ -705,6 +749,27 @@ describe('createSingleReadSection', () => {
 			expect(updated).not.toBe(base)
 			expect('section' in base).toBe(false)
 			expect(updated.section).toBe('raw-section')
+		} finally {
+			await handle.destroy()
+		}
+	})
+})
+
+describe('buildSectionFinetunerOptions', () => {
+	it('builds section-mode options from a handle, rows, and section settings', async () => {
+		const handle = await createKernelBackwardHandle(buildTinyBase())
+		try {
+			const rows = buildFinetuneRows(2)
+			const options = buildSectionFinetunerOptions(handle, rows, {
+				blocks: 1,
+				interval: 2,
+				targets: ['ffn_down'],
+				format: 'BF16',
+			})
+			expect(options.mode).toBe('section')
+			expect(options.backward).toBe(handle.backward)
+			expect(options.rows).toBe(rows)
+			expect(options.section?.format).toBe('BF16')
 		} finally {
 			await handle.destroy()
 		}

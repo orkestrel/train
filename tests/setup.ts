@@ -2931,19 +2931,9 @@ export function wrapFailingExportBackward(inner: BackwardInterface): BackwardInt
 	}
 }
 
-class SingleReadSectionTracker {
-	readonly #counts = new Map<string, number>()
-
-	read(key: string): void {
-		const next = (this.#counts.get(key) ?? 0) + 1
-		this.#counts.set(key, next)
-		if (next > 1) throw new Error(`${key} read more than once`)
-	}
-}
-
-/** Creates a `FinetunerSectionOptions` object whose 8 own option getters each throw if read twice. */
+/** Creates a `FinetunerSectionOptions` object whose own option getters each throw if read twice. */
 export function createSingleReadSection(): FinetunerSectionOptions {
-	const tracker = new SingleReadSectionTracker()
+	const reads = createRecorder<readonly [string]>()
 	const section: FinetunerSectionOptions = {}
 	const values: Readonly<Record<keyof FinetunerSectionOptions, unknown>> = {
 		blocks: 1,
@@ -2959,7 +2949,10 @@ export function createSingleReadSection(): FinetunerSectionOptions {
 		Object.defineProperty(section, key, {
 			enumerable: true,
 			get(): unknown {
-				tracker.read(key)
+				reads.handler(key)
+				if (reads.calls.filter(([seen]) => seen === key).length > 1) {
+					throw new Error(`${key} read more than once`)
+				}
 				return value
 			},
 		})
@@ -2968,14 +2961,17 @@ export function createSingleReadSection(): FinetunerSectionOptions {
 }
 
 /** Provides an object whose `toString()` throws an `Error` for testing argument coercion safety. */
-export const HOSTILE_TO_STRING_VALUE = Object.freeze({
+export const THROWING_TO_STRING_VALUE = Object.freeze({
 	toString(): string {
 		throw new Error('boom')
 	},
 })
 
 /** Creates a shallow copy of an array whose `Symbol.iterator` getter throws when spread or iterated. */
-export function createThrowingArrayProxy<T>(values: readonly T[], message: string): readonly T[] {
+export function createThrowingIterableArray<T>(
+	values: readonly T[],
+	message: string,
+): readonly T[] {
 	const copy: T[] = [...values]
 	Object.defineProperty(copy, Symbol.iterator, {
 		configurable: true,
@@ -2994,4 +2990,24 @@ export function buildOptionsWithRawSection(
 	const copy: FinetunerOptions = { ...base }
 	Reflect.set(copy, 'section', section)
 	return copy
+}
+
+/** Builds section-mode `FinetunerOptions` for one backward handle, row list, and section config. */
+export function buildSectionFinetunerOptions(
+	handle: Awaited<ReturnType<typeof createKernelBackwardHandle>>,
+	rows: readonly FinetuneRow[],
+	section: FinetunerSectionOptions,
+	backward?: BackwardInterface,
+): FinetunerOptions {
+	return {
+		mode: 'section',
+		backward: backward ?? handle.backward,
+		tokenizer: handle.tokenizer,
+		architecture: handle.architecture,
+		base: handle.base,
+		rows,
+		section,
+		optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+		loop: { epochs: 4, batch: 2, steps: 4, seed: 59 },
+	}
 }

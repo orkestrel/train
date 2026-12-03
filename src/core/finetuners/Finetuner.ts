@@ -1,11 +1,13 @@
 import type { JSONRecord } from '@orkestrel/contract'
 import type { EmitterInterface } from '@orkestrel/emitter'
 import type {
+	AdapterOptions,
 	Architecture,
 	BackwardInterface,
 	ChatTemplateInterface,
 	Digest,
 	ParameterState,
+	SectionOptions,
 	TokenizerInterface,
 	TrainPlan,
 } from '@orkestrel/infer'
@@ -190,10 +192,10 @@ export class Finetuner implements FinetunerInterface {
 				const rowIndex = batch[slot]
 				const span = rowIndex === undefined ? undefined : spans[rowIndex]
 				if (span === undefined) continue
-				const accumulating = metered ? performance.now() : 0
+				const accumulateBegun = metered ? performance.now() : 0
 				const reading = await this.#backward.accumulate(span, signal)
 				if (metered) {
-					this.#emitter.emit('metric', 'accumulate', performance.now() - accumulating)
+					this.#emitter.emit('metric', 'accumulate', performance.now() - accumulateBegun)
 				}
 				batchLossWeighted += reading.loss * reading.count
 				batchTokens += reading.count
@@ -207,7 +209,7 @@ export class Finetuner implements FinetunerInterface {
 				settings.optimizer.warmup,
 				settings.optimizer.schedule,
 			)
-			const updating = metered ? performance.now() : 0
+			const updateBegun = metered ? performance.now() : 0
 			const norm = await this.#backward.step(
 				{
 					step: nextStep,
@@ -226,7 +228,7 @@ export class Finetuner implements FinetunerInterface {
 				const rotates =
 					settings.mode === 'section' && interval !== undefined && nextStep % interval === 0
 				const finished = performance.now()
-				this.#emitter.emit('metric', rotates ? 'rotation' : 'update', finished - updating)
+				this.#emitter.emit('metric', rotates ? 'rotation' : 'update', finished - updateBegun)
 				this.#emitter.emit('metric', 'step', finished - begun)
 			}
 			this.#step = nextStep
@@ -256,23 +258,41 @@ export class Finetuner implements FinetunerInterface {
 				epochTokens = 0
 			}
 			if (settings.checkpoint !== undefined && this.#step % settings.checkpoint.every === 0) {
-				const saving = metered ? performance.now() : 0
+				const checkpointBegun = metered ? performance.now() : 0
 				await this.#saveCheckpoint(dataset, signal)
 				if (metered) {
-					this.#emitter.emit('metric', 'checkpoint', performance.now() - saving)
+					this.#emitter.emit('metric', 'checkpoint', performance.now() - checkpointBegun)
 				}
 			}
 		}
 
 		checkSignal(signal, 'The fine-tuning')
 		const exportMetered = this.#emitter.count('metric') > 0
-		const exporting = exportMetered ? performance.now() : 0
+		const exportBegun = exportMetered ? performance.now() : 0
 		const exported = await this.#backward.export(signal)
 		const loss = totalTokens > 0 ? totalLossWeighted / totalTokens : 0
+		const result = await this.#buildExportResult(exported, dataset, loss, history, held, signal)
+		if (exportMetered) {
+			this.#emitter.emit('metric', 'export', performance.now() - exportBegun)
+		}
+		this.#emitter.emit('done', result)
+		return result
+	}
+
+	// Builds the final adapter or section result and GGUF bytes from the backward engine export.
+	async #buildExportResult(
+		exported: AdapterOptions | SectionOptions,
+		dataset: Digest,
+		loss: number,
+		history: readonly FinetunerStepEvent[],
+		held: readonly number[],
+		signal: AbortSignal | undefined,
+	): Promise<FinetunerResult> {
+		const settings = this.#settings
 		if (settings.mode === 'adapter' && 'pairs' in exported) {
 			const bytes = buildAdapterGGUF(exported)
 			const adapter = new Adapter({ ...exported, digest: await digestBytes(bytes) })
-			const result: FinetunerResult = {
+			return {
 				mode: 'adapter',
 				step: this.#step,
 				epoch: this.#epoch,
@@ -285,11 +305,6 @@ export class Finetuner implements FinetunerInterface {
 				adapter,
 				bytes,
 			}
-			if (exportMetered) {
-				this.#emitter.emit('metric', 'export', performance.now() - exporting)
-			}
-			this.#emitter.emit('done', result)
-			return result
 		}
 		if (settings.mode === 'section' && 'entries' in exported) {
 			const format = settings.section?.format ?? 'F32'
@@ -298,7 +313,7 @@ export class Finetuner implements FinetunerInterface {
 				format === 'F32'
 					? new Section({ ...exported, digest: await digestBytes(bytes) })
 					: new Section(await readSection(new MemorySource(bytes), signal))
-			const result: FinetunerResult = {
+			return {
 				mode: 'section',
 				step: this.#step,
 				epoch: this.#epoch,
@@ -311,11 +326,6 @@ export class Finetuner implements FinetunerInterface {
 				section,
 				bytes,
 			}
-			if (exportMetered) {
-				this.#emitter.emit('metric', 'export', performance.now() - exporting)
-			}
-			this.#emitter.emit('done', result)
-			return result
 		}
 		throw new InferError(
 			`The backward engine exported a payload incompatible with mode "${settings.mode}".`,

@@ -38,6 +38,7 @@ import type {
 	AdapterCombinationEntry,
 	AdapterCombinationOptions,
 	AdapterScaleCandidate,
+	AdapterScaleEvaluation,
 	ByteSinkInterface,
 	ChangeCountOptions,
 	ChangeCountResult,
@@ -229,8 +230,8 @@ import {
 	FIT_SLOTS,
 	FLIP_WAGER_ALPHA,
 	FLIP_WAGER_BATCH,
-	FLIP_WAGER_INITIAL,
 	FLIP_WAGER_RATE,
+	FLIP_WAGER_START,
 	HEAD_FILE_EXTENSION,
 	MERGE_CHUNK_BYTES,
 	MERGE_ROW_STRIP,
@@ -5854,6 +5855,85 @@ export async function refitTracedHead(options: RefitHeadOptions): Promise<RefitH
 }
 
 /**
+ * Resolves and validates `FlipWagerOptions`, filling omitted fields with the flip-wager defaults.
+ *
+ * @remarks
+ * Reads `options` safely inside an exception boundary so throwing getters reject deterministically.
+ * Thrown when `options` is defined and not a valid `FlipWagerOptions` record (code `ARGUMENT`).
+ *
+ * @param options - Optional wager settings to validate and default
+ * @returns The resolved `rate`, `alpha`, and `batch` settings
+ *
+ * @example
+ * ```ts
+ * resolveFlipWagerOptions({ batch: 4 }).batch // 4
+ * ```
+ */
+export function resolveFlipWagerOptions(options?: FlipWagerOptions): Required<FlipWagerOptions> {
+	const outcome = attempt(() =>
+		options === undefined ? undefined : isRecord(options) ? { ...options } : false,
+	)
+	const snapshot = outcome.success ? outcome.value : false
+	if (snapshot !== undefined && !isFlipWagerOptions(snapshot)) {
+		throw new InferError(
+			'The flip wager options must hold a rate and alpha inside (0, 1) and a batch of at least 1.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	return {
+		rate: snapshot?.rate ?? FLIP_WAGER_RATE,
+		alpha: snapshot?.alpha ?? FLIP_WAGER_ALPHA,
+		batch: snapshot?.batch ?? FLIP_WAGER_BATCH,
+	}
+}
+
+/**
+ * Validates one `AdapterScaleEvaluation` returned by `calibrateAdapter`'s evaluator and returns an
+ * owned copy of its predictions and optional score.
+ *
+ * @remarks
+ * Thrown when `evaluation` is not a plain object, its `predictions` array does not hold `count`
+ * strings, or its optional `score` is not a finite number (code `ARGUMENT`).
+ *
+ * @param evaluation - The raw evaluation result returned for one candidate or batch
+ * @param count - The expected prediction count matching the evaluated rows
+ * @param scale - The candidate scale reported in refusal diagnostics
+ * @returns An owned `AdapterScaleEvaluation` copy
+ *
+ * @example
+ * ```ts
+ * checkAdapterScaleEvaluation({ predictions: ['met'], score: 1 }, 1, 0.5).predictions // ['met']
+ * ```
+ */
+export function checkAdapterScaleEvaluation(
+	evaluation: unknown,
+	count: number,
+	scale: number,
+): AdapterScaleEvaluation {
+	if (
+		!isRecord(evaluation) ||
+		!isArray(evaluation.predictions) ||
+		evaluation.predictions.length !== count ||
+		!evaluation.predictions.every(isString)
+	) {
+		throw new InferError(
+			`The evaluation at scale ${scale} must return ${count} string predictions.`,
+			{ code: 'ARGUMENT', context: { scale, count } },
+		)
+	}
+	if (evaluation.score !== undefined && !isFiniteNumber(evaluation.score)) {
+		throw new InferError(`The evaluation score at scale ${scale} must be a finite number.`, {
+			code: 'ARGUMENT',
+			context: { scale },
+		})
+	}
+	return {
+		predictions: [...evaluation.predictions],
+		...(evaluation.score === undefined ? {} : { score: evaluation.score }),
+	}
+}
+
+/**
  * Advances the anytime negative-flip betting e-process by one observed row, returning the next
  * immutable `FlipWager` state.
  *
@@ -5865,20 +5945,20 @@ export async function refitTracedHead(options: RefitHeadOptions): Promise<RefitH
  * stays positive. Because the bet depends only on earlier rows, the wealth is a nonnegative
  * supermartingale under the null, and Ville's inequality bounds the chance it ever reaches
  * `1 / alpha` by `alpha` at any stopping time. `evidence` holds the log wealth; `rejected` turns
- * true when it reaches `Math.log(1 / alpha)`, after which the wager stays frozen. Thrown with the
- * `ARGUMENT` code when `wager` is not a valid `FlipWager`, `flipped` is not a boolean, or `options`
- * is not a valid `FlipWagerOptions`.
+ * true when it reaches `Math.log(1 / alpha)`, after which the wager stays frozen. Thrown when
+ * `wager` is not a valid `FlipWager`, `flipped` is not a boolean, or `options` is not a valid
+ * `FlipWagerOptions` (code `ARGUMENT`).
  *
- * @param wager - The current wager state; start from `FLIP_WAGER_INITIAL`
- * @param flipped - True when the row turned a correct baseline prediction wrong
+ * @param wager - The current wager state; start from `FLIP_WAGER_START`
+ * @param flipped - If `true`, the row turned a correct baseline prediction wrong; if `false`, it did not
  * @param options - The tolerated rate and Type-I bound; `batch` is ignored here
- * @returns The advanced wager state, or `wager` itself once it has rejected
+ * @returns The advanced wager state, or `wager` itself after it has rejected
  *
  * @example
  * ```ts
  * const wager = [true, true, true].reduce(
  * 	(current, flipped) => advanceFlipWager(current, flipped),
- * 	FLIP_WAGER_INITIAL,
+ * 	FLIP_WAGER_START,
  * )
  * wager.negative // 3
  * ```
@@ -5896,19 +5976,9 @@ export function advanceFlipWager(
 	if (!isBoolean(flipped)) {
 		throw new InferError('The flip wager observation must be a boolean.', { code: 'ARGUMENT' })
 	}
-	const optionsOutcome = attempt(() =>
-		options === undefined ? undefined : isRecord(options) ? { ...options } : false,
-	)
-	const optionsSnapshot = optionsOutcome.success ? optionsOutcome.value : false
-	if (optionsSnapshot !== undefined && !isFlipWagerOptions(optionsSnapshot)) {
-		throw new InferError(
-			'The flip wager options must hold a rate and alpha inside (0, 1) and a batch of at least 1.',
-			{ code: 'ARGUMENT' },
-		)
-	}
+	const resolved = resolveFlipWagerOptions(options)
 	if (wagerSnapshot.rejected) return wager
-	const rate = optionsSnapshot?.rate ?? FLIP_WAGER_RATE
-	const alpha = optionsSnapshot?.alpha ?? FLIP_WAGER_ALPHA
+	const { rate, alpha } = resolved
 	const outcome = flipped ? 1 : 0
 	const estimate = (wagerSnapshot.negative + 0.5) / (wagerSnapshot.rows + 1)
 	const kelly = estimate <= rate ? 0 : (estimate - rate) / (rate * (1 - rate))
@@ -6013,25 +6083,8 @@ export async function calibrateAdapter(
 			context: { seed },
 		})
 	}
-	const rawWager = options.wager
-	const wagerOutcome = attempt(() =>
-		rawWager === undefined ? undefined : isRecord(rawWager) ? { ...rawWager } : false,
-	)
-	const wagerSnapshot = wagerOutcome.success ? wagerOutcome.value : false
-	if (wagerSnapshot !== undefined && !isFlipWagerOptions(wagerSnapshot)) {
-		throw new InferError(
-			'The adapter calibration wager must hold a rate and alpha inside (0, 1) and a batch of at least 1.',
-			{ code: 'ARGUMENT' },
-		)
-	}
-	const wagerOptions: FlipWagerOptions | undefined =
-		wagerSnapshot === undefined
-			? undefined
-			: {
-					rate: wagerSnapshot.rate ?? FLIP_WAGER_RATE,
-					alpha: wagerSnapshot.alpha ?? FLIP_WAGER_ALPHA,
-					batch: wagerSnapshot.batch ?? FLIP_WAGER_BATCH,
-				}
+	const wagerOptions =
+		options.wager === undefined ? undefined : resolveFlipWagerOptions(options.wager)
 	const batch = wagerOptions?.batch ?? FLIP_WAGER_BATCH
 	const admitted = admitRows(rows)
 	const strata = inferStrata(admitted)
@@ -6095,27 +6148,12 @@ export async function calibrateAdapter(
 	}
 	const cachedZero =
 		baselineProvided === undefined
-			? await evaluate(adapter.scaled(0), heldRows, held, signal)
+			? checkAdapterScaleEvaluation(
+					await evaluate(adapter.scaled(0), heldRows, held, signal),
+					held.length,
+					0,
+				)
 			: undefined
-	if (cachedZero !== undefined) {
-		if (
-			!isRecord(cachedZero) ||
-			!isArray(cachedZero.predictions) ||
-			cachedZero.predictions.length !== held.length ||
-			!cachedZero.predictions.every(isString)
-		) {
-			throw new InferError(
-				`The baseline evaluation at scale 0 must return ${held.length} string predictions.`,
-				{ code: 'ARGUMENT', context: { scale: 0, held: held.length } },
-			)
-		}
-		if (cachedZero.score !== undefined && !isFiniteNumber(cachedZero.score)) {
-			throw new InferError('The baseline evaluation score at scale 0 must be a finite number.', {
-				code: 'ARGUMENT',
-				context: { scale: 0 },
-			})
-		}
-	}
 	const baseline: readonly string[] =
 		baselineProvided === undefined ? [...(cachedZero?.predictions ?? [])] : [...baselineProvided]
 	const random = seededRandom((seed ^ 0x517cc1b7) >>> 0)
@@ -6133,25 +6171,12 @@ export async function calibrateAdapter(
 			const evaluation =
 				scale === 0 && cachedZero !== undefined
 					? cachedZero
-					: await evaluate(adapter.scaled(scale), heldRows, held, signal)
-			if (
-				!isRecord(evaluation) ||
-				!isArray(evaluation.predictions) ||
-				evaluation.predictions.length !== held.length ||
-				!evaluation.predictions.every(isString)
-			) {
-				throw new InferError(
-					`The evaluation at scale ${scale} must return ${held.length} string predictions.`,
-					{ code: 'ARGUMENT', context: { scale, held: held.length } },
-				)
-			}
-			if (evaluation.score !== undefined && !isFiniteNumber(evaluation.score)) {
-				throw new InferError(`The evaluation score at scale ${scale} must be a finite number.`, {
-					code: 'ARGUMENT',
-					context: { scale },
-				})
-			}
-			const predictions = [...evaluation.predictions]
+					: checkAdapterScaleEvaluation(
+							await evaluate(adapter.scaled(scale), heldRows, held, signal),
+							held.length,
+							scale,
+						)
+			const predictions = evaluation.predictions
 			const flips = countFlips({ expected, before: baseline, after: predictions })
 			const score = evaluation.score ?? (flips.kept + flips.positive) / flips.total
 			const settled =
@@ -6165,7 +6190,7 @@ export async function calibrateAdapter(
 										predictions[position] !== expected[position],
 									wagerOptions,
 								),
-							FLIP_WAGER_INITIAL,
+							FLIP_WAGER_START,
 						)
 			candidates.push({
 				scale,
@@ -6177,69 +6202,78 @@ export async function calibrateAdapter(
 			continue
 		}
 		const scaled = adapter.scaled(scale)
-		const collected: string[] = Array.from({ length: held.length }, () => '')
-		let wager: FlipWager = FLIP_WAGER_INITIAL
-		let evaluated = 0
-		let sliced = 0
-		let scored = 0
-		let weighted = 0
+		const batchLog: Array<{
+			readonly sliceCount: number
+			readonly positions: readonly number[]
+			readonly predictions: readonly string[]
+			readonly score: number | undefined
+			readonly wager: FlipWager
+		}> = []
 		for (let start = 0; start < order.length; start += batch) {
 			checkSignal(signal, 'The adapter calibration')
+			const previousWager = batchLog.at(-1)?.wager ?? FLIP_WAGER_START
 			const slice = order.slice(start, start + batch)
-			const evaluation = await evaluate(
-				scaled,
-				collectRows(heldRows, slice),
-				collectRows(held, slice),
-				signal,
+			const evaluation = checkAdapterScaleEvaluation(
+				await evaluate(scaled, collectRows(heldRows, slice), collectRows(held, slice), signal),
+				slice.length,
+				scale,
 			)
-			if (
-				!isRecord(evaluation) ||
-				!isArray(evaluation.predictions) ||
-				evaluation.predictions.length !== slice.length ||
-				!evaluation.predictions.every(isString)
-			) {
-				throw new InferError(
-					`The evaluation at scale ${scale} must return ${slice.length} string predictions for its batch.`,
-					{ code: 'ARGUMENT', context: { scale, batch: slice.length } },
-				)
-			}
-			if (evaluation.score !== undefined && !isFiniteNumber(evaluation.score)) {
-				throw new InferError(`The evaluation score at scale ${scale} must be a finite number.`, {
-					code: 'ARGUMENT',
-					context: { scale },
-				})
-			}
-			sliced += slice.length
-			if (evaluation.score !== undefined) {
-				scored += slice.length
-				weighted += evaluation.score * slice.length
-			}
-			for (let offset = 0; offset < slice.length; offset += 1) {
-				const position = slice[offset] ?? 0
-				const prediction = evaluation.predictions[offset] ?? ''
-				collected[position] = prediction
-				wager = advanceFlipWager(
-					wager,
-					baseline[position] === expected[position] && prediction !== expected[position],
-					wagerOptions,
-				)
-				evaluated += 1
-				if (wager.rejected) break
-			}
-			if (wager.rejected) break
+			const settled = slice.reduce<{
+				readonly wager: FlipWager
+				readonly positions: readonly number[]
+				readonly predictions: readonly string[]
+			}>(
+				(state, position, offset) => {
+					if (state.wager.rejected) return state
+					const prediction = evaluation.predictions[offset] ?? ''
+					const nextWager = advanceFlipWager(
+						state.wager,
+						baseline[position] === expected[position] && prediction !== expected[position],
+						wagerOptions,
+					)
+					return {
+						wager: nextWager,
+						positions: [...state.positions, position],
+						predictions: [...state.predictions, prediction],
+					}
+				},
+				{ wager: previousWager, positions: [], predictions: [] },
+			)
+			batchLog.push({
+				sliceCount: slice.length,
+				positions: settled.positions,
+				predictions: settled.predictions,
+				score: evaluation.score,
+				wager: settled.wager,
+			})
+			if (settled.wager.rejected) break
 		}
-		const positions = wager.rejected
-			? order.slice(0, evaluated)
-			: held.map((_, position) => position)
-		const predictions = collectRows(collected, positions)
+		const wager = batchLog.at(-1)?.wager ?? FLIP_WAGER_START
+		const byPosition = new Map<number, string>(
+			batchLog.flatMap((entry) =>
+				entry.positions.map((position, index): [number, string] => [
+					position,
+					entry.predictions[index] ?? '',
+				]),
+			),
+		)
+		const evaluatedPositions = batchLog.flatMap((entry) => entry.positions)
+		const positions = wager.rejected ? evaluatedPositions : held.map((_, position) => position)
+		const predictions = positions.map((position) => byPosition.get(position) ?? '')
 		const flips = countFlips({
 			expected: collectRows(expected, positions),
 			before: collectRows(baseline, positions),
 			after: predictions,
 		})
+		const totalSliced = batchLog.reduce((sum, entry) => sum + entry.sliceCount, 0)
+		const allScored = batchLog.length > 0 && batchLog.every((entry) => entry.score !== undefined)
+		const weightedScore = batchLog.reduce(
+			(sum, entry) => sum + (entry.score ?? 0) * entry.sliceCount,
+			0,
+		)
 		const score =
-			sliced > 0 && scored === sliced
-				? weighted / sliced
+			allScored && totalSliced > 0
+				? weightedScore / totalSliced
 				: (flips.kept + flips.positive) / flips.total
 		candidates.push({ scale, score, flips, predictions, wager })
 	}
@@ -7716,7 +7750,10 @@ export async function computeFinetuneDatasetDigest(rows: readonly FinetuneRow[])
 export async function traceSections(options: SectionTraceOptions): Promise<SectionTraceResult> {
 	const { backward, architecture, examples, layers, targets, norms, segment, signal } = options
 	checkSignal(signal, 'The section trace')
-	if (!isArray(examples) || examples.length === 0) {
+	const definedExamples = isArray(examples)
+		? examples.filter((example): example is TokenSpan => example !== undefined)
+		: []
+	if (definedExamples.length === 0) {
 		throw new InferError('Section tracing requires at least one development TokenSpan example.', {
 			code: 'ARGUMENT',
 		})
@@ -7732,26 +7769,21 @@ export async function traceSections(options: SectionTraceOptions): Promise<Secti
 	}
 	checkTrainPlan(plan, architecture)
 	await backward.configure(plan)
-	let lossWeighted = 0
-	let tokens = 0
-	let count = 0
-	for (let index = 0; index < examples.length; index += 1) {
+	const readings: Array<{ readonly loss: number; readonly count: number }> = []
+	for (const [index, example] of definedExamples.entries()) {
 		checkSignal(signal, 'The section trace')
-		const example = examples[index]
-		if (example === undefined) continue
-		count += 1
+		const stepNumber = index + 1
 		await backward.zero()
 		const reading = await backward.accumulate(example, signal)
-		lossWeighted += reading.loss * reading.count
-		tokens += reading.count
+		readings.push({ loss: reading.loss, count: reading.count })
 		// Moment rates of 1 - 1/k turn Adam's moments into running means of g and g²; rate 0 freezes the weights.
 		await backward.step(
 			{
-				step: count,
+				step: stepNumber,
 				rate: 0,
 				decay: 0,
-				first: 1 - 1 / count,
-				second: 1 - 1 / count,
+				first: 1 - 1 / stepNumber,
+				second: 1 - 1 / stepNumber,
 				epsilon: FINETUNER_EPSILON,
 				clip: 0,
 				scale: 1,
@@ -7759,23 +7791,15 @@ export async function traceSections(options: SectionTraceOptions): Promise<Secti
 			signal,
 		)
 	}
-	if (count === 0) {
-		throw new InferError('Section tracing requires at least one development TokenSpan example.', {
-			code: 'ARGUMENT',
-		})
-	}
+	const tokens = readings.reduce((sum, reading) => sum + reading.count, 0)
+	const lossWeighted = readings.reduce((sum, reading) => sum + reading.loss * reading.count, 0)
 	checkSignal(signal, 'The section trace')
 	const states = await backward.snapshot(signal)
 	const suffixToTarget = new Map<string, SectionTarget>(
 		SECTION_TARGETS.map((target) => [SECTION_TARGET_SUFFIXES[target], target]),
 	)
-	const tracedTargets: SectionTraceTarget[] = []
-	const blockBuckets = new Map<number, SectionTraceTarget[]>()
-	let totalSq = 0
-	let totalFisher = 0
-	for (let stateIndex = 0; stateIndex < states.length; stateIndex += 1) {
-		const state = states[stateIndex]
-		if (state === undefined) continue
+	const records = states.flatMap((state) => {
+		if (state === undefined) return []
 		const match = SECTION_TENSOR_PATTERN.exec(state.name)
 		const rawLayer = match?.[1]
 		const rawSuffix = match?.[2]
@@ -7788,24 +7812,22 @@ export async function traceSections(options: SectionTraceOptions): Promise<Secti
 				: rawSuffix === undefined
 					? undefined
 					: suffixToTarget.get(rawSuffix)
-		if (target === undefined) continue
+		if (target === undefined) return []
 		const layer = rawLayer === undefined ? undefined : Number(rawLayer)
-		const grad = state.first
+		const gradient = state.first
 		const moment = state.second
-		const elements = grad.length
-		let sumSq = 0
+		const elements = gradient.length
+		let squaredSum = 0
 		let peak = 0
 		let fisher = 0
 		for (let index = 0; index < elements; index += 1) {
-			const value = grad[index] ?? 0
-			sumSq += value * value
+			const value = gradient[index] ?? 0
+			squaredSum += value * value
 			fisher += moment[index] ?? 0
 			const magnitude = Math.abs(value)
 			if (magnitude > peak) peak = magnitude
 		}
-		totalSq += sumSq
-		totalFisher += fisher
-		const norm = Math.sqrt(sumSq)
+		const norm = Math.sqrt(squaredSum)
 		const rms = elements > 0 ? norm / Math.sqrt(elements) : 0
 		const entry: SectionTraceTarget = {
 			name: state.name,
@@ -7816,15 +7838,13 @@ export async function traceSections(options: SectionTraceOptions): Promise<Secti
 			rms,
 			maximum: peak,
 			fisher,
-			coherence: fisher > 0 ? Math.min(1, sumSq / fisher) : 0,
+			coherence: fisher > 0 ? Math.min(1, squaredSum / fisher) : 0,
 		}
-		tracedTargets.push(entry)
-		if (layer !== undefined) {
-			const bucket = blockBuckets.get(layer) ?? []
-			bucket.push(entry)
-			blockBuckets.set(layer, bucket)
-		}
-	}
+		return [{ entry, squaredSum }]
+	})
+	const totalSquared = records.reduce((sum, record) => sum + record.squaredSum, 0)
+	const totalFisher = records.reduce((sum, record) => sum + record.entry.fisher, 0)
+	const tracedTargets = records.map((record) => record.entry)
 	const sortedTargets = tracedTargets.toSorted(
 		(left, right) =>
 			right.fisher - left.fisher ||
@@ -7832,25 +7852,30 @@ export async function traceSections(options: SectionTraceOptions): Promise<Secti
 			(left.layer ?? Number.POSITIVE_INFINITY) - (right.layer ?? Number.POSITIVE_INFINITY) ||
 			SECTION_TARGETS.indexOf(left.target) - SECTION_TARGETS.indexOf(right.target),
 	)
-	const blocks: readonly SectionTraceBlock[] = [...blockBuckets.entries()]
-		.map(([layer, entries]) => {
-			const ordered = entries.toSorted(
-				(left, right) =>
-					right.fisher - left.fisher ||
-					right.norm - left.norm ||
-					SECTION_TARGETS.indexOf(left.target) - SECTION_TARGETS.indexOf(right.target),
-			)
-			const blockSq = ordered.reduce((sum, item) => sum + item.norm * item.norm, 0)
-			const blockFisher = ordered.reduce((sum, item) => sum + item.fisher, 0)
-			const elements = ordered.reduce((sum, item) => sum + item.elements, 0)
-			const norm = Math.sqrt(blockSq)
+	const tracedLayers = [
+		...new Set(tracedTargets.flatMap((entry) => (entry.layer === undefined ? [] : [entry.layer]))),
+	]
+	const blocks: readonly SectionTraceBlock[] = tracedLayers
+		.map((layer) => {
+			const ordered = tracedTargets
+				.filter((entry) => entry.layer === layer)
+				.toSorted(
+					(left, right) =>
+						right.fisher - left.fisher ||
+						right.norm - left.norm ||
+						SECTION_TARGETS.indexOf(left.target) - SECTION_TARGETS.indexOf(right.target),
+				)
+			const blockSquared = ordered.reduce((sum, entry) => sum + entry.norm * entry.norm, 0)
+			const blockFisher = ordered.reduce((sum, entry) => sum + entry.fisher, 0)
+			const elements = ordered.reduce((sum, entry) => sum + entry.elements, 0)
+			const norm = Math.sqrt(blockSquared)
 			return {
 				layer,
 				norm,
 				rms: elements > 0 ? norm / Math.sqrt(elements) : 0,
 				elements,
 				fisher: blockFisher,
-				coherence: blockFisher > 0 ? Math.min(1, blockSq / blockFisher) : 0,
+				coherence: blockFisher > 0 ? Math.min(1, blockSquared / blockFisher) : 0,
 				targets: ordered,
 			}
 		})
@@ -7861,9 +7886,9 @@ export async function traceSections(options: SectionTraceOptions): Promise<Secti
 	return {
 		loss: tokens > 0 ? lossWeighted / tokens : 0,
 		tokens,
-		total: Math.sqrt(totalSq),
+		total: Math.sqrt(totalSquared),
 		fisher: totalFisher,
-		coherence: totalFisher > 0 ? Math.min(1, totalSq / totalFisher) : 0,
+		coherence: totalFisher > 0 ? Math.min(1, totalSquared / totalFisher) : 0,
 		blocks,
 		targets: sortedTargets,
 	}

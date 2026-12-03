@@ -1503,7 +1503,7 @@ export interface AdapterScaleCandidate {
  *
  * @remarks
  * `rate` is the tolerated per-row negative flip rate, `alpha` the anytime Type-I bound that rejects
- * once the wealth reaches `1 / alpha` (Ville's inequality), and `batch` the held-fold row count
+ * after the wealth reaches `1 / alpha` (Ville's inequality), and `batch` the held-fold row count
  * `calibrateAdapter` evaluates between wager checks.
  *
  * @example
@@ -1536,7 +1536,7 @@ export interface FlipWager {
 	readonly negative: number
 	/** Holds the natural-log wealth of the wager against the null rate. */
 	readonly evidence: number
-	/** True once `evidence` reaches `Math.log(1 / alpha)`; the wager then stays frozen. */
+	/** True if `evidence` reaches `Math.log(1 / alpha)`; false otherwise. After becoming true, the wager stays frozen. */
 	readonly rejected: boolean
 }
 
@@ -1581,7 +1581,7 @@ export interface AdapterCalibrationOptions {
 	readonly expected?: readonly string[]
 	/**
 	 * Holds the anytime negative-flip wager settings; when set, each candidate scale evaluates its
-	 * held fold in seeded batches and stops early once the wager rejects.
+	 * held fold in seeded batches and stops early when the wager rejects.
 	 */
 	readonly wager?: FlipWagerOptions
 	/** Cancels the sweep between candidate scales; rejects with the `ABORT` code. */

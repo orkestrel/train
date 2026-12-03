@@ -1001,15 +1001,15 @@ export const FLIP_WAGER_ALPHA = 0.05
 export const FLIP_WAGER_BATCH = 8
 
 /**
- * Holds the starting state of the `advanceFlipWager` e-process: no rows, no flips, zero
- * log-wealth, not rejected.
+ * Holds the initial state of the `advanceFlipWager` e-process: no rows, no flips, zero log-wealth,
+ * not rejected.
  *
  * @example
  * ```ts
- * advanceFlipWager(FLIP_WAGER_INITIAL, false).rows // 1
+ * advanceFlipWager(FLIP_WAGER_START, false).rows // 1
  * ```
  */
-export const FLIP_WAGER_INITIAL: FlipWager = Object.freeze({
+export const FLIP_WAGER_START: FlipWager = Object.freeze({
 	rows: 0,
 	negative: 0,
 	evidence: 0,

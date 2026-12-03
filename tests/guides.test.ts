@@ -67,6 +67,8 @@ const FENCE_LINES: readonly string[] = Object.freeze([
 	'wagered.rejected // true',
 	'isFlipWager(wagered) // true',
 	'isFlipWagerOptions({ rate: FLIP_WAGER_RATE, alpha: FLIP_WAGER_ALPHA, batch: FLIP_WAGER_BATCH }) // true',
+	'resolveFlipWagerOptions({ batch: 4 }).batch // 4',
+	"checkAdapterScaleEvaluation({ predictions: ['met'], score: 1 }, 1, 0.5).predictions // ['met']",
 	'early.candidates.every((candidate) => candidate.wager !== undefined) // true',
 ])
 
@@ -98,14 +100,16 @@ await new GuideCommand({
 	const {
 		advanceFlipWager,
 		calibrateAdapter,
+		checkAdapterScaleEvaluation,
 		collectJudgmentRows,
 		FLIP_WAGER_ALPHA,
 		FLIP_WAGER_BATCH,
-		FLIP_WAGER_INITIAL,
 		FLIP_WAGER_RATE,
+		FLIP_WAGER_START,
 		isFlipWager,
 		isFlipWagerOptions,
 		readTrainerRows,
+		resolveFlipWagerOptions,
 		selectPenalty,
 		SerialFitter,
 		ThreadFitter,
@@ -210,7 +214,7 @@ await new GuideCommand({
 		})
 
 		it('runs the flip wager fence and a wagered calibration', async () => {
-			const wagered = advanceFlipWager(FLIP_WAGER_INITIAL, true)
+			const wagered = advanceFlipWager(FLIP_WAGER_START, true)
 			expect(wagered.rejected).toBe(true)
 			expect(isFlipWager(wagered)).toBe(true)
 			expect(
@@ -220,6 +224,10 @@ await new GuideCommand({
 					batch: FLIP_WAGER_BATCH,
 				}),
 			).toBe(true)
+			expect(resolveFlipWagerOptions({ batch: 4 }).batch).toBe(4)
+			expect(
+				checkAdapterScaleEvaluation({ predictions: ['met'], score: 1 }, 1, 0.5).predictions,
+			).toEqual(['met'])
 			const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
 				rank: 2,
 				alpha: 4,

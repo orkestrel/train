@@ -65,6 +65,7 @@ import {
 	calibrateAdapter,
 	CALIBRATION_PRIOR,
 	checkAdapterArchitecture,
+	checkAdapterScaleEvaluation,
 	checkCheckpointId,
 	checkFitJobs,
 	checkFitterContext,
@@ -114,8 +115,9 @@ import {
 	FIT_STEPS,
 	fitCalibration,
 	FLIP_WAGER_ALPHA,
-	FLIP_WAGER_INITIAL,
+	FLIP_WAGER_BATCH,
 	FLIP_WAGER_RATE,
+	FLIP_WAGER_START,
 	ggufToPEFT,
 	inferAnswerLabel,
 	inferRowLabels,
@@ -141,6 +143,7 @@ import {
 	renderFinetunePrompt,
 	renderRowRefusal,
 	resolveFinetunerSettings,
+	resolveFlipWagerOptions,
 	resolveTrainerSettings,
 	SECTION_PATCH_TYPE,
 	SECTION_PATCH_VERSION,
@@ -180,12 +183,11 @@ import {
 	createKernelBackwardHandle,
 	createSingleReadSection,
 	createTableBackbone,
-	createThrowingArrayProxy,
+	createThrowingIterableArray,
 	extractCode,
 	FINETUNE_LOCAL_PROVENANCE,
 	FIT_CASES,
 	FIT_CONTROL_CASE,
-	HOSTILE_TO_STRING_VALUE,
 	iterateChunks,
 	JUDGMENT_CASES,
 	NOUL_QUESTION,
@@ -193,6 +195,7 @@ import {
 	QWEN35_4B_SAMPLE_ARCHITECTURE,
 	REFUND_QUESTION,
 	reverseFitColumns,
+	THROWING_TO_STRING_VALUE,
 	reverseFitRows,
 	SEVERITY_QUESTION,
 	stepBaselineAdam,
@@ -1809,29 +1812,98 @@ describe('countFlips', () => {
 	})
 })
 
+describe('resolveFlipWagerOptions', () => {
+	it('fills omitted fields with flip-wager defaults and preserves explicit valid values', () => {
+		expect(resolveFlipWagerOptions()).toStrictEqual({
+			rate: FLIP_WAGER_RATE,
+			alpha: FLIP_WAGER_ALPHA,
+			batch: FLIP_WAGER_BATCH,
+		})
+		expect(resolveFlipWagerOptions({ rate: 0.05, batch: 4 })).toStrictEqual({
+			rate: 0.05,
+			alpha: FLIP_WAGER_ALPHA,
+			batch: 4,
+		})
+	})
+
+	it('refuses invalid wager values, extra keys, and throwing getters with the ARGUMENT code', () => {
+		const throwingGetter = Object.defineProperty({}, 'rate', {
+			enumerable: true,
+			get(): number {
+				throw new Error('getter threw')
+			},
+		})
+		const invalidCases = [
+			captureError(() => resolveFlipWagerOptions({ rate: 0 })),
+			captureError(() => resolveFlipWagerOptions({ alpha: 1 })),
+			captureError(() => resolveFlipWagerOptions({ batch: 0 })),
+			captureError(() => resolveFlipWagerOptions(JSON.parse('{"extra":1}'))),
+			captureError(() => resolveFlipWagerOptions(JSON.parse('"bad"'))),
+			captureError(() => resolveFlipWagerOptions(throwingGetter)),
+		]
+		expect(invalidCases.map((err) => (isInferError(err) ? err.code : undefined))).toStrictEqual([
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+		])
+	})
+})
+
+describe('checkAdapterScaleEvaluation', () => {
+	it('returns an owned copy of valid predictions and optional score', () => {
+		const source = ['met', 'unmet']
+		const checked = checkAdapterScaleEvaluation({ predictions: source, score: 0.75 }, 2, 0.5)
+		source.push('extra')
+		expect(checked).toStrictEqual({ predictions: ['met', 'unmet'], score: 0.75 })
+		const withoutScore = checkAdapterScaleEvaluation({ predictions: ['met'] }, 1, 1)
+		expect(withoutScore).toStrictEqual({ predictions: ['met'] })
+		expect('score' in withoutScore).toBe(false)
+	})
+
+	it('refuses wrong counts, non-string predictions, non-records, and non-finite scores with the ARGUMENT code', () => {
+		const invalidCases = [
+			captureError(() => checkAdapterScaleEvaluation(null, 1, 0.5)),
+			captureError(() => checkAdapterScaleEvaluation({ predictions: ['met'] }, 2, 0.5)),
+			captureError(() => checkAdapterScaleEvaluation({ predictions: [1] }, 1, 0.5)),
+			captureError(() =>
+				checkAdapterScaleEvaluation({ predictions: ['met'], score: Number.NaN }, 1, 0.5),
+			),
+		]
+		expect(invalidCases.map((err) => (isInferError(err) ? err.code : undefined))).toStrictEqual([
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+		])
+	})
+})
+
 describe('advanceFlipWager', () => {
 	it('stakes the Kelly fraction of the half-count estimate on the first row and rejects on one flip', () => {
-		const flipped = advanceFlipWager(FLIP_WAGER_INITIAL, true)
-		const kept = advanceFlipWager(FLIP_WAGER_INITIAL, false)
+		const flipped = advanceFlipWager(FLIP_WAGER_START, true)
+		const kept = advanceFlipWager(FLIP_WAGER_START, false)
 		// The first stake makes the wealth factor 0.5 / rate on a flip and 0.5 / (1 - rate) otherwise.
 		expect([flipped.rows, flipped.negative, flipped.rejected]).toStrictEqual([1, 1, true])
 		expect(flipped.evidence).toBeCloseTo(Math.log(0.5 / FLIP_WAGER_RATE), 12)
 		expect([kept.rows, kept.negative, kept.rejected]).toStrictEqual([1, 0, false])
 		expect(kept.evidence).toBeCloseTo(Math.log(0.5 / (1 - FLIP_WAGER_RATE)), 12)
-		expect(FLIP_WAGER_INITIAL).toStrictEqual({ rows: 0, negative: 0, evidence: 0, rejected: false })
-		expect(Object.isFrozen(FLIP_WAGER_INITIAL)).toBe(true)
+		expect(FLIP_WAGER_START).toStrictEqual({ rows: 0, negative: 0, evidence: 0, rejected: false })
+		expect(Object.isFrozen(FLIP_WAGER_START)).toBe(true)
 	})
 
 	it('reads the rate and alpha options: a stricter alpha holds and a half rate stakes nothing', () => {
-		const strict = advanceFlipWager(FLIP_WAGER_INITIAL, true, { alpha: 0.01 })
-		const even = advanceFlipWager(FLIP_WAGER_INITIAL, true, { rate: 0.5 })
+		const strict = advanceFlipWager(FLIP_WAGER_START, true, { alpha: 0.01 })
+		const even = advanceFlipWager(FLIP_WAGER_START, true, { rate: 0.5 })
 		expect(strict.rejected).toBe(false)
 		expect(strict.evidence).toBeCloseTo(Math.log(0.5 / FLIP_WAGER_RATE), 12)
 		expect(even).toStrictEqual({ rows: 1, negative: 1, evidence: 0, rejected: false })
 	})
 
 	it('freezes a rejected wager and returns that same state for every later row', () => {
-		const rejected = advanceFlipWager(FLIP_WAGER_INITIAL, true)
+		const rejected = advanceFlipWager(FLIP_WAGER_START, true)
 		expect(advanceFlipWager(rejected, false)).toBe(rejected)
 		expect(advanceFlipWager(rejected, true)).toBe(rejected)
 	})
@@ -1840,9 +1912,9 @@ describe('advanceFlipWager', () => {
 		const malformed = captureError(() =>
 			advanceFlipWager({ rows: 1, negative: 2, evidence: 0, rejected: false }, true),
 		)
-		const observation = captureError(() => advanceFlipWager(FLIP_WAGER_INITIAL, JSON.parse('1')))
-		const alpha = captureError(() => advanceFlipWager(FLIP_WAGER_INITIAL, true, { alpha: 1 }))
-		const rate = captureError(() => advanceFlipWager(FLIP_WAGER_INITIAL, true, { rate: 0 }))
+		const observation = captureError(() => advanceFlipWager(FLIP_WAGER_START, JSON.parse('1')))
+		const alpha = captureError(() => advanceFlipWager(FLIP_WAGER_START, true, { alpha: 1 }))
+		const rate = captureError(() => advanceFlipWager(FLIP_WAGER_START, true, { rate: 0 }))
 		expect(
 			[malformed, observation, alpha, rate].map((err) =>
 				isInferError(err) ? err.code : undefined,
@@ -1857,7 +1929,7 @@ describe('advanceFlipWager', () => {
 		)
 		const rejected = runs.filter(
 			(flips) =>
-				flips.reduce((wager, flipped) => advanceFlipWager(wager, flipped), FLIP_WAGER_INITIAL)
+				flips.reduce((wager, flipped) => advanceFlipWager(wager, flipped), FLIP_WAGER_START)
 					.rejected,
 		)
 		// Control: the same flips bet against a rate below the truth must reject far above alpha.
@@ -1867,7 +1939,7 @@ describe('advanceFlipWager', () => {
 				(flips) =>
 					flips.reduce(
 						(wager, flipped) => advanceFlipWager(wager, flipped, { rate: 0.005 }),
-						FLIP_WAGER_INITIAL,
+						FLIP_WAGER_START,
 					).rejected,
 			)
 		expect(rejected.length / runs.length).toBeLessThanOrEqual(FLIP_WAGER_ALPHA)
@@ -1879,7 +1951,7 @@ describe('advanceFlipWager', () => {
 		const wagers = Array.from({ length: 2000 }, () =>
 			Array.from({ length: 160 }, () => random() < 0.15).reduce(
 				(wager, flipped) => advanceFlipWager(wager, flipped),
-				FLIP_WAGER_INITIAL,
+				FLIP_WAGER_START,
 			),
 		)
 		const rejected = wagers.filter((wager) => wager.rejected)
@@ -3986,9 +4058,11 @@ describe('calibrateAdapter', () => {
 		const zero = requireValue(wagered.candidates[0])
 		const safe = requireValue(wagered.candidates[1])
 		const unsafe = requireValue(wagered.candidates[2])
-		const evaluated = calls.calls.reduce(
-			(tally, [seen, count]) => tally.set(seen, (tally.get(seen) ?? 0) + count),
-			new Map<number, number>(),
+		const evaluated = new Map<number, number>(
+			[0, 0.5, 1.5].map((scale) => [
+				scale,
+				calls.calls.filter(([seen]) => seen === scale).reduce((sum, [, count]) => sum + count, 0),
+			]),
 		)
 		expect(total).toBe(16)
 		// The safe scale reads every held row and keeps the plain sweep's flips, predictions, and choice.
@@ -4070,8 +4144,8 @@ describe('calibrateAdapter', () => {
 		expect(allRejected.scale).toBe(0.5)
 		expect(allRejected.candidates.every((entry) => entry.wager?.rejected === true)).toBe(true)
 
-		// (b) Explicit baseline + scale 0 evaluates scale 0 in batches, reads mutating batch getter once, and weights full batch scores vs fallback when omitted.
-		const zeroBatchSizes: number[] = []
+		// (b) Explicit baseline + scale 0 evaluates scale 0 in batches, reads mutating batch getter once, and weights full batch scores against fallback when omitted.
+		const zeroBatches = createRecorder<readonly [number]>()
 		const scored = await calibrateAdapter({
 			adapter,
 			rows,
@@ -4082,11 +4156,11 @@ describe('calibrateAdapter', () => {
 			wager: Object.defineProperty({ rate: 0.25, alpha: 0.01 }, 'batch', {
 				enumerable: true,
 				get(): number {
-					return zeroBatchSizes.length === 0 ? 6 : 0
+					return zeroBatches.count === 0 ? 6 : 0
 				},
 			}),
 			evaluate(scaled, held) {
-				if (scaled.scale === 0) zeroBatchSizes.push(held.length)
+				if (scaled.scale === 0) zeroBatches.handler(held.length)
 				return scaled.scale === 0
 					? { predictions: held.map((row) => row.label), score: held.length === 6 ? 1 : 0.2 }
 					: {
@@ -4095,7 +4169,7 @@ describe('calibrateAdapter', () => {
 						}
 			},
 		})
-		expect(zeroBatchSizes).toStrictEqual([6, 6, 4])
+		expect(zeroBatches.calls.map(([size]) => size)).toStrictEqual([6, 6, 4])
 		const zeroEntry = requireValue(scored.candidates[0])
 		const partialScoreEntry = requireValue(scored.candidates[1])
 		expect(zeroEntry.score).toBeCloseTo((1 * 6 + 1 * 6 + 0.2 * 4) / 16, 12)
@@ -5066,7 +5140,7 @@ describe('Finetuner helpers and traceSections', () => {
 			Object.defineProperty(throwingGetter, 'stochastic', {
 				enumerable: true,
 				get() {
-					throw new Error('hostile getter')
+					throw new Error('throwing getter')
 				},
 			})
 			const getterErr = captureError(() =>
@@ -5077,7 +5151,7 @@ describe('Finetuner helpers and traceSections', () => {
 				'A section option threw while being read.',
 			)
 
-			const hostileProxy = new Proxy(
+			const throwingProxy = new Proxy(
 				{ format: 'BF16' },
 				{
 					get(_target, prop) {
@@ -5086,7 +5160,7 @@ describe('Finetuner helpers and traceSections', () => {
 				},
 			)
 			const proxyErr = captureError(() =>
-				resolveFinetunerSettings(buildOptionsWithRawSection(baseRequest, hostileProxy)),
+				resolveFinetunerSettings(buildOptionsWithRawSection(baseRequest, throwingProxy)),
 			)
 			expect(isInferError(proxyErr) && proxyErr.code).toBe('ARGUMENT')
 			expect(proxyErr instanceof Error ? proxyErr.message : '').toBe(
@@ -5155,7 +5229,7 @@ describe('Finetuner helpers and traceSections', () => {
 				Number.NaN,
 				Number.POSITIVE_INFINITY,
 				nullProtoSeed,
-				HOSTILE_TO_STRING_VALUE,
+				THROWING_TO_STRING_VALUE,
 			]
 			for (const badSeed of badSeeds) {
 				const seedSection: FinetunerSectionOptions = { format: 'BF16', stochastic: true }
@@ -5190,27 +5264,31 @@ describe('Finetuner helpers and traceSections', () => {
 				'The section layers must be an array.',
 			)
 
-			const targetsProxySection: FinetunerSectionOptions = { format: 'BF16' }
+			const targetsIterableSection: FinetunerSectionOptions = { format: 'BF16' }
 			Reflect.set(
-				targetsProxySection,
+				targetsIterableSection,
 				'targets',
-				createThrowingArrayProxy(['ffn_down'], 'targets proxy throw'),
+				createThrowingIterableArray(['ffn_down'], 'targets iterator throw'),
 			)
-			const targetsProxyErr = captureError(() =>
-				resolveFinetunerSettings({ ...baseRequest, section: targetsProxySection }),
+			const targetsIterableErr = captureError(() =>
+				resolveFinetunerSettings({ ...baseRequest, section: targetsIterableSection }),
 			)
-			expect(isInferError(targetsProxyErr) && targetsProxyErr.code).toBe('ARGUMENT')
-			expect(targetsProxyErr instanceof Error ? targetsProxyErr.message : '').toBe(
+			expect(isInferError(targetsIterableErr) && targetsIterableErr.code).toBe('ARGUMENT')
+			expect(targetsIterableErr instanceof Error ? targetsIterableErr.message : '').toBe(
 				'The section targets threw while being read.',
 			)
 
-			const layersProxySection: FinetunerSectionOptions = { format: 'BF16' }
-			Reflect.set(layersProxySection, 'layers', createThrowingArrayProxy([0], 'layers proxy throw'))
-			const layersProxyErr = captureError(() =>
-				resolveFinetunerSettings({ ...baseRequest, section: layersProxySection }),
+			const layersIterableSection: FinetunerSectionOptions = { format: 'BF16' }
+			Reflect.set(
+				layersIterableSection,
+				'layers',
+				createThrowingIterableArray([0], 'layers iterator throw'),
 			)
-			expect(isInferError(layersProxyErr) && layersProxyErr.code).toBe('ARGUMENT')
-			expect(layersProxyErr instanceof Error ? layersProxyErr.message : '').toBe(
+			const layersIterableErr = captureError(() =>
+				resolveFinetunerSettings({ ...baseRequest, section: layersIterableSection }),
+			)
+			expect(isInferError(layersIterableErr) && layersIterableErr.code).toBe('ARGUMENT')
+			expect(layersIterableErr instanceof Error ? layersIterableErr.message : '').toBe(
 				'The section layers threw while being read.',
 			)
 

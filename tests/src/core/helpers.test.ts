@@ -5760,9 +5760,10 @@ describe('computePairedBootstrap', () => {
 		expect(tiny.delta).toBeCloseTo(1e-13, 20)
 		expect(tiny.probability).toBeLessThan(0.05)
 
+		const shiftedValue = 1e6 + 8594 * 2 ** -33
 		const offsetSingle = computePairedBootstrap(
 			[1e6, 1e6, 1e6],
-			[1e6 + 1e-6, 1e6 + 1e-6, 1e6 + 1e-6],
+			[shiftedValue, shiftedValue, shiftedValue],
 			{
 				groups: ['sole', 'sole', 'sole'],
 				resamples: 50,

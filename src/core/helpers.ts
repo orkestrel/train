@@ -8380,13 +8380,11 @@ export function deduplicateFinetuneRows(
 		entry.row.group === undefined ? `r:${entry.index}` : `g:${entry.row.group}`,
 	)
 	const groupList = [...groups.values()]
-	const keptMask = new Uint8Array(ownedRows.length)
-	const decisions: Array<{
-		readonly kept: readonly number[]
-		readonly drops: readonly DeduplicateDrop[]
-	}> = []
-	for (let groupPosition = 0; groupPosition < groupList.length; groupPosition += 1) {
-		const groupEntries = groupList[groupPosition] ?? []
+	const slotByRowIndex = new Map<number, number>(
+		groupList.flat().map((entry, slot) => [entry.index, slot] as const),
+	)
+	const rowLog: Array<{ readonly index: number; readonly drop?: DeduplicateDrop }> = []
+	for (const groupEntries of groupList) {
 		const internal = groupEntries.reduce<{
 			readonly unique: ReadonlyArray<(typeof prepared)[number]>
 			readonly drops: readonly DeduplicateDrop[]
@@ -8436,9 +8434,12 @@ export function deduplicateFinetuneRows(
 			{ unique: [], drops: [] },
 		)
 		const crossHits = internal.unique.map((entry) => {
-			const exactMatch = (exactBuckets.get(entry.exactKey) ?? []).find(
-				(candidate) => candidate.index !== entry.index && keptMask[candidate.index] === 1,
-			)
+			const exactMatch = (exactBuckets.get(entry.exactKey) ?? []).find((candidate) => {
+				if (candidate.index === entry.index) return false
+				const candidateSlot = slotByRowIndex.get(candidate.index)
+				const logged = candidateSlot === undefined ? undefined : rowLog[candidateSlot]
+				return logged !== undefined && logged.drop === undefined
+			})
 			if (exactMatch !== undefined) {
 				return {
 					entry,
@@ -8455,7 +8456,11 @@ export function deduplicateFinetuneRows(
 					entry.bandKeys.flatMap((key) =>
 						(bandBuckets.get(key) ?? [])
 							.map((bucket) => bucket.index)
-							.filter((candidateIndex) => keptMask[candidateIndex] === 1),
+							.filter((candidateIndex) => {
+								const candidateSlot = slotByRowIndex.get(candidateIndex)
+								const logged = candidateSlot === undefined ? undefined : rowLog[candidateSlot]
+								return logged !== undefined && logged.drop === undefined
+							}),
 					),
 				),
 			].toSorted((left, right) => left - right)
@@ -8494,39 +8499,38 @@ export function deduplicateFinetuneRows(
 					hit === undefined ? [] : ([[entry.index, hit]] as const),
 				),
 			)
-			const groupDrops: readonly DeduplicateDrop[] = groupEntries.map(
-				(entry): DeduplicateDrop =>
-					directByIndex.get(entry.index) ?? {
-						index: entry.index,
-						match: firstCollision.match,
-						reason: 'group',
-						similarity: firstCollision.similarity,
-					},
-			)
-			decisions.push({ kept: [], drops: groupDrops })
+			for (const entry of groupEntries) {
+				const drop: DeduplicateDrop = directByIndex.get(entry.index) ?? {
+					index: entry.index,
+					match: firstCollision.match,
+					reason: 'group',
+					similarity: firstCollision.similarity,
+				}
+				rowLog.push({ index: entry.index, drop })
+			}
 			continue
 		}
-		const keptIndexes = crossHits
-			.filter((checked) => checked.hit === undefined)
-			.map((checked) => checked.entry.index)
-		for (let keptPosition = 0; keptPosition < keptIndexes.length; keptPosition += 1) {
-			const keptIndex = keptIndexes[keptPosition]
-			if (keptIndex !== undefined) keptMask[keptIndex] = 1
-		}
-		const crossDrops = crossHits.flatMap((checked) =>
-			checked.hit === undefined ? [] : [checked.hit],
+		const dropByIndex = new Map<number, DeduplicateDrop>(
+			[
+				...internal.drops,
+				...crossHits.flatMap((checked) => (checked.hit === undefined ? [] : [checked.hit])),
+			].map((drop) => [drop.index, drop] as const),
 		)
-		decisions.push({ kept: keptIndexes, drops: [...internal.drops, ...crossDrops] })
+		for (const entry of groupEntries) {
+			const drop = dropByIndex.get(entry.index)
+			rowLog.push(drop === undefined ? { index: entry.index } : { index: entry.index, drop })
+		}
 	}
-	const kept = decisions
-		.flatMap((decision) => decision.kept)
+	const kept = rowLog
+		.filter((record) => record.drop === undefined)
+		.map((record) => record.index)
 		.toSorted((left, right) => left - right)
 	const keptRows = kept.flatMap((index) => {
 		const row = ownedRows[index]
 		return row === undefined ? [] : [row]
 	})
-	const dropped = decisions
-		.flatMap((decision) => decision.drops)
+	const dropped = rowLog
+		.flatMap((record) => (record.drop === undefined ? [] : [record.drop]))
 		.toSorted((left, right) => left.index - right.index)
 	return {
 		rows: keptRows,

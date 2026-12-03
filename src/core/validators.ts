@@ -1,16 +1,22 @@
 import type {
+	BootstrapOptions,
 	ByteSinkInterface,
 	Checkpoint,
 	CheckpointMode,
 	CheckpointTarget,
+	CorrectionCandidate,
+	CorrectionPrompt,
 	FinetuneRow,
 	FinetunerSchedule,
 	FlipWager,
 	FlipWagerOptions,
 	MergeGGUFFormat,
+	MinHashOptions,
 	PEFTBundle,
 	PEFTConfig,
 	PrecisionFormat,
+	ProvenanceEntry,
+	RowProvenance,
 	TrainerRow,
 } from './types.js'
 import {
@@ -27,7 +33,7 @@ import {
 	isString,
 	isUint8Array,
 } from '@orkestrel/contract'
-import { SHA256_PATTERN } from '@orkestrel/infer'
+import { isSeed, SHA256_PATTERN } from '@orkestrel/infer'
 import { CHECKPOINT_ID_PATTERN, ROW_KEYS } from './constants.js'
 
 /**
@@ -465,5 +471,222 @@ export function isFlipWager(value: unknown): value is FlipWager {
 		if (!isSafeInteger(rows) || rows < 0) return false
 		if (!isSafeInteger(negative) || negative < 0 || negative > rows) return false
 		return isFiniteNumber(evidence) && isBoolean(rejected)
+	})
+}
+
+/**
+ * Checks whether a value is a structurally valid `RowProvenance` record carrying non-empty
+ * `source`, `licence`, `generator`, `date`, and `digest` strings and no undeclared members.
+ *
+ * @remarks
+ * Never throws, whatever the value's accessors do. Hosted-model markers and visual confusables are
+ * checked separately by `checkRowProvenance`.
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is structurally a `RowProvenance`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isRowProvenance({
+ * 	source: 'local-finqa',
+ * 	licence: 'CC-BY-4.0',
+ * 	generator: 'orkestrel-local',
+ * 	date: '2026-12-03',
+ * 	digest: '0'.repeat(64),
+ * }) // true
+ * ```
+ */
+export function isRowProvenance(value: unknown): value is RowProvenance {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['source', 'licence', 'generator', 'date', 'digest']
+		const keys = Object.keys(value)
+		if (!allowed.every((key) => Object.hasOwn(value, key))) return false
+		if (!keys.every((key) => allowed.includes(key))) return false
+		return allowed.every((key) => {
+			const entry = value[key]
+			return isString(entry) && entry.trim().length > 0
+		})
+	})
+}
+
+/**
+ * Checks whether a value is a valid `ProvenanceEntry` pairing a non-negative integer `index` with
+ * a structurally valid `RowProvenance` record.
+ *
+ * @remarks
+ * Never throws, whatever the value's accessors do.
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is a valid provenance ledger entry; false otherwise
+ *
+ * @example
+ * ```ts
+ * isProvenanceEntry({
+ * 	index: 0,
+ * 	provenance: {
+ * 		source: 'local-finqa',
+ * 		licence: 'CC-BY-4.0',
+ * 		generator: 'orkestrel-local',
+ * 		date: '2026-12-03',
+ * 		digest: '0'.repeat(64),
+ * 	},
+ * }) // true
+ * ```
+ */
+export function isProvenanceEntry(value: unknown): value is ProvenanceEntry {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['index', 'provenance']
+		const keys = Object.keys(value)
+		if (!allowed.every((key) => Object.hasOwn(value, key))) return false
+		if (!keys.every((key) => allowed.includes(key))) return false
+		const { index, provenance } = value
+		return isSafeInteger(index) && index >= 0 && isRowProvenance(provenance)
+	})
+}
+
+/**
+ * Checks whether a value is a valid `MinHashOptions` record: optional positive safe-integer
+ * `shingle` and `permutations`, and an optional unsigned 32-bit integer `seed`.
+ *
+ * @remarks
+ * The options are owned data, so a record carrying any undeclared member is refused. Never throws.
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is a valid MinHash options record; false otherwise
+ *
+ * @example
+ * ```ts
+ * isMinHashOptions({ shingle: 5, permutations: 64, seed: 0 }) // true
+ * isMinHashOptions({ shingle: 0 }) // false
+ * ```
+ */
+export function isMinHashOptions(value: unknown): value is MinHashOptions {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['shingle', 'permutations', 'seed']
+		if (!Object.keys(value).every((key) => allowed.includes(key))) return false
+		const { shingle, permutations, seed } = value
+		if (shingle !== undefined && (!isSafeInteger(shingle) || shingle < 1)) return false
+		if (permutations !== undefined && (!isSafeInteger(permutations) || permutations < 1)) {
+			return false
+		}
+		return seed === undefined || isSeed(seed)
+	})
+}
+
+/**
+ * Checks whether a value is a valid `BootstrapOptions` record: optional `groups`, positive
+ * safe-integer `resamples` and `permutations`, `confidence` strictly inside `(0, 1)`, and unsigned
+ * 32-bit integer `seed`.
+ *
+ * @remarks
+ * The options are owned data, so a record carrying any undeclared member is refused. Never throws.
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is a valid bootstrap options record; false otherwise
+ *
+ * @example
+ * ```ts
+ * isBootstrapOptions({ resamples: 500, confidence: 0.95, seed: 7 }) // true
+ * isBootstrapOptions({ confidence: 1 }) // false
+ * ```
+ */
+export function isBootstrapOptions(value: unknown): value is BootstrapOptions {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['groups', 'resamples', 'confidence', 'seed', 'permutations']
+		if (!Object.keys(value).every((key) => allowed.includes(key))) return false
+		const { groups, resamples, confidence, seed, permutations } = value
+		if (groups !== undefined) {
+			if (
+				!isArray(groups) ||
+				!groups.every((entry) => entry === undefined || (isString(entry) && entry.length > 0))
+			) {
+				return false
+			}
+		}
+		if (resamples !== undefined && (!isSafeInteger(resamples) || resamples < 1)) return false
+		if (
+			confidence !== undefined &&
+			(!isFiniteNumber(confidence) || confidence <= 0 || confidence >= 1)
+		) {
+			return false
+		}
+		if (seed !== undefined && !isSeed(seed)) return false
+		return permutations === undefined || (isSafeInteger(permutations) && permutations >= 1)
+	})
+}
+
+/**
+ * Checks whether a value is a structurally valid `CorrectionPrompt` carrying either a string
+ * `prompt` or a non-empty `messages` array, plus optional non-empty `group` and `label` strings.
+ *
+ * @remarks
+ * Never throws, whatever the value's accessors do.
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is a valid correction prompt; false otherwise
+ *
+ * @example
+ * ```ts
+ * isCorrectionPrompt({ prompt: 'user: Add 2 and 3.\nassistant: ', group: 'case-1' }) // true
+ * isCorrectionPrompt({ prompt: 'a', messages: [{ role: 'user', content: 'a' }] }) // false
+ * ```
+ */
+export function isCorrectionPrompt(value: unknown): value is CorrectionPrompt {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['prompt', 'messages', 'group', 'label']
+		if (!Object.keys(value).every((key) => allowed.includes(key))) return false
+		const hasPrompt = Object.hasOwn(value, 'prompt') && value['prompt'] !== undefined
+		const hasMessages = Object.hasOwn(value, 'messages') && value['messages'] !== undefined
+		if (hasPrompt === hasMessages) return false
+		if (hasPrompt && !isString(value['prompt'])) return false
+		if (
+			hasMessages &&
+			(!isArray(value['messages']) ||
+				value['messages'].length === 0 ||
+				!value['messages'].every(isRecord))
+		) {
+			return false
+		}
+		if (Object.hasOwn(value, 'group') && value['group'] !== undefined) {
+			if (!isString(value['group']) || value['group'].length === 0) return false
+		}
+		if (Object.hasOwn(value, 'label') && value['label'] !== undefined) {
+			if (!isString(value['label']) || value['label'].length === 0) return false
+		}
+		return true
+	})
+}
+
+/**
+ * Checks whether a value is a structurally valid `CorrectionCandidate` carrying a non-negative
+ * safe-integer `index`, a string `completion`, and an optional valid `provenance` record.
+ *
+ * @remarks
+ * Never throws, whatever the value's accessors do.
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is a valid correction candidate; false otherwise
+ *
+ * @example
+ * ```ts
+ * isCorrectionCandidate({ index: 0, completion: '5' }) // true
+ * isCorrectionCandidate({ index: -1, completion: '5' }) // false
+ * ```
+ */
+export function isCorrectionCandidate(value: unknown): value is CorrectionCandidate {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['index', 'completion', 'provenance']
+		const keys = Object.keys(value)
+		if (!Object.hasOwn(value, 'index') || !Object.hasOwn(value, 'completion')) return false
+		if (!keys.every((key) => allowed.includes(key))) return false
+		const { index, completion, provenance } = value
+		if (!isSafeInteger(index) || index < 0 || !isString(completion)) return false
+		return provenance === undefined || isRowProvenance(provenance)
 	})
 }

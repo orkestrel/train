@@ -691,6 +691,127 @@ await queue.enqueue({
 await queue.destroy()
 ```
 
+### Clean rows, scan overlap, bootstrap deltas, and execute checked correction
+
+The `admitProvenanceRows` function pairs fine-tuning rows with inline or sidecar NDJSON provenance
+and checks every record through `checkRowProvenance`. The `extractNormalizedWords` and
+`computeMinHashSignature` functions feed `deduplicateFinetuneRows`, which removes exact canonical
+duplicates and seeded MinHash/LSH near-duplicates while keeping groups atomic by default. The
+`scanSealedOverlap` function indexes contiguous normalized word windows (default `OVERLAP_WINDOW`,
+`13`) over sealed texts and returns structured match witnesses without throwing. The
+`computePairedBootstrap` function computes cluster-aware paired mean deltas, percentile confidence
+intervals, two-sided cluster sign-flip probabilities, and a seeded label-shuffle null control. The
+`executeCheckedCorrection` function drives multi-round checked self-correction, sampling and
+checking candidates through caller callbacks, refitting from the pinned base digest every round,
+enforcing `countFlips` plus `advanceFlipWager` (`alpha = 0.05` default) on the keep-set, and gating
+round acceptance on unseen score.
+
+The following fence exercises each guard and helper across one end-to-end cleaning, overlap,
+paired bootstrap, and checked self-correction pass:
+
+```ts
+import {
+	admitProvenanceRows,
+	BOOTSTRAP_CONFIDENCE,
+	BOOTSTRAP_PERMUTATIONS,
+	BOOTSTRAP_RESAMPLES,
+	BOOTSTRAP_SEED,
+	computeMinHashSignature,
+	computePairedBootstrap,
+	CORRECTION_SEED,
+	deduplicateFinetuneRows,
+	executeCheckedCorrection,
+	extractNormalizedWords,
+	isBootstrapOptions,
+	isCorrectionCandidate,
+	isCorrectionPrompt,
+	isMinHashOptions,
+	isProvenanceEntry,
+	isRowProvenance,
+	MINHASH_BANDS,
+	MINHASH_PERMUTATIONS,
+	MINHASH_SEED,
+	MINHASH_SHINGLE,
+	MINHASH_THRESHOLD,
+	OVERLAP_WINDOW,
+	scanSealedOverlap,
+} from '@orkestrel/train'
+
+const localProvenance = {
+	source: 'finqa-local',
+	licence: 'CC-BY-4.0',
+	generator: 'orkestrel-reason-local',
+	date: '2026-12-03',
+	digest: 'a'.repeat(64),
+}
+isRowProvenance(localProvenance) // true
+isProvenanceEntry({ index: 0, provenance: localProvenance }) // true
+isMinHashOptions({
+	shingle: MINHASH_SHINGLE,
+	permutations: MINHASH_PERMUTATIONS,
+	seed: MINHASH_SEED,
+}) // true
+isBootstrapOptions({
+	resamples: BOOTSTRAP_RESAMPLES,
+	confidence: BOOTSTRAP_CONFIDENCE,
+	permutations: BOOTSTRAP_PERMUTATIONS,
+	seed: BOOTSTRAP_SEED,
+}) // true
+isCorrectionPrompt({ prompt: 'user: Add 2 and 3.\nassistant: ', group: 'case-1' }) // true
+isCorrectionCandidate({ index: 0, completion: '5' }) // true
+
+extractNormalizedWords('Margin grew 12.5%!') // ['margin', 'grew', '12', '5']
+const signature = computeMinHashSignature('Margin grew 12.5% in FY2024.')
+signature.length // 64
+
+const admitted = admitProvenanceRows(
+	[
+		{ prompt: 'user: Compute margin.\nassistant: ', completion: '12.5%', group: 'filing-1' },
+		{ prompt: 'USER: COMPUTE MARGIN!\nASSISTANT: ', completion: '12.5%', group: 'filing-1' },
+	],
+	`${JSON.stringify({ index: 0, provenance: localProvenance })}\n${JSON.stringify({ index: 1, provenance: localProvenance })}\n`,
+)
+admitted.paired // 2
+const deduped = deduplicateFinetuneRows(admitted.rows, {
+	bands: MINHASH_BANDS,
+	threshold: MINHASH_THRESHOLD,
+})
+deduped.exact // 1
+deduped.rows.length // 1
+
+const overlap = scanSealedOverlap(
+	['twelve distinct words appear inside this clean training example row'],
+	['thirteen separate sealed words live inside a held confirmation document set here'],
+	OVERLAP_WINDOW,
+)
+overlap.clean // true
+
+const bootstrap = computePairedBootstrap([0, 0, 1, 0], [1, 1, 1, 1], {
+	groups: ['g1', 'g2', 'g3', 'g4'],
+	resamples: 200,
+	permutations: 200,
+	seed: 0,
+})
+bootstrap.delta // 0.75
+
+const pinnedBase = 'f'.repeat(64)
+const corrected = await executeCheckedCorrection({
+	base: pinnedBase,
+	initial: 'base',
+	anchors: deduped.rows,
+	prompts: [{ prompt: 'user: Add 2 and 3.\nassistant: ', group: 'case-1' }],
+	provenance: localProvenance,
+	rounds: 1,
+	seed: CORRECTION_SEED,
+	sample: () => [{ index: 0, completion: '5' }],
+	check: (candidate) => candidate.completion === '5',
+	fit: (_rows, base) => ({ model: 'round-1', base }),
+	keep: { expected: ['ok', 'ok'], baseline: ['ok', 'ok'], predict: () => ['ok', 'ok'] },
+	unseen: { baseline: 0.5, score: () => 0.8 },
+})
+corrected.accepted // 1
+```
+
 ### Train on Node
 
 The following fence trains across Node worker threads, reads the rows from a file, and writes the
@@ -1410,6 +1531,64 @@ from [`factories.ts`](../src/core/factories.ts) and [`types.ts`](../src/core/typ
 | `TrainQueueResult`              | type      | `TrainQueueFinetuneResult \| TrainQueueCalibrateResult \| TrainQueueTraceResult \| TrainQueueSectionsResult \| TrainQueueCheckpointResult \| TrainQueueMergeResult`                    | Discriminates every result returned by `createTrainQueue`.                                                                                                                                                                                                                     |
 | `TrainQueueOptions`             | interface | `{ pool, concurrency?, retries?, timeout?, store?, on?, error? }`                                                                                                                      | Configures `createTrainQueue`, composing `@orkestrel/worker`'s `createWorker` over pooled `{ backbone, backward }` training resources.                                                                                                                                         |
 | `createTrainQueue`              | function  | `(options: TrainQueueOptions) => QueueInterface<TrainQueueJob, TrainQueueResult>`                                                                                                      | Creates a resource-backed background training queue over `@orkestrel/worker`'s `createWorker` composing pooled `{ backbone, backward }` resources for fine-tuning, adapter calibration, head and section tracing, checkpoint export, and streaming GGUF or safetensors merges. |
+
+### Data cleaning, overlap, paired bootstrap, and checked correction
+
+The provenance sidecar admission, word-shingle MinHash/LSH deduplication, contiguous word-window
+sealed overlap scanner, cluster-aware paired bootstrap, and multi-round checked self-correction
+contracts, defaults, guards, and helpers, from [`types.ts`](../src/core/types.ts),
+[`constants.ts`](../src/core/constants.ts), [`validators.ts`](../src/core/validators.ts), and
+[`helpers.ts`](../src/core/helpers.ts):
+
+| Name                       | Kind      | Signature                                                                                                              | Summary                                                                                                                                                                                                          |
+| -------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ProvenanceRow`            | interface | `{ prompt?, messages?, completion, group?, label?, provenance? }`                                                      | Carries one supervised fine-tuning row prior to provenance admission, where `provenance` may be supplied inline or paired from a sidecar ledger.                                                                 |
+| `ProvenanceEntry`          | interface | `{ index, provenance }`                                                                                                | Pairs one zero-based row index with its verified local provenance metadata in a sidecar ledger.                                                                                                                  |
+| `ProvenanceResult`         | interface | `{ rows, paired, inline, sources }`                                                                                    | Carries fine-tuning rows admitted after sidecar provenance pairing and `checkRowProvenance` verification.                                                                                                        |
+| `MinHashOptions`           | interface | `{ shingle?, permutations?, seed? }`                                                                                   | Configures seeded word-shingle MinHash signature generation.                                                                                                                                                     |
+| `DeduplicateReason`        | type      | `'exact' \| 'near' \| 'group'`                                                                                         | Names why a fine-tuning row was dropped during exact and MinHash near-duplicate filtering.                                                                                                                       |
+| `DeduplicateOptions`       | interface | `{ signature?, bands?, threshold?, atomic? }`                                                                          | Configures exact and seeded MinHash/LSH near-duplicate filtering over fine-tuning rows.                                                                                                                          |
+| `DeduplicateDrop`          | interface | `{ index, match, reason, similarity }`                                                                                 | Carries the witness record for one row dropped by `deduplicateFinetuneRows`.                                                                                                                                     |
+| `DeduplicateResult`        | interface | `{ rows, kept, dropped, exact, near, grouped }`                                                                        | Carries the deduplicated fine-tuning rows, kept indexes, drop witnesses, and drop counts returned by `deduplicateFinetuneRows`.                                                                                  |
+| `SealedOverlapMatch`       | interface | `{ candidate, sealed, offset, shingle }`                                                                               | Carries one exact contiguous normalized word-window overlap witness between a candidate text and a sealed text.                                                                                                  |
+| `SealedOverlapResult`      | interface | `{ clean, window, scanned, indexed, flagged, matches }`                                                                | Carries the structured findings returned by `scanSealedOverlap` without throwing on overlap.                                                                                                                     |
+| `BootstrapOptions`         | interface | `{ groups?, resamples?, confidence?, seed?, permutations? }`                                                           | Configures cluster-aware paired bootstrap confidence intervals and seeded label-shuffle null controls in `computePairedBootstrap`.                                                                               |
+| `BootstrapInterval`        | interface | `{ lower, upper, level }`                                                                                              | Carries the percentile confidence interval bounds and confidence level of a paired bootstrap.                                                                                                                    |
+| `BootstrapControl`         | interface | `{ delta, probability, seed }`                                                                                         | Carries one seeded paired label-shuffle null control reading produced alongside a paired bootstrap.                                                                                                              |
+| `BootstrapResult`          | interface | `{ delta, baseline, candidate, error, interval, probability, observations, clusters, control }`                        | Carries the paired mean delta, confidence interval, two-sided null probability, and seeded label-shuffle control returned by `computePairedBootstrap`.                                                           |
+| `CorrectionPrompt`         | interface | `{ prompt?, messages?, group?, label? }`                                                                               | Carries one prompt row sampled during checked self-correction.                                                                                                                                                   |
+| `CorrectionCandidate`      | interface | `{ index, completion, provenance? }`                                                                                   | Carries one sampled completion candidate paired with its prompt index and optional provenance.                                                                                                                   |
+| `CorrectionFit`            | interface | `{ model, base }`                                                                                                      | Carries one refitted model paired with the pinned base model digest it was fitted from.                                                                                                                          |
+| `CorrectionKeep`           | interface | `{ expected, baseline?, wager?, limit?, predict }`                                                                     | Configures the keep-set regression gate (`countFlips` and `advanceFlipWager`) for checked self-correction.                                                                                                       |
+| `CorrectionUnseen`         | interface | `{ baseline?, margin?, score }`                                                                                        | Configures the unseen evaluation slice gate for checked self-correction.                                                                                                                                         |
+| `CorrectionReason`         | type      | `'empty' \| 'wager' \| 'flips' \| 'unseen'`                                                                            | Names why a checked self-correction round was rejected.                                                                                                                                                          |
+| `CorrectionRound`          | interface | `{ round, accepted, reason?, base, sampled, admitted, total, flips?, wager?, score?, delta?, model? }`                 | Carries one round's audit record from `executeCheckedCorrection`.                                                                                                                                                |
+| `CorrectionOptions`        | interface | `{ base, initial, anchors, prompts, provenance, rounds, seed?, sample, check, fit, keep, unseen, signal? }`            | Configures multi-round checked self-correction executed by `executeCheckedCorrection`.                                                                                                                           |
+| `CorrectionResult`         | interface | `{ model, base, baseline, score, rows, accepted, rounds }`                                                             | Carries the final accepted model, cumulative admitted rows, scores, and per-round audit trail returned by `executeCheckedCorrection`.                                                                            |
+| `MINHASH_SHINGLE`          | const     | `5`                                                                                                                    | Holds the default contiguous normalized word-shingle width for `computeMinHashSignature`.                                                                                                                        |
+| `MINHASH_PERMUTATIONS`     | const     | `64`                                                                                                                   | Holds the default hash permutation count for `computeMinHashSignature`.                                                                                                                                          |
+| `MINHASH_BANDS`            | const     | `16`                                                                                                                   | Holds the default locality-sensitive hashing band count for `deduplicateFinetuneRows`.                                                                                                                           |
+| `MINHASH_THRESHOLD`        | const     | `0.8`                                                                                                                  | Holds the default minimum Jaccard similarity treated as a near-duplicate by `deduplicateFinetuneRows`.                                                                                                           |
+| `MINHASH_SEED`             | const     | `0`                                                                                                                    | Holds the default deterministic unsigned 32-bit seed for `computeMinHashSignature`.                                                                                                                              |
+| `OVERLAP_WINDOW`           | const     | `13`                                                                                                                   | Holds the default contiguous normalized word window length checked by `scanSealedOverlap`.                                                                                                                       |
+| `BOOTSTRAP_RESAMPLES`      | const     | `1000`                                                                                                                 | Holds the default bootstrap resample count for `computePairedBootstrap`.                                                                                                                                         |
+| `BOOTSTRAP_CONFIDENCE`     | const     | `0.95`                                                                                                                 | Holds the default two-sided confidence level for `computePairedBootstrap`.                                                                                                                                       |
+| `BOOTSTRAP_PERMUTATIONS`   | const     | `1000`                                                                                                                 | Holds the default cluster sign-flip permutation count for `computePairedBootstrap`.                                                                                                                              |
+| `BOOTSTRAP_SEED`           | const     | `0`                                                                                                                    | Holds the default deterministic unsigned 32-bit seed for `computePairedBootstrap`.                                                                                                                               |
+| `CORRECTION_SEED`          | const     | `0`                                                                                                                    | Holds the default deterministic unsigned 32-bit seed for `executeCheckedCorrection`.                                                                                                                             |
+| `isRowProvenance`          | function  | `(value: unknown) => value is RowProvenance`                                                                           | Checks whether a value is a structurally valid `RowProvenance` record carrying non-empty `source`, `licence`, `generator`, `date`, and `digest` strings and no undeclared members.                               |
+| `isProvenanceEntry`        | function  | `(value: unknown) => value is ProvenanceEntry`                                                                         | Checks whether a value is a valid `ProvenanceEntry` pairing a non-negative integer `index` with a structurally valid `RowProvenance` record.                                                                     |
+| `isMinHashOptions`         | function  | `(value: unknown) => value is MinHashOptions`                                                                          | Checks whether a value is a valid `MinHashOptions` record: optional positive safe-integer `shingle` and `permutations`, and an optional unsigned 32-bit integer `seed`.                                          |
+| `isBootstrapOptions`       | function  | `(value: unknown) => value is BootstrapOptions`                                                                        | Checks whether a value is a valid `BootstrapOptions` record: optional `groups`, positive safe-integer `resamples` and `permutations`, `confidence` strictly inside `(0, 1)`, and unsigned 32-bit integer `seed`. |
+| `isCorrectionPrompt`       | function  | `(value: unknown) => value is CorrectionPrompt`                                                                        | Checks whether a value is a structurally valid `CorrectionPrompt` carrying either a string `prompt` or a non-empty `messages` array, plus optional non-empty `group` and `label` strings.                        |
+| `isCorrectionCandidate`    | function  | `(value: unknown) => value is CorrectionCandidate`                                                                     | Checks whether a value is a structurally valid `CorrectionCandidate` carrying a non-negative safe-integer `index`, a string `completion`, and an optional valid `provenance` record.                             |
+| `extractNormalizedWords`   | function  | `(text: string) => readonly string[]`                                                                                  | Extracts lowercase Unicode-normalized alphanumeric word tokens from text.                                                                                                                                        |
+| `admitProvenanceRows`      | function  | `(rows: readonly ProvenanceRow[], ledger?: readonly ProvenanceEntry[] \| string) => ProvenanceResult`                  | Admits supervised fine-tuning rows paired with inline or sidecar JSONL provenance, verifying every record through `checkRowProvenance`.                                                                          |
+| `computeMinHashSignature`  | function  | `(text: string, options?: MinHashOptions) => Uint32Array`                                                              | Computes a deterministic seeded word-shingle MinHash signature over normalized text.                                                                                                                             |
+| `deduplicateFinetuneRows`  | function  | `(rows: readonly FinetuneRow[], options?: DeduplicateOptions) => DeduplicateResult`                                    | Filters exact and seeded MinHash/LSH near-duplicate fine-tuning rows while preserving group integrity.                                                                                                           |
+| `scanSealedOverlap`        | function  | `(candidates: readonly string[], sealed: readonly string[], window?: number) => SealedOverlapResult`                   | Scans candidate texts for exact contiguous normalized word-window overlaps against sealed texts without throwing.                                                                                                |
+| `computePairedBootstrap`   | function  | `(baseline: readonly number[], candidate: readonly number[], options?: BootstrapOptions) => BootstrapResult`           | Computes a cluster-aware paired bootstrap delta, percentile confidence interval, two-sided null probability, and seeded label-shuffle control.                                                                   |
+| `executeCheckedCorrection` | function  | `<TModel = unknown, TLabel = string>(options: CorrectionOptions<TModel, TLabel>) => Promise<CorrectionResult<TModel>>` | Executes multi-round checked self-correction, sampling and checking candidates, refitting from the pinned base, and gating each round on keep-set flips and unseen score.                                        |
 
 ### Node face
 

@@ -31,6 +31,7 @@ import {
 } from '@orkestrel/test'
 import { readMatrix } from '@orkestrel/test/server'
 import {
+	admitProvenanceRows,
 	buildCheckpointGGUF,
 	checkFolds,
 	checkRowProvenance,
@@ -40,8 +41,13 @@ import {
 	computeDatasetDigest,
 	computeDistributions,
 	computeHeadLogits,
+	computePairedBootstrap,
+	deduplicateFinetuneRows,
+	executeCheckedCorrection,
+	Finetuner,
 	readCheckpointGGUF,
 	resolveTrainerSettings,
+	scanSealedOverlap,
 	stepCheckpointAdam,
 	traceHead,
 	Trainer,
@@ -57,7 +63,9 @@ import {
 	CHOICE_QUESTION,
 	cloneProvenanceCaseWithObserved,
 	collectTrainerMatrixCases,
+	createKernelBackwardHandle,
 	createTableBackbone,
+	FINETUNE_LOCAL_PROVENANCE,
 	extractCode,
 	JUDGE_MODEL,
 	REFUND_QUESTION,
@@ -823,5 +831,87 @@ describe('src core trainer matrix', () => {
 				(finding) => finding.id === 'trainer-6' && finding.rule === 'condition',
 			),
 		).toBe(true)
+	}, 60_000)
+})
+
+describe('src core cleaning and checked self-correction pipeline', () => {
+	it('chains provenance admission, deduplication, overlap scanning, pinned-base Finetuner self-correction, and paired bootstrap end to end', async () => {
+		const baseBytes = buildTinyBase()
+		const handle = await createKernelBackwardHandle(baseBytes)
+		try {
+			const rawRows = [
+				{ prompt: 'alpha beta gamma ', completion: 'delta', group: 'doc-1' },
+				{ prompt: 'ALPHA BETA GAMMA ', completion: 'delta', group: 'doc-1' },
+				{ prompt: 'epsilon zeta eta ', completion: 'theta', group: 'doc-2' },
+			]
+			const ledger = rawRows
+				.map((_, index) => JSON.stringify({ index, provenance: FINETUNE_LOCAL_PROVENANCE }))
+				.join('\n')
+			const admitted = admitProvenanceRows(rawRows, ledger)
+			expect(admitted.paired).toBe(3)
+			const deduped = deduplicateFinetuneRows(admitted.rows)
+			expect(deduped.exact).toBe(1)
+			expect(deduped.rows).toHaveLength(2)
+
+			const sealed = [
+				'sealed one two three four five six seven eight nine ten eleven twelve thirteen',
+			]
+			const overlap = scanSealedOverlap(
+				deduped.rows.map((row) => `${row.prompt ?? ''} ${row.completion}`),
+				sealed,
+			)
+			expect(overlap.clean).toBe(true)
+
+			const correction = await executeCheckedCorrection<{ readonly loss: number } | undefined>({
+				base: handle.base,
+				initial: undefined,
+				anchors: deduped.rows,
+				prompts: [{ prompt: 'iota kappa ', group: 'prompt-1' }],
+				provenance: FINETUNE_LOCAL_PROVENANCE,
+				rounds: 1,
+				sample: () => [{ index: 0, completion: 'lambda' }],
+				check: (candidate) => candidate.completion === 'lambda',
+				fit: async (rows, base, _round, signal) => {
+					const finetuner = new Finetuner({
+						mode: 'adapter',
+						backward: handle.backward,
+						tokenizer: handle.tokenizer,
+						architecture: handle.architecture,
+						base,
+						rows,
+						adapter: { rank: 2, alpha: 4, targets: ['attn_q'], layers: [0] },
+						optimizer: { rate: 0.02, schedule: 'constant' },
+						loop: { steps: 3, batch: 1, seed: 7 },
+					})
+					const fitted = await finetuner.execute(signal)
+					const adapterBase = requireValue(requireValue(fitted.adapter).base)
+					return { model: { loss: fitted.loss }, base: adapterBase }
+				},
+				keep: {
+					expected: ['ok', 'ok', 'ok', 'ok'],
+					baseline: ['ok', 'ok', 'ok', 'ok'],
+					predict: () => ['ok', 'ok', 'ok', 'ok'],
+				},
+				unseen: {
+					baseline: 0.5,
+					score: (model) => (model === undefined ? 0.5 : 0.8),
+				},
+			})
+			expect(correction.accepted).toBe(1)
+			expect(correction.base).toBe(handle.base)
+			expect(correction.rows).toHaveLength(3)
+			expect(correction.model?.loss).toBeGreaterThan(0)
+
+			const boot = computePairedBootstrap([0, 0, 1, 0, 0, 0], [1, 1, 1, 1, 1, 0], {
+				groups: ['g1', 'g2', 'g3', 'g4', 'g5', 'g6'],
+				resamples: 200,
+				permutations: 200,
+				seed: 0,
+			})
+			expect(boot.delta).toBeCloseTo(4 / 6, 10)
+			expect(boot.interval.lower).toBeGreaterThan(0)
+		} finally {
+			await handle.destroy()
+		}
 	}, 60_000)
 })

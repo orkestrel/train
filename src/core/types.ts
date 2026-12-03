@@ -2639,3 +2639,559 @@ export interface TrainQueueOptions {
 	/** Holds the optional queue emitter listener-error handler. */
 	readonly error?: EmitterErrorHandler
 }
+
+/**
+ * Carries one supervised fine-tuning row prior to provenance admission, where `provenance` may be
+ * supplied inline or paired from a sidecar ledger.
+ *
+ * @example
+ * ```ts
+ * const row: ProvenanceRow = {
+ * 	prompt: 'user: Compute margin.\nassistant: ',
+ * 	completion: '12.5%',
+ * 	group: 'filing-1',
+ * }
+ * ```
+ */
+export interface ProvenanceRow {
+	/** Holds the rendered prompt text when `messages` is omitted. */
+	readonly prompt?: string
+	/** Holds optional conversation messages rendered into prompt text when `prompt` is omitted. */
+	readonly messages?: readonly Message[]
+	/** Holds the supervised completion text. */
+	readonly completion: string
+	/** Holds the optional group identifier kept together across folds and deduplication. */
+	readonly group?: string
+	/** Holds the optional stratum label used for stratified fold assignment. */
+	readonly label?: string
+	/** Holds an optional inline provenance record verified beside any sidecar entry. */
+	readonly provenance?: RowProvenance
+}
+
+/**
+ * Pairs one zero-based row index with its verified local provenance metadata in a sidecar ledger.
+ *
+ * @example
+ * ```ts
+ * const entry: ProvenanceEntry = { index: 0, provenance }
+ * ```
+ */
+export interface ProvenanceEntry {
+	/** Holds the zero-based row index paired with `provenance`. */
+	readonly index: number
+	/** Holds the provenance metadata verified for the row at `index`. */
+	readonly provenance: RowProvenance
+}
+
+/**
+ * Carries fine-tuning rows admitted after sidecar provenance pairing and `checkRowProvenance`
+ * verification.
+ *
+ * @example
+ * ```ts
+ * const admitted: ProvenanceResult = admitProvenanceRows(rows, ledger)
+ * admitted.rows.length === admitted.paired + admitted.inline // true
+ * ```
+ */
+export interface ProvenanceResult {
+	/** Holds the admitted fine-tuning rows carrying verified provenance, in input order. */
+	readonly rows: readonly FinetuneRow[]
+	/** Holds the count of rows paired from the sidecar ledger. */
+	readonly paired: number
+	/** Holds the count of rows admitted from inline provenance alone. */
+	readonly inline: number
+	/** Holds the sorted distinct provenance source identifiers across admitted rows. */
+	readonly sources: readonly string[]
+}
+
+/**
+ * Configures seeded word-shingle MinHash signature generation.
+ *
+ * @remarks
+ * `shingle` sets the contiguous normalized word window width, `permutations` sets the signature
+ * length, and `seed` pins the deterministic hash permutation stream.
+ *
+ * @example
+ * ```ts
+ * const options: MinHashOptions = { shingle: 5, permutations: 64, seed: 0 }
+ * ```
+ */
+export interface MinHashOptions {
+	/** Holds the number of contiguous normalized words per shingle. Default: `MINHASH_SHINGLE`. */
+	readonly shingle?: number
+	/** Holds the number of hash permutations in each signature. Default: `MINHASH_PERMUTATIONS`. */
+	readonly permutations?: number
+	/** Holds the unsigned 32-bit deterministic seed for hash permutations. Default: `MINHASH_SEED`. */
+	readonly seed?: number
+}
+
+/**
+ * Names why a fine-tuning row was dropped during exact and MinHash near-duplicate filtering.
+ *
+ * @example
+ * ```ts
+ * const reason: DeduplicateReason = 'near'
+ * ```
+ */
+export type DeduplicateReason = 'exact' | 'near' | 'group'
+
+/**
+ * Configures exact and seeded MinHash/LSH near-duplicate filtering over fine-tuning rows.
+ *
+ * @remarks
+ * `signature` configures word-shingle MinHash generation. `bands` must divide
+ * `signature.permutations` evenly so each locality-sensitive hashing band reads equal signature
+ * rows. `threshold` sets the minimum Jaccard similarity treated as a near-duplicate. `atomic`
+ * drops an entire colliding later group together rather than splitting group rows.
+ *
+ * @example
+ * ```ts
+ * const options: DeduplicateOptions = {
+ * 	signature: { shingle: 5, permutations: 64, seed: 0 },
+ * 	bands: 16,
+ * 	threshold: 0.8,
+ * 	atomic: true,
+ * }
+ * ```
+ */
+export interface DeduplicateOptions {
+	/** Holds MinHash signature settings (`shingle`, `permutations`, and `seed`). */
+	readonly signature?: MinHashOptions
+	/** Holds the locality-sensitive hashing band count dividing `permutations`. Default: `MINHASH_BANDS`. */
+	readonly bands?: number
+	/** Holds the minimum Jaccard similarity in `(0, 1]` treated as a near-duplicate. Default: `MINHASH_THRESHOLD`. */
+	readonly threshold?: number
+	/** If `true`, drops an entire later group on any cross-group collision; if `false`, drops colliding rows alone. Default: `true`. */
+	readonly atomic?: boolean
+}
+
+/**
+ * Carries the witness record for one row dropped by `deduplicateFinetuneRows`.
+ *
+ * @example
+ * ```ts
+ * const drop: DeduplicateDrop = { index: 2, match: 0, reason: 'near', similarity: 0.85 }
+ * ```
+ */
+export interface DeduplicateDrop {
+	/** Holds the zero-based input index of the dropped row. */
+	readonly index: number
+	/** Holds the zero-based input index of the earlier kept row that matched this row or its group. */
+	readonly match: number
+	/** Names why the row was dropped (`'exact'`, `'near'`, or `'group'`). */
+	readonly reason: DeduplicateReason
+	/** Holds the verified Jaccard similarity in `[0, 1]` between the colliding texts. */
+	readonly similarity: number
+}
+
+/**
+ * Carries the deduplicated fine-tuning rows, kept indexes, drop witnesses, and drop counts
+ * returned by `deduplicateFinetuneRows`.
+ *
+ * @example
+ * ```ts
+ * const dedup = deduplicateFinetuneRows(rows)
+ * dedup.kept.length + dedup.dropped.length === rows.length // true
+ * ```
+ */
+export interface DeduplicateResult {
+	/** Holds the kept fine-tuning rows in original input order. */
+	readonly rows: readonly FinetuneRow[]
+	/** Holds the ascending zero-based input indexes of every kept row. */
+	readonly kept: readonly number[]
+	/** Holds structured witness records for every dropped row, ordered by ascending `index`. */
+	readonly dropped: readonly DeduplicateDrop[]
+	/** Holds the count of rows dropped as exact canonical duplicates. */
+	readonly exact: number
+	/** Holds the count of rows dropped as MinHash/LSH near-duplicates. */
+	readonly near: number
+	/** Holds the count of sibling rows dropped to preserve group atomicity. */
+	readonly grouped: number
+}
+
+/**
+ * Carries one exact contiguous normalized word-window overlap witness between a candidate text and
+ * a sealed text.
+ *
+ * @example
+ * ```ts
+ * const witness: SealedOverlapMatch = { candidate: 0, sealed: 1, offset: 0, shingle: 'a b c' }
+ * ```
+ */
+export interface SealedOverlapMatch {
+	/** Holds the zero-based index of the candidate text carrying the overlapping window. */
+	readonly candidate: number
+	/** Holds the zero-based index of the first sealed text sharing the window. */
+	readonly sealed: number
+	/** Holds the zero-based word offset of the match inside the normalized candidate text. */
+	readonly offset: number
+	/** Holds the normalized contiguous word-window witness shared by both texts. */
+	readonly shingle: string
+}
+
+/**
+ * Carries the structured findings returned by `scanSealedOverlap` without throwing on overlap.
+ *
+ * @example
+ * ```ts
+ * const report: SealedOverlapResult = scanSealedOverlap(candidates, sealed, 13)
+ * report.clean // true
+ * ```
+ */
+export interface SealedOverlapResult {
+	/** True if zero candidates overlap any sealed text; false otherwise. */
+	readonly clean: boolean
+	/** Holds the contiguous word window length checked. */
+	readonly window: number
+	/** Holds the count of candidate texts scanned. */
+	readonly scanned: number
+	/** Holds the count of sealed texts indexed. */
+	readonly indexed: number
+	/** Holds the ascending distinct candidate indexes that overlapped at least one sealed text. */
+	readonly flagged: readonly number[]
+	/** Holds structured witness matches ordered by candidate index, then word offset. */
+	readonly matches: readonly SealedOverlapMatch[]
+}
+
+/**
+ * Configures cluster-aware paired bootstrap confidence intervals and seeded label-shuffle null
+ * controls in `computePairedBootstrap`.
+ *
+ * @example
+ * ```ts
+ * const options: BootstrapOptions = { groups, resamples: 1000, confidence: 0.95, seed: 0 }
+ * ```
+ */
+export interface BootstrapOptions {
+	/** Holds optional cluster identifiers aligned with each observation so resamples draw whole groups. */
+	readonly groups?: ReadonlyArray<string | undefined>
+	/** Holds the positive integer number of bootstrap resamples. Default: `BOOTSTRAP_RESAMPLES`. */
+	readonly resamples?: number
+	/** Holds the two-sided confidence level strictly inside `(0, 1)`. Default: `BOOTSTRAP_CONFIDENCE`. */
+	readonly confidence?: number
+	/** Holds the unsigned 32-bit deterministic seed for resampling and null permutation. Default: `BOOTSTRAP_SEED`. */
+	readonly seed?: number
+	/** Holds the positive integer number of cluster sign-flip null permutations. Default: `BOOTSTRAP_PERMUTATIONS`. */
+	readonly permutations?: number
+}
+
+/**
+ * Carries the percentile confidence interval bounds and confidence level of a paired bootstrap.
+ *
+ * @example
+ * ```ts
+ * const interval: BootstrapInterval = { lower: 0.05, upper: 0.25, level: 0.95 }
+ * ```
+ */
+export interface BootstrapInterval {
+	/** Holds the lower confidence bound of the paired mean delta. */
+	readonly lower: number
+	/** Holds the upper confidence bound of the paired mean delta. */
+	readonly upper: number
+	/** Holds the two-sided confidence level in `(0, 1)` used to form the bounds. */
+	readonly level: number
+}
+
+/**
+ * Carries one seeded paired label-shuffle null control reading produced alongside a paired
+ * bootstrap.
+ *
+ * @example
+ * ```ts
+ * const control: BootstrapControl = { delta: 0.01, probability: 0.62, seed: 2654435769 }
+ * ```
+ */
+export interface BootstrapControl {
+	/** Holds the mean paired delta under one seeded cluster label-shuffle null draw. */
+	readonly delta: number
+	/** Holds the two-sided permutation probability of that null draw against the null distribution. */
+	readonly probability: number
+	/** Holds the deterministic unsigned 32-bit seed used for the null control draw. */
+	readonly seed: number
+}
+
+/**
+ * Carries the paired mean delta, confidence interval, two-sided null probability, and seeded
+ * label-shuffle control returned by `computePairedBootstrap`.
+ *
+ * @example
+ * ```ts
+ * const report: BootstrapResult = computePairedBootstrap([0, 0, 1, 0], [1, 1, 1, 1])
+ * report.delta // 0.75
+ * ```
+ */
+export interface BootstrapResult {
+	/** Holds the observed mean paired delta (`candidate - baseline`). */
+	readonly delta: number
+	/** Holds the observed baseline mean score. */
+	readonly baseline: number
+	/** Holds the observed candidate mean score. */
+	readonly candidate: number
+	/** Holds the bootstrap standard error of the paired delta across resamples. */
+	readonly error: number
+	/** Holds the percentile confidence interval for `delta`. */
+	readonly interval: BootstrapInterval
+	/** Holds the two-sided cluster sign-flip probability testing a zero paired delta. */
+	readonly probability: number
+	/** Holds the total count of paired observations compared. */
+	readonly observations: number
+	/** Holds the count of resampling clusters (equals `observations` when ungrouped). */
+	readonly clusters: number
+	/** Holds the seeded paired label-shuffle null control reading. */
+	readonly control: BootstrapControl
+}
+
+/**
+ * Carries one prompt row sampled during checked self-correction.
+ *
+ * @example
+ * ```ts
+ * const prompt: CorrectionPrompt = { prompt: 'user: Add 2 and 3.\nassistant: ', group: 'case-1' }
+ * ```
+ */
+export interface CorrectionPrompt {
+	/** Holds the rendered prompt text when `messages` is omitted. */
+	readonly prompt?: string
+	/** Holds optional conversation messages when `prompt` is omitted. */
+	readonly messages?: readonly Message[]
+	/** Holds the optional group identifier preserved on admitted correction rows. */
+	readonly group?: string
+	/** Holds the optional stratum label preserved on admitted correction rows. */
+	readonly label?: string
+}
+
+/**
+ * Carries one sampled completion candidate paired with its prompt index and optional provenance.
+ *
+ * @example
+ * ```ts
+ * const candidate: CorrectionCandidate = { index: 0, completion: '5' }
+ * ```
+ */
+export interface CorrectionCandidate {
+	/** Holds the zero-based index of the prompt row inside `prompts`. */
+	readonly index: number
+	/** Holds the sampled completion text for that prompt. */
+	readonly completion: string
+	/** Holds an optional checked provenance override replacing the round default provenance. */
+	readonly provenance?: RowProvenance
+}
+
+/**
+ * Carries one refitted model paired with the pinned base model digest it was fitted from.
+ *
+ * @typeParam TModel - The domain model handle returned by the caller's fit callback
+ *
+ * @example
+ * ```ts
+ * const fit: CorrectionFit<string> = { model: 'adapter-r1', base: '0'.repeat(64) }
+ * ```
+ */
+export interface CorrectionFit<TModel = unknown> {
+	/** Holds the fitted model handle produced from the pinned base. */
+	readonly model: TModel
+	/** Holds the SHA-256 digest of the frozen base model fitted from; must match `options.base`. */
+	readonly base: Digest
+}
+
+/**
+ * Configures the keep-set regression gate (`countFlips` and `advanceFlipWager`) for checked
+ * self-correction.
+ *
+ * @typeParam TModel - The domain model handle evaluated on the keep-set
+ * @typeParam TLabel - The label type compared with strict equality
+ *
+ * @example
+ * ```ts
+ * const keep: CorrectionKeep<string> = {
+ * 	expected: ['met', 'unmet'],
+ * 	predict: () => ['met', 'unmet'],
+ * }
+ * ```
+ */
+export interface CorrectionKeep<TModel = unknown, TLabel = string> {
+	/** Holds the expected labels for every keep-set row. */
+	readonly expected: readonly TLabel[]
+	/** Holds optional baseline keep-set predictions; predicted from `initial` when omitted. */
+	readonly baseline?: readonly TLabel[]
+	/** Holds optional anytime flip-wager settings (`alpha` defaults to `FLIP_WAGER_ALPHA`, `0.05`). */
+	readonly wager?: FlipWagerOptions
+	/** Holds an optional maximum count of negative flips tolerated on the keep-set. */
+	readonly limit?: number
+	/** Predicts keep-set labels for a model in keep-set row order. */
+	readonly predict: (
+		model: TModel,
+		round: number,
+		signal?: AbortSignal,
+	) => Promise<readonly TLabel[]> | readonly TLabel[]
+}
+
+/**
+ * Configures the unseen evaluation slice gate for checked self-correction.
+ *
+ * @typeParam TModel - The domain model handle scored on the unseen slice
+ *
+ * @example
+ * ```ts
+ * const unseen: CorrectionUnseen<string> = { score: () => 0.9 }
+ * ```
+ */
+export interface CorrectionUnseen<TModel = unknown> {
+	/** Holds an optional baseline unseen score; evaluated on `initial` at round `0` when omitted. */
+	readonly baseline?: number
+	/** Holds an optional minimum score gain required over the active model; omits for strict gain. */
+	readonly margin?: number
+	/** Evaluates a model on the round's unseen slice and returns a finite score to maximize. */
+	readonly score: (model: TModel, round: number, signal?: AbortSignal) => Promise<number> | number
+}
+
+/**
+ * Names why a checked self-correction round was rejected.
+ *
+ * @example
+ * ```ts
+ * const reason: CorrectionReason = 'wager'
+ * ```
+ */
+export type CorrectionReason = 'empty' | 'wager' | 'flips' | 'unseen'
+
+/**
+ * Carries one round's audit record from `executeCheckedCorrection`.
+ *
+ * @typeParam TModel - The domain model handle produced in accepted or evaluated rounds
+ *
+ * @example
+ * ```ts
+ * const round: CorrectionRound<string> = {
+ * 	round: 1,
+ * 	accepted: false,
+ * 	reason: 'empty',
+ * 	base: '0'.repeat(64),
+ * 	sampled: 2,
+ * 	admitted: 0,
+ * 	total: 4,
+ * }
+ * ```
+ */
+export interface CorrectionRound<TModel = unknown> {
+	/** Holds the 1-based round number. */
+	readonly round: number
+	/** True if the round passed every gate and replaced the active model; false otherwise. */
+	readonly accepted: boolean
+	/** Names the rejecting gate when `accepted` is `false`; omitted when accepted. */
+	readonly reason?: CorrectionReason
+	/** Holds the SHA-256 digest of the pinned base model refitted from. */
+	readonly base: Digest
+	/** Holds the count of candidates sampled in this round. */
+	readonly sampled: number
+	/** Holds the count of sampled candidates admitted by the `check` predicate. */
+	readonly admitted: number
+	/** Holds the total merged training rows (anchors plus cumulative checked rows) for this round. */
+	readonly total: number
+	/** Holds the keep-set `countFlips` comparison against the initial baseline, omitted when `reason === 'empty'`. */
+	readonly flips?: FlipCountResult
+	/** Holds the keep-set `advanceFlipWager` state reached in this round, omitted when `reason === 'empty'`. */
+	readonly wager?: FlipWager
+	/** Holds the unseen evaluation score achieved in this round, omitted when `reason === 'empty'`. */
+	readonly score?: number
+	/** Holds the score change `score - previous` on the unseen slice, omitted when `reason === 'empty'`. */
+	readonly delta?: number
+	/** Holds the fitted model for this round, omitted when `reason === 'empty'`. */
+	readonly model?: TModel
+}
+
+/**
+ * Configures multi-round checked self-correction executed by `executeCheckedCorrection`.
+ *
+ * @typeParam TModel - The domain model handle produced by fitting from the pinned base
+ * @typeParam TLabel - The label type compared on the keep-set
+ *
+ * @example
+ * ```ts
+ * const options: CorrectionOptions<string> = {
+ * 	base: '0'.repeat(64),
+ * 	initial: 'base',
+ * 	anchors,
+ * 	prompts,
+ * 	provenance,
+ * 	rounds: 2,
+ * 	sample,
+ * 	check,
+ * 	fit,
+ * 	keep,
+ * 	unseen,
+ * }
+ * ```
+ */
+export interface CorrectionOptions<TModel = unknown, TLabel = string> {
+	/** Holds the pinned 64-character SHA-256 digest of the frozen base model refitted every round. */
+	readonly base: Digest
+	/** Holds the initial baseline model used to sample round 1 and establish baseline readings. */
+	readonly initial: TModel
+	/** Holds the anchor fine-tuning rows retained in every round's merged training set. */
+	readonly anchors: readonly FinetuneRow[]
+	/** Holds the prompts sampled for candidate completions in each round. */
+	readonly prompts: readonly CorrectionPrompt[]
+	/** Holds the checked local provenance attached to admitted candidate completions. */
+	readonly provenance: RowProvenance
+	/** Holds the positive integer number of self-correction rounds to execute. */
+	readonly rounds: number
+	/** Holds the unsigned 32-bit deterministic seed for keep-set wager ordering. Default: `CORRECTION_SEED`. */
+	readonly seed?: number
+	/** Samples candidate completions from the active model for one round. */
+	readonly sample: (
+		model: TModel,
+		prompts: readonly CorrectionPrompt[],
+		round: number,
+		signal?: AbortSignal,
+	) => Promise<readonly CorrectionCandidate[]> | readonly CorrectionCandidate[]
+	/** Checks whether a sampled candidate is verified and eligible to merge with anchors. */
+	readonly check: (
+		candidate: CorrectionCandidate,
+		prompt: CorrectionPrompt,
+		round: number,
+		signal?: AbortSignal,
+	) => Promise<boolean> | boolean
+	/** Fits a fresh model from the pinned `base` over the merged anchor and checked rows. */
+	readonly fit: (
+		rows: readonly FinetuneRow[],
+		base: Digest,
+		round: number,
+		signal?: AbortSignal,
+	) => Promise<CorrectionFit<TModel>> | CorrectionFit<TModel>
+	/** Configures the keep-set regression gate (`countFlips` and `advanceFlipWager`). */
+	readonly keep: CorrectionKeep<TModel, TLabel>
+	/** Configures the unseen evaluation slice gate. */
+	readonly unseen: CorrectionUnseen<TModel>
+	/** Cancels execution cooperatively between stages and rounds; rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Carries the final accepted model, cumulative admitted rows, scores, and per-round audit trail
+ * returned by `executeCheckedCorrection`.
+ *
+ * @typeParam TModel - The domain model handle returned by fitting from the pinned base
+ *
+ * @example
+ * ```ts
+ * const result: CorrectionResult<string> = await executeCheckedCorrection(options)
+ * result.base === options.base // true
+ * ```
+ */
+export interface CorrectionResult<TModel = unknown> {
+	/** Holds the final accepted model, or `initial` when zero rounds were accepted. */
+	readonly model: TModel
+	/** Holds the pinned base model SHA-256 digest verified on every fitted round. */
+	readonly base: Digest
+	/** Holds the unseen evaluation score of `initial` before round 1. */
+	readonly baseline: number
+	/** Holds the unseen evaluation score of the final accepted `model`. */
+	readonly score: number
+	/** Holds the cumulative accepted fine-tuning rows (anchors plus all accepted checked rows). */
+	readonly rows: readonly FinetuneRow[]
+	/** Holds the count of rounds that passed every gate and updated the active model. */
+	readonly accepted: number
+	/** Holds the per-round audit records in ascending round order. */
+	readonly rounds: ReadonlyArray<CorrectionRound<TModel>>
+}

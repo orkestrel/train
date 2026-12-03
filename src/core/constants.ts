@@ -1168,3 +1168,114 @@ export const SECTION_SAFETENSORS_SPECS: Readonly<Record<SectionTarget, SectionTa
 			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
 		}),
 	})
+
+/**
+ * Holds the default contiguous normalized word-shingle width for `computeMinHashSignature`.
+ *
+ * @example
+ * ```ts
+ * MINHASH_SHINGLE // 5
+ * ```
+ */
+export const MINHASH_SHINGLE = 5
+
+/**
+ * Holds the default hash permutation count for `computeMinHashSignature`.
+ *
+ * @example
+ * ```ts
+ * MINHASH_PERMUTATIONS // 64
+ * ```
+ */
+export const MINHASH_PERMUTATIONS = 64
+
+/**
+ * Holds the default locality-sensitive hashing band count for `deduplicateFinetuneRows`.
+ *
+ * @example
+ * ```ts
+ * MINHASH_BANDS // 16
+ * ```
+ */
+export const MINHASH_BANDS = 16
+
+/**
+ * Holds the default minimum Jaccard similarity treated as a near-duplicate by
+ * `deduplicateFinetuneRows`.
+ *
+ * @example
+ * ```ts
+ * MINHASH_THRESHOLD // 0.8
+ * ```
+ */
+export const MINHASH_THRESHOLD = 0.8
+
+/**
+ * Holds the default deterministic unsigned 32-bit seed for `computeMinHashSignature`.
+ *
+ * @example
+ * ```ts
+ * MINHASH_SEED // 0
+ * ```
+ */
+export const MINHASH_SEED = 0
+
+/**
+ * Holds the default contiguous normalized word window length checked by `scanSealedOverlap`.
+ *
+ * @example
+ * ```ts
+ * OVERLAP_WINDOW // 13
+ * ```
+ */
+export const OVERLAP_WINDOW = 13
+
+/**
+ * Holds the default bootstrap resample count for `computePairedBootstrap`.
+ *
+ * @example
+ * ```ts
+ * BOOTSTRAP_RESAMPLES // 1000
+ * ```
+ */
+export const BOOTSTRAP_RESAMPLES = 1000
+
+/**
+ * Holds the default two-sided confidence level for `computePairedBootstrap`.
+ *
+ * @example
+ * ```ts
+ * BOOTSTRAP_CONFIDENCE // 0.95
+ * ```
+ */
+export const BOOTSTRAP_CONFIDENCE = 0.95
+
+/**
+ * Holds the default cluster sign-flip permutation count for `computePairedBootstrap`.
+ *
+ * @example
+ * ```ts
+ * BOOTSTRAP_PERMUTATIONS // 1000
+ * ```
+ */
+export const BOOTSTRAP_PERMUTATIONS = 1000
+
+/**
+ * Holds the default deterministic unsigned 32-bit seed for `computePairedBootstrap`.
+ *
+ * @example
+ * ```ts
+ * BOOTSTRAP_SEED // 0
+ * ```
+ */
+export const BOOTSTRAP_SEED = 0
+
+/**
+ * Holds the default deterministic unsigned 32-bit seed for `executeCheckedCorrection`.
+ *
+ * @example
+ * ```ts
+ * CORRECTION_SEED // 0
+ * ```
+ */
+export const CORRECTION_SEED = 0

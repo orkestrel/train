@@ -39,6 +39,8 @@ import type {
 	AdapterCombinationOptions,
 	AdapterScaleCandidate,
 	AdapterScaleEvaluation,
+	BootstrapOptions,
+	BootstrapResult,
 	ByteSinkInterface,
 	ChangeCountOptions,
 	ChangeCountResult,
@@ -47,6 +49,15 @@ import type {
 	CheckpointTarget,
 	ConversationRow,
 	ConversationRowOptions,
+	CorrectionCandidate,
+	CorrectionOptions,
+	CorrectionPrompt,
+	CorrectionReason,
+	CorrectionResult,
+	CorrectionRound,
+	DeduplicateDrop,
+	DeduplicateOptions,
+	DeduplicateResult,
 	FeatureMatrix,
 	FeatureStandard,
 	FinetuneRow,
@@ -73,15 +84,21 @@ import type {
 	MergeGGUFFormat,
 	MergeGGUFOptions,
 	MergeSafetensorsOptions,
+	MinHashOptions,
 	PEFTBundle,
 	PEFTConfig,
 	PEFTConversionOptions,
 	PrecisionFormat,
+	ProvenanceEntry,
+	ProvenanceResult,
+	ProvenanceRow,
 	RefitHeadOptions,
 	RefitHeadResult,
 	RefitHeadTrace,
 	RowProvenance,
 	SafetensorsWriteEntry,
+	SealedOverlapMatch,
+	SealedOverlapResult,
 	SectionReadOptions,
 	SectionTraceBlock,
 	SectionTraceOptions,
@@ -208,6 +225,10 @@ import {
 	ADAM_FIRST,
 	ADAM_SECOND,
 	ADAPTER_CALIBRATION_SCALES,
+	BOOTSTRAP_CONFIDENCE,
+	BOOTSTRAP_PERMUTATIONS,
+	BOOTSTRAP_RESAMPLES,
+	BOOTSTRAP_SEED,
 	CALIBRATION_PRIOR,
 	CALIBRATION_RATE,
 	CALIBRATION_STEPS,
@@ -215,6 +236,7 @@ import {
 	CHECKPOINT_TENSOR_PREFIXES,
 	CHECKPOINT_TYPE,
 	CHECKPOINT_VERSION,
+	CORRECTION_SEED,
 	FINETUNER_BATCH,
 	FINETUNER_CLIP,
 	FINETUNER_DECAY,
@@ -236,6 +258,12 @@ import {
 	MERGE_CHUNK_BYTES,
 	MERGE_ROW_STRIP,
 	MERGE_SOURCE_FORMATS,
+	MINHASH_BANDS,
+	MINHASH_PERMUTATIONS,
+	MINHASH_SEED,
+	MINHASH_SHINGLE,
+	MINHASH_THRESHOLD,
+	OVERLAP_WINDOW,
 	PEFT_BASE_LAYERS_PREFIX,
 	PEFT_BASE_QWEN35_PREFIX,
 	PEFT_LAYERS_PREFIX,
@@ -255,17 +283,23 @@ import {
 } from './constants.js'
 import { Trainer } from './trainers/Trainer.js'
 import {
+	isBootstrapOptions,
 	isByteSink,
 	isCheckpoint,
 	isCheckpointId,
 	isCheckpointMode,
 	isCheckpointTarget,
+	isCorrectionCandidate,
+	isCorrectionPrompt,
 	isFinetuneRow,
 	isFinetunerSchedule,
 	isFlipWager,
 	isFlipWagerOptions,
 	isMergeGGUFFormat,
+	isMinHashOptions,
 	isPrecisionFormat,
+	isProvenanceEntry,
+	isRowProvenance,
 	isTrainerRow,
 } from './validators.js'
 
@@ -7891,5 +7925,1215 @@ export async function traceSections(options: SectionTraceOptions): Promise<Secti
 		coherence: totalFisher > 0 ? Math.min(1, totalSquared / totalFisher) : 0,
 		blocks,
 		targets: sortedTargets,
+	}
+}
+
+/**
+ * Extracts lowercase Unicode-normalized alphanumeric word tokens from text.
+ *
+ * @remarks
+ * Applies NFKC normalization, folds case with `toLowerCase()`, and matches contiguous Unicode
+ * letter and number sequences (`/[\\p{L}\\p{N}]+/gu`). Thrown when `text` is not a string (code
+ * `ARGUMENT`).
+ *
+ * @param text - The source text to tokenize into words
+ * @returns The normalized word tokens, in source order
+ *
+ * @example
+ * ```ts
+ * extractNormalizedWords('Revenue grew 12.5% in FY2024!') // ['revenue', 'grew', '12', '5', 'in', 'fy2024']
+ * ```
+ */
+export function extractNormalizedWords(text: string): readonly string[] {
+	if (!isString(text)) {
+		throw new InferError('The text must be a string.', { code: 'ARGUMENT' })
+	}
+	return (
+		text
+			.normalize('NFKC')
+			.toLowerCase()
+			.match(/[\p{L}\p{N}]+/gu) ?? []
+	)
+}
+
+/**
+ * Admits supervised fine-tuning rows paired with inline or sidecar JSONL provenance, verifying
+ * every record through `checkRowProvenance`.
+ *
+ * @remarks
+ * Pairs each row at zero-based index `i` with its sidecar `ProvenanceEntry` from `ledger` when
+ * supplied (as an entry array or NDJSON text), or keeps the row's inline `provenance`. When both
+ * inline and sidecar provenance appear on one row, all five fields must match identically. Every
+ * admitted row is verified through `checkRowProvenance` and `isFinetuneRow`, and returned as an
+ * owned copy. Thrown with code `ARGUMENT` when `rows` is not an array, any row lacks provenance,
+ * inline and sidecar provenance disagree, an entry index is duplicated or out of range, or
+ * provenance fails `checkRowProvenance`; thrown with code `FORMAT` when an NDJSON ledger record
+ * fails `isProvenanceEntry` (malformed JSON lines throw `NDJSONError`).
+ *
+ * @param rows - The fine-tuning rows to pair and admit
+ * @param ledger - Optional sidecar provenance entries or NDJSON text
+ * @returns The admitted fine-tuning rows, pairing counts, and sorted distinct source identifiers
+ *
+ * @example
+ * ```ts
+ * const admitted = admitProvenanceRows(
+ * 	[{ prompt: 'user: Compute margin.\nassistant: ', completion: '12.5%' }],
+ * 	[{ index: 0, provenance }],
+ * )
+ * admitted.paired // 1
+ * ```
+ */
+export function admitProvenanceRows(
+	rows: readonly ProvenanceRow[],
+	ledger?: readonly ProvenanceEntry[] | string,
+): ProvenanceResult {
+	if (!isArray(rows)) {
+		throw new InferError('The provenance rows must be an array.', { code: 'ARGUMENT' })
+	}
+	if (ledger !== undefined && !isString(ledger) && !isArray(ledger)) {
+		throw new InferError(
+			'The provenance ledger must be an array of ProvenanceEntry records or NDJSON text.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const parser = isString(ledger) ? createNDJSONParser() : undefined
+	const entries: readonly ProvenanceEntry[] =
+		ledger === undefined
+			? []
+			: isString(ledger) && parser !== undefined
+				? [...parser.parse(ledger), ...parser.parse('\n')].map((record, position) => {
+						if (!isProvenanceEntry(record)) {
+							throw new InferError(
+								`Sidecar provenance record ${position + 1} is malformed; every line requires a non-negative integer index and a RowProvenance record.`,
+								{ code: 'FORMAT', context: { record: position + 1 } },
+							)
+						}
+						return {
+							index: record.index,
+							provenance: {
+								source: record.provenance.source,
+								licence: record.provenance.licence,
+								generator: record.provenance.generator,
+								date: record.provenance.date,
+								digest: record.provenance.digest,
+							},
+						}
+					})
+				: isArray(ledger)
+					? ledger.map((entry, position) => {
+							if (!isProvenanceEntry(entry)) {
+								throw new InferError(
+									`The sidecar provenance entry at position ${position} is malformed; pass a non-negative integer index and a RowProvenance record.`,
+									{ code: 'ARGUMENT', context: { position } },
+								)
+							}
+							return {
+								index: entry.index,
+								provenance: {
+									source: entry.provenance.source,
+									licence: entry.provenance.licence,
+									generator: entry.provenance.generator,
+									date: entry.provenance.date,
+									digest: entry.provenance.digest,
+								},
+							}
+						})
+					: []
+	const seenIndexes = new Set<number>(entries.map((entry) => entry.index))
+	if (seenIndexes.size !== entries.length) {
+		throw new InferError('The provenance ledger contains duplicate row indexes.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const outOfRange = entries.find((entry) => entry.index < 0 || entry.index >= rows.length)
+	if (outOfRange !== undefined) {
+		throw new InferError(
+			`The provenance ledger index ${outOfRange.index} is out of range for ${rows.length} rows.`,
+			{ code: 'ARGUMENT', context: { index: outOfRange.index, rows: rows.length } },
+		)
+	}
+	const byIndex = new Map<number, RowProvenance>(
+		entries.map((entry) => [entry.index, entry.provenance] as const),
+	)
+	const admitted = rows.map((raw, index) => {
+		if (!isRecord(raw)) {
+			throw new InferError(`Row ${index} is not a plain object.`, {
+				code: 'ARGUMENT',
+				context: { index },
+			})
+		}
+		const sidecar = byIndex.get(index)
+		const inlineRaw: unknown = Object.hasOwn(raw, 'provenance') ? raw['provenance'] : undefined
+		if (inlineRaw !== undefined && !isRowProvenance(inlineRaw)) {
+			throw new InferError(
+				`Row ${index} carries malformed inline provenance; every provenance record requires source, licence, generator, date, and digest.`,
+				{ code: 'ARGUMENT', context: { index } },
+			)
+		}
+		if (sidecar !== undefined && inlineRaw !== undefined) {
+			const matches =
+				sidecar.source === inlineRaw.source &&
+				sidecar.licence === inlineRaw.licence &&
+				sidecar.generator === inlineRaw.generator &&
+				sidecar.date === inlineRaw.date &&
+				sidecar.digest === inlineRaw.digest
+			if (!matches) {
+				throw new InferError(
+					`Row ${index} inline provenance disagrees with its sidecar ledger entry.`,
+					{ code: 'ARGUMENT', context: { index } },
+				)
+			}
+		}
+		const resolved = sidecar ?? inlineRaw
+		if (resolved === undefined) {
+			throw new InferError(
+				`Row ${index} lacks provenance; supply inline provenance or a matching sidecar ledger entry.`,
+				{ code: 'ARGUMENT', context: { index } },
+			)
+		}
+		checkRowProvenance(resolved)
+		const ownedProvenance: RowProvenance = {
+			source: resolved.source,
+			licence: resolved.licence,
+			generator: resolved.generator,
+			date: resolved.date,
+			digest: resolved.digest,
+		}
+		const candidate = { ...raw, provenance: ownedProvenance }
+		if (!isFinetuneRow(candidate)) {
+			throw new InferError(
+				`Row ${index} is not a valid FinetuneRow carrying either prompt or messages, completion, and provenance.`,
+				{ code: 'ARGUMENT', context: { index } },
+			)
+		}
+		const ownedRow: FinetuneRow = {
+			...(candidate.prompt === undefined ? {} : { prompt: candidate.prompt }),
+			...(candidate.messages === undefined
+				? {}
+				: { messages: candidate.messages.map((message) => ({ ...message })) }),
+			completion: candidate.completion,
+			...(candidate.group === undefined ? {} : { group: candidate.group }),
+			...(candidate.label === undefined ? {} : { label: candidate.label }),
+			provenance: ownedProvenance,
+		}
+		return { row: ownedRow, paired: sidecar !== undefined }
+	})
+	const paired = admitted.filter((entry) => entry.paired).length
+	const inline = admitted.length - paired
+	const sources = [...new Set(admitted.map((entry) => entry.row.provenance.source))].toSorted()
+	return {
+		rows: admitted.map((entry) => entry.row),
+		paired,
+		inline,
+		sources,
+	}
+}
+
+/**
+ * Computes a deterministic seeded word-shingle MinHash signature over normalized text.
+ *
+ * @remarks
+ * Extracts normalized word tokens through `extractNormalizedWords`, forms contiguous shingles of
+ * width `shingle` (or one shingle over all words when fewer than `shingle` words exist), hashes
+ * each unique shingle into a 64-bit pair, and takes the minimum across `permutations` seeded hash
+ * permutations. An empty token sequence yields a signature filled with `0xffff_ffff`. Thrown when
+ * `text` is not a string or `options` fails `isMinHashOptions` (code `ARGUMENT`).
+ *
+ * @param text - The text to summarize
+ * @param options - Optional shingle width, permutation count, and unsigned 32-bit seed
+ * @returns The `Uint32Array` MinHash signature of length `permutations`
+ *
+ * @example
+ * ```ts
+ * const signature = computeMinHashSignature('The gross margin rose from ten percent to twelve percent.')
+ * signature.length // 64
+ * ```
+ */
+export function computeMinHashSignature(text: string, options?: MinHashOptions): Uint32Array {
+	if (!isString(text)) {
+		throw new InferError('The MinHash text must be a string.', { code: 'ARGUMENT' })
+	}
+	const outcome = attempt(() =>
+		options === undefined ? undefined : isRecord(options) ? { ...options } : false,
+	)
+	const snapshot = outcome.success ? outcome.value : false
+	if (snapshot !== undefined && !isMinHashOptions(snapshot)) {
+		throw new InferError(
+			'The MinHash options must hold positive integer shingle and permutations and an unsigned 32-bit seed.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const shingle = snapshot?.shingle ?? MINHASH_SHINGLE
+	const permutations = snapshot?.permutations ?? MINHASH_PERMUTATIONS
+	const seed = snapshot?.seed ?? MINHASH_SEED
+	const words = extractNormalizedWords(text)
+	if (words.length === 0) {
+		const empty = new Uint32Array(permutations)
+		for (let slot = 0; slot < permutations; slot += 1) empty[slot] = 0xffff_ffff
+		return empty
+	}
+	const rawShingles =
+		words.length <= shingle
+			? [words.join(' ')]
+			: Array.from({ length: words.length - shingle + 1 }, (_, start) =>
+					words.slice(start, start + shingle).join(' '),
+				)
+	const uniqueShingles = [...new Set(rawShingles)]
+	// Store two independent 32-bit FNV-1a hashes per shingle in a flat Uint32Array.
+	const hashes = new Uint32Array(uniqueShingles.length * 2)
+	for (let index = 0; index < uniqueShingles.length; index += 1) {
+		const bytes = UTF8_ENCODER.encode(uniqueShingles[index] ?? '')
+		let first = 0x811c9dc5
+		let second = 0x9e3779b1
+		for (let offset = 0; offset < bytes.length; offset += 1) {
+			const byte = bytes[offset] ?? 0
+			first = Math.imul(first ^ byte, 0x01000193) >>> 0
+			second = Math.imul(second ^ byte, 0x85ebca6b) >>> 0
+		}
+		hashes[index * 2] = first
+		hashes[index * 2 + 1] = second
+	}
+	const random = seededRandom(seed)
+	const salts = new Uint32Array(permutations * 4)
+	for (let slot = 0; slot < permutations * 4; slot += 1) {
+		// Force odd multipliers for full-period 32-bit mixing.
+		const raw = Math.floor(random() * 0x1_0000_0000) >>> 0
+		salts[slot] = (raw | 1) >>> 0
+	}
+	const signature = new Uint32Array(permutations)
+	for (let perm = 0; perm < permutations; perm += 1) {
+		const base = perm * 4
+		const saltA = salts[base] ?? 1
+		const saltB = salts[base + 1] ?? 1
+		const saltC = salts[base + 2] ?? 1
+		const saltD = salts[base + 3] ?? 1
+		let minimum = 0xffff_ffff
+		for (let pair = 0; pair < hashes.length; pair += 2) {
+			const h1 = hashes[pair] ?? 0
+			const h2 = hashes[pair + 1] ?? 0
+			const combined = (Math.imul(h1 ^ saltA, saltB) + Math.imul(h2 ^ saltC, saltD)) >>> 0
+			const step1 = Math.imul(combined ^ (combined >>> 16), 0x7feb352d) >>> 0
+			const step2 = Math.imul(step1 ^ (step1 >>> 15), 0x846ca68b) >>> 0
+			const mixed = (step2 ^ (step2 >>> 16)) >>> 0
+			if (mixed < minimum) minimum = mixed
+		}
+		signature[perm] = minimum
+	}
+	return signature
+}
+
+/**
+ * Filters exact and seeded MinHash/LSH near-duplicate fine-tuning rows while preserving group
+ * integrity.
+ *
+ * @remarks
+ * Normalizes each row's prompt (or rendered chat messages) plus completion into canonical text and
+ * word shingles, detects exact canonical duplicates first, and retrieves near-duplicate candidates
+ * through locality-sensitive hashing over `computeMinHashSignature` bands before verifying exact
+ * shingle Jaccard similarity against `threshold`. Duplicate rows inside one group drop only the
+ * later duplicate row. When `atomic` is `true` (default), any cross-group collision drops the
+ * entire later group atomically so no group splits across kept and dropped subsets. Thrown when
+ * `rows` is not an array of valid `FinetuneRow` records or `options` is malformed (code
+ * `ARGUMENT`).
+ *
+ * @param rows - The fine-tuning rows to deduplicate
+ * @param options - Optional MinHash signature, LSH band count, similarity threshold, and atomicity settings
+ * @returns The kept rows in original order, kept indexes, drop witnesses, and drop counts
+ *
+ * @example
+ * ```ts
+ * const dedup = deduplicateFinetuneRows([row, row])
+ * dedup.exact // 1
+ * ```
+ */
+export function deduplicateFinetuneRows(
+	rows: readonly FinetuneRow[],
+	options?: DeduplicateOptions,
+): DeduplicateResult {
+	if (!isArray(rows)) {
+		throw new InferError('The rows to deduplicate must be an array.', { code: 'ARGUMENT' })
+	}
+	const optOutcome = attempt(() =>
+		options === undefined ? undefined : isRecord(options) ? { ...options } : false,
+	)
+	const optSnapshot = optOutcome.success ? optOutcome.value : false
+	if (optSnapshot === false) {
+		throw new InferError('The deduplicate options must be a plain object.', { code: 'ARGUMENT' })
+	}
+	if (optSnapshot !== undefined) {
+		const allowed: readonly string[] = ['signature', 'bands', 'threshold', 'atomic']
+		if (!Object.keys(optSnapshot).every((key) => allowed.includes(key))) {
+			throw new InferError('The deduplicate options carry an undeclared member.', {
+				code: 'ARGUMENT',
+			})
+		}
+	}
+	const signatureOption = optSnapshot?.['signature']
+	if (signatureOption !== undefined && !isMinHashOptions(signatureOption)) {
+		throw new InferError(
+			'The deduplicate signature options must be a valid MinHashOptions record.',
+			{
+				code: 'ARGUMENT',
+			},
+		)
+	}
+	const shingle = signatureOption?.shingle ?? MINHASH_SHINGLE
+	const permutations = signatureOption?.permutations ?? MINHASH_PERMUTATIONS
+	const seed = signatureOption?.seed ?? MINHASH_SEED
+	const bandsRaw = optSnapshot?.['bands']
+	const bands = bandsRaw === undefined ? MINHASH_BANDS : bandsRaw
+	if (!isSafeInteger(bands) || bands < 1 || permutations % bands !== 0) {
+		throw new InferError(
+			`The LSH band count must be a positive integer dividing permutations (${permutations}).`,
+			{ code: 'ARGUMENT', context: { permutations } },
+		)
+	}
+	const thresholdRaw = optSnapshot?.['threshold']
+	const threshold = thresholdRaw === undefined ? MINHASH_THRESHOLD : thresholdRaw
+	if (!isFiniteNumber(threshold) || threshold <= 0 || threshold > 1) {
+		throw new InferError(
+			'The near-duplicate Jaccard threshold must be a finite number in (0, 1].',
+			{
+				code: 'ARGUMENT',
+			},
+		)
+	}
+	const atomicRaw = optSnapshot?.['atomic']
+	const atomic = atomicRaw === undefined ? true : atomicRaw
+	if (!isBoolean(atomic)) {
+		throw new InferError('The deduplicate atomic option must be a boolean.', { code: 'ARGUMENT' })
+	}
+	const ownedRows = rows.map((row, index) => {
+		if (!isFinetuneRow(row)) {
+			throw new InferError(`Row ${index} is not a valid FinetuneRow.`, {
+				code: 'ARGUMENT',
+				context: { index },
+			})
+		}
+		return {
+			...(row.prompt === undefined ? {} : { prompt: row.prompt }),
+			...(row.messages === undefined
+				? {}
+				: { messages: row.messages.map((message) => ({ ...message })) }),
+			completion: row.completion,
+			...(row.group === undefined ? {} : { group: row.group }),
+			...(row.label === undefined ? {} : { label: row.label }),
+			provenance: {
+				source: row.provenance.source,
+				licence: row.provenance.licence,
+				generator: row.provenance.generator,
+				date: row.provenance.date,
+				digest: row.provenance.digest,
+			},
+		} satisfies FinetuneRow
+	})
+	const rowsPerBand = permutations / bands
+	const prepared = ownedRows.map((row, index) => {
+		const promptText =
+			row.prompt !== undefined
+				? row.prompt
+				: (row.messages ?? [])
+						.map((message) => {
+							const role = isString(message.role) ? message.role : ''
+							const content = isString(message.content)
+								? message.content
+								: canonicalStringify(message.content)
+							return `${role}: ${content}`
+						})
+						.join('\n')
+		const combined = `${promptText}\n${row.completion}`
+		const words = extractNormalizedWords(combined)
+		const exactKey =
+			words.length > 0
+				? words.join(' ')
+				: combined.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase()
+		const shingles = new Set<string>(
+			words.length === 0
+				? []
+				: words.length <= shingle
+					? [words.join(' ')]
+					: Array.from({ length: words.length - shingle + 1 }, (_, start) =>
+							words.slice(start, start + shingle).join(' '),
+						),
+		)
+		const sig = computeMinHashSignature(combined, { shingle, permutations, seed })
+		const bandKeys = Array.from({ length: bands }, (_, band) => {
+			const start = band * rowsPerBand
+			const parts = Array.from({ length: rowsPerBand }, (__, offset) =>
+				String(sig[start + offset] ?? 0),
+			)
+			return `${band}:${parts.join(',')}`
+		})
+		return { index, row, exactKey, shingles, bandKeys }
+	})
+	const exactBuckets = Map.groupBy(prepared, (entry) => entry.exactKey)
+	const bandBuckets = Map.groupBy(
+		prepared.flatMap((entry) => entry.bandKeys.map((key) => ({ key, index: entry.index }))),
+		(entry) => entry.key,
+	)
+	const groups = Map.groupBy(prepared, (entry) =>
+		entry.row.group === undefined ? `r:${entry.index}` : `g:${entry.row.group}`,
+	)
+	const decided = new Map<number, boolean>()
+	const decisions: Array<{
+		readonly kept: readonly number[]
+		readonly drops: readonly DeduplicateDrop[]
+	}> = []
+	for (const groupEntries of groups.values()) {
+		const internal = groupEntries.reduce<{
+			readonly unique: ReadonlyArray<(typeof prepared)[number]>
+			readonly drops: readonly DeduplicateDrop[]
+		}>(
+			(state, entry) => {
+				const exactPrior = state.unique.find((prior) => prior.exactKey === entry.exactKey)
+				if (exactPrior !== undefined) {
+					return {
+						unique: state.unique,
+						drops: [
+							...state.drops,
+							{ index: entry.index, match: exactPrior.index, reason: 'exact', similarity: 1 },
+						],
+					}
+				}
+				const nearPrior = state.unique
+					.map((prior) => {
+						const bandHit = entry.bandKeys.some((key, band) => prior.bandKeys[band] === key)
+						if (!bandHit) return undefined
+						const [small, large] =
+							entry.shingles.size <= prior.shingles.size
+								? [entry.shingles, prior.shingles]
+								: [prior.shingles, entry.shingles]
+						if (small.size === 0) return undefined
+						const intersection = [...small].filter((token) => large.has(token)).length
+						const union = entry.shingles.size + prior.shingles.size - intersection
+						const similarity = union === 0 ? 0 : intersection / union
+						return similarity >= threshold ? { match: prior.index, similarity } : undefined
+					})
+					.find((hit) => hit !== undefined)
+				if (nearPrior !== undefined) {
+					return {
+						unique: state.unique,
+						drops: [
+							...state.drops,
+							{
+								index: entry.index,
+								match: nearPrior.match,
+								reason: 'near',
+								similarity: nearPrior.similarity,
+							},
+						],
+					}
+				}
+				return { unique: [...state.unique, entry], drops: state.drops }
+			},
+			{ unique: [], drops: [] },
+		)
+		const crossHits = internal.unique.map((entry) => {
+			const exactMatch = (exactBuckets.get(entry.exactKey) ?? []).find(
+				(candidate) => candidate.index !== entry.index && decided.get(candidate.index) === true,
+			)
+			if (exactMatch !== undefined) {
+				return {
+					entry,
+					hit: {
+						index: entry.index,
+						match: exactMatch.index,
+						reason: 'exact' as const,
+						similarity: 1,
+					},
+				}
+			}
+			const candidateIndexes = [
+				...new Set(
+					entry.bandKeys.flatMap((key) =>
+						(bandBuckets.get(key) ?? [])
+							.map((bucket) => bucket.index)
+							.filter((candidateIndex) => decided.get(candidateIndex) === true),
+					),
+				),
+			].toSorted((left, right) => left - right)
+			const nearMatch = candidateIndexes
+				.map((candidateIndex) => {
+					const prior = prepared[candidateIndex]
+					if (prior === undefined) return undefined
+					const [small, large] =
+						entry.shingles.size <= prior.shingles.size
+							? [entry.shingles, prior.shingles]
+							: [prior.shingles, entry.shingles]
+					if (small.size === 0) return undefined
+					const intersection = [...small].filter((token) => large.has(token)).length
+					const union = entry.shingles.size + prior.shingles.size - intersection
+					const similarity = union === 0 ? 0 : intersection / union
+					return similarity >= threshold ? { match: candidateIndex, similarity } : undefined
+				})
+				.find((hit) => hit !== undefined)
+			if (nearMatch !== undefined) {
+				return {
+					entry,
+					hit: {
+						index: entry.index,
+						match: nearMatch.match,
+						reason: 'near' as const,
+						similarity: nearMatch.similarity,
+					},
+				}
+			}
+			return { entry, hit: undefined }
+		})
+		const firstCollision = crossHits.find((item) => item.hit !== undefined)?.hit
+		if (atomic && firstCollision !== undefined) {
+			const groupDrops: readonly DeduplicateDrop[] = [
+				...internal.drops,
+				...crossHits.map(({ entry, hit }): DeduplicateDrop =>
+					hit !== undefined
+						? hit
+						: {
+								index: entry.index,
+								match: firstCollision.match,
+								reason: 'group',
+								similarity: firstCollision.similarity,
+							},
+				),
+			]
+			for (const entry of groupEntries) decided.set(entry.index, false)
+			decisions.push({ kept: [], drops: groupDrops })
+			continue
+		}
+		const keptEntries = crossHits.filter((item) => item.hit === undefined).map((item) => item.entry)
+		const crossDrops = crossHits.flatMap((item) => (item.hit === undefined ? [] : [item.hit]))
+		const keptIndexes = keptEntries.map((entry) => entry.index)
+		const keptLookup = new Set<number>(keptIndexes)
+		for (const entry of groupEntries) decided.set(entry.index, keptLookup.has(entry.index))
+		decisions.push({ kept: keptIndexes, drops: [...internal.drops, ...crossDrops] })
+	}
+	const kept = decisions
+		.flatMap((decision) => decision.kept)
+		.toSorted((left, right) => left - right)
+	const keptRows = kept.flatMap((index) => {
+		const row = ownedRows[index]
+		return row === undefined ? [] : [row]
+	})
+	const dropped = decisions
+		.flatMap((decision) => decision.drops)
+		.toSorted((left, right) => left.index - right.index)
+	return {
+		rows: keptRows,
+		kept,
+		dropped,
+		exact: dropped.filter((drop) => drop.reason === 'exact').length,
+		near: dropped.filter((drop) => drop.reason === 'near').length,
+		grouped: dropped.filter((drop) => drop.reason === 'group').length,
+	}
+}
+
+/**
+ * Scans candidate texts for exact contiguous normalized word-window overlaps against sealed texts
+ * without throwing.
+ *
+ * @remarks
+ * Normalizes both `candidates` and `sealed` through `extractNormalizedWords`, indexes every
+ * contiguous `window`-word shingle present in `sealed`, and reports every matching candidate
+ * window witness in ascending candidate and word-offset order. Thrown when `candidates` or
+ * `sealed` is not an array of strings or `window` is not a positive safe integer (code
+ * `ARGUMENT`).
+ *
+ * @param candidates - The candidate texts to scan
+ * @param sealed - The sealed texts indexed as forbidden overlap sources
+ * @param window - The contiguous normalized word window length. Default: `OVERLAP_WINDOW` (`13`)
+ * @returns The cleanliness flag, counts, flagged candidate indexes, and structured overlap witnesses
+ *
+ * @example
+ * ```ts
+ * const report = scanSealedOverlap(['alpha beta gamma'], ['alpha beta gamma'], 3)
+ * report.clean // false
+ * ```
+ */
+export function scanSealedOverlap(
+	candidates: readonly string[],
+	sealed: readonly string[],
+	window = OVERLAP_WINDOW,
+): SealedOverlapResult {
+	if (!isArray(candidates) || !candidates.every(isString)) {
+		throw new InferError('The candidate texts must be an array of strings.', { code: 'ARGUMENT' })
+	}
+	if (!isArray(sealed) || !sealed.every(isString)) {
+		throw new InferError('The sealed texts must be an array of strings.', { code: 'ARGUMENT' })
+	}
+	if (!matchesCount(window, 1)) {
+		throw new InferError(`The overlap window is ${window}; pass a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { window },
+		})
+	}
+	const sealedEntries = sealed.flatMap((text, sealedIndex) => {
+		const words = extractNormalizedWords(text)
+		if (words.length < window) return []
+		return Array.from(
+			{ length: words.length - window + 1 },
+			(_, offset) => [words.slice(offset, offset + window).join(' '), sealedIndex] as const,
+		)
+	})
+	// Reverse before constructing the map so the earliest sealed text index wins on duplicate shingles.
+	const sealedIndex = new Map<string, number>(sealedEntries.toReversed())
+	const matches: readonly SealedOverlapMatch[] = candidates.flatMap((text, candidateIndex) => {
+		const words = extractNormalizedWords(text)
+		if (words.length < window) return []
+		return Array.from({ length: words.length - window + 1 }, (_, offset) => {
+			const shingle = words.slice(offset, offset + window).join(' ')
+			const matchedSealed = sealedIndex.get(shingle)
+			return matchedSealed === undefined
+				? undefined
+				: { candidate: candidateIndex, sealed: matchedSealed, offset, shingle }
+		}).filter((match): match is SealedOverlapMatch => match !== undefined)
+	})
+	const flagged = [...new Set(matches.map((match) => match.candidate))]
+	return {
+		clean: matches.length === 0,
+		window,
+		scanned: candidates.length,
+		indexed: sealed.length,
+		flagged,
+		matches,
+	}
+}
+
+/**
+ * Computes a cluster-aware paired bootstrap delta, percentile confidence interval, two-sided null
+ * probability, and seeded label-shuffle control.
+ *
+ * @remarks
+ * Partitions paired observations into clusters by `options.groups` (treating omitted or
+ * `undefined` entries as singleton clusters), draws `resamples` cluster resamples with replacement
+ * under `seededRandom(seed)` using the ratio estimator over resampled cluster sums and sizes, and
+ * forms the percentile confidence interval at `confidence`. Computes the two-sided `probability`
+ * through `permutations` cluster-level paired sign flips (`(1 + extreme) / (permutations + 1)`),
+ * and produces one seeded paired cluster label-shuffle null control (`control`) whose probability
+ * follows a uniform null distribution across seeds. Thrown when `baseline` or `candidate` is
+ * empty, lengths disagree, any score is non-finite, or `options` is invalid (code `ARGUMENT`).
+ *
+ * @param baseline - The baseline observation scores
+ * @param candidate - The paired candidate observation scores aligned with `baseline`
+ * @param options - Optional cluster groups, resample count, confidence level, seed, and permutation count
+ * @returns The paired delta, interval, standard error, two-sided null probability, and null control
+ *
+ * @example
+ * ```ts
+ * const report = computePairedBootstrap([0, 0, 1, 0], [1, 1, 1, 1], { resamples: 200, seed: 0 })
+ * report.delta // 0.75
+ * ```
+ */
+export function computePairedBootstrap(
+	baseline: readonly number[],
+	candidate: readonly number[],
+	options?: BootstrapOptions,
+): BootstrapResult {
+	if (!isArray(baseline) || baseline.length === 0 || !baseline.every(isFiniteNumber)) {
+		throw new InferError('The baseline scores must be a non-empty array of finite numbers.', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (!isArray(candidate) || candidate.length === 0 || !candidate.every(isFiniteNumber)) {
+		throw new InferError('The candidate scores must be a non-empty array of finite numbers.', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (baseline.length !== candidate.length) {
+		throw new InferError(
+			`The baseline (${baseline.length}) and candidate (${candidate.length}) score counts must match.`,
+			{ code: 'ARGUMENT', context: { baseline: baseline.length, candidate: candidate.length } },
+		)
+	}
+	const optOutcome = attempt(() =>
+		options === undefined ? undefined : isRecord(options) ? { ...options } : false,
+	)
+	const optSnapshot = optOutcome.success ? optOutcome.value : false
+	if (optSnapshot !== undefined && !isBootstrapOptions(optSnapshot)) {
+		throw new InferError(
+			'The bootstrap options must hold valid groups, positive resamples and permutations, confidence in (0, 1), and an unsigned 32-bit seed.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const groups = optSnapshot?.groups
+	if (groups !== undefined && groups.length !== baseline.length) {
+		throw new InferError(
+			`The bootstrap received ${groups.length} groups for ${baseline.length} observations; pass one group entry per observation.`,
+			{ code: 'ARGUMENT', context: { groups: groups.length, observations: baseline.length } },
+		)
+	}
+	const resamples = optSnapshot?.resamples ?? BOOTSTRAP_RESAMPLES
+	const confidence = optSnapshot?.confidence ?? BOOTSTRAP_CONFIDENCE
+	const seed = optSnapshot?.seed ?? BOOTSTRAP_SEED
+	const permutations = optSnapshot?.permutations ?? BOOTSTRAP_PERMUTATIONS
+	const observations = baseline.length
+	const grouped = Map.groupBy(
+		baseline.map((_, index) => index),
+		(index) => {
+			const group = groups?.[index]
+			return group === undefined ? `r:${index}` : `g:${group}`
+		},
+	)
+	const clusterDiffs = new Float64Array(grouped.size)
+	const clusterSizes = new Float64Array(grouped.size)
+	const clusterLists = [...grouped.values()]
+	for (let cluster = 0; cluster < clusterLists.length; cluster += 1) {
+		const members = clusterLists[cluster] ?? []
+		let diffSum = 0
+		for (let pos = 0; pos < members.length; pos += 1) {
+			const row = members[pos] ?? 0
+			diffSum += (candidate[row] ?? 0) - (baseline[row] ?? 0)
+		}
+		clusterDiffs[cluster] = diffSum
+		clusterSizes[cluster] = members.length
+	}
+	const clusters = clusterLists.length
+	const baselineMean = baseline.reduce((sum, value) => sum + value, 0) / observations
+	const candidateMean = candidate.reduce((sum, value) => sum + value, 0) / observations
+	const delta = candidateMean - baselineMean
+	const bootRandom = seededRandom(seed)
+	const draws = new Float64Array(resamples)
+	for (let draw = 0; draw < resamples; draw += 1) {
+		let sumDiff = 0
+		let sumSize = 0
+		for (let pick = 0; pick < clusters; pick += 1) {
+			const chosen = Math.floor(bootRandom() * clusters)
+			sumDiff += clusterDiffs[chosen] ?? 0
+			sumSize += clusterSizes[chosen] ?? 0
+		}
+		draws[draw] = sumSize > 0 ? sumDiff / sumSize : 0
+	}
+	const sorted = Float64Array.from(draws).sort()
+	const alpha = 1 - confidence
+	const lowerPosition = (alpha / 2) * (resamples - 1)
+	const lowerFloor = Math.floor(lowerPosition)
+	const lowerCeil = Math.min(resamples - 1, Math.ceil(lowerPosition))
+	const lowerFraction = lowerPosition - lowerFloor
+	const lower =
+		(sorted[lowerFloor] ?? delta) * (1 - lowerFraction) +
+		(sorted[lowerCeil] ?? delta) * lowerFraction
+	const upperPosition = (1 - alpha / 2) * (resamples - 1)
+	const upperFloor = Math.floor(upperPosition)
+	const upperCeil = Math.min(resamples - 1, Math.ceil(upperPosition))
+	const upperFraction = upperPosition - upperFloor
+	const upper =
+		(sorted[upperFloor] ?? delta) * (1 - upperFraction) +
+		(sorted[upperCeil] ?? delta) * upperFraction
+	let drawSum = 0
+	for (let draw = 0; draw < resamples; draw += 1) drawSum += draws[draw] ?? 0
+	const drawMean = drawSum / resamples
+	let varianceSum = 0
+	for (let draw = 0; draw < resamples; draw += 1) {
+		const offset = (draws[draw] ?? 0) - drawMean
+		varianceSum += offset * offset
+	}
+	const error = resamples > 1 ? Math.sqrt(varianceSum / (resamples - 1)) : 0
+	const permRandom = seededRandom((seed ^ 0x517cc1b7) >>> 0)
+	const targetMagnitude = Math.abs(delta)
+	let extreme = 0
+	for (let perm = 0; perm < permutations; perm += 1) {
+		let signedSum = 0
+		for (let cluster = 0; cluster < clusters; cluster += 1) {
+			const sign = permRandom() < 0.5 ? -1 : 1
+			signedSum += sign * (clusterDiffs[cluster] ?? 0)
+		}
+		if (Math.abs(signedSum / observations) >= targetMagnitude - 1e-12) extreme += 1
+	}
+	const probability = (1 + extreme) / (permutations + 1)
+	const controlSeed = (seed ^ 0x9e3779b9) >>> 0
+	const controlRandom = seededRandom(controlSeed)
+	let controlSum = 0
+	for (let cluster = 0; cluster < clusters; cluster += 1) {
+		const sign = controlRandom() < 0.5 ? -1 : 1
+		controlSum += sign * (clusterDiffs[cluster] ?? 0)
+	}
+	const controlDelta = controlSum / observations
+	const controlMagnitude = Math.abs(controlDelta)
+	let controlExtreme = 0
+	for (let perm = 0; perm < permutations; perm += 1) {
+		let signedSum = 0
+		for (let cluster = 0; cluster < clusters; cluster += 1) {
+			const sign = controlRandom() < 0.5 ? -1 : 1
+			signedSum += sign * (clusterDiffs[cluster] ?? 0)
+		}
+		if (Math.abs(signedSum / observations) >= controlMagnitude - 1e-12) controlExtreme += 1
+	}
+	const controlProbability = (1 + controlExtreme) / (permutations + 1)
+	return {
+		delta,
+		baseline: baselineMean,
+		candidate: candidateMean,
+		error,
+		interval: { lower, upper, level: confidence },
+		probability,
+		observations,
+		clusters,
+		control: { delta: controlDelta, probability: controlProbability, seed: controlSeed },
+	}
+}
+
+/**
+ * Executes multi-round checked self-correction, sampling and checking candidates, refitting from
+ * the pinned base, and gating each round on keep-set flips and unseen score.
+ *
+ * @remarks
+ * Validates `base`, `anchors`, `prompts`, `provenance`, `rounds`, `seed`, `keep`, and `unseen`
+ * before round 1. Every round samples candidate completions from the active model through
+ * `sample`, admits only candidates where `check` returns `true`, attaches verified local
+ * provenance, merges them with `anchors` and prior accepted checked rows, and calls `fit` with the
+ * pinned `base` digest—refusing any fitted model whose returned `base` differs with `InferError`
+ * code `BINDING`. Each fitted candidate is gated by `countFlips` plus `advanceFlipWager` (`alpha`
+ * defaults to `FLIP_WAGER_ALPHA`, `0.05`) in seeded order over `keep.expected`, optional
+ * `keep.limit`, and improvement on `unseen.score` before replacing the active model. Thrown with
+ * code `ARGUMENT` on invalid options or callback outputs, `BINDING` on base-digest drift, and
+ * `ABORT` when `signal` aborts.
+ *
+ * @typeParam TModel - The domain model handle returned by fitting from the pinned base
+ * @typeParam TLabel - The label type compared on the keep-set
+ * @param options - The pinned base, initial model, anchors, prompts, provenance, callbacks, and gates
+ * @returns The final accepted model, cumulative accepted rows, scores, and per-round audit trail
+ *
+ * @example
+ * ```ts
+ * const result = await executeCheckedCorrection(options)
+ * result.base === options.base // true
+ * ```
+ */
+export async function executeCheckedCorrection<TModel = unknown, TLabel = string>(
+	options: CorrectionOptions<TModel, TLabel>,
+): Promise<CorrectionResult<TModel>> {
+	if (!isRecord(options)) {
+		throw new InferError('The checked correction options must be a plain object.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const {
+		base,
+		initial,
+		anchors,
+		prompts,
+		provenance,
+		rounds: roundCount,
+		sample,
+		check,
+		fit,
+		keep,
+		unseen,
+		signal,
+	} = options
+	checkSignal(signal, 'The checked correction')
+	if (!isString(base) || !SHA256_PATTERN.test(base)) {
+		const rendered = isString(base) ? quoteFaultText(base) : String(base)
+		throw new InferError(
+			`The correction base digest ${rendered} must be a 64-character lowercase SHA-256 hex digest.`,
+			{ code: 'ARGUMENT' },
+		)
+	}
+	if (!isArray(anchors)) {
+		throw new InferError('The correction anchors must be an array of FinetuneRow records.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const ownedAnchors: readonly FinetuneRow[] = anchors.map((anchor, index) => {
+		if (!isFinetuneRow(anchor)) {
+			throw new InferError(`Anchor row ${index} is not a valid FinetuneRow.`, {
+				code: 'ARGUMENT',
+				context: { index },
+			})
+		}
+		checkRowProvenance(anchor.provenance)
+		return {
+			...(anchor.prompt === undefined ? {} : { prompt: anchor.prompt }),
+			...(anchor.messages === undefined
+				? {}
+				: { messages: anchor.messages.map((message) => ({ ...message })) }),
+			completion: anchor.completion,
+			...(anchor.group === undefined ? {} : { group: anchor.group }),
+			...(anchor.label === undefined ? {} : { label: anchor.label }),
+			provenance: {
+				source: anchor.provenance.source,
+				licence: anchor.provenance.licence,
+				generator: anchor.provenance.generator,
+				date: anchor.provenance.date,
+				digest: anchor.provenance.digest,
+			},
+		}
+	})
+	if (!isArray(prompts) || prompts.length === 0) {
+		throw new InferError('The correction prompts must be a non-empty array.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const ownedPrompts: readonly CorrectionPrompt[] = prompts.map((prompt, index) => {
+		if (!isCorrectionPrompt(prompt)) {
+			throw new InferError(`Correction prompt ${index} is not a valid CorrectionPrompt.`, {
+				code: 'ARGUMENT',
+				context: { index },
+			})
+		}
+		return {
+			...(prompt.prompt === undefined ? {} : { prompt: prompt.prompt }),
+			...(prompt.messages === undefined
+				? {}
+				: { messages: prompt.messages.map((message) => ({ ...message })) }),
+			...(prompt.group === undefined ? {} : { group: prompt.group }),
+			...(prompt.label === undefined ? {} : { label: prompt.label }),
+		}
+	})
+	checkRowProvenance(provenance)
+	const ownedProvenance: RowProvenance = {
+		source: provenance.source,
+		licence: provenance.licence,
+		generator: provenance.generator,
+		date: provenance.date,
+		digest: provenance.digest,
+	}
+	if (!matchesCount(roundCount, 1)) {
+		throw new InferError(`The correction rounds count is ${roundCount}; pass a positive integer.`, {
+			code: 'ARGUMENT',
+			context: { rounds: roundCount },
+		})
+	}
+	const seed = options.seed ?? CORRECTION_SEED
+	if (!isSeed(seed)) {
+		throw new InferError(`The correction seed must be an integer from 0 to ${SEED_LIMIT}.`, {
+			code: 'ARGUMENT',
+		})
+	}
+	if (!isFunction(sample) || !isFunction(check) || !isFunction(fit)) {
+		throw new InferError('The correction options must provide sample, check, and fit callbacks.', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (
+		!isRecord(keep) ||
+		!isArray(keep.expected) ||
+		keep.expected.length === 0 ||
+		!isFunction(keep.predict)
+	) {
+		throw new InferError(
+			'The correction keep gate must provide non-empty expected labels and a predict callback.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	if (
+		keep.baseline !== undefined &&
+		(!isArray(keep.baseline) || keep.baseline.length !== keep.expected.length)
+	) {
+		throw new InferError(
+			`The keep baseline length must match expected (${keep.expected.length}).`,
+			{ code: 'ARGUMENT', context: { expected: keep.expected.length } },
+		)
+	}
+	if (keep.limit !== undefined && (!isSafeInteger(keep.limit) || keep.limit < 0)) {
+		throw new InferError('The keep negative-flip limit must be a non-negative integer.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const resolvedWager = resolveFlipWagerOptions(keep.wager)
+	if (!isRecord(unseen) || !isFunction(unseen.score)) {
+		throw new InferError('The correction unseen gate must provide a score callback.', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (unseen.baseline !== undefined && !isFiniteNumber(unseen.baseline)) {
+		throw new InferError('The unseen baseline score must be a finite number.', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (unseen.margin !== undefined && !isFiniteNumber(unseen.margin)) {
+		throw new InferError('The unseen gain margin must be a finite number.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const keepExpected = [...keep.expected]
+	const keepBaseline =
+		keep.baseline !== undefined ? [...keep.baseline] : [...(await keep.predict(initial, 0, signal))]
+	if (keepBaseline.length !== keepExpected.length) {
+		throw new InferError(
+			`The baseline keep predictions returned ${keepBaseline.length} entries; expected ${keepExpected.length}.`,
+			{ code: 'ARGUMENT', context: { actual: keepBaseline.length, expected: keepExpected.length } },
+		)
+	}
+	checkSignal(signal, 'The checked correction')
+	const unseenBaseline =
+		unseen.baseline !== undefined ? unseen.baseline : await unseen.score(initial, 0, signal)
+	if (!isFiniteNumber(unseenBaseline)) {
+		throw new InferError('The unseen baseline score callback must return a finite number.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const steps: Array<{
+		readonly round: CorrectionRound<TModel>
+		readonly added: readonly FinetuneRow[]
+	}> = []
+	for (let round = 1; round <= roundCount; round += 1) {
+		checkSignal(signal, 'The checked correction')
+		const latestAccepted = steps.findLast((entry) => entry.round.accepted)
+		const activeModel = latestAccepted?.round.model ?? initial
+		const activeScore = latestAccepted?.round.score ?? unseenBaseline
+		const cumulativeRows: readonly FinetuneRow[] = [
+			...ownedAnchors,
+			...steps.flatMap((entry) => (entry.round.accepted ? entry.added : [])),
+		]
+		const sampledRaw = await sample(activeModel, ownedPrompts, round, signal)
+		checkSignal(signal, 'The checked correction')
+		if (!isArray(sampledRaw)) {
+			throw new InferError(`Round ${round} sample callback must return an array of candidates.`, {
+				code: 'ARGUMENT',
+				context: { round },
+			})
+		}
+		const candidates: readonly CorrectionCandidate[] = sampledRaw.map((candidate, position) => {
+			if (!isCorrectionCandidate(candidate) || candidate.index >= ownedPrompts.length) {
+				throw new InferError(
+					`Round ${round} candidate ${position} is malformed or references an out-of-range prompt index.`,
+					{ code: 'ARGUMENT', context: { round, position } },
+				)
+			}
+			if (candidate.provenance !== undefined) checkRowProvenance(candidate.provenance)
+			return {
+				index: candidate.index,
+				completion: candidate.completion,
+				...(candidate.provenance === undefined
+					? {}
+					: {
+							provenance: {
+								source: candidate.provenance.source,
+								licence: candidate.provenance.licence,
+								generator: candidate.provenance.generator,
+								date: candidate.provenance.date,
+								digest: candidate.provenance.digest,
+							},
+						}),
+			}
+		})
+		const checkedLog: FinetuneRow[] = []
+		for (const candidate of candidates) {
+			checkSignal(signal, 'The checked correction')
+			const prompt = ownedPrompts[candidate.index]
+			if (prompt === undefined) continue
+			const verdict = await check(candidate, prompt, round, signal)
+			if (!isBoolean(verdict)) {
+				throw new InferError(`Round ${round} check predicate must return a boolean.`, {
+					code: 'ARGUMENT',
+					context: { round, index: candidate.index },
+				})
+			}
+			if (!verdict) continue
+			checkedLog.push({
+				...(prompt.prompt === undefined ? {} : { prompt: prompt.prompt }),
+				...(prompt.messages === undefined
+					? {}
+					: { messages: prompt.messages.map((message) => ({ ...message })) }),
+				completion: candidate.completion,
+				...(prompt.group === undefined ? {} : { group: prompt.group }),
+				...(prompt.label === undefined ? {} : { label: prompt.label }),
+				provenance: candidate.provenance ?? ownedProvenance,
+			})
+		}
+		if (checkedLog.length === 0) {
+			steps.push({
+				round: {
+					round,
+					accepted: false,
+					reason: 'empty',
+					base,
+					sampled: candidates.length,
+					admitted: 0,
+					total: cumulativeRows.length,
+				},
+				added: [],
+			})
+			continue
+		}
+		const mergedRows: readonly FinetuneRow[] = [...cumulativeRows, ...checkedLog]
+		checkSignal(signal, 'The checked correction')
+		const fitted = await fit(mergedRows, base, round, signal)
+		checkSignal(signal, 'The checked correction')
+		if (!isRecord(fitted) || !Object.hasOwn(fitted, 'model') || !isString(fitted.base)) {
+			throw new InferError(
+				`Round ${round} fit callback must return a CorrectionFit carrying model and base.`,
+				{ code: 'ARGUMENT', context: { round } },
+			)
+		}
+		if (fitted.base !== base) {
+			throw new InferError(
+				`Round ${round} refitted from base ${quoteFaultText(fitted.base)}, not pinned base ${quoteFaultText(base)}.`,
+				{ code: 'BINDING', context: { round, expected: base, actual: fitted.base } },
+			)
+		}
+		const keepPredictions = await keep.predict(fitted.model, round, signal)
+		checkSignal(signal, 'The checked correction')
+		if (!isArray(keepPredictions) || keepPredictions.length !== keepExpected.length) {
+			throw new InferError(
+				`Round ${round} keep predictions must return ${keepExpected.length} entries.`,
+				{ code: 'ARGUMENT', context: { round, expected: keepExpected.length } },
+			)
+		}
+		const flips = countFlips({
+			expected: keepExpected,
+			before: keepBaseline,
+			after: keepPredictions,
+		})
+		const negativeSet = new Set<number>(flips.indexes.negative)
+		const orderRandom = seededRandom((seed + round) >>> 0)
+		const order = Array.from({ length: keepExpected.length }, (_, index) => ({
+			index,
+			key: orderRandom(),
+		}))
+			.toSorted((left, right) => left.key - right.key)
+			.map((entry) => entry.index)
+		const wager = order.reduce(
+			(current, rowIndex) => advanceFlipWager(current, negativeSet.has(rowIndex), resolvedWager),
+			FLIP_WAGER_START,
+		)
+		const score = await unseen.score(fitted.model, round, signal)
+		checkSignal(signal, 'The checked correction')
+		if (!isFiniteNumber(score)) {
+			throw new InferError(`Round ${round} unseen score callback must return a finite number.`, {
+				code: 'ARGUMENT',
+				context: { round },
+			})
+		}
+		const delta = score - activeScore
+		const unseenPassed = unseen.margin === undefined ? score > activeScore : delta >= unseen.margin
+		const reason: CorrectionReason | undefined = wager.rejected
+			? 'wager'
+			: keep.limit !== undefined && flips.negative > keep.limit
+				? 'flips'
+				: !unseenPassed
+					? 'unseen'
+					: undefined
+		const accepted = reason === undefined
+		steps.push({
+			round: {
+				round,
+				accepted,
+				...(reason === undefined ? {} : { reason }),
+				base,
+				sampled: candidates.length,
+				admitted: checkedLog.length,
+				total: mergedRows.length,
+				flips,
+				wager,
+				score,
+				delta,
+				model: fitted.model,
+			},
+			added: checkedLog,
+		})
+	}
+	const finalAccepted = steps.findLast((entry) => entry.round.accepted)
+	const finalRows: readonly FinetuneRow[] = [
+		...ownedAnchors,
+		...steps.flatMap((entry) => (entry.round.accepted ? entry.added : [])),
+	]
+	return {
+		model: finalAccepted?.round.model ?? initial,
+		base,
+		baseline: unseenBaseline,
+		score: finalAccepted?.round.score ?? unseenBaseline,
+		rows: finalRows,
+		accepted: steps.filter((entry) => entry.round.accepted).length,
+		rounds: steps.map((entry) => entry.round),
 	}
 }

@@ -1,17 +1,23 @@
 import {
+	isBootstrapOptions,
 	isByteSink,
 	isCheckpoint,
 	isCheckpointId,
 	isCheckpointMode,
 	isCheckpointTarget,
+	isCorrectionCandidate,
+	isCorrectionPrompt,
 	isFinetuneRow,
 	isFinetunerSchedule,
 	isFlipWager,
 	isFlipWagerOptions,
 	isMergeGGUFFormat,
+	isMinHashOptions,
 	isPEFTBundle,
 	isPEFTConfig,
 	isPrecisionFormat,
+	isProvenanceEntry,
+	isRowProvenance,
 	isTrainerRow,
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
@@ -515,5 +521,163 @@ describe('isFlipWager', () => {
 			},
 		})
 		expect(isFlipWager(value)).toBe(false)
+	})
+})
+
+describe('isRowProvenance', () => {
+	const validProvenance = {
+		source: 'local-finqa',
+		licence: 'CC-BY-4.0',
+		generator: 'orkestrel-local',
+		date: '2026-12-03',
+		digest: '0'.repeat(64),
+	}
+
+	it('accepts a complete provenance record and null-prototype copy', () => {
+		expect(isRowProvenance(validProvenance)).toBe(true)
+		expect(isRowProvenance(Object.assign(Object.create(null), validProvenance))).toBe(true)
+	})
+
+	it.for([
+		['a missing field', { ...validProvenance, digest: undefined }],
+		['a blank source', { ...validProvenance, source: '   ' }],
+		['an extra field', { ...validProvenance, extra: 'x' }],
+		['a non-string date', { ...validProvenance, date: 2026 }],
+		['null', null],
+	] as const)('refuses provenance with %s', ([, candidate]) => {
+		expect(isRowProvenance(candidate)).toBe(false)
+	})
+
+	it('refuses a provenance record whose accessor throws without throwing', () => {
+		const throwing = Object.defineProperty({ ...validProvenance }, 'source', {
+			enumerable: true,
+			get(): string {
+				throw new Error('read')
+			},
+		})
+		expect(isRowProvenance(throwing)).toBe(false)
+	})
+})
+
+describe('isProvenanceEntry', () => {
+	const provenance = {
+		source: 'local-finqa',
+		licence: 'CC-BY-4.0',
+		generator: 'orkestrel-local',
+		date: '2026-12-03',
+		digest: '0'.repeat(64),
+	}
+
+	it('accepts a non-negative integer index paired with valid provenance', () => {
+		expect(isProvenanceEntry({ index: 0, provenance })).toBe(true)
+		expect(isProvenanceEntry({ index: 42, provenance })).toBe(true)
+	})
+
+	it.for([
+		['negative index', { index: -1, provenance }],
+		['fractional index', { index: 1.5, provenance }],
+		['invalid provenance', { index: 0, provenance: { ...provenance, source: '' } }],
+		['extra member', { index: 0, provenance, note: 'x' }],
+		['null', null],
+	] as const)('refuses provenance entry with %s', ([, candidate]) => {
+		expect(isProvenanceEntry(candidate)).toBe(false)
+	})
+})
+
+describe('isMinHashOptions', () => {
+	it('accepts empty and populated valid MinHash options', () => {
+		expect(isMinHashOptions({})).toBe(true)
+		expect(isMinHashOptions({ shingle: 5, permutations: 64, seed: 7 })).toBe(true)
+	})
+
+	it.for([
+		['zero shingle', { shingle: 0 }],
+		['fractional permutations', { permutations: 8.5 }],
+		['negative seed', { seed: -1 }],
+		['overflow seed', { seed: 0x1_0000_0000 }],
+		['extra field', { shingle: 5, bands: 16 }],
+		['null', null],
+	] as const)('refuses MinHash options with %s', ([, candidate]) => {
+		expect(isMinHashOptions(candidate)).toBe(false)
+	})
+})
+
+describe('isBootstrapOptions', () => {
+	it('accepts empty and valid cluster bootstrap options', () => {
+		expect(isBootstrapOptions({})).toBe(true)
+		expect(
+			isBootstrapOptions({
+				groups: ['g-1', undefined, 'g-2'],
+				resamples: 500,
+				confidence: 0.95,
+				seed: 3,
+				permutations: 250,
+			}),
+		).toBe(true)
+	})
+
+	it.for([
+		['empty group string', { groups: [''] }],
+		['numeric group entry', { groups: [1] }],
+		['zero resamples', { resamples: 0 }],
+		['confidence at one', { confidence: 1 }],
+		['confidence at zero', { confidence: 0 }],
+		['NaN confidence', { confidence: Number.NaN }],
+		['negative seed', { seed: -1 }],
+		['zero permutations', { permutations: 0 }],
+		['extra member', { resamples: 10, extra: true }],
+		['null', null],
+	] as const)('refuses bootstrap options with %s', ([, candidate]) => {
+		expect(isBootstrapOptions(candidate)).toBe(false)
+	})
+})
+
+describe('isCorrectionPrompt', () => {
+	it('accepts prompt-based and message-based correction prompts with optional group and label', () => {
+		expect(isCorrectionPrompt({ prompt: 'user: Add 1 and 2.\nassistant: ' })).toBe(true)
+		expect(
+			isCorrectionPrompt({
+				messages: [{ role: 'user', content: 'Add 1 and 2.' }],
+				group: 'case-1',
+				label: 'math',
+			}),
+		).toBe(true)
+	})
+
+	it.for([
+		['neither prompt nor messages', { group: 'case-1' }],
+		['both prompt and messages', { prompt: 'hi', messages: [{ role: 'user', content: 'hi' }] }],
+		['empty messages array', { messages: [] }],
+		['empty group', { prompt: 'hi', group: '' }],
+		['empty label', { prompt: 'hi', label: '' }],
+		['extra member', { prompt: 'hi', completion: '3' }],
+		['null', null],
+	] as const)('refuses correction prompt with %s', ([, candidate]) => {
+		expect(isCorrectionPrompt(candidate)).toBe(false)
+	})
+})
+
+describe('isCorrectionCandidate', () => {
+	const provenance = {
+		source: 'local-correction',
+		licence: 'MIT',
+		generator: 'orkestrel-local',
+		date: '2026-12-03',
+		digest: '1'.repeat(64),
+	}
+
+	it('accepts candidates with valid index, completion, and optional provenance', () => {
+		expect(isCorrectionCandidate({ index: 0, completion: '3' })).toBe(true)
+		expect(isCorrectionCandidate({ index: 2, completion: '3', provenance })).toBe(true)
+	})
+
+	it.for([
+		['negative index', { index: -1, completion: '3' }],
+		['non-string completion', { index: 0, completion: 3 }],
+		['malformed provenance', { index: 0, completion: '3', provenance: { source: '' } }],
+		['extra member', { index: 0, completion: '3', score: 1 }],
+		['null', null],
+	] as const)('refuses correction candidate with %s', ([, candidate]) => {
+		expect(isCorrectionCandidate(candidate)).toBe(false)
 	})
 })

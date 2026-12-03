@@ -70,6 +70,16 @@ const FENCE_LINES: readonly string[] = Object.freeze([
 	'resolveFlipWagerOptions({ batch: 4 }).batch // 4',
 	"checkAdapterScaleEvaluation({ predictions: ['met'], score: 1 }, 1, 0.5).predictions // ['met']",
 	'early.candidates.every((candidate) => candidate.wager !== undefined) // true',
+	'isRowProvenance(localProvenance) // true',
+	'isProvenanceEntry({ index: 0, provenance: localProvenance }) // true',
+	"extractNormalizedWords('Margin grew 12.5%!') // ['margin', 'grew', '12', '5']",
+	'signature.length // 64',
+	'admitted.paired // 2',
+	'deduped.exact // 1',
+	'deduped.rows.length // 1',
+	'overlap.clean // true',
+	'bootstrap.delta // 0.75',
+	'corrected.accepted // 1',
 ])
 
 await new GuideCommand({
@@ -98,18 +108,42 @@ await new GuideCommand({
 	const { createFileSource, createNodeThreadHost } = await import('@orkestrel/infer/server')
 	const { createConversation } = await import('@orkestrel/agent')
 	const {
+		admitProvenanceRows,
 		advanceFlipWager,
+		BOOTSTRAP_CONFIDENCE,
+		BOOTSTRAP_PERMUTATIONS,
+		BOOTSTRAP_RESAMPLES,
+		BOOTSTRAP_SEED,
 		calibrateAdapter,
 		checkAdapterScaleEvaluation,
 		collectJudgmentRows,
+		computeMinHashSignature,
+		computePairedBootstrap,
+		CORRECTION_SEED,
+		deduplicateFinetuneRows,
+		executeCheckedCorrection,
+		extractNormalizedWords,
 		FLIP_WAGER_ALPHA,
 		FLIP_WAGER_BATCH,
 		FLIP_WAGER_RATE,
 		FLIP_WAGER_START,
+		isBootstrapOptions,
+		isCorrectionCandidate,
+		isCorrectionPrompt,
 		isFlipWager,
 		isFlipWagerOptions,
+		isMinHashOptions,
+		isProvenanceEntry,
+		isRowProvenance,
+		MINHASH_BANDS,
+		MINHASH_PERMUTATIONS,
+		MINHASH_SEED,
+		MINHASH_SHINGLE,
+		MINHASH_THRESHOLD,
+		OVERLAP_WINDOW,
 		readTrainerRows,
 		resolveFlipWagerOptions,
+		scanSealedOverlap,
 		selectPenalty,
 		SerialFitter,
 		ThreadFitter,
@@ -241,6 +275,93 @@ await new GuideCommand({
 				evaluate: (_scaled, held) => ({ predictions: held.map((row) => row.label) }),
 			})
 			expect(early.candidates.every((candidate) => candidate.wager !== undefined)).toBe(true)
+		})
+
+		it('runs the cleaning, overlap, paired bootstrap, and checked self-correction fence', async () => {
+			const localProvenance = {
+				source: 'finqa-local',
+				licence: 'CC-BY-4.0',
+				generator: 'orkestrel-reason-local',
+				date: '2026-12-03',
+				digest: 'a'.repeat(64),
+			}
+			expect(isRowProvenance(localProvenance)).toBe(true)
+			expect(isProvenanceEntry({ index: 0, provenance: localProvenance })).toBe(true)
+			expect(
+				isMinHashOptions({
+					shingle: MINHASH_SHINGLE,
+					permutations: MINHASH_PERMUTATIONS,
+					seed: MINHASH_SEED,
+				}),
+			).toBe(true)
+			expect(
+				isBootstrapOptions({
+					resamples: BOOTSTRAP_RESAMPLES,
+					confidence: BOOTSTRAP_CONFIDENCE,
+					permutations: BOOTSTRAP_PERMUTATIONS,
+					seed: BOOTSTRAP_SEED,
+				}),
+			).toBe(true)
+			expect(
+				isCorrectionPrompt({ prompt: 'user: Add 2 and 3.\nassistant: ', group: 'case-1' }),
+			).toBe(true)
+			expect(isCorrectionCandidate({ index: 0, completion: '5' })).toBe(true)
+
+			expect(extractNormalizedWords('Margin grew 12.5%!')).toStrictEqual([
+				'margin',
+				'grew',
+				'12',
+				'5',
+			])
+			const signature = computeMinHashSignature('Margin grew 12.5% in FY2024.')
+			expect(signature.length).toBe(64)
+
+			const admitted = admitProvenanceRows(
+				[
+					{ prompt: 'user: Compute margin.\nassistant: ', completion: '12.5%', group: 'filing-1' },
+					{ prompt: 'USER: COMPUTE MARGIN!\nASSISTANT: ', completion: '12.5%', group: 'filing-1' },
+				],
+				`${JSON.stringify({ index: 0, provenance: localProvenance })}\n${JSON.stringify({ index: 1, provenance: localProvenance })}\n`,
+			)
+			expect(admitted.paired).toBe(2)
+			const deduped = deduplicateFinetuneRows(admitted.rows, {
+				bands: MINHASH_BANDS,
+				threshold: MINHASH_THRESHOLD,
+			})
+			expect(deduped.exact).toBe(1)
+			expect(deduped.rows.length).toBe(1)
+
+			const overlap = scanSealedOverlap(
+				['twelve distinct words appear inside this clean training example row'],
+				['thirteen separate sealed words live inside a held confirmation document set here'],
+				OVERLAP_WINDOW,
+			)
+			expect(overlap.clean).toBe(true)
+
+			const bootstrap = computePairedBootstrap([0, 0, 1, 0], [1, 1, 1, 1], {
+				groups: ['g1', 'g2', 'g3', 'g4'],
+				resamples: 200,
+				permutations: 200,
+				seed: 0,
+			})
+			expect(bootstrap.delta).toBe(0.75)
+
+			const pinnedBase = 'f'.repeat(64)
+			const corrected = await executeCheckedCorrection({
+				base: pinnedBase,
+				initial: 'base',
+				anchors: deduped.rows,
+				prompts: [{ prompt: 'user: Add 2 and 3.\nassistant: ', group: 'case-1' }],
+				provenance: localProvenance,
+				rounds: 1,
+				seed: CORRECTION_SEED,
+				sample: () => [{ index: 0, completion: '5' }],
+				check: (candidate) => candidate.completion === '5',
+				fit: (_rows, base) => ({ model: 'round-1', base }),
+				keep: { expected: ['ok', 'ok'], baseline: ['ok', 'ok'], predict: () => ['ok', 'ok'] },
+				unseen: { baseline: 0.5, score: () => 0.8 },
+			})
+			expect(corrected.accepted).toBe(1)
 		})
 
 		it('runs the flagship fence and the fences that continue it', async () => {

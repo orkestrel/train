@@ -447,8 +447,6 @@ interface StudyWebGpuSession {
 			readonly targets: readonly string[]
 			readonly norms: boolean
 			readonly format: 'F32' | 'BF16' | 'Q8_0'
-			readonly stochastic?: boolean
-			readonly seed?: number
 		}
 		readonly optimizer: {
 			readonly rate: number

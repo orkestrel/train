@@ -1,18 +1,19 @@
 // Gate-first D108 probe for Step 7a item 18 (Seeded stochastic rounding in Q8_0 mergeGGUF).
 // Measures synthetic <0.5% section merge survival + zero-delta preservation, and real SmolLM2-135M
-// Q8_0 nearest vs MixHash stochastic merge recovery against an exact F32 merge baseline.
-// Run from train's root (or s7a worktree):
-//   npx tsx studies/generators/rehearseQ80.ts
+// Q8_0 nearest vs MixHash stochastic merge recovery against an exact F32 merge baseline across
+// both overall and held-out (shipment + permit) splits.
+// Build first, then run from train's root (or s7a worktree):
+//   node --experimental-strip-types studies/generators/rehearseQ80.ts
 
 import type { AdapterInterface, AdapterPair, BackboneInterface, GGUFTensor } from '@orkestrel/infer'
 import type { FinetuneRow } from '@orkestrel/train'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Browser, Page } from 'playwright'
-import type { ViteDevServer } from 'vite'
-import { createReadStream, statSync } from 'node:fs'
+import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { createServer as createHttpServer } from 'node:http'
-import { join } from 'node:path'
-import { isString, seededRandom } from '@orkestrel/contract'
+import { extname, join, resolve, sep } from 'node:path'
+import { isRecord, isString, seededRandom } from '@orkestrel/contract'
 import {
 	Adapter,
 	alignOffset,
@@ -51,10 +52,8 @@ import {
 } from '@orkestrel/train'
 import { buildFileByteSink } from '@orkestrel/train/server'
 import { chromium } from 'playwright'
-import { createServer as createViteServer } from 'vite'
-import { resolveBrowser, resolvePinnedBrowser } from '../../configs/browsers.js'
-import { resolveOllamaSmolLM2Path, TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.js'
-import { srcBrowser } from '../../vite.config.js'
+import { resolveBrowser, resolvePinnedBrowser } from '../../configs/browsers.ts'
+import { resolveOllamaSmolLM2Path, TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
 import {
 	generateStudyRecordsBundle,
 	readStudySealManifest,
@@ -69,11 +68,18 @@ const SYNTHETIC_COUNT = SYNTHETIC_BLOCKS * Q80_ELEMENTS
 const SYNTHETIC_DELTA_RATIO = 0.003
 const SYNTHETIC_SEEDS = 8
 const PRUNE_RECOVERY_FLOOR = 0.95
+const MIME_TYPES: Readonly<Record<string, string>> = {
+	'.js': 'text/javascript; charset=utf-8',
+	'.mjs': 'text/javascript; charset=utf-8',
+	'.json': 'application/json; charset=utf-8',
+	'.html': 'text/html; charset=utf-8',
+	'.wasm': 'application/wasm',
+}
 
-const REHEARSE_GPU_HTML = `<!doctype html><html><body><script type="module">
+const REHEARSE_GPU_SCRIPT = `
 import * as learn from '@orkestrel/infer'
 import * as learnBrowser from '@orkestrel/infer/browser'
-import * as train from '@src/core'
+import * as train from '@orkestrel/train'
 
 function encodeBase64(bytes) {
 	const chunkSize = 0x8000
@@ -122,7 +128,7 @@ globalThis.runRehearseFit = async (req) => {
 	}
 }
 globalThis.rehearseReady = true
-</script></body></html>`
+`
 
 function encodeQ80Stochastic(
 	values: Float32Array,
@@ -150,15 +156,18 @@ function encodeQ80Stochastic(
 		scratch[0] = rawScale > 65_504 ? 65_504 : rawScale
 		const dBits = narrowHalf(scratchBits[0] ?? 0)
 		const halfScale = widenHalf(dBits)
-		const inverse = halfScale === 0 ? 0 : Math.fround(1 / halfScale)
 		const outOffset = block * Q80_BYTES
 		view.setUint16(outOffset, dBits, true)
 		for (let index = 0; index < Q80_ELEMENTS; index += 1) {
 			const value = values[valueOffset + index] ?? 0
-			const scaled = inverse === 0 ? 0 : Math.fround(value * inverse)
-			if (inverse === 0 || scaled === 0 || Number.isInteger(scaled)) {
-				const exact = Math.max(-128, Math.min(127, scaled))
-				view.setInt8(outOffset + 2 + index, exact)
+			const scaled = halfScale === 0 ? 0 : value / halfScale
+			const nearest = Math.max(-128, Math.min(127, Math.round(scaled)))
+			if (
+				halfScale === 0 ||
+				scaled === 0 ||
+				Math.fround(nearest * halfScale) === Math.fround(value)
+			) {
+				view.setInt8(outOffset + 2 + index, nearest)
 			} else {
 				const low = Math.floor(scaled)
 				const frac = scaled - low
@@ -261,87 +270,154 @@ function measureSyntheticSurvival(): {
 	}
 }
 
+function resolveStudyImportMap(): Readonly<Record<string, string>> {
+	const entries: Array<[string, string]> = [
+		['@orkestrel/train', '/dist/src/core/index.js'],
+		['@orkestrel/train/browser', '/dist/src/browser/index.js'],
+		['@orkestrel/train/server', '/dist/src/server/index.js'],
+	]
+	const scopeRoot = join(TRAIN_WORKSPACE_ROOT, 'node_modules', '@orkestrel')
+	if (existsSync(scopeRoot)) {
+		for (const name of readdirSync(scopeRoot)) {
+			if (name === 'train') continue
+			try {
+				const manifest: unknown = JSON.parse(
+					readFileSync(join(scopeRoot, name, 'package.json'), 'utf8'),
+				)
+				const exported = isRecord(manifest) ? manifest['exports'] : undefined
+				if (!isRecord(exported)) continue
+				for (const [subpath, entry] of Object.entries(exported)) {
+					if (!subpath.startsWith('.')) continue
+					const imported = isRecord(entry) ? entry['import'] : entry
+					const target = isRecord(imported) ? imported['default'] : imported
+					if (typeof target !== 'string' || !target.endsWith('.js')) continue
+					const specifier =
+						subpath === '.' ? `@orkestrel/${name}` : `@orkestrel/${name}/${subpath.slice(2)}`
+					entries.push([
+						specifier,
+						`/node_modules/@orkestrel/${name}/${target.replace(/^\.\//, '')}`,
+					])
+				}
+			} catch {
+				continue
+			}
+		}
+	}
+	return Object.fromEntries(entries)
+}
+
+function serveModelRange(
+	modelPath: string,
+	request: IncomingMessage,
+	response: ServerResponse,
+): void {
+	const size = statSync(modelPath).size
+	const range = request.headers.range
+	const match = range === undefined ? null : /^bytes=(\d+)-(\d*)$/.exec(range)
+	if (match === null) {
+		response.writeHead(200, {
+			'content-type': 'application/octet-stream',
+			'content-length': size,
+			'accept-ranges': 'bytes',
+		})
+		if (request.method === 'HEAD') response.end()
+		else createReadStream(modelPath).pipe(response)
+		return
+	}
+	const start = Number(match[1])
+	const end =
+		match[2] === '' || match[2] === undefined ? size - 1 : Math.min(Number(match[2]), size - 1)
+	response.writeHead(206, {
+		'content-type': 'application/octet-stream',
+		'content-length': end - start + 1,
+		'content-range': `bytes ${start}-${end}/${size}`,
+		'accept-ranges': 'bytes',
+	})
+	if (request.method === 'HEAD') response.end()
+	else createReadStream(modelPath, { start, end }).pipe(response)
+}
+
+function serveRehearseRequest(
+	modelPath: string,
+	pageHtml: string,
+	request: IncomingMessage,
+	response: ServerResponse,
+): void {
+	const reqPath = decodeURIComponent((request.url ?? '/').split('?')[0] ?? '/')
+	if (reqPath === '/' || reqPath === '/index.html') {
+		response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+		response.end(pageHtml)
+		return
+	}
+	if (reqPath === '/smollm2.gguf') {
+		serveModelRange(modelPath, request, response)
+		return
+	}
+	const file = resolve(TRAIN_WORKSPACE_ROOT, `.${reqPath}`)
+	const allowed = [
+		resolve(TRAIN_WORKSPACE_ROOT, 'dist'),
+		resolve(TRAIN_WORKSPACE_ROOT, 'node_modules'),
+	].some((root) => file.startsWith(root + sep))
+	if (!allowed || !existsSync(file) || !statSync(file).isFile()) {
+		response.statusCode = 404
+		response.end('not found')
+		return
+	}
+	response.writeHead(200, {
+		'content-type': MIME_TYPES[extname(file)] ?? 'application/octet-stream',
+	})
+	createReadStream(file).pipe(response)
+}
+
 async function runWebGpuAdapterFit(
 	smollm2Path: string,
 	rows: readonly FinetuneRow[],
 	seed: number,
 ): Promise<Uint8Array<ArrayBuffer>> {
-	const fileServer = createHttpServer((req, res) => {
-		if (req.url !== '/smollm2.gguf') {
-			res.statusCode = 404
-			res.end('not found')
-			return
-		}
-		res.writeHead(200, {
-			'content-type': 'application/octet-stream',
-			'content-length': statSync(smollm2Path).size,
-			'access-control-allow-origin': '*',
-		})
-		createReadStream(smollm2Path).pipe(res)
-	})
-	await new Promise<void>((ready) => fileServer.listen(0, '127.0.0.1', () => ready()))
-	const address = fileServer.address()
-	if (address === null || typeof address === 'string') {
-		fileServer.close()
-		throw new Error('Failed to bind local GGUF file server.')
-	}
-	const modelUrl = `http://127.0.0.1:${address.port}/smollm2.gguf`
-	const project = srcBrowser()
-	const vite: ViteDevServer = await createViteServer({
-		configFile: false,
-		root: TRAIN_WORKSPACE_ROOT,
-		...(project.resolve === undefined ? {} : { resolve: project.resolve }),
-		optimizeDeps: { ...(project.optimizeDeps ?? {}), noDiscovery: true },
-		publicDir: false,
-		cacheDir: join(TRAIN_WORKSPACE_ROOT, 'tmp/rehearse-vite'),
-		logLevel: 'error',
-		plugins: [
-			{
-				name: 'rehearse-q80-html',
-				configureServer(server) {
-					server.middlewares.use((req, res, next) => {
-						if (req.url === '/' || req.url === '/index.html') {
-							server.transformIndexHtml(req.url, REHEARSE_GPU_HTML).then((html) => {
-								res.setHeader('content-type', 'text/html; charset=utf-8')
-								res.end(html)
-							}, next)
-							return
-						}
-						next()
-					})
-				},
-			},
-		],
-		server: {
-			host: '127.0.0.1',
-			port: 0,
-			fs: { allow: [TRAIN_WORKSPACE_ROOT] },
-			hmr: false,
-			watch: null,
-		},
-	})
-	await vite.listen()
-	const viteOrigin = (vite.resolvedUrls?.local[0] ?? '').replace(/\/$/u, '')
-	const launchOpts = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
-	const browser: Browser = await chromium.launch({
-		headless: true,
-		...(launchOpts.launchOptions ?? {}),
-		args: ['--force_high_performance_gpu'],
+	const importMap = JSON.stringify({ imports: resolveStudyImportMap() })
+	const pageHtml = `<!doctype html><html><head><script type="importmap">${importMap}</script></head><body><script type="module">${REHEARSE_GPU_SCRIPT}</script></body></html>`
+	const server = createHttpServer((req, res) =>
+		serveRehearseRequest(smollm2Path, pageHtml, req, res),
+	)
+	await new Promise<void>((ready, fail) => {
+		server.once('error', fail)
+		server.listen(0, '127.0.0.1', () => ready())
 	})
 	try {
-		const page: Page = await browser.newPage()
-		await page.goto(`${viteOrigin}/`, { waitUntil: 'load' })
-		await page.waitForFunction('globalThis.rehearseReady === true', undefined, { timeout: 60_000 })
-		const encoded: unknown = await page.evaluate(
-			`globalThis.runRehearseFit(${JSON.stringify({ url: modelUrl, rows, seed })})`,
-		)
-		if (!isString(encoded)) throw new Error('Expected base64 adapter bytes from WebGPU fit.')
-		const raw = Buffer.from(encoded, 'base64')
-		return new Uint8Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
+		const address = server.address()
+		if (address === null || typeof address === 'string') {
+			throw new Error('Failed to bind local rehearse server.')
+		}
+		const origin = `http://127.0.0.1:${address.port}`
+		const launchOpts = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
+		const existingArgs = launchOpts.launchOptions?.args ?? []
+		const browser: Browser = await chromium.launch({
+			headless: true,
+			...(launchOpts.launchOptions ?? {}),
+			args: [
+				...existingArgs,
+				'--force_high_performance_gpu',
+				'--enable-unsafe-webgpu',
+				'--enable-features=WebGPU',
+			],
+		})
+		try {
+			const page: Page = await browser.newPage()
+			await page.goto(`${origin}/`, { waitUntil: 'load' })
+			await page.waitForFunction('globalThis.rehearseReady === true', undefined, {
+				timeout: 60_000,
+			})
+			const encoded: unknown = await page.evaluate(
+				`globalThis.runRehearseFit(${JSON.stringify({ url: `${origin}/smollm2.gguf`, rows, seed })})`,
+			)
+			if (!isString(encoded)) throw new Error('Expected base64 adapter bytes from WebGPU fit.')
+			const raw = Buffer.from(encoded, 'base64')
+			return new Uint8Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
+		} finally {
+			await browser.close()
+		}
 	} finally {
-		await browser.close()
-		await vite.close()
-		fileServer.close()
+		server.close()
 	}
 }
 
@@ -537,21 +613,26 @@ async function measureRealSmolLM2(
 		const adapterBytes = await runWebGpuAdapterFit(smollm2Path, trainRows, seal.seed)
 		const trainedAdapter = new Adapter(await readAdapter(new MemorySource(adapterBytes)))
 
-		const evalSet = [
-			...slice.verdict.slice(0, 12).map((v) => ({ prompt: v.prompt, target: ` ${v.expected}` })),
+		const overallSet = [
+			...slice.verdict.map((v) => ({ prompt: v.prompt, target: ` ${v.expected}` })),
 			...slice.prompts.slice(0, 8).map((p) => ({ prompt: p.prompt, target: p.target })),
 		]
+		const heldOutSet = slice.verdict
+			.filter((v) => v.domain === 'shipment' || v.domain === 'permit')
+			.map((v) => ({ prompt: v.prompt, target: ` ${v.expected}` }))
 
-		const baseScore = await scoreGGUFFile(smollm2Path, evalSet)
+		const baseOverall = await scoreGGUFFile(smollm2Path, overallSet)
+		const baseHeldOut = await scoreGGUFFile(smollm2Path, heldOutSet)
 
 		const regimes: ReadonlyArray<{ readonly name: string; readonly scale: number }> = [
 			{ name: 'full', scale: 1 },
 			{ name: 'attenuated_0.05x', scale: 0.05 },
 		]
 		const realResults: Record<string, unknown> = {
-			baseMeanNLL: baseScore.meanNLL,
-			baseExact: baseScore.exact,
-			evalCount: evalSet.length,
+			baseOverall,
+			baseHeldOut,
+			overallCount: overallSet.length,
+			heldOutCount: heldOutSet.length,
 		}
 
 		for (const regime of regimes) {
@@ -587,53 +668,66 @@ async function measureRealSmolLM2(
 				}),
 			)
 
-			const f32Score = await scoreGGUFFile(f32Path, evalSet)
-			const nearScore = await scoreGGUFFile(q80NearPath, evalSet)
-			const srScore = await scoreGGUFFile(q80SrPath, evalSet)
-
-			const gainF32 = baseScore.meanNLL - f32Score.meanNLL
-			const gainNear = baseScore.meanNLL - nearScore.meanNLL
-			const gainSr = baseScore.meanNLL - srScore.meanNLL
-			const nearestRecovery = gainF32 > 0 ? gainNear / gainF32 : Number.NaN
-			const srRecovery = gainF32 > 0 ? gainSr / gainF32 : Number.NaN
+			const scoreSplit = async (
+				splitSet: ReadonlyArray<{ readonly prompt: string; readonly target: string }>,
+				baseScore: { readonly meanNLL: number; readonly exact: number },
+			) => {
+				const f32Score = await scoreGGUFFile(f32Path, splitSet)
+				const nearScore = await scoreGGUFFile(q80NearPath, splitSet)
+				const srScore = await scoreGGUFFile(q80SrPath, splitSet)
+				const gainF32 = baseScore.meanNLL - f32Score.meanNLL
+				const gainNear = baseScore.meanNLL - nearScore.meanNLL
+				const gainSr = baseScore.meanNLL - srScore.meanNLL
+				return {
+					f32MeanNLL: f32Score.meanNLL,
+					f32Exact: f32Score.exact,
+					q80NearestMeanNLL: nearScore.meanNLL,
+					q80NearestExact: nearScore.exact,
+					q80SrMeanNLL: srScore.meanNLL,
+					q80SrExact: srScore.exact,
+					gainF32,
+					gainNear,
+					gainSr,
+					nearestRecovery: gainF32 > 0 ? gainNear / gainF32 : Number.NaN,
+					srRecovery: gainF32 > 0 ? gainSr / gainF32 : Number.NaN,
+					nearestLowerNLLThanF32: nearScore.meanNLL <= f32Score.meanNLL,
+				}
+			}
 
 			realResults[regime.name] = {
-				f32MeanNLL: f32Score.meanNLL,
-				f32Exact: f32Score.exact,
-				q80NearestMeanNLL: nearScore.meanNLL,
-				q80NearestExact: nearScore.exact,
-				q80SrMeanNLL: srScore.meanNLL,
-				q80SrExact: srScore.exact,
-				gainF32,
-				gainNear,
-				gainSr,
-				nearestRecovery,
-				srRecovery,
+				overall: await scoreSplit(overallSet, baseOverall),
+				heldOut: await scoreSplit(heldOutSet, baseHeldOut),
 			}
 		}
 
 		const fullStats = realResults['full']
-		const fullRecovery =
-			typeof fullStats === 'object' &&
-			fullStats !== null &&
-			'nearestRecovery' in fullStats &&
-			typeof fullStats.nearestRecovery === 'number'
-				? fullStats.nearestRecovery
+		const fullOverall =
+			isRecord(fullStats) && isRecord(fullStats['overall']) ? fullStats['overall'] : {}
+		const fullHeld =
+			isRecord(fullStats) && isRecord(fullStats['heldOut']) ? fullStats['heldOut'] : {}
+		const fullOverallRec =
+			typeof fullOverall['nearestRecovery'] === 'number'
+				? fullOverall['nearestRecovery']
 				: Number.NaN
-		const fullSrRecovery =
-			typeof fullStats === 'object' &&
-			fullStats !== null &&
-			'srRecovery' in fullStats &&
-			typeof fullStats.srRecovery === 'number'
-				? fullStats.srRecovery
-				: Number.NaN
+		const fullHeldRec =
+			typeof fullHeld['nearestRecovery'] === 'number' ? fullHeld['nearestRecovery'] : Number.NaN
+		const fullSrRec =
+			typeof fullOverall['srRecovery'] === 'number' ? fullOverall['srRecovery'] : Number.NaN
+		const fullGainF32 =
+			typeof fullOverall['gainF32'] === 'number' ? fullOverall['gainF32'] : Number.NaN
+		const heldGainF32 = typeof fullHeld['gainF32'] === 'number' ? fullHeld['gainF32'] : Number.NaN
 
 		const verdict =
-			fullRecovery >= PRUNE_RECOVERY_FLOOR
-				? 'PRUNE'
-				: fullSrRecovery > fullRecovery
-					? 'GO'
-					: 'AMBIGUOUS'
+			!Number.isFinite(fullOverallRec) ||
+			!Number.isFinite(fullHeldRec) ||
+			fullGainF32 <= 0 ||
+			heldGainF32 <= 0
+				? 'INVALID_GAIN'
+				: fullOverallRec >= PRUNE_RECOVERY_FLOOR && fullHeldRec >= PRUNE_RECOVERY_FLOOR
+					? 'PRUNE'
+					: fullSrRec > fullOverallRec
+						? 'GO'
+						: 'AMBIGUOUS'
 
 		console.log(
 			JSON.stringify(

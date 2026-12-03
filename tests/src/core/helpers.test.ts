@@ -31,6 +31,7 @@ import {
 	readGGUFHeader,
 	readSafetensors,
 	SECTION_KEYS,
+	SEED_LIMIT,
 	stepAdamW,
 	UTF8_ENCODER,
 	widenTensor,
@@ -157,6 +158,7 @@ import { describe, expect, it } from 'vitest'
 import {
 	buildFinetuneRows,
 	buildFitFixture,
+	buildOptionsWithRawSection,
 	buildJudgment,
 	buildQ80TinyBase,
 	buildSampleAdapter,
@@ -178,10 +180,12 @@ import {
 	createKernelBackwardHandle,
 	createSingleReadSection,
 	createTableBackbone,
+	createThrowingArrayProxy,
 	extractCode,
 	FINETUNE_LOCAL_PROVENANCE,
 	FIT_CASES,
 	FIT_CONTROL_CASE,
+	HOSTILE_TO_STRING_VALUE,
 	iterateChunks,
 	JUDGMENT_CASES,
 	NOUL_QUESTION,
@@ -5011,51 +5015,211 @@ describe('Finetuner helpers and traceSections', () => {
 		}
 	})
 
-	it('validates and single-read snapshots section stochastic and seed options in resolveFinetunerSettings', async () => {
+	it('validates and single-read snapshots section options strictly in resolveFinetunerSettings', async () => {
 		const handle = await createKernelBackwardHandle(buildTinyBase())
 		try {
 			const rows = buildFinetuneRows(4)
-			const singleRead = resolveFinetunerSettings({
-				mode: 'section',
+			const baseRequest = {
+				mode: 'section' as const,
 				backward: handle.backward,
 				tokenizer: handle.tokenizer,
 				architecture: handle.architecture,
 				base: handle.base,
 				rows,
+			}
+
+			const singleRead = resolveFinetunerSettings({
+				...baseRequest,
 				section: createSingleReadSection(),
 			})
-			expect(singleRead.section?.stochastic).toBe(true)
-			expect(singleRead.section?.seed).toBe(7)
+			expect(singleRead.section).toStrictEqual({
+				blocks: 1,
+				interval: 2,
+				targets: ['ffn_down'],
+				layers: [0],
+				norms: false,
+				format: 'BF16',
+				stochastic: true,
+				seed: 7,
+			})
 
-			const badSection: FinetunerSectionOptions = { format: 'BF16' }
-			Reflect.set(badSection, 'stochastic', 'yes')
-			const badStochastic = captureError(() =>
-				resolveFinetunerSettings({
-					mode: 'section',
-					backward: handle.backward,
-					tokenizer: handle.tokenizer,
-					architecture: handle.architecture,
-					base: handle.base,
-					rows,
-					section: badSection,
-				}),
-			)
-			expect(isInferError(badStochastic) && badStochastic.code).toBe('ARGUMENT')
-
-			for (const badSeed of [-1, 1.5, 0x1_0000_0000]) {
+			const badSections: readonly unknown[] = [null, 123, ['ffn_down'], 'BF16']
+			for (const badSection of badSections) {
 				const err = captureError(() =>
-					resolveFinetunerSettings({
-						mode: 'section',
-						backward: handle.backward,
-						tokenizer: handle.tokenizer,
-						architecture: handle.architecture,
-						base: handle.base,
-						rows,
-						section: { format: 'BF16', stochastic: true, seed: badSeed },
-					}),
+					resolveFinetunerSettings(buildOptionsWithRawSection(baseRequest, badSection)),
 				)
 				expect(isInferError(err) && err.code).toBe('ARGUMENT')
+				expect(err instanceof Error ? err.message : '').toBe(
+					'The section options must be a plain object.',
+				)
 			}
+
+			const extraSection: FinetunerSectionOptions = { format: 'BF16' }
+			Reflect.set(extraSection, 'unknownKey', 1)
+			const extraErr = captureError(() =>
+				resolveFinetunerSettings({ ...baseRequest, section: extraSection }),
+			)
+			expect(isInferError(extraErr) && extraErr.code).toBe('ARGUMENT')
+			expect(extraErr instanceof Error ? extraErr.message : '').toContain('is not recognized')
+
+			const throwingGetter: FinetunerSectionOptions = { format: 'BF16' }
+			Object.defineProperty(throwingGetter, 'stochastic', {
+				enumerable: true,
+				get() {
+					throw new Error('hostile getter')
+				},
+			})
+			const getterErr = captureError(() =>
+				resolveFinetunerSettings({ ...baseRequest, section: throwingGetter }),
+			)
+			expect(isInferError(getterErr) && getterErr.code).toBe('ARGUMENT')
+			expect(getterErr instanceof Error ? getterErr.message : '').toBe(
+				'A section option threw while being read.',
+			)
+
+			const hostileProxy = new Proxy(
+				{ format: 'BF16' },
+				{
+					get(_target, prop) {
+						throw new Error(`proxy trap ${String(prop)}`)
+					},
+				},
+			)
+			const proxyErr = captureError(() =>
+				resolveFinetunerSettings(buildOptionsWithRawSection(baseRequest, hostileProxy)),
+			)
+			expect(isInferError(proxyErr) && proxyErr.code).toBe('ARGUMENT')
+			expect(proxyErr instanceof Error ? proxyErr.message : '').toBe(
+				'A section option threw while being read.',
+			)
+
+			const badFlags: readonly unknown[] = ['yes', 1, null]
+			for (const badNorms of badFlags) {
+				const sectionWithBadNorms: FinetunerSectionOptions = { format: 'BF16' }
+				Reflect.set(sectionWithBadNorms, 'norms', badNorms)
+				const err = captureError(() =>
+					resolveFinetunerSettings({ ...baseRequest, section: sectionWithBadNorms }),
+				)
+				expect(isInferError(err) && err.code).toBe('ARGUMENT')
+				expect(err instanceof Error ? err.message : '').toBe(
+					'The section norms flag must be a boolean.',
+				)
+			}
+
+			for (const badStochastic of badFlags) {
+				const badSection: FinetunerSectionOptions = { format: 'BF16' }
+				Reflect.set(badSection, 'stochastic', badStochastic)
+				const badErr = captureError(() =>
+					resolveFinetunerSettings({ ...baseRequest, section: badSection }),
+				)
+				expect(isInferError(badErr) && badErr.code).toBe('ARGUMENT')
+				expect(badErr instanceof Error ? badErr.message : '').toBe(
+					'The section stochastic flag must be a boolean.',
+				)
+			}
+
+			const falseStochastic = resolveFinetunerSettings({
+				...baseRequest,
+				section: { format: 'BF16', stochastic: false, seed: 0 },
+			})
+			expect(falseStochastic.section?.stochastic).toBe(false)
+			expect(falseStochastic.section?.seed).toBe(0)
+
+			const maxSeedResolved = resolveFinetunerSettings({
+				...baseRequest,
+				section: { format: 'BF16', stochastic: true, seed: SEED_LIMIT },
+			})
+			expect(maxSeedResolved.section?.seed).toBe(SEED_LIMIT)
+
+			const nullProtoSeed: unknown = Object.create(null)
+			const badSeeds: readonly unknown[] = [
+				-1,
+				1.5,
+				SEED_LIMIT + 1,
+				Number.NaN,
+				Number.POSITIVE_INFINITY,
+				nullProtoSeed,
+				HOSTILE_TO_STRING_VALUE,
+			]
+			for (const badSeed of badSeeds) {
+				const seedSection: FinetunerSectionOptions = { format: 'BF16', stochastic: true }
+				Reflect.set(seedSection, 'seed', badSeed)
+				const err = captureError(() =>
+					resolveFinetunerSettings({ ...baseRequest, section: seedSection }),
+				)
+				expect(isInferError(err) && err.code).toBe('ARGUMENT')
+				expect(err instanceof Error ? err.message : '').toContain('The section dither seed')
+				expect(isInferError(err) ? err.context?.['seed'] : undefined).toBe(
+					typeof badSeed === 'number' ? badSeed : undefined,
+				)
+			}
+
+			const badTargetsSection: FinetunerSectionOptions = { format: 'BF16' }
+			Reflect.set(badTargetsSection, 'targets', 'ffn_down')
+			const targetsErr = captureError(() =>
+				resolveFinetunerSettings({ ...baseRequest, section: badTargetsSection }),
+			)
+			expect(isInferError(targetsErr) && targetsErr.code).toBe('ARGUMENT')
+			expect(targetsErr instanceof Error ? targetsErr.message : '').toBe(
+				'The section targets must be an array.',
+			)
+
+			const badLayersSection: FinetunerSectionOptions = { format: 'BF16' }
+			Reflect.set(badLayersSection, 'layers', 0)
+			const layersErr = captureError(() =>
+				resolveFinetunerSettings({ ...baseRequest, section: badLayersSection }),
+			)
+			expect(isInferError(layersErr) && layersErr.code).toBe('ARGUMENT')
+			expect(layersErr instanceof Error ? layersErr.message : '').toBe(
+				'The section layers must be an array.',
+			)
+
+			const targetsProxySection: FinetunerSectionOptions = { format: 'BF16' }
+			Reflect.set(
+				targetsProxySection,
+				'targets',
+				createThrowingArrayProxy(['ffn_down'], 'targets proxy throw'),
+			)
+			const targetsProxyErr = captureError(() =>
+				resolveFinetunerSettings({ ...baseRequest, section: targetsProxySection }),
+			)
+			expect(isInferError(targetsProxyErr) && targetsProxyErr.code).toBe('ARGUMENT')
+			expect(targetsProxyErr instanceof Error ? targetsProxyErr.message : '').toBe(
+				'The section targets threw while being read.',
+			)
+
+			const layersProxySection: FinetunerSectionOptions = { format: 'BF16' }
+			Reflect.set(layersProxySection, 'layers', createThrowingArrayProxy([0], 'layers proxy throw'))
+			const layersProxyErr = captureError(() =>
+				resolveFinetunerSettings({ ...baseRequest, section: layersProxySection }),
+			)
+			expect(isInferError(layersProxyErr) && layersProxyErr.code).toBe('ARGUMENT')
+			expect(layersProxyErr instanceof Error ? layersProxyErr.message : '').toBe(
+				'The section layers threw while being read.',
+			)
+
+			const callerTargets: Array<'ffn_down' | 'ffn_up'> = ['ffn_down']
+			const callerLayers = [0]
+			const undefinedSection: FinetunerSectionOptions = {
+				format: 'BF16',
+				targets: callerTargets,
+				layers: callerLayers,
+			}
+			Reflect.set(undefinedSection, 'blocks', undefined)
+			Reflect.set(undefinedSection, 'interval', undefined)
+			Reflect.set(undefinedSection, 'norms', undefined)
+			Reflect.set(undefinedSection, 'stochastic', undefined)
+			Reflect.set(undefinedSection, 'seed', undefined)
+			const isolated = resolveFinetunerSettings({ ...baseRequest, section: undefinedSection })
+			callerTargets.push('ffn_up')
+			callerLayers.push(1)
+			expect(isolated.section?.targets).toStrictEqual(['ffn_down'])
+			expect(isolated.section?.layers).toStrictEqual([0])
+			expect(isolated.section !== undefined && 'blocks' in isolated.section).toBe(false)
+			expect(isolated.section !== undefined && 'interval' in isolated.section).toBe(false)
+			expect(isolated.section !== undefined && 'norms' in isolated.section).toBe(false)
+			expect(isolated.section !== undefined && 'stochastic' in isolated.section).toBe(false)
+			expect(isolated.section !== undefined && 'seed' in isolated.section).toBe(false)
 		} finally {
 			await handle.destroy()
 		}

@@ -66,15 +66,20 @@ Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step
   **Ruling (D108, 2026-12-03):** `FinetunerSectionOptions` forwards `#33`'s opt-in `stochastic?: boolean` and
   `seed?: number` (default `stochastic: false`) with single-read validation into `TrainPlan.section`. The
   **`Q8_0` `mergeGGUF` SR half is PRUNED** on empirical evidence from `studies/generators/rehearseQ80.ts`: on real
-  `SmolLM2-135M` full-scale merge (`evalCount = 20`), deterministic nearest already recovers `1.5635 >= 0.95` of
-  `F32` NLL gain (`1.7479` vs `1.1179`, `13/20` exact), while synthetic `0.3%` updates (`zeroDeltaChangedBytes = 0`,
-  single-seed `0.9840` vs nearest `0.0580`) and attenuated `0.05x` merges (`0.8579` vs `0.0516`) confirm the
-  mechanism for sub-LSB regimes; `encodeQ80Values` and `mergeGGUF` remain unchanged. On the live
-  `SmolLM2-135M` `BF16` LISA re-read (`stochastic: true, seed: seal.seed`, 24 steps / 2 rotations), the fit
-  measured `sliceReword: 0.540575`, `shipReword: 0.589255`, `promptsExact: 13/16`, `permitNeg: 0` (vs LoRA
-  `0.768477`, `16/16` and deterministic RNE `0.603`, `13/16`), confirming few-rotation LISA suffers dither
-  variance rather than underflow and leaving a gap against LoRA — **Track B importance-sampled LISA is marked
-  triggered** (held in Track B until scheduled).
+  `SmolLM2-135M` full-scale merge (`overallCount = 28`, `heldOutCount = 8` on `shipment` + `permit`), deterministic
+  nearest already achieves lower NLL than `F32` on both splits (`overall` `nearestRecovery = 1.5964`, `1.8713` vs
+  `2.6106` over base `3.8504`, `17/28` exact; `heldOut` `nearestRecovery = 1.6557`, `2.5589` vs `3.5716` over base
+  `5.1160`, `4/8` exact; both `>= 0.95`, `verdict: PRUNE`), while synthetic `0.3%` updates (`zeroDeltaChangedBytes = 0`,
+  single-seed `0.9840` vs nearest `0.0580`) and attenuated `0.05x` merges (`overall` SR `0.9194` vs nearest `0.0216`;
+  `heldOut` SR `0.8897` vs nearest `-0.0330`) confirm the mechanism for sub-LSB regimes; `encodeQ80Values` and
+  `mergeGGUF` remain unchanged. On the live `SmolLM2-135M` `BF16` LISA re-read in `studies/generators/rehearseLisa.ts`
+  (24 steps / 2 rotations, `seed: seal.seed`), the baseline read `sliceReword: 0.285226`, `shipReword: 0.269477`,
+  `promptsExact: 13/16`, deterministic `rne` read `sliceReword: 0.590492`, `shipReword: 0.602991`,
+  `promptsExact: 13/16`, `permitNeg: 0`, and MixHash `stochastic: true` measured `sliceReword: 0.540575`,
+  `shipReword: 0.589255`, `promptsExact: 13/16`, `permitNeg: 0` (`verdict: TRIGGER_TRACK_B`, missing `>= 0.650`
+  reword and `>= 15/16` prompts), confirming few-rotation LISA suffers dither variance rather than underflow and
+  leaving a gap against LoRA — **Track B importance-sampled LISA is marked triggered** (held in Track B until
+  scheduled).
 - **19.** **Uncancelled Empirical-Fisher `traceSections`** (Step 7a, `1.5 to 2 hours`): accumulate per-example
   squared gradient norms `F = sum_i ||g_i||_2^2` alongside `M = ||sum_i g_i||_2^2` and coherence `M / (N * F)`
   in `[0, 1]` inside `traceSections`, eliminating opposite-polarity cancellation with zero stored gradients.

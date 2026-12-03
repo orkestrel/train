@@ -828,12 +828,19 @@ describe('Finetuner', () => {
 		}
 	})
 
-	it('forwards section stochastic and seed through Finetuner and reproduces BF16 LISA runs deterministically by seed', async () => {
+	it('forwards section stochastic and seed through Finetuner and isolates RNE default vs seeded BF16 LISA', async () => {
 		const baseBytes = buildSeededTinyBase(CONVERGENCE_LLAMA)
-		const handleA = await createKernelBackwardHandle(baseBytes)
-		const handleB = await createKernelBackwardHandle(baseBytes)
-		const handleC = await createKernelBackwardHandle(baseBytes)
+		const handles: Array<Awaited<ReturnType<typeof createKernelBackwardHandle>>> = []
 		try {
+			for (let index = 0; index < 6; index += 1) {
+				handles.push(await createKernelBackwardHandle(baseBytes))
+			}
+			const handleA = requireValue(handles[0])
+			const handleB = requireValue(handles[1])
+			const handleC = requireValue(handles[2])
+			const handleD = requireValue(handles[3])
+			const handleE = requireValue(handles[4])
+			const handleF = requireValue(handles[5])
 			const plansA = createRecorder<readonly [TrainPlan]>()
 			const rows = buildFinetuneRows(4)
 			const runA = await new Finetuner({
@@ -905,15 +912,75 @@ describe('Finetuner', () => {
 				loop: { epochs: 4, batch: 2, steps: 4, seed: 59 },
 			}).execute()
 
+			const runDefault = await new Finetuner({
+				mode: 'section',
+				backward: handleD.backward,
+				tokenizer: handleD.tokenizer,
+				architecture: handleD.architecture,
+				base: handleD.base,
+				rows,
+				section: {
+					blocks: 1,
+					interval: 2,
+					targets: ['ffn_down'],
+					format: 'BF16',
+					seed: 7,
+				},
+				optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 4, batch: 2, steps: 4, seed: 59 },
+			}).execute()
+
+			const runFalse = await new Finetuner({
+				mode: 'section',
+				backward: handleE.backward,
+				tokenizer: handleE.tokenizer,
+				architecture: handleE.architecture,
+				base: handleE.base,
+				rows,
+				section: {
+					blocks: 1,
+					interval: 2,
+					targets: ['ffn_down'],
+					format: 'BF16',
+					stochastic: false,
+					seed: 19,
+				},
+				optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 4, batch: 2, steps: 4, seed: 59 },
+			}).execute()
+
+			const mutableTargets: Array<'ffn_down' | 'ffn_up'> = ['ffn_down']
+			const isolatedFinetuner = new Finetuner({
+				mode: 'section',
+				backward: handleF.backward,
+				tokenizer: handleF.tokenizer,
+				architecture: handleF.architecture,
+				base: handleF.base,
+				rows,
+				section: {
+					blocks: 1,
+					interval: 2,
+					targets: mutableTargets,
+					format: 'BF16',
+					stochastic: true,
+					seed: 7,
+				},
+				optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 4, batch: 2, steps: 4, seed: 59 },
+			})
+			mutableTargets.push('ffn_up')
+			const runIsolated = await isolatedFinetuner.execute()
+
 			const [forwardedPlan] = requireValue(plansA.calls[0])
 			expect(forwardedPlan.section?.stochastic).toBe(true)
 			expect(forwardedPlan.section?.seed).toBe(7)
 			expect(runA.bytes).toStrictEqual(runB.bytes)
+			expect(runA.bytes).toStrictEqual(runIsolated.bytes)
 			expect(runA.bytes).not.toStrictEqual(runC.bytes)
+			expect(runDefault.bytes).toStrictEqual(runFalse.bytes)
+			expect(runDefault.bytes).not.toStrictEqual(runA.bytes)
 		} finally {
-			await handleA.destroy()
-			await handleB.destroy()
-			await handleC.destroy()
+			for (const entry of handles) await entry.destroy()
 		}
 	})
 })

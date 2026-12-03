@@ -40,7 +40,10 @@ import {
 	computeColumnMeans,
 	computeWeightedLoss,
 	createInertHost,
+	createSingleReadSection,
 	createTableBackbone,
+	createThrowingArrayProxy,
+	HOSTILE_TO_STRING_VALUE,
 	encodeQ80GGUF,
 	extractCode,
 	FIT_CASES,
@@ -658,5 +661,29 @@ describe('wrapBackbonePrefixes and wrapRecordingByteSource', () => {
 		const slice = await source.read(1, 2)
 		expect(Array.from(slice)).toStrictEqual([20, 30])
 		expect(reads.calls).toStrictEqual([[2, 1]])
+	})
+})
+
+describe('createSingleReadSection', () => {
+	it('returns each section property once and throws on a second read of any key', () => {
+		const section = createSingleReadSection()
+		expect(section.blocks).toBe(1)
+		expect(section.interval).toBe(2)
+		expect(section.targets).toStrictEqual(['ffn_down'])
+		expect(section.layers).toStrictEqual([0])
+		expect(section.norms).toBe(false)
+		expect(section.format).toBe('BF16')
+		expect(section.stochastic).toBe(true)
+		expect(section.seed).toBe(7)
+		expect(() => section.blocks).toThrow('blocks read more than once')
+		expect(() => section.interval).toThrow('interval read more than once')
+		expect(() => section.targets).toThrow('targets read more than once')
+		expect(() => section.layers).toThrow('layers read more than once')
+		expect(() => section.norms).toThrow('norms read more than once')
+		expect(() => section.format).toThrow('format read more than once')
+		expect(() => section.stochastic).toThrow('stochastic read more than once')
+		expect(() => section.seed).toThrow('seed read more than once')
+		expect(() => [...createThrowingArrayProxy([1], 'iter throw')]).toThrow('iter throw')
+		expect(() => String(HOSTILE_TO_STRING_VALUE)).toThrow('boom')
 	})
 })

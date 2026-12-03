@@ -115,6 +115,7 @@ import {
 	isFiniteNumber,
 	isFloat32Array,
 	isFunction,
+	isNumber,
 	isObject,
 	isRecord,
 	isSafeInteger,
@@ -157,6 +158,7 @@ import {
 	interleaveRotary,
 	isSectionFormat,
 	isSectionTarget,
+	isSeed,
 	joinBytes,
 	InferError,
 	matchesCount,
@@ -177,6 +179,7 @@ import {
 	readSafetensors,
 	readSafetensorsEntry,
 	readSection,
+	renderNumber,
 	resolveAlignment,
 	roundAway,
 	SAFETENSORS_FORMATS,
@@ -186,6 +189,7 @@ import {
 	SECTION_TARGET_SUFFIXES,
 	SECTION_TARGETS,
 	SECTION_TENSOR_PATTERN,
+	SEED_LIMIT,
 	SHA256_PATTERN,
 	UTF8_ENCODER,
 	widenHalf,
@@ -7357,47 +7361,108 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 			context: { fold },
 		})
 	}
-	const rawSection: unknown = section
-	if (rawSection !== undefined && !isRecord(rawSection)) {
+	const rawSectionValue: unknown = section
+	if (rawSectionValue !== undefined && !isRecord(rawSectionValue)) {
 		throw new InferError('The section options must be a plain object.', { code: 'ARGUMENT' })
 	}
-	const snappedSection = section === undefined ? undefined : { ...section }
-	if (
-		snappedSection !== undefined &&
-		snappedSection.stochastic !== undefined &&
-		!isBoolean(snappedSection.stochastic)
-	) {
-		throw new InferError('The section stochastic flag must be a boolean.', {
-			code: 'ARGUMENT',
-		})
+	const sectionRead =
+		section === undefined
+			? undefined
+			: attempt(() => {
+					const keys = Object.keys(section)
+					const {
+						blocks,
+						interval,
+						targets,
+						layers,
+						norms,
+						format,
+						stochastic,
+						seed: sectionSeed,
+					} = section
+					return { keys, blocks, interval, targets, layers, norms, format, stochastic, sectionSeed }
+				})
+	if (sectionRead !== undefined && !sectionRead.success) {
+		throw new InferError('A section option threw while being read.', { code: 'ARGUMENT' })
 	}
-	if (
-		snappedSection !== undefined &&
-		snappedSection.seed !== undefined &&
-		(!isSafeInteger(snappedSection.seed) ||
-			snappedSection.seed < 0 ||
-			snappedSection.seed > 0xffff_ffff)
-	) {
-		throw new InferError(
-			`The section dither seed ${String(snappedSection.seed)} must be an unsigned 32-bit integer.`,
-			{ code: 'ARGUMENT', context: { seed: snappedSection.seed } },
-		)
+	const sectionSnapshot = sectionRead?.value
+	if (sectionSnapshot !== undefined) {
+		const allowedKeys: readonly string[] = [
+			'blocks',
+			'interval',
+			'targets',
+			'layers',
+			'norms',
+			'format',
+			'stochastic',
+			'seed',
+		]
+		const extraKey = sectionSnapshot.keys.find((key) => !allowedKeys.includes(key))
+		if (extraKey !== undefined) {
+			throw new InferError(`The section option ${quoteFaultText(extraKey)} is not recognized.`, {
+				code: 'ARGUMENT',
+				context: { key: extraKey },
+			})
+		}
+		const rawNorms: unknown = sectionSnapshot.norms
+		if (rawNorms !== undefined && !isBoolean(rawNorms)) {
+			throw new InferError('The section norms flag must be a boolean.', { code: 'ARGUMENT' })
+		}
+		const rawStochastic: unknown = sectionSnapshot.stochastic
+		if (rawStochastic !== undefined && !isBoolean(rawStochastic)) {
+			throw new InferError('The section stochastic flag must be a boolean.', {
+				code: 'ARGUMENT',
+			})
+		}
+		const rawSectionSeed: unknown = sectionSnapshot.sectionSeed
+		if (rawSectionSeed !== undefined && !isSeed(rawSectionSeed)) {
+			throw new InferError(
+				`The section dither seed ${renderNumber(rawSectionSeed)} must be an integer from 0 to ${SEED_LIMIT}.`,
+				{
+					code: 'ARGUMENT',
+					...(isNumber(rawSectionSeed) ? { context: { seed: rawSectionSeed } } : {}),
+				},
+			)
+		}
+		const rawTargets: unknown = sectionSnapshot.targets
+		if (rawTargets !== undefined && !isArray(rawTargets)) {
+			throw new InferError('The section targets must be an array.', { code: 'ARGUMENT' })
+		}
+		const rawLayers: unknown = sectionSnapshot.layers
+		if (rawLayers !== undefined && !isArray(rawLayers)) {
+			throw new InferError('The section layers must be an array.', { code: 'ARGUMENT' })
+		}
 	}
-	const rawTargets: unknown = snappedSection?.targets
-	if (rawTargets !== undefined && !isArray(rawTargets)) {
-		throw new InferError('The section targets must be an array.', { code: 'ARGUMENT' })
+	const snappedTargets = sectionSnapshot?.targets
+	const sectionTargetsAttempt =
+		snappedTargets === undefined ? undefined : attempt(() => [...snappedTargets])
+	if (sectionTargetsAttempt !== undefined && !sectionTargetsAttempt.success) {
+		throw new InferError('The section targets threw while being read.', { code: 'ARGUMENT' })
 	}
-	const rawLayers: unknown = snappedSection?.layers
-	if (rawLayers !== undefined && !isArray(rawLayers)) {
-		throw new InferError('The section layers must be an array.', { code: 'ARGUMENT' })
+	const snappedLayers = sectionSnapshot?.layers
+	const sectionLayersAttempt =
+		snappedLayers === undefined ? undefined : attempt(() => [...snappedLayers])
+	if (sectionLayersAttempt !== undefined && !sectionLayersAttempt.success) {
+		throw new InferError('The section layers threw while being read.', { code: 'ARGUMENT' })
 	}
+	const copiedTargets = sectionTargetsAttempt?.value
+	const copiedLayers = sectionLayersAttempt?.value
 	const resolvedSection: FinetunerSectionOptions | undefined =
-		snappedSection === undefined
+		sectionSnapshot === undefined
 			? undefined
 			: {
-					...snappedSection,
-					...(snappedSection.targets === undefined ? {} : { targets: [...snappedSection.targets] }),
-					...(snappedSection.layers === undefined ? {} : { layers: [...snappedSection.layers] }),
+					...(sectionSnapshot.blocks === undefined ? {} : { blocks: sectionSnapshot.blocks }),
+					...(sectionSnapshot.interval === undefined ? {} : { interval: sectionSnapshot.interval }),
+					...(copiedTargets === undefined ? {} : { targets: copiedTargets }),
+					...(copiedLayers === undefined ? {} : { layers: copiedLayers }),
+					...(sectionSnapshot.norms === undefined ? {} : { norms: sectionSnapshot.norms }),
+					...(sectionSnapshot.format === undefined ? {} : { format: sectionSnapshot.format }),
+					...(sectionSnapshot.stochastic === undefined
+						? {}
+						: { stochastic: sectionSnapshot.stochastic }),
+					...(sectionSnapshot.sectionSeed === undefined
+						? {}
+						: { seed: sectionSnapshot.sectionSeed }),
 				}
 	const plan: TrainPlan = {
 		mode,

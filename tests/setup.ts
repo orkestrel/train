@@ -2931,30 +2931,67 @@ export function wrapFailingExportBackward(inner: BackwardInterface): BackwardInt
 	}
 }
 
-/** Creates a `FinetunerSectionOptions` object whose `stochastic` and `seed` getters throw if read twice. */
+class SingleReadSectionTracker {
+	readonly #counts = new Map<string, number>()
+
+	read(key: string): void {
+		const next = (this.#counts.get(key) ?? 0) + 1
+		this.#counts.set(key, next)
+		if (next > 1) throw new Error(`${key} read more than once`)
+	}
+}
+
+/** Creates a `FinetunerSectionOptions` object whose 8 own option getters each throw if read twice. */
 export function createSingleReadSection(): FinetunerSectionOptions {
-	const counts = { stochastic: 0, seed: 0 }
-	const section: FinetunerSectionOptions = {
+	const tracker = new SingleReadSectionTracker()
+	const section: FinetunerSectionOptions = {}
+	const values: Readonly<Record<keyof FinetunerSectionOptions, unknown>> = {
 		blocks: 1,
 		interval: 2,
 		targets: ['ffn_down'],
+		layers: [0],
+		norms: false,
 		format: 'BF16',
+		stochastic: true,
+		seed: 7,
 	}
-	Object.defineProperty(section, 'stochastic', {
-		enumerable: true,
-		get(): boolean {
-			counts.stochastic += 1
-			if (counts.stochastic > 1) throw new Error('stochastic read more than once')
-			return true
-		},
-	})
-	Object.defineProperty(section, 'seed', {
-		enumerable: true,
-		get(): number {
-			counts.seed += 1
-			if (counts.seed > 1) throw new Error('seed read more than once')
-			return 7
-		},
-	})
+	for (const [key, value] of Object.entries(values)) {
+		Object.defineProperty(section, key, {
+			enumerable: true,
+			get(): unknown {
+				tracker.read(key)
+				return value
+			},
+		})
+	}
 	return section
+}
+
+/** Provides an object whose `toString()` throws an `Error` for testing argument coercion safety. */
+export const HOSTILE_TO_STRING_VALUE = Object.freeze({
+	toString(): string {
+		throw new Error('boom')
+	},
+})
+
+/** Creates a shallow copy of an array whose `Symbol.iterator` getter throws when spread or iterated. */
+export function createThrowingArrayProxy<T>(values: readonly T[], message: string): readonly T[] {
+	const copy: T[] = [...values]
+	Object.defineProperty(copy, Symbol.iterator, {
+		configurable: true,
+		get(): never {
+			throw new Error(message)
+		},
+	})
+	return copy
+}
+
+/** Returns a shallow clone of `options` with an arbitrary unvalidated `section` value attached. */
+export function buildOptionsWithRawSection(
+	base: FinetunerOptions,
+	section: unknown,
+): FinetunerOptions {
+	const copy: FinetunerOptions = { ...base }
+	Reflect.set(copy, 'section', section)
+	return copy
 }

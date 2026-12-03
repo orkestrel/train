@@ -64,6 +64,10 @@ const FENCE_LINES: readonly string[] = Object.freeze([
 	'file.name === `',
 	'parallel.bytes.join() === result.bytes.join() // true',
 	'heads[1]?.matrix.join() === expected[1]?.matrix.join() // true',
+	'wagered.rejected // true',
+	'isFlipWager(wagered) // true',
+	'isFlipWagerOptions({ rate: FLIP_WAGER_RATE, alpha: FLIP_WAGER_ALPHA, batch: FLIP_WAGER_BATCH }) // true',
+	'early.candidates.every((candidate) => candidate.wager !== undefined) // true',
 ])
 
 await new GuideCommand({
@@ -92,7 +96,15 @@ await new GuideCommand({
 	const { createFileSource, createNodeThreadHost } = await import('@orkestrel/infer/server')
 	const { createConversation } = await import('@orkestrel/agent')
 	const {
+		advanceFlipWager,
+		calibrateAdapter,
 		collectJudgmentRows,
+		FLIP_WAGER_ALPHA,
+		FLIP_WAGER_BATCH,
+		FLIP_WAGER_INITIAL,
+		FLIP_WAGER_RATE,
+		isFlipWager,
+		isFlipWagerOptions,
 		readTrainerRows,
 		selectPenalty,
 		SerialFitter,
@@ -101,7 +113,8 @@ await new GuideCommand({
 	} = await import('@src/core')
 	const { readRowFile, writeHeadFile } = await import('@src/server')
 	const { buildHeadFile, readRowStream } = await import('@src/browser')
-	const { buildTinyBase, createTableBackbone } = await import('./setup.js')
+	const { buildSampleAdapter, buildTinyBase, createTableBackbone, TINY_ARCHITECTURE } =
+		await import('./setup.js')
 	const { describe, expect, it } = await import('vitest')
 	const manifest = parseJSON(requireValue(files['package.json'], 'Missing inventory: package.json'))
 	if (!isRecord(manifest)) throw new Error('Invalid package manifest: package.json')
@@ -194,6 +207,32 @@ await new GuideCommand({
 	describe('flagship fences', () => {
 		it('carries the fence lines the transcriptions copy', () => {
 			for (const line of FENCE_LINES) expect(guideText).toContain(line)
+		})
+
+		it('runs the flip wager fence and a wagered calibration', async () => {
+			const wagered = advanceFlipWager(FLIP_WAGER_INITIAL, true)
+			expect(wagered.rejected).toBe(true)
+			expect(isFlipWager(wagered)).toBe(true)
+			expect(
+				isFlipWagerOptions({
+					rate: FLIP_WAGER_RATE,
+					alpha: FLIP_WAGER_ALPHA,
+					batch: FLIP_WAGER_BATCH,
+				}),
+			).toBe(true)
+			const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+				rank: 2,
+				alpha: 4,
+				targets: ['attn_q'],
+			})
+			const early = await calibrateAdapter({
+				adapter,
+				rows: ROWS,
+				folds: 3,
+				wager: { batch: 4 },
+				evaluate: (_scaled, held) => ({ predictions: held.map((row) => row.label) }),
+			})
+			expect(early.candidates.every((candidate) => candidate.wager !== undefined)).toBe(true)
 		})
 
 		it('runs the flagship fence and the fences that continue it', async () => {

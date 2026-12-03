@@ -7,6 +7,7 @@ import type {
 } from '@orkestrel/infer'
 import type {
 	FinetunerSchedule,
+	FlipWager,
 	MergeGGUFFormat,
 	PEFTTargetSpec,
 	PrecisionFormat,
@@ -956,10 +957,64 @@ export const FINETUNER_SEED = 0
  *
  * @example
  * ```ts
- * TRAIN_METRICS.includes('step') // true
+ * TRAIN_METRICS.includes('export') // true
  * ```
  */
-export const TRAIN_METRICS = Object.freeze(['step', 'accumulate', 'update', 'rotation'] as const)
+export const TRAIN_METRICS = Object.freeze([
+	'step',
+	'accumulate',
+	'update',
+	'rotation',
+	'checkpoint',
+	'export',
+] as const)
+
+/**
+ * Holds the default tolerated per-row negative flip rate the `advanceFlipWager` e-process bets
+ * against.
+ *
+ * @example
+ * ```ts
+ * FLIP_WAGER_RATE // 0.01875
+ * ```
+ */
+export const FLIP_WAGER_RATE = 0.01875
+
+/**
+ * Holds the default anytime Type-I bound at which the `advanceFlipWager` e-process rejects.
+ *
+ * @example
+ * ```ts
+ * FLIP_WAGER_ALPHA // 0.05
+ * ```
+ */
+export const FLIP_WAGER_ALPHA = 0.05
+
+/**
+ * Holds the default held-fold rows `calibrateAdapter` evaluates between wager checks.
+ *
+ * @example
+ * ```ts
+ * FLIP_WAGER_BATCH // 8
+ * ```
+ */
+export const FLIP_WAGER_BATCH = 8
+
+/**
+ * Holds the starting state of the `advanceFlipWager` e-process: no rows, no flips, zero
+ * log-wealth, not rejected.
+ *
+ * @example
+ * ```ts
+ * advanceFlipWager(FLIP_WAGER_INITIAL, false).rows // 1
+ * ```
+ */
+export const FLIP_WAGER_INITIAL: FlipWager = Object.freeze({
+	rows: 0,
+	negative: 0,
+	evidence: 0,
+	rejected: false,
+})
 
 /**
  * Holds the `general.type` value written into every GGUF v3 section patch file.

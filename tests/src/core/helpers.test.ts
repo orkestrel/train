@@ -1,9 +1,10 @@
 import type { JudgeAnswer, JudgeQuestion } from '@orkestrel/agent'
-import type { ThreadHostInterface } from '@orkestrel/infer'
+import type { ThreadHostInterface, TokenSpan } from '@orkestrel/infer'
 import type {
 	AdamState,
 	Checkpoint,
 	CheckpointTarget,
+	SectionTraceResult,
 	TrainerRow,
 	TrainerSettings,
 } from '@src/core'
@@ -29,6 +30,7 @@ import {
 	readGGUFHeader,
 	readSafetensors,
 	SECTION_KEYS,
+	stepAdamW,
 	UTF8_ENCODER,
 	widenTensor,
 } from '@orkestrel/infer'
@@ -46,6 +48,7 @@ import {
 	addLoRAStrip,
 	admitFinetuneRows,
 	admitRows,
+	advanceFlipWager,
 	assignFolds,
 	buildAdapterGGUF,
 	buildAdapterPEFT,
@@ -108,6 +111,9 @@ import {
 	FIT_SLOTS,
 	FIT_STEPS,
 	fitCalibration,
+	FLIP_WAGER_ALPHA,
+	FLIP_WAGER_INITIAL,
+	FLIP_WAGER_RATE,
 	ggufToPEFT,
 	inferAnswerLabel,
 	inferRowLabels,
@@ -1794,6 +1800,87 @@ describe('countFlips', () => {
 		expect(isInferError(empty) && empty.code).toBe('ARGUMENT')
 		expect(isInferError(shortBefore) && shortBefore.code).toBe('ARGUMENT')
 		expect(isInferError(shortAfter) && shortAfter.code).toBe('ARGUMENT')
+	})
+})
+
+describe('advanceFlipWager', () => {
+	it('stakes the Kelly fraction of the half-count estimate on the first row and rejects on one flip', () => {
+		const flipped = advanceFlipWager(FLIP_WAGER_INITIAL, true)
+		const kept = advanceFlipWager(FLIP_WAGER_INITIAL, false)
+		// The first stake makes the wealth factor 0.5 / rate on a flip and 0.5 / (1 - rate) otherwise.
+		expect([flipped.rows, flipped.negative, flipped.rejected]).toStrictEqual([1, 1, true])
+		expect(flipped.evidence).toBeCloseTo(Math.log(0.5 / FLIP_WAGER_RATE), 12)
+		expect([kept.rows, kept.negative, kept.rejected]).toStrictEqual([1, 0, false])
+		expect(kept.evidence).toBeCloseTo(Math.log(0.5 / (1 - FLIP_WAGER_RATE)), 12)
+		expect(FLIP_WAGER_INITIAL).toStrictEqual({ rows: 0, negative: 0, evidence: 0, rejected: false })
+		expect(Object.isFrozen(FLIP_WAGER_INITIAL)).toBe(true)
+	})
+
+	it('reads the rate and alpha options: a stricter alpha holds and a half rate stakes nothing', () => {
+		const strict = advanceFlipWager(FLIP_WAGER_INITIAL, true, { alpha: 0.01 })
+		const even = advanceFlipWager(FLIP_WAGER_INITIAL, true, { rate: 0.5 })
+		expect(strict.rejected).toBe(false)
+		expect(strict.evidence).toBeCloseTo(Math.log(0.5 / FLIP_WAGER_RATE), 12)
+		expect(even).toStrictEqual({ rows: 1, negative: 1, evidence: 0, rejected: false })
+	})
+
+	it('freezes a rejected wager and returns that same state for every later row', () => {
+		const rejected = advanceFlipWager(FLIP_WAGER_INITIAL, true)
+		expect(advanceFlipWager(rejected, false)).toBe(rejected)
+		expect(advanceFlipWager(rejected, true)).toBe(rejected)
+	})
+
+	it('refuses a malformed wager, a non-boolean observation, or out-of-range options with the ARGUMENT code', () => {
+		const malformed = captureError(() =>
+			advanceFlipWager({ rows: 1, negative: 2, evidence: 0, rejected: false }, true),
+		)
+		const observation = captureError(() => advanceFlipWager(FLIP_WAGER_INITIAL, JSON.parse('1')))
+		const alpha = captureError(() => advanceFlipWager(FLIP_WAGER_INITIAL, true, { alpha: 1 }))
+		const rate = captureError(() => advanceFlipWager(FLIP_WAGER_INITIAL, true, { rate: 0 }))
+		expect(
+			[malformed, observation, alpha, rate].map((err) =>
+				isInferError(err) ? err.code : undefined,
+			),
+		).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'ARGUMENT', 'ARGUMENT'])
+	})
+
+	it('keeps the anytime Type-I rate at or under alpha across 2000 runs at the tolerated flip rate', () => {
+		const random = seededRandom(101)
+		const runs = Array.from({ length: 2000 }, () =>
+			Array.from({ length: 160 }, () => random() < FLIP_WAGER_RATE),
+		)
+		const rejected = runs.filter(
+			(flips) =>
+				flips.reduce((wager, flipped) => advanceFlipWager(wager, flipped), FLIP_WAGER_INITIAL)
+					.rejected,
+		)
+		// Control: the same flips bet against a rate below the truth must reject far above alpha.
+		const control = runs
+			.slice(0, 500)
+			.filter(
+				(flips) =>
+					flips.reduce(
+						(wager, flipped) => advanceFlipWager(wager, flipped, { rate: 0.005 }),
+						FLIP_WAGER_INITIAL,
+					).rejected,
+			)
+		expect(rejected.length / runs.length).toBeLessThanOrEqual(FLIP_WAGER_ALPHA)
+		expect(control.length / 500).toBeGreaterThan(FLIP_WAGER_ALPHA)
+	})
+
+	it('rejects a 0.15 flip rate in at least 95% of 2000 runs within 40 rows on average', () => {
+		const random = seededRandom(202)
+		const wagers = Array.from({ length: 2000 }, () =>
+			Array.from({ length: 160 }, () => random() < 0.15).reduce(
+				(wager, flipped) => advanceFlipWager(wager, flipped),
+				FLIP_WAGER_INITIAL,
+			),
+		)
+		const rejected = wagers.filter((wager) => wager.rejected)
+		const mean = rejected.reduce((sum, wager) => sum + wager.rows, 0) / rejected.length
+		expect(rejected.length / wagers.length).toBeGreaterThanOrEqual(0.95)
+		expect(mean).toBeLessThanOrEqual(40)
+		expect(mean).toBeGreaterThanOrEqual(1)
 	})
 })
 
@@ -3847,6 +3934,171 @@ describe('calibrateAdapter', () => {
 			extractCode(aborted),
 		]).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'ABORT'])
 	})
+
+	it('stops a negative-flip scale early under a wager and completes a safe scale with the same selection', async () => {
+		const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q'],
+		})
+		const rows: readonly TrainerRow[] = Array.from({ length: 48 }, (_, index) => ({
+			state: `r${index}`,
+			label: index % 2 === 0 ? 'met' : 'unmet',
+		}))
+		const plain = await calibrateAdapter({
+			adapter,
+			rows,
+			folds: 3,
+			seed: 7,
+			scales: [0, 0.5, 1.5],
+			evaluate(scaled, held) {
+				return {
+					predictions: held.map((row) =>
+						scaled.scale === 0 ? 'met' : scaled.scale === 1.5 ? 'wrong' : row.label,
+					),
+				}
+			},
+		})
+		const calls = createRecorder<readonly [scale: number, rows: number]>()
+		const wagered = await calibrateAdapter({
+			adapter,
+			rows,
+			folds: 3,
+			seed: 7,
+			scales: [0, 0.5, 1.5],
+			wager: { batch: 4 },
+			evaluate(scaled, held) {
+				calls.handler(scaled.scale, held.length)
+				return {
+					predictions: held.map((row) =>
+						scaled.scale === 0 ? 'met' : scaled.scale === 1.5 ? 'wrong' : row.label,
+					),
+				}
+			},
+		})
+		const total = wagered.held.length
+		const zero = requireValue(wagered.candidates[0])
+		const safe = requireValue(wagered.candidates[1])
+		const unsafe = requireValue(wagered.candidates[2])
+		const evaluated = calls.calls.reduce(
+			(tally, [seen, count]) => tally.set(seen, (tally.get(seen) ?? 0) + count),
+			new Map<number, number>(),
+		)
+		expect(total).toBe(16)
+		// The safe scale reads every held row and keeps the plain sweep's flips, predictions, and choice.
+		expect(wagered.scale).toBe(0.5)
+		expect(wagered.scale).toBe(plain.scale)
+		expect(wagered.safe).toBe(true)
+		expect([safe.wager?.rows, safe.wager?.negative, safe.wager?.rejected]).toStrictEqual([
+			total,
+			0,
+			false,
+		])
+		expect(safe.flips).toStrictEqual(requireValue(plain.candidates[1]).flips)
+		expect(safe.predictions).toStrictEqual(requireValue(plain.candidates[1]).predictions)
+		expect(evaluated.get(0)).toBe(total)
+		expect(evaluated.get(0.5)).toBe(total)
+		expect([zero.wager?.rows, zero.wager?.rejected]).toStrictEqual([total, false])
+		// The flipping scale stops at its first rejecting batch, short of the held fold.
+		expect(unsafe.wager?.rejected).toBe(true)
+		expect(requireValue(unsafe.wager).rows).toBeLessThan(total)
+		expect(unsafe.flips.total).toBe(requireValue(unsafe.wager).rows)
+		expect(unsafe.flips.negative).toBeGreaterThan(0)
+		expect(requireValue(evaluated.get(1.5))).toBeLessThan(total)
+		expect(requireValue(evaluated.get(1.5)) % 4).toBe(0)
+		expect(requireValue(plain.candidates[2]).flips.total).toBe(total)
+		expect(requireValue(plain.candidates[2]).wager).toBeUndefined()
+	})
+
+	it('refuses malformed wager options before any evaluation with the ARGUMENT code', async () => {
+		const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q'],
+		})
+		const calls = createRecorder<readonly [number]>()
+		const refused = await captureProduction(() =>
+			calibrateAdapter({
+				adapter,
+				rows: groupedRows,
+				folds: 3,
+				wager: { batch: 0 },
+				evaluate(scaled, held) {
+					calls.handler(scaled.scale)
+					return { predictions: held.map((row) => row.label) }
+				},
+			}),
+		)
+		expect(extractCode(refused)).toBe('ARGUMENT')
+		expect(calls.count).toBe(0)
+	})
+
+	it('selects fewest negative flips under an all-rejected wager, evaluates scale 0 in batches when baseline is explicit, and aggregates batch scores safely', async () => {
+		const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 4,
+			targets: ['attn_q'],
+		})
+		const rows: readonly TrainerRow[] = Array.from({ length: 48 }, (_, index) => ({
+			state: `r${index}`,
+			label: index % 2 === 0 ? 'met' : 'unmet',
+		}))
+		// (a) All-rejected wager picks the scale with fewest negative flips and sets safe: false.
+		const allRejected = await calibrateAdapter({
+			adapter,
+			rows,
+			folds: 3,
+			seed: 7,
+			scales: [0.5, 1.5],
+			baseline: Array.from({ length: 16 }, () => 'met'),
+			wager: { rate: 0.001, alpha: 0.05, batch: 4 },
+			evaluate(scaled, held) {
+				return {
+					predictions: held.map((row, offset) =>
+						scaled.scale === 1.5 ? 'wrong' : offset === 0 ? 'wrong' : row.label,
+					),
+				}
+			},
+		})
+		expect(allRejected.safe).toBe(false)
+		expect(allRejected.scale).toBe(0.5)
+		expect(allRejected.candidates.every((entry) => entry.wager?.rejected === true)).toBe(true)
+
+		// (b) Explicit baseline + scale 0 evaluates scale 0 in batches, reads mutating batch getter once, and weights full batch scores vs fallback when omitted.
+		const zeroBatchSizes: number[] = []
+		const scored = await calibrateAdapter({
+			adapter,
+			rows,
+			folds: 3,
+			seed: 7,
+			scales: [0, 1],
+			baseline: rows.slice(0, 16).map((row) => row.label),
+			wager: Object.defineProperty({ rate: 0.25, alpha: 0.01 }, 'batch', {
+				enumerable: true,
+				get(): number {
+					return zeroBatchSizes.length === 0 ? 6 : 0
+				},
+			}),
+			evaluate(scaled, held) {
+				if (scaled.scale === 0) zeroBatchSizes.push(held.length)
+				return scaled.scale === 0
+					? { predictions: held.map((row) => row.label), score: held.length === 6 ? 1 : 0.2 }
+					: {
+							predictions: held.map((row) => row.label),
+							...(held.length === 6 ? { score: 0.99 } : {}),
+						}
+			},
+		})
+		expect(zeroBatchSizes).toStrictEqual([6, 6, 4])
+		const zeroEntry = requireValue(scored.candidates[0])
+		const partialScoreEntry = requireValue(scored.candidates[1])
+		expect(zeroEntry.score).toBeCloseTo((1 * 6 + 1 * 6 + 0.2 * 4) / 16, 12)
+		// Second candidate omitted score on the third batch, so it falls back to held accuracy.
+		expect(partialScoreEntry.score).toBe(
+			(partialScoreEntry.flips.kept + partialScoreEntry.flips.positive) /
+				partialScoreEntry.flips.total,
+		)
+	})
 })
 
 describe('diffWeights', () => {
@@ -4540,7 +4792,7 @@ describe('Finetuner helpers and traceSections', () => {
 		}
 	})
 
-	it('traces per-block and per-target gradient sensitivity through traceSections without mutating base weights', async () => {
+	it('traces per-block and per-target Fisher sensitivity through traceSections without mutating base weights', async () => {
 		const baseBytes = buildTinyBase()
 		const beforeDigest = await digestBytes(baseBytes)
 		const handle = await createKernelBackwardHandle(baseBytes)
@@ -4556,18 +4808,29 @@ describe('Finetuner helpers and traceSections', () => {
 			expect(report.tokens).toBeGreaterThan(0)
 			expect(report.loss).toBeGreaterThan(0)
 			expect(report.total).toBeGreaterThan(0)
+			expect(report.fisher).toBeGreaterThan(0)
+			expect(report.coherence).toBeGreaterThanOrEqual(0)
+			expect(report.coherence).toBeLessThanOrEqual(1)
 			expect(report.blocks).toHaveLength(handle.architecture.layers)
 			expect(report.targets.length).toBeGreaterThanOrEqual(handle.architecture.layers * 2)
-			// Descending gradient-norm ranking invariant
+			// Descending empirical-Fisher ranking invariant
 			for (let index = 1; index < report.blocks.length; index += 1) {
-				expect(requireValue(report.blocks[index - 1]).norm).toBeGreaterThanOrEqual(
-					requireValue(report.blocks[index]).norm,
+				expect(requireValue(report.blocks[index - 1]).fisher).toBeGreaterThanOrEqual(
+					requireValue(report.blocks[index]).fisher,
 				)
 			}
 			for (let index = 1; index < report.targets.length; index += 1) {
-				expect(requireValue(report.targets[index - 1]).norm).toBeGreaterThanOrEqual(
-					requireValue(report.targets[index]).norm,
+				expect(requireValue(report.targets[index - 1]).fisher).toBeGreaterThanOrEqual(
+					requireValue(report.targets[index]).fisher,
 				)
+			}
+			// Jensen: the mean squared gradient never falls below the squared mean gradient.
+			for (const entry of [...report.targets, ...report.blocks]) {
+				expect(entry.fisher).toBeGreaterThanOrEqual(
+					entry.norm * entry.norm - 1e-6 * Math.max(1, entry.fisher),
+				)
+				expect(entry.coherence).toBeGreaterThanOrEqual(0)
+				expect(entry.coherence).toBeLessThanOrEqual(1)
 			}
 
 			// Negative controls: empty examples -> ARGUMENT, aborted signal -> ABORT
@@ -4587,6 +4850,160 @@ describe('Finetuner helpers and traceSections', () => {
 				}),
 			)
 			expect([extractCode(empty), extractCode(aborted)]).toStrictEqual(['ARGUMENT', 'ABORT'])
+		} finally {
+			await handle.destroy()
+		}
+	})
+
+	it('ranks an opposite-polarity block first by Fisher and last by norm, and an aligned block coherent', async () => {
+		const layers = 8
+		const elements = 16
+		const defect = 3
+		const architecture = { ...TINY_ARCHITECTURE, layers }
+		const random = seededRandom(31)
+		const noise = Array.from({ length: 12 }, () =>
+			Array.from({ length: layers }, () =>
+				Float32Array.from({ length: elements }, () => 0.02 + 0.04 * (random() * 2 - 1)),
+			),
+		)
+		const examples: readonly TokenSpan[] = noise.map((_, index) => ({
+			tokens: Uint32Array.of(1, 2, index + 3),
+			prompt: 1,
+		}))
+		const reports: SectionTraceResult[] = []
+		for (const polarity of [
+			[1, -1],
+			[1, 1],
+		]) {
+			const gradients = noise.map((row, index) =>
+				row.map((noisy, layer) =>
+					layer === defect
+						? Float32Array.from(
+								{ length: elements },
+								(_, element) => (polarity[index % 2] ?? 1) * (0.5 + 0.05 * ((element % 5) - 2)),
+							)
+						: noisy,
+				),
+			)
+			const values = Array.from({ length: layers }, () => new Float32Array(elements))
+			const first = Array.from({ length: layers }, () => new Float32Array(elements))
+			const second = Array.from({ length: layers }, () => new Float32Array(elements))
+			const pending = Array.from({ length: layers }, () => new Float32Array(elements))
+			reports.push(
+				await traceSections({
+					backward: {
+						configure: () => Promise.resolve(),
+						zero: () => {
+							pending.forEach((buffer) => buffer.fill(0))
+							return Promise.resolve()
+						},
+						accumulate: (example) => {
+							const row = requireValue(gradients[examples.indexOf(example)])
+							row.forEach((gradient, layer) =>
+								requireValue(pending[layer]).set(
+									gradient.map((value, element) => value + (pending[layer]?.[element] ?? 0)),
+								),
+							)
+							return Promise.resolve({ loss: 1, count: 2 })
+						},
+						step: (update) => {
+							pending.forEach((gradient, layer) =>
+								stepAdamW(
+									requireValue(values[layer]),
+									gradient,
+									requireValue(first[layer]),
+									requireValue(second[layer]),
+									update,
+									update.scale ?? 1,
+									1,
+									update.step,
+								),
+							)
+							return Promise.resolve(0)
+						},
+						snapshot: () =>
+							Promise.resolve(
+								values.map((parameters, layer) => ({
+									name: `blk.${layer}.ffn_down.weight`,
+									shape: [elements],
+									values: parameters.slice(),
+									first: requireValue(first[layer]).slice(),
+									second: requireValue(second[layer]).slice(),
+								})),
+							),
+						restore: () => Promise.resolve(),
+						export: () => Promise.reject(new Error('The trace stub exports nothing.')),
+						destroy: () => Promise.resolve(),
+					},
+					architecture,
+					examples,
+					targets: ['ffn_down'],
+				}),
+			)
+			// A zero-rate step leaves every parameter at its initial zero.
+			expect(values.every((parameters) => parameters.every((value) => value === 0))).toBe(true)
+		}
+		const opposite = requireValue(reports[0])
+		const aligned = requireValue(reports[1])
+		const oppositeDefect = requireValue(opposite.blocks.find((block) => block.layer === defect))
+		const alignedDefect = requireValue(aligned.blocks.find((block) => block.layer === defect))
+		expect(opposite.blocks).toHaveLength(layers)
+		expect(requireValue(opposite.blocks[0]).layer).toBe(defect)
+		expect(opposite.blocks.toSorted((left, right) => right.norm - left.norm).at(-1)?.layer).toBe(
+			defect,
+		)
+		expect(oppositeDefect.coherence).toBeLessThanOrEqual(0.1)
+		expect(oppositeDefect.fisher).toBeGreaterThan(5 * requireValue(opposite.blocks[1]).fisher)
+		expect(requireValue(aligned.blocks[0]).layer).toBe(defect)
+		expect(alignedDefect.coherence).toBeGreaterThanOrEqual(0.9)
+		// The aligned and opposite defect gradients share magnitudes, so their Fisher traces agree.
+		expect(alignedDefect.fisher).toBeCloseTo(oppositeDefect.fisher, 4)
+	})
+
+	it('matches the single-batch mean gradient norm of a real kernel backward and leaves the base unchanged', async () => {
+		const baseBytes = buildTinyBase()
+		const beforeDigest = await digestBytes(baseBytes)
+		const handle = await createKernelBackwardHandle(baseBytes)
+		try {
+			const examples = admitFinetuneRows(buildFinetuneRows(4), handle.tokenizer, 64)
+			await handle.backward.configure({
+				mode: 'section',
+				section: { targets: ['attn_q', 'ffn_down'] },
+			})
+			await handle.backward.zero()
+			for (const example of examples) {
+				await handle.backward.accumulate(example)
+			}
+			await handle.backward.step({
+				step: 1,
+				rate: 0,
+				decay: 0,
+				first: 0,
+				second: 0,
+				epsilon: 1e-8,
+				clip: 0,
+				scale: 1 / examples.length,
+			})
+			const reference = new Map(
+				(await handle.backward.snapshot()).map((state): readonly [string, number] => [
+					state.name,
+					Math.sqrt(state.first.reduce((sum, value) => sum + value * value, 0)),
+				]),
+			)
+			const report = await traceSections({
+				backward: handle.backward,
+				architecture: handle.architecture,
+				examples,
+				targets: ['attn_q', 'ffn_down'],
+			})
+			const gaps = report.targets.map((target) => {
+				const norm = requireValue(reference.get(target.name))
+				return Math.abs(target.norm - norm) / Math.max(1, norm)
+			})
+			expect(report.targets.length).toBeGreaterThanOrEqual(handle.architecture.layers * 2)
+			expect(Math.max(...gaps)).toBeLessThanOrEqual(1e-5)
+			expect(report.targets.some((target) => target.norm > 0)).toBe(true)
+			expect(await digestBytes(baseBytes)).toBe(beforeDigest)
 		} finally {
 			await handle.destroy()
 		}

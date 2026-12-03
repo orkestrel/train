@@ -5,6 +5,7 @@ import type {
 	BackboneInterface,
 	Digest,
 	HeadWeights,
+	TokenSpan,
 } from '@orkestrel/infer'
 import type {
 	FinetuneRow,
@@ -19,6 +20,8 @@ import { isArray, isNumber, isRecord, isString, parseJSON } from '@orkestrel/con
 import {
 	Adapter,
 	createBackbone,
+	createHead,
+	createInferJudge,
 	createSerialExecutor,
 	createThreadExecutor,
 	importBase,
@@ -32,6 +35,7 @@ import { createFileSource, createNodeThreadHost } from '@orkestrel/infer/server'
 import { captureError, captureProduction, requireValue, waitForCondition } from '@orkestrel/test'
 import { createScratch, terminateChild } from '@orkestrel/test/server'
 import {
+	admitFinetuneRows,
 	assignFolds,
 	buildAdapterGGUF,
 	buildSectionGGUF,
@@ -43,7 +47,9 @@ import {
 	countFlips,
 	countFormatChanges,
 	diffWeights,
+	Finetuner,
 	ggufToPEFT,
+	inferAnswerLabel,
 	mergeGGUF,
 	mergeSafetensors,
 	peftToGGUF,
@@ -83,6 +89,7 @@ import {
 } from '../../../studies/records/index.ts'
 import { srcBrowser } from '../../../vite.config.js'
 import { computeCosine, viewBytes } from '../../setup.js'
+import { createThreadBackwardHandle } from '../../setupServer.js'
 import {
 	computeFileSHA256,
 	findEphemeralLoopbackPort,
@@ -221,7 +228,14 @@ async function runTraceSections(req) {
 		})
 		return {
 			total: trace.total,
-			blocks: trace.blocks.map((b) => ({ layer: b.layer, norm: b.norm })),
+			fisher: trace.fisher,
+			coherence: trace.coherence,
+			blocks: trace.blocks.map((b) => ({
+				layer: b.layer,
+				norm: b.norm,
+				fisher: b.fisher,
+				coherence: b.coherence,
+			})),
 		}
 	} finally {
 		await backward.destroy()
@@ -381,7 +395,14 @@ globalThis.studyGpuReady = true
 
 interface StudyGpuTraceResult {
 	readonly total: number
-	readonly blocks: ReadonlyArray<{ readonly layer: number; readonly norm: number }>
+	readonly fisher: number
+	readonly coherence: number
+	readonly blocks: ReadonlyArray<{
+		readonly layer: number
+		readonly norm: number
+		readonly fisher: number
+		readonly coherence: number
+	}>
 }
 
 interface StudyGpuFinetuneResult {
@@ -497,16 +518,38 @@ function encodeBytesToBase64(bytes: Uint8Array): string {
 }
 
 function parseGpuTraceResult(value: unknown): StudyGpuTraceResult {
-	if (!isRecord(value) || !isNumber(value['total']) || !isArray(value['blocks'])) {
+	if (
+		!isRecord(value) ||
+		!isNumber(value['total']) ||
+		!isNumber(value['fisher']) ||
+		!isNumber(value['coherence']) ||
+		!isArray(value['blocks'])
+	) {
 		throw new Error('Malformed GPU traceSections reply.')
 	}
 	const blocks = value['blocks'].map((entry) => {
-		if (!isRecord(entry) || !isNumber(entry['layer']) || !isNumber(entry['norm'])) {
+		if (
+			!isRecord(entry) ||
+			!isNumber(entry['layer']) ||
+			!isNumber(entry['norm']) ||
+			!isNumber(entry['fisher']) ||
+			!isNumber(entry['coherence'])
+		) {
 			throw new Error('Malformed GPU traceSections block entry.')
 		}
-		return { layer: entry['layer'], norm: entry['norm'] }
+		return {
+			layer: entry['layer'],
+			norm: entry['norm'],
+			fisher: entry['fisher'],
+			coherence: entry['coherence'],
+		}
 	})
-	return { total: value['total'], blocks }
+	return {
+		total: value['total'],
+		fisher: value['fisher'],
+		coherence: value['coherence'],
+		blocks,
+	}
 }
 
 function parseGpuFinetuneResult(value: unknown): StudyGpuFinetuneResult {
@@ -985,6 +1028,29 @@ function findTopTokenId(logits: Float32Array): number {
 	)
 }
 
+async function measureHeldTargets(
+	backbone: BackboneInterface,
+	spans: readonly TokenSpan[],
+): Promise<{
+	readonly logits: readonly Float32Array[]
+	readonly tops: readonly number[]
+	readonly loss: number
+}> {
+	const logits: Float32Array[] = []
+	const losses: number[] = []
+	for (const span of spans) {
+		const reading = await backbone.predict(Array.from(span.tokens.subarray(0, span.prompt)))
+		const target = span.tokens[span.prompt] ?? 0
+		logits.push(reading)
+		losses.push(-(computeLogSoftmax(reading)[target] ?? Number.NEGATIVE_INFINITY))
+	}
+	return {
+		logits,
+		tops: logits.map((reading) => findTopTokenId(reading)),
+		loss: losses.reduce((sum, value) => sum + value, 0) / Math.max(1, losses.length),
+	}
+}
+
 async function verifyLlamaServerParity(
 	backbone: BackboneInterface,
 	adapter: AdapterInterface,
@@ -1297,8 +1363,16 @@ describe('sealed fine-tuning pipeline and four-runtime interop', () => {
 			})
 			expect(sectionTrace.blocks).toHaveLength(backbone.architecture.layers)
 			expect(sectionTrace.total).toBeGreaterThan(0)
+			expect(sectionTrace.fisher).toBeGreaterThan(0)
 			for (const [index, block] of sectionTrace.blocks.slice(1).entries()) {
-				expect(block.norm).toBeLessThanOrEqual(requireValue(sectionTrace.blocks[index]).norm)
+				expect(block.fisher).toBeLessThanOrEqual(requireValue(sectionTrace.blocks[index]).fisher)
+			}
+			for (const block of sectionTrace.blocks) {
+				expect(block.fisher).toBeGreaterThanOrEqual(
+					block.norm * block.norm - 1e-6 * Math.max(1, block.fisher),
+				)
+				expect(block.coherence).toBeGreaterThanOrEqual(0)
+				expect(block.coherence).toBeLessThanOrEqual(1)
 			}
 
 			console.info(
@@ -1322,6 +1396,8 @@ describe('sealed fine-tuning pipeline and four-runtime interop', () => {
 					topSectionBlocks: sectionTrace.blocks.slice(0, 4).map((b) => ({
 						layer: b.layer,
 						norm: roundStudyMetric(b.norm),
+						fisher: roundStudyMetric(b.fisher),
+						coherence: roundStudyMetric(b.coherence),
 					})),
 				}),
 			)
@@ -1329,6 +1405,182 @@ describe('sealed fine-tuning pipeline and four-runtime interop', () => {
 			await backbone.destroy()
 		}
 	}, 240_000)
+
+	it('proves the D109 consumer smoke: a judged head, a wagered calibration, and an exact zero-scale control', async () => {
+		const seal = readStudySealManifest(RECORDS_DIR)
+		const bundle = generateStudyRecordsBundle(seal.seed)
+		const headRows: readonly TrainerRow[] = bundle.rowsByDomain.berth.map((row) => ({
+			state: row.state,
+			label: row.label,
+			group: row.group,
+		}))
+		const judgedRecords = bundle.rowsByDomain.lease
+			.filter((row) => row.task === 'verdict')
+			.slice(0, 6)
+		const tuneRecords = STUDY_RECORDS_TRAIN_DOMAINS.flatMap((domain) => bundle.rowsByDomain[domain])
+			.filter((row) => row.task === 'verdict')
+			.slice(0, 24)
+		const tuneRows = buildStudyFinetuneRows(tuneRecords, true)
+		const calibrationRows: readonly TrainerRow[] = tuneRecords.map((row) => ({
+			state: row.state,
+			label: row.label,
+			group: row.group,
+		}))
+		const backbone = await loadCpuStudyBackbone(resolveOllamaSmolLM2Path(), 512)
+		try {
+			const handle = await createThreadBackwardHandle(
+				new Uint8Array(readFileSync(resolveOllamaSmolLM2Path())),
+				256,
+				4,
+			)
+			try {
+				const adapt = requireValue(backbone.adapt)
+				// Public Trainer -> head file -> createHead + createInferJudge over held lease verdicts.
+				const fitted = await new Trainer({
+					backbone,
+					depth: 18,
+					question: VERDICT_QUESTION,
+					folds: 3,
+					repeats: 1,
+					seed: seal.seed,
+					penalties: [0.1],
+					threads: () => createNodeThreadHost({ size: 4 }),
+				}).execute(headRows)
+				const head = await createHead(new MemorySource(fitted.bytes), { backbone })
+				const judge = createInferJudge({ backbone, heads: [head] })
+				const judgedLabels: Array<string | undefined> = []
+				const directLabels: Array<string | undefined> = []
+				for (const row of judgedRecords) {
+					const result = await judge.ask(
+						{ state: row.state, questions: { verdict: VERDICT_QUESTION } },
+						new AbortController().signal,
+					)
+					judgedLabels.push(inferAnswerLabel(requireValue(result.answers['verdict'])))
+					const probabilities = head.predict(
+						await backbone.embed(backbone.tokenizer.encode(row.state), head.record.depth),
+					)
+					directLabels.push(head.record.labels[probabilities.indexOf(Math.max(...probabilities))])
+				}
+				const judgedAccuracy =
+					judgedLabels.filter((label, index) => label === judgedRecords[index]?.label).length /
+					judgedRecords.length
+				const directAccuracy =
+					directLabels.filter((label, index) => label === judgedRecords[index]?.label).length /
+					judgedRecords.length
+				expect(judgedLabels).toHaveLength(judgedRecords.length)
+				expect(judgedLabels.every((label) => label === 'met' || label === 'unmet')).toBe(true)
+				expect(judgedLabels).toStrictEqual(directLabels)
+				expect(judgedAccuracy).toBe(directAccuracy)
+
+				// Public Finetuner: a short LoRA fit with one held fold.
+				const tuned = await new Finetuner({
+					mode: 'adapter',
+					backward: handle.backward,
+					tokenizer: handle.tokenizer,
+					architecture: handle.architecture,
+					base: handle.base,
+					rows: tuneRows,
+					adapter: { rank: 4, alpha: 8, targets: ['attn_q', 'attn_v'] },
+					optimizer: { rate: 2e-3, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+					loop: {
+						epochs: 1,
+						batch: 2,
+						steps: 4,
+						segment: 64,
+						limit: 256,
+						seed: 7,
+						folds: 3,
+						fold: 0,
+					},
+				}).execute()
+				const adapter = requireValue(tuned.adapter)
+				const spans = admitFinetuneRows(tuneRows, backbone.tokenizer, 256)
+				const heldSpans = tuned.held.map((index) => requireValue(spans[index]))
+				expect(heldSpans.length).toBeGreaterThan(0)
+
+				// Zero-scale control: scaled(0) reproduces the base logits bit for bit.
+				await adapt.call(backbone, undefined)
+				const base = await measureHeldTargets(backbone, heldSpans)
+				await adapt.call(backbone, adapter.scaled(0))
+				const zero = await measureHeldTargets(backbone, heldSpans)
+				await adapt.call(backbone, adapter.scaled(1))
+				const adapted = await measureHeldTargets(backbone, heldSpans)
+				await adapt.call(backbone, undefined)
+				const maxAbsDiff = base.logits.reduce((worst, logits, index) => {
+					const other = requireValue(zero.logits[index])
+					return logits.reduce(
+						(inner, value, slot) => Math.max(inner, Math.abs(value - (other[slot] ?? Number.NaN))),
+						worst,
+					)
+				}, 0)
+				const targets = heldSpans.map((span) => String(span.tokens[span.prompt]))
+				const zeroFlips = countFlips({
+					expected: targets,
+					before: base.tops.map(String),
+					after: zero.tops.map(String),
+				})
+				expect(maxAbsDiff).toBe(0)
+				expect(zero.tops).toStrictEqual(base.tops)
+				expect([zeroFlips.negative, zeroFlips.changed]).toStrictEqual([0, 0])
+				expect(Number.isFinite(base.loss - adapted.loss)).toBe(true)
+				expect(base.loss - adapted.loss).toBeGreaterThan(0)
+
+				// calibrateAdapter with an anytime wager over the CPU backbone.
+				const targetLabels = new Map(
+					spans.map(
+						(span, index) =>
+							[span.tokens[span.prompt] ?? -1, requireValue(tuneRecords[index]).label] as const,
+					),
+				)
+				const calibrated = await calibrateAdapter({
+					adapter,
+					rows: calibrationRows,
+					folds: 3,
+					fold: 0,
+					seed: 7,
+					scales: [0, 1],
+					wager: {},
+					evaluate: async (scaled, _held, indexes) => {
+						await adapt.call(backbone, scaled)
+						const reading = await measureHeldTargets(
+							backbone,
+							indexes.map((index) => requireValue(spans[index])),
+						)
+						return { predictions: reading.tops.map((top) => targetLabels.get(top) ?? 'other') }
+					},
+				})
+				await adapt.call(backbone, undefined)
+				const zeroCandidate = requireValue(calibrated.candidates.find((entry) => entry.scale === 0))
+				expect(calibrated.candidates.every((entry) => entry.wager !== undefined)).toBe(true)
+				expect([zeroCandidate.wager?.rows, zeroCandidate.wager?.rejected]).toStrictEqual([
+					calibrated.held.length,
+					false,
+				])
+				expect(Number.isFinite(calibrated.score)).toBe(true)
+
+				console.info(
+					'[finetune d109 smoke]',
+					JSON.stringify({
+						headAccuracy: judgedAccuracy,
+						baseLoss: roundStudyMetric(base.loss),
+						adaptedLoss: roundStudyMetric(adapted.loss),
+						maxAbsDiff,
+						calibratedScale: calibrated.scale,
+						wagers: calibrated.candidates.map((entry) => ({
+							scale: entry.scale,
+							rows: entry.wager?.rows,
+							evidence: entry.wager?.evidence,
+							rejected: entry.wager?.rejected,
+						})),
+					}),
+				)
+			} finally {
+				await handle.destroy()
+			}
+		} finally {
+			await backbone.destroy()
+		}
+	}, 900_000)
 
 	it('calibrates a held-fold adapter with zero copies and zero leaks and records BF16 vs Q8_0 vs Q4_K_M shifts', async () => {
 		const [gpu] = gpuHandles

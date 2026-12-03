@@ -18,8 +18,9 @@ Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step
   rows is read against a fit on the raw rows on one sealed set, with a paired interval and a shuffled control.
 - **7.** After item 6 and `@orkestrel/interpret` deterministic read-back (`polarity`, swapped values, and
   lost labels checked before preference work), on the user's word, train the subjective: a head over a
-  person's blind choices between two texts that pass every objective rule (calibrated with item 20 Venn–Abers
-  width), then a preference loss in an adapter file of its own (early-rejected through item 20 betting
+  person's blind choices between two texts that pass every objective rule (calibrated with `fitCalibration`;
+  Venn–Abers width in item 20 was pruned under D108), then a preference loss in an adapter file of its own
+  (early-rejected through item 20 betting
   `e`-processes and merged through item 11 `TSV-Merge` if stacked rank causes flips). Close when the sealed
   objective reading is unchanged and the choices it makes agree with held-out ones past a shuffled control.
 - **9.** When a sealed read isolates a class of error that an adapter fit does not fix, or shows a
@@ -70,4 +71,13 @@ Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step
   `0.15`-rate bad scales within `<= 40` mean rows while keeping all `160` rows for safety acceptance), and pair
   Venn–Abers `[p_0, p_1]` ambiguity width with `fitCalibration` / `Head` (`width` abstention must beat Platt-margin
   and shuffled controls on top 20% widest intervals or be removed).
-- **21.** **Training bottleneck telemetry names & quality collection** (Step 6a runtime hook alongside `@orkestrel/infer` item `30`, then Step 7a quality metrics; `1 to 1.5 hours` total): add `metric` (`[name: TrainMetricName, value: number]`) to the existing `FinetunerEventMap`, emitted only when `emitter.count('metric') > 0` (`< 1 ns` off-path), and keep `trace` exclusively for causal attribution in `traceHead` and `traceSections`. Forward rotation/step timings, `ECE`, `Brier`, Venn–Abers width, `e`-values, Empirical-Fisher norms, and `diffWeights` spectral metrics through `metric` into `studies/collectBottlenecks.ts`. `tests/services/ollama/finetune.test.ts` runs under `service:ollama`, and no separate `test:studies:live` script is added.
+  **Ruling (D108, 2026-12-03):** the betting half ships as `wager?: FlipWagerOptions` on `calibrateAdapter`
+  (one-word grouped option replacing `earlyStop`), `advanceFlipWager`, `isFlipWager`, `isFlipWagerOptions`, and
+  `FLIP_WAGER_RATE` / `FLIP_WAGER_ALPHA` / `FLIP_WAGER_BATCH` / `FLIP_WAGER_INITIAL`, gated by
+  `studies/generators/rehearseWager.ts` (`GO`: null Ville reject rate `0.0252 <= 0.05`, `0.15`-rate power `0.9999`,
+  mean `24.47` rows to reject). The Venn–Abers width half is **PRUNED** on empirical evidence:
+  `studies/generators/rehearseVenn.ts` returns `PRUNE` on all three regimes (SmolLM2 cross-domain
+  `bootLower95: 0`, `z: -0.013`; SmolLM2 held split `bootLower95: -0.0625`, `z: 1.37 < 2`; synthetic OOD
+  `bootLower95: -0.0625`, `z: -0.35`), so width abstention never beat the Platt-margin and shuffled controls.
+  `HeadRecord`, `fitCalibration`, and `Head` stay unchanged, and no Venn–Abers width enters `src/`.
+- **21.** **Training bottleneck telemetry names & quality collection** (Step 6a runtime hook alongside `@orkestrel/infer` item `30`, then Step 7a quality metrics; `1 to 1.5 hours` total): add `metric` (`[name: TrainMetricName, value: number]`) to the existing `FinetunerEventMap`, emitted only when `emitter.count('metric') > 0` (`< 1 ns` off-path), and keep `trace` exclusively for causal attribution in `traceHead` and `traceSections`. Forward rotation/step timings, `ECE`, `Brier`, Venn–Abers prune verdict, `e`-values, Empirical-Fisher norms, and `diffWeights` spectral metrics through `metric` into `studies/collectBottlenecks.ts`. `tests/services/ollama/finetune.test.ts` runs under `service:ollama`, and no separate `test:studies:live` script is added.

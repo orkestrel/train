@@ -256,11 +256,17 @@ export class Finetuner implements FinetunerInterface {
 				epochTokens = 0
 			}
 			if (settings.checkpoint !== undefined && this.#step % settings.checkpoint.every === 0) {
+				const saving = metered ? performance.now() : 0
 				await this.#saveCheckpoint(dataset, signal)
+				if (metered) {
+					this.#emitter.emit('metric', 'checkpoint', performance.now() - saving)
+				}
 			}
 		}
 
 		checkSignal(signal, 'The fine-tuning')
+		const exportMetered = this.#emitter.count('metric') > 0
+		const exporting = exportMetered ? performance.now() : 0
 		const exported = await this.#backward.export(signal)
 		const loss = totalTokens > 0 ? totalLossWeighted / totalTokens : 0
 		if (settings.mode === 'adapter' && 'pairs' in exported) {
@@ -278,6 +284,9 @@ export class Finetuner implements FinetunerInterface {
 				held,
 				adapter,
 				bytes,
+			}
+			if (exportMetered) {
+				this.#emitter.emit('metric', 'export', performance.now() - exporting)
 			}
 			this.#emitter.emit('done', result)
 			return result
@@ -301,6 +310,9 @@ export class Finetuner implements FinetunerInterface {
 				held,
 				section,
 				bytes,
+			}
+			if (exportMetered) {
+				this.#emitter.emit('metric', 'export', performance.now() - exporting)
 			}
 			this.#emitter.emit('done', result)
 			return result

@@ -1,6 +1,7 @@
 import type { JudgeAnswer, JudgeQuestion, Judgment, ScoreQuestion } from '@orkestrel/agent'
 import type {
 	AdapterInterface,
+	AdapterOptions,
 	AdapterPair,
 	AdapterTarget,
 	Architecture,
@@ -18,6 +19,7 @@ import type {
 	SafetensorsFormat,
 	SectionEntry,
 	SectionInterface,
+	SectionOptions,
 	SectionTarget,
 	ThreadHostInterface,
 	ThreadSetup,
@@ -2898,5 +2900,32 @@ export async function collectTrainerMatrixCases(
 	} finally {
 		await destroyedHandle.destroy()
 		await activeHandle.destroy()
+	}
+}
+
+/** Creates an in-memory checkpoint store whose `save` method always rejects. */
+export function createFailingCheckpointStore(): CheckpointStoreInterface {
+	const baseStore = createMemoryCheckpointStore()
+	return {
+		...baseStore,
+		save(): Promise<void> {
+			return Promise.reject(new Error('save failed'))
+		},
+	}
+}
+
+/** Wraps a `BackwardInterface` so `export` always rejects while forwarding every other method. */
+export function wrapFailingExportBackward(inner: BackwardInterface): BackwardInterface {
+	return {
+		configure: (plan) => inner.configure(plan),
+		zero: () => inner.zero(),
+		accumulate: (example, signal) => inner.accumulate(example, signal),
+		step: (update, signal) => inner.step(update, signal),
+		snapshot: (signal) => inner.snapshot(signal),
+		restore: (states, signal) => inner.restore(states, signal),
+		export(): Promise<AdapterOptions | SectionOptions> {
+			return Promise.reject(new Error('export failed'))
+		},
+		destroy: () => inner.destroy(),
 	}
 }

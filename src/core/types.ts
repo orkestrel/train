@@ -1493,6 +1493,51 @@ export interface AdapterScaleCandidate {
 	readonly flips: FlipCountResult
 	/** Holds the predicted labels on the held fold at this scale. */
 	readonly predictions: readonly string[]
+	/** Holds the anytime negative-flip wager reached at this scale when `wager` options are set. */
+	readonly wager?: FlipWager
+}
+
+/**
+ * Configures the anytime betting e-process that `advanceFlipWager` runs against the null
+ * hypothesis that a candidate's negative flip rate is at most `rate`.
+ *
+ * @remarks
+ * `rate` is the tolerated per-row negative flip rate, `alpha` the anytime Type-I bound that rejects
+ * once the wealth reaches `1 / alpha` (Ville's inequality), and `batch` the held-fold row count
+ * `calibrateAdapter` evaluates between wager checks.
+ *
+ * @example
+ * ```ts
+ * const options: FlipWagerOptions = { rate: 0.01875, alpha: 0.05, batch: 8 }
+ * ```
+ */
+export interface FlipWagerOptions {
+	/** Holds the tolerated negative flip rate in `(0, 1)`. Default: `FLIP_WAGER_RATE`. */
+	readonly rate?: number
+	/** Holds the anytime Type-I bound in `(0, 1)`. Default: `FLIP_WAGER_ALPHA`. */
+	readonly alpha?: number
+	/** Holds the held-fold rows evaluated between wager checks. Default: `FLIP_WAGER_BATCH`. */
+	readonly batch?: number
+}
+
+/**
+ * Carries the running state of the anytime negative-flip betting e-process advanced by
+ * `advanceFlipWager`.
+ *
+ * @example
+ * ```ts
+ * const wager: FlipWager = { rows: 12, negative: 3, evidence: 3.2, rejected: true }
+ * ```
+ */
+export interface FlipWager {
+	/** Holds the rows observed so far. */
+	readonly rows: number
+	/** Holds the negative flips observed so far. */
+	readonly negative: number
+	/** Holds the natural-log wealth of the wager against the null rate. */
+	readonly evidence: number
+	/** True once `evidence` reaches `Math.log(1 / alpha)`; the wager then stays frozen. */
+	readonly rejected: boolean
 }
 
 /**
@@ -1534,6 +1579,11 @@ export interface AdapterCalibrationOptions {
 	readonly baseline?: readonly string[]
 	/** Holds optional expected labels on the held fold; defaults to each held row's `label`. */
 	readonly expected?: readonly string[]
+	/**
+	 * Holds the anytime negative-flip wager settings; when set, each candidate scale evaluates its
+	 * held fold in seeded batches and stops early once the wager rejects.
+	 */
+	readonly wager?: FlipWagerOptions
 	/** Cancels the sweep between candidate scales; rejects with the `ABORT` code. */
 	readonly signal?: AbortSignal
 }
@@ -2151,7 +2201,7 @@ export interface SectionTargetSpec {
 }
 
 /**
- * Configures per-block and per-target gradient-norm attribution through `traceSections`.
+ * Configures per-block and per-target empirical-Fisher sensitivity attribution through `traceSections`.
  *
  * @example
  * ```ts
@@ -2178,7 +2228,13 @@ export interface SectionTraceOptions {
 }
 
 /**
- * Carries one target tensor's gradient-norm sensitivity attribution returned by `traceSections`.
+ * Carries one target tensor's uncancelled empirical-Fisher and mean-gradient sensitivity
+ * attribution returned by `traceSections`.
+ *
+ * @remarks
+ * `fisher` averages the per-example squared gradients, so opposite-polarity examples add rather than
+ * cancel; `norm` measures the mean gradient, where they cancel. `coherence` is
+ * `min(1, norm² / fisher)`: near `1` when the examples pull one way, near `0` when they cancel.
  *
  * @example
  * ```ts
@@ -2190,6 +2246,8 @@ export interface SectionTraceOptions {
  * 	norm: 0.42,
  * 	rms: 0.043,
  * 	maximum: 0.12,
+ * 	fisher: 0.25,
+ * 	coherence: 0.7056,
  * }
  * ```
  */
@@ -2206,40 +2264,56 @@ export interface SectionTraceTarget {
 	readonly norm: number
 	/** Holds the root-mean-square gradient magnitude `norm / sqrt(elements)`. */
 	readonly rms: number
-	/** Holds the maximum absolute elementwise gradient magnitude. */
+	/** Holds the maximum absolute elementwise mean-gradient magnitude. */
 	readonly maximum: number
+	/** Holds the empirical-Fisher trace: the mean over examples of each example's squared gradient. */
+	readonly fisher: number
+	/** Holds the gradient coherence `min(1, norm² / fisher)` in `[0, 1]`, or `0` when `fisher` is `0`. */
+	readonly coherence: number
 }
 
 /**
- * Carries one decoder block's aggregated gradient-norm sensitivity attribution returned by
- * `traceSections`.
+ * Carries one decoder block's aggregated empirical-Fisher and mean-gradient sensitivity attribution
+ * returned by `traceSections`.
  *
  * @example
  * ```ts
- * const block: SectionTraceBlock = { layer: 1, norm: 0.85, rms: 0.05, elements: 288, targets }
+ * const block: SectionTraceBlock = {
+ * 	layer: 1,
+ * 	norm: 0.85,
+ * 	rms: 0.05,
+ * 	elements: 288,
+ * 	fisher: 0.9,
+ * 	coherence: 0.8028,
+ * 	targets,
+ * }
  * ```
  */
 export interface SectionTraceBlock {
 	/** Holds the 0-based decoder block index. */
 	readonly layer: number
-	/** Holds the combined L2 gradient norm across all traced targets in this block. */
+	/** Holds the combined L2 mean-gradient norm across all traced targets in this block. */
 	readonly norm: number
 	/** Holds the root-mean-square gradient magnitude across all traced elements in this block. */
 	readonly rms: number
 	/** Holds the total traced element count in this block. */
 	readonly elements: number
-	/** Holds this block's traced targets ranked by descending gradient norm. */
+	/** Holds the summed empirical-Fisher trace across all traced targets in this block. */
+	readonly fisher: number
+	/** Holds the block gradient coherence `min(1, norm² / fisher)`, or `0` when `fisher` is `0`. */
+	readonly coherence: number
+	/** Holds this block's traced targets ranked by descending empirical-Fisher trace. */
 	readonly targets: readonly SectionTraceTarget[]
 }
 
 /**
- * Carries the ranked per-block and per-target gradient-norm attributions returned by
+ * Carries the ranked per-block and per-target empirical-Fisher attributions returned by
  * `traceSections`.
  *
  * @example
  * ```ts
  * const trace = await traceSections({ backward, architecture, examples })
- * trace.blocks[0]?.layer // highest-sensitivity decoder block
+ * trace.blocks[0]?.layer // highest-Fisher decoder block
  * ```
  */
 export interface SectionTraceResult {
@@ -2247,11 +2321,15 @@ export interface SectionTraceResult {
 	readonly loss: number
 	/** Holds the total scored target tokens across all traced examples. */
 	readonly tokens: number
-	/** Holds the global L2 gradient norm across all traced targets. */
+	/** Holds the global L2 mean-gradient norm across all traced targets. */
 	readonly total: number
-	/** Holds decoder blocks ranked by descending gradient norm to guide static surgical selection. */
+	/** Holds the global empirical-Fisher trace across all traced targets. */
+	readonly fisher: number
+	/** Holds the global gradient coherence `min(1, total² / fisher)`, or `0` when `fisher` is `0`. */
+	readonly coherence: number
+	/** Holds decoder blocks ranked by descending empirical-Fisher trace to guide surgical selection. */
 	readonly blocks: readonly SectionTraceBlock[]
-	/** Holds every traced target tensor ranked by descending gradient norm. */
+	/** Holds every traced target tensor ranked by descending empirical-Fisher trace. */
 	readonly targets: readonly SectionTraceTarget[]
 }
 
@@ -2324,7 +2402,7 @@ export interface TrainQueueTraceJob {
 }
 
 /**
- * Requests one `traceSections` gradient-norm attribution through `createTrainQueue`.
+ * Requests one `traceSections` empirical-Fisher sensitivity attribution through `createTrainQueue`.
  *
  * @example
  * ```ts
@@ -2332,7 +2410,7 @@ export interface TrainQueueTraceJob {
  * ```
  */
 export interface TrainQueueSectionsJob {
-	/** Selects section gradient-norm attribution execution. */
+	/** Selects section empirical-Fisher sensitivity attribution execution. */
 	readonly job: 'sections'
 	/** Holds the `SectionTraceOptions` excluding the pooled `backward` engine. */
 	readonly options: Omit<SectionTraceOptions, 'backward' | 'signal'>

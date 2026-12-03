@@ -6,6 +6,8 @@ import {
 	isCheckpointTarget,
 	isFinetuneRow,
 	isFinetunerSchedule,
+	isFlipWager,
+	isFlipWagerOptions,
 	isMergeGGUFFormat,
 	isPEFTBundle,
 	isPEFTConfig,
@@ -426,5 +428,92 @@ describe('isFinetuneRow', () => {
 		['null', null],
 	] as const)('refuses invalid fine-tune row with %s', ([, candidate]) => {
 		expect(isFinetuneRow(candidate)).toBe(false)
+	})
+})
+
+describe('isFlipWagerOptions', () => {
+	it('accepts an empty record and every in-range combination of rate, alpha, and batch', () => {
+		expect(isFlipWagerOptions({})).toBe(true)
+		expect(isFlipWagerOptions({ rate: 0.01875 })).toBe(true)
+		expect(isFlipWagerOptions({ rate: 0.01875, alpha: 0.05, batch: 8 })).toBe(true)
+		expect(isFlipWagerOptions({ alpha: 0.999, batch: 1 })).toBe(true)
+		expect(isFlipWagerOptions(Object.assign(Object.create(null), { batch: 3 }))).toBe(true)
+	})
+
+	it.for([
+		['a zero rate', { rate: 0 }],
+		['a rate of one', { rate: 1 }],
+		['a negative rate', { rate: -0.1 }],
+		['a NaN rate', { rate: Number.NaN }],
+		['an infinite rate', { rate: Number.POSITIVE_INFINITY }],
+		['a string rate', { rate: '0.1' }],
+		['a zero alpha', { alpha: 0 }],
+		['an alpha of one', { alpha: 1 }],
+		['a zero batch', { batch: 0 }],
+		['a fractional batch', { batch: 1.5 }],
+		['a negative batch', { batch: -2 }],
+		['an unknown member', { rate: 0.1, early: true }],
+		['an array', [0.1]],
+		['null', null],
+		['a number', 0.1],
+	] as const)('refuses %s', ([, candidate]) => {
+		expect(isFlipWagerOptions(candidate)).toBe(false)
+	})
+
+	it('refuses a record whose accessor throws, without throwing', () => {
+		const value = Object.defineProperty({ alpha: 0.05 }, 'rate', {
+			enumerable: true,
+			get(): number {
+				throw new Error('read')
+			},
+		})
+		expect(isFlipWagerOptions(value)).toBe(false)
+	})
+})
+
+describe('isFlipWager', () => {
+	it('accepts a fresh, a running, and a rejected wager state', () => {
+		expect(isFlipWager({ rows: 0, negative: 0, evidence: 0, rejected: false })).toBe(true)
+		expect(isFlipWager({ rows: 9, negative: 2, evidence: -0.4, rejected: false })).toBe(true)
+		expect(isFlipWager({ rows: 12, negative: 12, evidence: 3.2, rejected: true })).toBe(true)
+		expect(
+			isFlipWager(
+				Object.assign(Object.create(null), {
+					rows: 3,
+					negative: 1,
+					evidence: 0.1,
+					rejected: false,
+				}),
+			),
+		).toBe(true)
+	})
+
+	it.for([
+		['a missing member', { rows: 1, negative: 0, evidence: 0 }],
+		['an extra member', { rows: 1, negative: 0, evidence: 0, rejected: false, rate: 0.1 }],
+		['negative flips above rows', { rows: 1, negative: 2, evidence: 0, rejected: false }],
+		['negative rows', { rows: -1, negative: 0, evidence: 0, rejected: false }],
+		['negative flips below zero', { rows: 2, negative: -1, evidence: 0, rejected: false }],
+		['fractional rows', { rows: 1.5, negative: 0, evidence: 0, rejected: false }],
+		['a NaN evidence', { rows: 1, negative: 0, evidence: Number.NaN, rejected: false }],
+		[
+			'an infinite evidence',
+			{ rows: 1, negative: 0, evidence: Number.POSITIVE_INFINITY, rejected: false },
+		],
+		['a numeric rejected flag', { rows: 1, negative: 0, evidence: 0, rejected: 0 }],
+		['an array', [0, 0, 0, false]],
+		['null', null],
+	] as const)('refuses %s', ([, candidate]) => {
+		expect(isFlipWager(candidate)).toBe(false)
+	})
+
+	it('refuses a state whose accessor throws, without throwing', () => {
+		const value = Object.defineProperty({ rows: 1, negative: 0, rejected: false }, 'evidence', {
+			enumerable: true,
+			get(): number {
+				throw new Error('read')
+			},
+		})
+		expect(isFlipWager(value)).toBe(false)
 	})
 })

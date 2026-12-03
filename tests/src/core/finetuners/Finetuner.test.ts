@@ -27,6 +27,7 @@ import {
 	buildFinetuneRows,
 	buildSeededTinyBase,
 	buildTinyBase,
+	createFailingCheckpointStore,
 	createKernelBackwardHandle,
 	createMemoryCheckpointStore,
 	extractCode,
@@ -34,6 +35,7 @@ import {
 	TINY_ARCHITECTURE,
 	TINY_HYBRID_ARCHITECTURE,
 	viewBytes,
+	wrapFailingExportBackward,
 } from '../../../setup.js'
 
 const CONVERGENCE_LLAMA = {
@@ -624,6 +626,7 @@ describe('Finetuner', () => {
 				section: { blocks: 1, interval: 2, targets: ['ffn_down'], norms: true },
 				optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
 				loop: { epochs: 4, batch: 2, steps: 4, seed: 53 },
+				checkpoint: { store: createMemoryCheckpointStore(), id: 'metrics-ckpt', every: 2 },
 			})
 			finetuner.emitter.on('metric', (name, value) => {
 				names.push(name)
@@ -631,10 +634,14 @@ describe('Finetuner', () => {
 			})
 			await finetuner.execute()
 			expect(new Set(names)).toStrictEqual(new Set(TRAIN_METRICS))
+			expect(TRAIN_METRICS).toHaveLength(6)
 			expect(names.filter((name) => name === 'step')).toHaveLength(4)
 			expect(names.filter((name) => name === 'rotation')).toHaveLength(2)
 			expect(names.filter((name) => name === 'update')).toHaveLength(2)
 			expect(names.filter((name) => name === 'accumulate')).toHaveLength(8)
+			expect(names.filter((name) => name === 'checkpoint')).toHaveLength(2)
+			expect(names.filter((name) => name === 'export')).toHaveLength(1)
+			expect(names.at(-1)).toBe('export')
 			expect(values.every((value) => Number.isFinite(value) && value >= 0)).toBe(true)
 		} finally {
 			await handle.destroy()
@@ -679,6 +686,7 @@ describe('Finetuner', () => {
 				'accumulate',
 				'rotation',
 				'step',
+				'export',
 			])
 			expect(trace).toStrictEqual([
 				'metric:accumulate',
@@ -697,6 +705,7 @@ describe('Finetuner', () => {
 				'metric:rotation',
 				'metric:step',
 				'step:4',
+				'metric:export',
 			])
 		} finally {
 			await handle.destroy()
@@ -744,6 +753,78 @@ describe('Finetuner', () => {
 		} finally {
 			await metered.destroy()
 			await silent.destroy()
+		}
+	})
+
+	it('emits export metric in mode: adapter and omits checkpoint and export metrics when their handlers throw', async () => {
+		const adapterHandle = await createKernelBackwardHandle(buildTinyBase())
+		const saveFailHandle = await createKernelBackwardHandle(buildTinyBase())
+		const exportFailHandle = await createKernelBackwardHandle(buildTinyBase())
+		try {
+			const adapterNames: TrainMetricName[] = []
+			const adapterFinetuner = new Finetuner({
+				mode: 'adapter',
+				backward: adapterHandle.backward,
+				tokenizer: adapterHandle.tokenizer,
+				architecture: adapterHandle.architecture,
+				base: adapterHandle.base,
+				rows: buildFinetuneRows(4),
+				adapter: { rank: 2, alpha: 4, targets: ['attn_q'] },
+				optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 2, batch: 2, steps: 2, seed: 59 },
+			})
+			adapterFinetuner.emitter.on('metric', (name) => {
+				adapterNames.push(name)
+			})
+			await adapterFinetuner.execute()
+			expect(adapterNames.filter((name) => name === 'export')).toHaveLength(1)
+			expect(adapterNames.at(-1)).toBe('export')
+
+			const failingStore = createFailingCheckpointStore()
+			const saveFailNames: TrainMetricName[] = []
+			const saveFailFinetuner = new Finetuner({
+				mode: 'section',
+				backward: saveFailHandle.backward,
+				tokenizer: saveFailHandle.tokenizer,
+				architecture: saveFailHandle.architecture,
+				base: saveFailHandle.base,
+				rows: buildFinetuneRows(4),
+				section: { blocks: 1, interval: 2, targets: ['ffn_down'] },
+				optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 2, batch: 2, steps: 2, seed: 59 },
+				checkpoint: { store: failingStore, id: 'fail-ckpt', every: 2 },
+			})
+			saveFailFinetuner.emitter.on('metric', (name) => {
+				saveFailNames.push(name)
+			})
+			const saveOutcome = await captureProduction(() => saveFailFinetuner.execute())
+			expect(saveOutcome.status).toBe('rejected')
+			expect(saveFailNames).not.toContain('checkpoint')
+			expect(saveFailNames).not.toContain('export')
+
+			const failingBackward = wrapFailingExportBackward(exportFailHandle.backward)
+			const exportFailNames: TrainMetricName[] = []
+			const exportFailFinetuner = new Finetuner({
+				mode: 'adapter',
+				backward: failingBackward,
+				tokenizer: exportFailHandle.tokenizer,
+				architecture: exportFailHandle.architecture,
+				base: exportFailHandle.base,
+				rows: buildFinetuneRows(4),
+				adapter: { rank: 2, alpha: 4, targets: ['attn_q'] },
+				optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 2, batch: 2, steps: 2, seed: 59 },
+			})
+			exportFailFinetuner.emitter.on('metric', (name) => {
+				exportFailNames.push(name)
+			})
+			const exportOutcome = await captureProduction(() => exportFailFinetuner.execute())
+			expect(exportOutcome.status).toBe('rejected')
+			expect(exportFailNames).not.toContain('export')
+		} finally {
+			await adapterHandle.destroy()
+			await saveFailHandle.destroy()
+			await exportFailHandle.destroy()
 		}
 	})
 })

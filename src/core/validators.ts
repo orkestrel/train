@@ -5,6 +5,8 @@ import type {
 	CheckpointTarget,
 	FinetuneRow,
 	FinetunerSchedule,
+	FlipWager,
+	FlipWagerOptions,
 	MergeGGUFFormat,
 	PEFTBundle,
 	PEFTConfig,
@@ -14,6 +16,7 @@ import type {
 import {
 	holds,
 	isArray,
+	isBoolean,
 	isBoundedJSONRecord,
 	isFiniteNumber,
 	isFloat32Array,
@@ -402,5 +405,65 @@ export function isFinetuneRow(value: unknown): value is FinetuneRow {
 			if (!isString(value['label']) || value['label'].length === 0) return false
 		}
 		return isRecord(value['provenance'])
+	})
+}
+
+/**
+ * Checks whether a value is a valid `FlipWagerOptions` record: an optional `rate` and `alpha` each
+ * finite inside `(0, 1)` and an optional safe-integer `batch` of at least `1`.
+ *
+ * @remarks
+ * The options are owned data, so a record carrying any other member is refused. Never throws,
+ * whatever the value's accessors do.
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is a valid wager options record; false otherwise
+ *
+ * @example
+ * ```ts
+ * isFlipWagerOptions({ rate: 0.01875, batch: 8 }) // true
+ * isFlipWagerOptions({ alpha: 1 }) // false
+ * ```
+ */
+export function isFlipWagerOptions(value: unknown): value is FlipWagerOptions {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['rate', 'alpha', 'batch']
+		if (!Object.keys(value).every((key) => allowed.includes(key))) return false
+		const { rate, alpha, batch } = value
+		if (rate !== undefined && (!isFiniteNumber(rate) || rate <= 0 || rate >= 1)) return false
+		if (alpha !== undefined && (!isFiniteNumber(alpha) || alpha <= 0 || alpha >= 1)) return false
+		return batch === undefined || (isSafeInteger(batch) && batch >= 1)
+	})
+}
+
+/**
+ * Checks whether a value is a valid `FlipWager` state: safe-integer `rows` of at least `0`,
+ * safe-integer `negative` from `0` to `rows`, a finite `evidence`, and a boolean `rejected`.
+ *
+ * @remarks
+ * The wager is owned data, so a record missing a member or carrying any other member is refused.
+ * Never throws, whatever the value's accessors do.
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is a valid wager state; false otherwise
+ *
+ * @example
+ * ```ts
+ * isFlipWager({ rows: 4, negative: 1, evidence: 0.3, rejected: false }) // true
+ * isFlipWager({ rows: 1, negative: 2, evidence: 0, rejected: false }) // false
+ * ```
+ */
+export function isFlipWager(value: unknown): value is FlipWager {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['rows', 'negative', 'evidence', 'rejected']
+		const keys = Object.keys(value)
+		if (!allowed.every((key) => Object.hasOwn(value, key))) return false
+		if (!keys.every((key) => allowed.includes(key))) return false
+		const { rows, negative, evidence, rejected } = value
+		if (!isSafeInteger(rows) || rows < 0) return false
+		if (!isSafeInteger(negative) || negative < 0 || negative > rows) return false
+		return isFiniteNumber(evidence) && isBoolean(rejected)
 	})
 }

@@ -113,7 +113,7 @@ function buildVennModel(scores: Float64Array, positive: readonly boolean[]): Ven
 	}
 }
 
-function resolveScoreIndex(
+function computeScoreIndex(
 	scores: Float64Array,
 	target: number,
 	low: number,
@@ -122,15 +122,15 @@ function resolveScoreIndex(
 	if (low >= high) return low
 	const middle = (low + high) >>> 1
 	return (scores[middle] ?? 0) < target
-		? resolveScoreIndex(scores, target, middle + 1, high)
-		: resolveScoreIndex(scores, target, low, middle)
+		? computeScoreIndex(scores, target, middle + 1, high)
+		: computeScoreIndex(scores, target, low, middle)
 }
 
 function computeVennInterval(
 	model: VennModel,
 	score: number,
 ): { readonly low: number; readonly high: number; readonly width: number } {
-	const index = resolveScoreIndex(model.scores, score, 0, model.scores.length)
+	const index = computeScoreIndex(model.scores, score, 0, model.scores.length)
 	const low = model.low[index] ?? 0
 	const high = model.high[index] ?? 1
 	return { low, high, width: Math.max(0, high - low) }
@@ -167,18 +167,18 @@ function computeAbstentionComparison(
 	const plattAccuracy = computeAbstentionAccuracy(correct, plattKeep, keepFraction)
 	const random = seededRandom(seed)
 	const keepCount = Math.max(1, Math.round(total * keepFraction))
-	const bootDeltas = Array.from({ length: VENN_BOOTSTRAPS }, () => {
+	const bootstrapDeltas = Array.from({ length: VENN_BOOTSTRAPS }, () => {
 		const sampleIndices = Array.from({ length: total }, () => Math.floor(random() * total))
-		const bootCorrect = sampleIndices.map((index) => correct[index] === true)
-		const bootVenn = sampleIndices.map((index) => vennKeep[index] ?? 0)
-		const bootPlatt = sampleIndices.map((index) => plattKeep[index] ?? 0)
+		const bootstrapCorrect = sampleIndices.map((index) => correct[index] === true)
+		const bootstrapVenn = sampleIndices.map((index) => vennKeep[index] ?? 0)
+		const bootstrapPlatt = sampleIndices.map((index) => plattKeep[index] ?? 0)
 		return (
-			computeAbstentionAccuracy(bootCorrect, bootVenn, keepFraction) -
-			computeAbstentionAccuracy(bootCorrect, bootPlatt, keepFraction)
+			computeAbstentionAccuracy(bootstrapCorrect, bootstrapVenn, keepFraction) -
+			computeAbstentionAccuracy(bootstrapCorrect, bootstrapPlatt, keepFraction)
 		)
 	})
-	const bootWins = bootDeltas.filter((delta) => delta > 0).length
-	const sortedDeltas = bootDeltas.toSorted((left, right) => left - right)
+	const bootstrapWins = bootstrapDeltas.filter((delta) => delta > 0).length
+	const sortedDeltas = bootstrapDeltas.toSorted((left, right) => left - right)
 	const bootstrapLower95 = sortedDeltas[Math.floor(VENN_BOOTSTRAPS * 0.05)] ?? 0
 
 	const shuffleAccuracies = Array.from({ length: VENN_SHUFFLES }, () => {
@@ -193,8 +193,8 @@ function computeAbstentionComparison(
 		(sum, accuracy) => sum + (accuracy - shuffleMean) ** 2,
 		0,
 	)
-	const shuffleStd = Math.sqrt(varianceSum / VENN_SHUFFLES)
-	const zOverShuffle = shuffleStd > 0 ? (vennAccuracy - shuffleMean) / shuffleStd : 0
+	const shuffleDeviation = Math.sqrt(varianceSum / VENN_SHUFFLES)
+	const zOverShuffle = shuffleDeviation > 0 ? (vennAccuracy - shuffleMean) / shuffleDeviation : 0
 
 	const beatsPlatt = bootstrapLower95 > 0 && vennAccuracy > plattAccuracy
 	const beatsShuffle = zOverShuffle > 2
@@ -205,9 +205,9 @@ function computeAbstentionComparison(
 		vennAccuracy,
 		plattAccuracy,
 		bootstrapLower95,
-		bootWinRate: bootWins / VENN_BOOTSTRAPS,
+		bootstrapWinRate: bootstrapWins / VENN_BOOTSTRAPS,
 		shuffleMean,
-		shuffleStd,
+		shuffleDeviation,
 		zOverShuffle,
 		beatsPlatt,
 		beatsShuffle,
@@ -216,8 +216,10 @@ function computeAbstentionComparison(
 }
 
 function resolveSmolLM2Path(): string | undefined {
-	const fromEnv = process.env['STUDY_SMOLLM2_GGUF']
-	if (fromEnv !== undefined && fromEnv.length > 0) return existsSync(fromEnv) ? fromEnv : undefined
+	const fromEnvironment = process.env['STUDY_SMOLLM2_GGUF']
+	if (fromEnvironment !== undefined && fromEnvironment.length > 0) {
+		return existsSync(fromEnvironment) ? fromEnvironment : undefined
+	}
 	const here = resolve(fileURLToPath(new URL('.', import.meta.url)))
 	const candidates = [
 		resolve(here, '../../../infer/tmp/ref/ollama-smollm2/135m-instruct-q8_0/model.gguf'),
@@ -443,7 +445,7 @@ const syntheticScored = evaluationSamples.map((sample, index) => {
 		width: sample.width,
 	}
 })
-const syntheticOOD = computeAbstentionComparison(
+const syntheticOutOfDistribution = computeAbstentionComparison(
 	'synthetic-ood-tails',
 	syntheticScored.map((entry) => entry.correct),
 	syntheticScored.map((entry) => entry.width),
@@ -457,7 +459,7 @@ if (realComparison === undefined) {
 			{
 				verdict: 'UNREAD',
 				reason: 'SmolLM2 GGUF model file unavailable',
-				syntheticOOD,
+				syntheticOutOfDistribution,
 			},
 			null,
 			2,
@@ -472,7 +474,7 @@ if (realComparison === undefined) {
 			{
 				verdict,
 				realComparison,
-				syntheticOOD,
+				syntheticOutOfDistribution,
 			},
 			null,
 			2,

@@ -254,15 +254,17 @@ function measureSyntheticSurvival(): {
 
 	const nearestDecoded = widenTensor(encodeQ80Values(updated), 'Q8_0')
 	const singleStochasticDecoded = widenTensor(encodeQ80Stochastic(updated, 101, 0, 0, 0), 'Q8_0')
+	const seedDecoded = Array.from({ length: SYNTHETIC_SEEDS }, (_, seedIndex) =>
+		widenTensor(encodeQ80Stochastic(updated, 101 + seedIndex * 13, 0, 0, 0), 'Q8_0'),
+	)
 	const meanStochasticDelta = new Float64Array(SYNTHETIC_COUNT)
-	const seedSlots = Array.from({ length: SYNTHETIC_SEEDS }, (_, index) => index)
-	for (const seedIndex of seedSlots) {
-		const decoded = widenTensor(encodeQ80Stochastic(updated, 101 + seedIndex * 13, 0, 0, 0), 'Q8_0')
-		for (let index = 0; index < SYNTHETIC_COUNT; index += 1) {
-			meanStochasticDelta[index] =
-				(meanStochasticDelta[index] ?? 0) +
-				((decoded[index] ?? 0) - (baseQ80[index] ?? 0)) / SYNTHETIC_SEEDS
-		}
+	for (let index = 0; index < SYNTHETIC_COUNT; index += 1) {
+		const baseValue = baseQ80[index] ?? 0
+		const seedSum = seedDecoded.reduce(
+			(sum, decoded) => sum + ((decoded[index] ?? 0) - baseValue),
+			0,
+		)
+		meanStochasticDelta[index] = seedSum / SYNTHETIC_SEEDS
 	}
 
 	const nearest = computeSyntheticDeltaScore(nearestDecoded, baseQ80, delta, deltaSquaredNorm, true)

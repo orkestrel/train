@@ -75,7 +75,7 @@ const nullSafe = computeTrialSummary(
 	FLIP_WAGER_ALPHA,
 	101,
 )
-const altHigh = computeTrialSummary(
+const highRateAlternative = computeTrialSummary(
 	WAGER_HIGH_RATE,
 	WAGER_TRIALS,
 	WAGER_ROWS,
@@ -86,8 +86,8 @@ const altHigh = computeTrialSummary(
 const passed =
 	nullSafe.villeRejectRate <= FLIP_WAGER_ALPHA &&
 	nullSafe.wilsonPeekRejectRate > FLIP_WAGER_ALPHA &&
-	altHigh.villeRejectRate > 0.9 &&
-	altHigh.meanRowsToReject <= WAGER_MEAN_CAP
+	highRateAlternative.villeRejectRate > 0.9 &&
+	highRateAlternative.meanRowsToReject <= WAGER_MEAN_CAP
 
 console.log(
 	JSON.stringify(
@@ -98,7 +98,7 @@ console.log(
 			trials: WAGER_TRIALS,
 			horizon: WAGER_ROWS,
 			nullSafe,
-			altHigh,
+			highRateAlternative,
 		},
 		null,
 		2,

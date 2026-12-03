@@ -7,7 +7,7 @@ const FISHER_BLOCKS = 8
 const FISHER_ELEMENTS = 64
 const FISHER_EXAMPLES = 12
 
-interface BlockReading {
+interface BlockResult {
 	readonly layer: number
 	readonly norm: number
 	readonly fisher: number
@@ -16,7 +16,7 @@ interface BlockReading {
 
 function computeFisherBlocks(
 	examples: ReadonlyArray<readonly Float32Array[]>,
-): readonly BlockReading[] {
+): readonly BlockResult[] {
 	const weights = Array.from({ length: FISHER_BLOCKS }, () => new Float32Array(FISHER_ELEMENTS))
 	const firstMoments = Array.from(
 		{ length: FISHER_BLOCKS },
@@ -106,12 +106,12 @@ function buildSyntheticExamples(
 }
 
 function computeCaseSummary(mode: 'opposite' | 'aligned' | 'noise', seed: number) {
-	const readings = computeFisherBlocks(buildSyntheticExamples(mode, seed))
-	const byFisher = readings.toSorted((left, right) => right.fisher - left.fisher)
-	const byNorm = readings.toSorted((left, right) => right.norm - left.norm)
+	const results = computeFisherBlocks(buildSyntheticExamples(mode, seed))
+	const byFisher = results.toSorted((left, right) => right.fisher - left.fisher)
+	const byNorm = results.toSorted((left, right) => right.norm - left.norm)
 	const defectFisherRank = byFisher.findIndex((entry) => entry.layer === 3) + 1
 	const defectNormRank = byNorm.findIndex((entry) => entry.layer === 3) + 1
-	const defect = readings[3]
+	const defect = results[3]
 	const nextBest = byFisher[1]
 	const medianFisher = byFisher[Math.floor(FISHER_BLOCKS / 2)]?.fisher ?? 1
 	return {

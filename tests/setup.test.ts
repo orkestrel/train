@@ -727,9 +727,9 @@ describe('THROWING_TO_STRING_VALUE', () => {
 
 describe('createThrowingIterableArray', () => {
 	it('throws the configured message when spread or iterated', () => {
-		const items = createThrowingIterableArray([1], 'iter throw')
-		expect(Array.isArray(items)).toBe(true)
-		expect(() => [...items]).toThrow('iter throw')
+		const values = createThrowingIterableArray([1], 'iter throw')
+		expect(Array.isArray(values)).toBe(true)
+		expect(() => [...values]).toThrow('iter throw')
 	})
 })
 

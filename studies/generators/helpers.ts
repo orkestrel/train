@@ -128,12 +128,12 @@ export async function executeWebGPUPage<T>(
 		const origin = `http://127.0.0.1:${address.port}`
 		const modelURL = `${origin}/smollm2.gguf`
 		const launchConfig = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
-		const existingArgs = launchConfig.launchOptions?.args ?? []
+		const existingArguments = launchConfig.launchOptions?.args ?? []
 		const browser: Browser = await chromium.launch({
 			headless: true,
 			...(launchConfig.launchOptions ?? {}),
 			args: [
-				...existingArgs,
+				...existingArguments,
 				'--force_high_performance_gpu',
 				'--enable-unsafe-webgpu',
 				'--enable-features=WebGPU',

@@ -8371,13 +8371,10 @@ export function deduplicateFinetuneRows(
 		})
 		return { index, row, exactKey, shingles, bandKeys }
 	})
-	const initialGroups = Map.groupBy(prepared, (entry) =>
+	const groups = Map.groupBy(prepared, (entry) =>
 		entry.row.group === undefined ? `r:${entry.index}` : `g:${entry.row.group}`,
 	)
-	const slotted = [...initialGroups.values()].flat().map((entry, slot) => ({ ...entry, slot }))
-	const groups = Map.groupBy(slotted, (entry) =>
-		entry.row.group === undefined ? `r:${entry.index}` : `g:${entry.row.group}`,
-	)
+	const slotted = [...groups.values()].flat().map((entry, slot) => ({ ...entry, slot }))
 	const exactBuckets = Map.groupBy(slotted, (entry) => entry.exactKey)
 	const bandBuckets = Map.groupBy(
 		slotted.flatMap((entry) =>
@@ -8391,7 +8388,7 @@ export function deduplicateFinetuneRows(
 	> = []
 	for (const groupEntries of groups.values()) {
 		const internal = groupEntries.reduce<{
-			readonly unique: ReadonlyArray<(typeof slotted)[number]>
+			readonly unique: ReadonlyArray<(typeof prepared)[number]>
 			readonly drops: readonly DeduplicateDrop[]
 		}>(
 			(state, entry) => {

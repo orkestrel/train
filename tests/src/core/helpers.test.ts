@@ -5093,6 +5093,22 @@ describe('Finetuner helpers and traceSections', () => {
 				'A section option threw while being read.',
 			)
 
+			const ownKeysProxy = new Proxy(
+				{ format: 'BF16' },
+				{
+					ownKeys(): never {
+						throw new Error('ownKeys trap')
+					},
+				},
+			)
+			const ownKeysErr = captureError(() =>
+				resolveFinetunerSettings(buildOptionsWithRawSection(baseRequest, ownKeysProxy)),
+			)
+			expect(isInferError(ownKeysErr) && ownKeysErr.code).toBe('ARGUMENT')
+			expect(ownKeysErr instanceof Error ? ownKeysErr.message : '').toBe(
+				'A section option threw while being read.',
+			)
+
 			const badFlags: readonly unknown[] = ['yes', 1, null]
 			for (const badNorms of badFlags) {
 				const sectionWithBadNorms: FinetunerSectionOptions = { format: 'BF16' }
@@ -5220,6 +5236,18 @@ describe('Finetuner helpers and traceSections', () => {
 			expect(isolated.section !== undefined && 'norms' in isolated.section).toBe(false)
 			expect(isolated.section !== undefined && 'stochastic' in isolated.section).toBe(false)
 			expect(isolated.section !== undefined && 'seed' in isolated.section).toBe(false)
+
+			const undefinedRestSection: FinetunerSectionOptions = { blocks: 1, interval: 2 }
+			Reflect.set(undefinedRestSection, 'format', undefined)
+			Reflect.set(undefinedRestSection, 'targets', undefined)
+			Reflect.set(undefinedRestSection, 'layers', undefined)
+			const isolatedRest = resolveFinetunerSettings({
+				...baseRequest,
+				section: undefinedRestSection,
+			})
+			expect(isolatedRest.section !== undefined && 'format' in isolatedRest.section).toBe(false)
+			expect(isolatedRest.section !== undefined && 'targets' in isolatedRest.section).toBe(false)
+			expect(isolatedRest.section !== undefined && 'layers' in isolatedRest.section).toBe(false)
 		} finally {
 			await handle.destroy()
 		}

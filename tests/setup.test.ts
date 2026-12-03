@@ -16,11 +16,13 @@ import { buildFeatureMatrix, FIT_RATE, isCheckpoint, readSafetensorsHeader } fro
 import { describe, expect, it } from 'vitest'
 import {
 	buildClusterRows,
+	buildFinetuneRows,
 	buildFitContext,
 	buildFitFixture,
 	buildFlatRows,
 	buildFoldJobs,
 	buildJudgment,
+	buildOptionsWithRawSection,
 	buildQ80TinyBase,
 	buildSampleAdapter,
 	buildSampleCheckpoint,
@@ -40,6 +42,7 @@ import {
 	computeColumnMeans,
 	computeWeightedLoss,
 	createInertHost,
+	createKernelBackwardHandle,
 	createSingleReadSection,
 	createTableBackbone,
 	createThrowingArrayProxy,
@@ -685,5 +688,25 @@ describe('createSingleReadSection', () => {
 		expect(() => section.seed).toThrow('seed read more than once')
 		expect(() => [...createThrowingArrayProxy([1], 'iter throw')]).toThrow('iter throw')
 		expect(() => String(HOSTILE_TO_STRING_VALUE)).toThrow('boom')
+	})
+
+	it('clones FinetunerOptions with raw section without mutating base', async () => {
+		const handle = await createKernelBackwardHandle(buildTinyBase())
+		try {
+			const base = {
+				mode: 'section' as const,
+				backward: handle.backward,
+				tokenizer: handle.tokenizer,
+				architecture: handle.architecture,
+				base: handle.base,
+				rows: buildFinetuneRows(2),
+			}
+			const updated = buildOptionsWithRawSection(base, 'raw-section')
+			expect(updated).not.toBe(base)
+			expect('section' in base).toBe(false)
+			expect(updated.section).toBe('raw-section')
+		} finally {
+			await handle.destroy()
+		}
 	})
 })

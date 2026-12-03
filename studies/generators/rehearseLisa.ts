@@ -390,6 +390,90 @@ async function dispatchGpu(page: Page, payload: Record<string, unknown>): Promis
 	return page.evaluate(`globalThis.rehearseLisaGpu.dispatch(${JSON.stringify(payload)})`)
 }
 
+interface LisaEvalRow {
+	readonly prompt: string
+	readonly label: string
+	readonly expected: string
+}
+
+interface LisaPromptSpec {
+	readonly prompt: string
+	readonly target: string
+}
+
+async function evaluateLisaRun(
+	page: Page,
+	modelUrl: string,
+	slice: {
+		readonly verdict: readonly LisaEvalRow[]
+		readonly reword: readonly LisaEvalRow[]
+		readonly prompts: readonly LisaPromptSpec[]
+	},
+	shipmentVerdicts: readonly LisaEvalRow[],
+	shipmentRewords: readonly LisaEvalRow[],
+	permitVerdicts: readonly LisaEvalRow[],
+	handle?: string,
+): Promise<{
+	readonly sliceVerdict: number
+	readonly sliceParseable: number
+	readonly sliceReword: number
+	readonly promptsExact: number
+	readonly shipVerdict: number
+	readonly shipReword: number
+	readonly permitCorrect: number
+	readonly permitPredictions: readonly string[]
+}> {
+	const sliceOut = parseEvaluateOutcome(
+		await dispatchGpu(page, {
+			op: 'evaluate',
+			modelUrl,
+			...(handle === undefined ? {} : { handle }),
+			limit: 256,
+			verdictMaxTokens: STUDY_RECORDS_VERDICT_MAX_TOKENS,
+			rewordMaxTokens: STUDY_RECORDS_REWORD_MAX_TOKENS,
+			verdicts: slice.verdict.map((r) => ({ prompt: r.prompt, label: r.label })),
+			rewords: slice.reword.map((r) => ({ prompt: r.prompt, expected: r.expected })),
+			prompts: slice.prompts.map((p) => ({ prompt: p.prompt, target: p.target })),
+		}),
+	)
+	const shipOut = parseEvaluateOutcome(
+		await dispatchGpu(page, {
+			op: 'evaluate',
+			modelUrl,
+			...(handle === undefined ? {} : { handle }),
+			limit: 256,
+			verdictMaxTokens: STUDY_RECORDS_VERDICT_MAX_TOKENS,
+			rewordMaxTokens: STUDY_RECORDS_REWORD_MAX_TOKENS,
+			verdicts: shipmentVerdicts.map((r) => ({ prompt: r.prompt, label: r.label })),
+			rewords: shipmentRewords.map((r) => ({ prompt: r.prompt, expected: r.expected })),
+			prompts: [],
+		}),
+	)
+	const permitOut = parseEvaluateOutcome(
+		await dispatchGpu(page, {
+			op: 'evaluate',
+			modelUrl,
+			...(handle === undefined ? {} : { handle }),
+			limit: 256,
+			verdictMaxTokens: STUDY_RECORDS_VERDICT_MAX_TOKENS,
+			rewordMaxTokens: STUDY_RECORDS_REWORD_MAX_TOKENS,
+			verdicts: permitVerdicts.map((r) => ({ prompt: r.prompt, label: r.label })),
+			rewords: [],
+			prompts: [],
+		}),
+	)
+	return {
+		sliceVerdict: sliceOut.verdictAccuracy,
+		sliceParseable: sliceOut.verdictParseableRate,
+		sliceReword: sliceOut.rewordMeanOverlap,
+		promptsExact: sliceOut.promptExact,
+		shipVerdict: shipOut.verdictAccuracy,
+		shipReword: shipOut.rewordMeanOverlap,
+		permitCorrect: permitOut.verdictCorrect,
+		permitPredictions: permitOut.verdictPredictions,
+	}
+}
+
 async function main(): Promise<void> {
 	const smollm2Path = resolveOllamaSmolLM2Path()
 	const recordsDir = join(TRAIN_WORKSPACE_ROOT, 'studies', 'records')
@@ -447,70 +531,14 @@ async function main(): Promise<void> {
 					timeout: 60_000,
 				})
 
-				const evaluateRun = async (
-					handle?: string,
-				): Promise<{
-					readonly sliceVerdict: number
-					readonly sliceParseable: number
-					readonly sliceReword: number
-					readonly promptsExact: number
-					readonly shipVerdict: number
-					readonly shipReword: number
-					readonly permitCorrect: number
-					readonly permitPredictions: readonly string[]
-				}> => {
-					const sliceOut = parseEvaluateOutcome(
-						await dispatchGpu(page, {
-							op: 'evaluate',
-							modelUrl,
-							...(handle === undefined ? {} : { handle }),
-							limit: 256,
-							verdictMaxTokens: STUDY_RECORDS_VERDICT_MAX_TOKENS,
-							rewordMaxTokens: STUDY_RECORDS_REWORD_MAX_TOKENS,
-							verdicts: slice.verdict.map((r) => ({ prompt: r.prompt, label: r.label })),
-							rewords: slice.reword.map((r) => ({ prompt: r.prompt, expected: r.expected })),
-							prompts: slice.prompts.map((p) => ({ prompt: p.prompt, target: p.target })),
-						}),
-					)
-					const shipOut = parseEvaluateOutcome(
-						await dispatchGpu(page, {
-							op: 'evaluate',
-							modelUrl,
-							...(handle === undefined ? {} : { handle }),
-							limit: 256,
-							verdictMaxTokens: STUDY_RECORDS_VERDICT_MAX_TOKENS,
-							rewordMaxTokens: STUDY_RECORDS_REWORD_MAX_TOKENS,
-							verdicts: shipmentVerdicts.map((r) => ({ prompt: r.prompt, label: r.label })),
-							rewords: shipmentRewords.map((r) => ({ prompt: r.prompt, expected: r.expected })),
-							prompts: [],
-						}),
-					)
-					const permitOut = parseEvaluateOutcome(
-						await dispatchGpu(page, {
-							op: 'evaluate',
-							modelUrl,
-							...(handle === undefined ? {} : { handle }),
-							limit: 256,
-							verdictMaxTokens: STUDY_RECORDS_VERDICT_MAX_TOKENS,
-							rewordMaxTokens: STUDY_RECORDS_REWORD_MAX_TOKENS,
-							verdicts: permitVerdicts.map((r) => ({ prompt: r.prompt, label: r.label })),
-							rewords: [],
-							prompts: [],
-						}),
-					)
-					return {
-						sliceVerdict: sliceOut.verdictAccuracy,
-						sliceParseable: sliceOut.verdictParseableRate,
-						sliceReword: sliceOut.rewordMeanOverlap,
-						promptsExact: sliceOut.promptExact,
-						shipVerdict: shipOut.verdictAccuracy,
-						shipReword: shipOut.rewordMeanOverlap,
-						permitCorrect: permitOut.verdictCorrect,
-						permitPredictions: permitOut.verdictPredictions,
-					}
-				}
-
-				const base = await evaluateRun()
+				const base = await evaluateLisaRun(
+					page,
+					modelUrl,
+					slice,
+					shipmentVerdicts,
+					shipmentRewords,
+					permitVerdicts,
+				)
 
 				const rneFit = parseFinetuneOutcome(
 					await dispatchGpu(page, {
@@ -530,7 +558,15 @@ async function main(): Promise<void> {
 						loop: { epochs: 2, batch: 4, steps: 24, segment: 64, limit: 256, seed: seal.seed },
 					}),
 				)
-				const rneEval = await evaluateRun(rneFit.handle)
+				const rneEval = await evaluateLisaRun(
+					page,
+					modelUrl,
+					slice,
+					shipmentVerdicts,
+					shipmentRewords,
+					permitVerdicts,
+					rneFit.handle,
+				)
 				const rnePermit = countFlips({
 					expected: permitVerdicts.map((r) => r.label),
 					before: base.permitPredictions,
@@ -556,7 +592,15 @@ async function main(): Promise<void> {
 						loop: { epochs: 2, batch: 4, steps: 24, segment: 64, limit: 256, seed: seal.seed },
 					}),
 				)
-				const srEval = await evaluateRun(srFit.handle)
+				const srEval = await evaluateLisaRun(
+					page,
+					modelUrl,
+					slice,
+					shipmentVerdicts,
+					shipmentRewords,
+					permitVerdicts,
+					srFit.handle,
+				)
 				const srPermit = countFlips({
 					expected: permitVerdicts.map((r) => r.label),
 					before: base.permitPredictions,

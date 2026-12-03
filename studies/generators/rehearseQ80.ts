@@ -36,6 +36,7 @@ import {
 	readAdapter,
 	readArchitecture,
 	readGGUF,
+	resolveAlignment,
 	widenHalf,
 	widenTensor,
 } from '@orkestrel/infer'
@@ -443,11 +444,7 @@ async function* mergeGGUFQ80Stochastic(options: {
 	const header = await readGGUF(source)
 	const architecture = readArchitecture(header.metadata)
 	checkAdapterBinding(options.adapter, architecture)
-	const rawAlign = header.metadata.get(GGUF_KEYS.alignment)
-	const alignment =
-		typeof rawAlign === 'number' && Number.isSafeInteger(rawAlign) && rawAlign > 0
-			? rawAlign
-			: GGUF_ALIGNMENT
+	const alignment = resolveAlignment(header.metadata.get(GGUF_KEYS.alignment)) ?? GGUF_ALIGNMENT
 	const byName = new Map<string, AdapterPair>(options.adapter.pairs.map((p) => [p.name, p]))
 	const outTensors: GGUFTensor[] = []
 	let outOffset = 0
@@ -588,6 +585,35 @@ async function scoreGGUFFile(
 	}
 }
 
+async function scoreMergedSplit(
+	f32Path: string,
+	q80NearPath: string,
+	q80SrPath: string,
+	splitSet: ReadonlyArray<{ readonly prompt: string; readonly target: string }>,
+	baseScore: { readonly meanNLL: number; readonly exact: number },
+) {
+	const f32Score = await scoreGGUFFile(f32Path, splitSet)
+	const nearScore = await scoreGGUFFile(q80NearPath, splitSet)
+	const srScore = await scoreGGUFFile(q80SrPath, splitSet)
+	const gainF32 = baseScore.meanNLL - f32Score.meanNLL
+	const gainNear = baseScore.meanNLL - nearScore.meanNLL
+	const gainSr = baseScore.meanNLL - srScore.meanNLL
+	return {
+		f32MeanNLL: f32Score.meanNLL,
+		f32Exact: f32Score.exact,
+		q80NearestMeanNLL: nearScore.meanNLL,
+		q80NearestExact: nearScore.exact,
+		q80SrMeanNLL: srScore.meanNLL,
+		q80SrExact: srScore.exact,
+		gainF32,
+		gainNear,
+		gainSr,
+		nearestRecovery: gainF32 > 0 ? gainNear / gainF32 : Number.NaN,
+		srRecovery: gainF32 > 0 ? gainSr / gainF32 : Number.NaN,
+		nearestLowerNLLThanF32: nearScore.meanNLL <= f32Score.meanNLL,
+	}
+}
+
 async function measureRealSmolLM2(
 	synthetic: ReturnType<typeof measureSyntheticSurvival>,
 ): Promise<void> {
@@ -668,35 +694,9 @@ async function measureRealSmolLM2(
 				}),
 			)
 
-			const scoreSplit = async (
-				splitSet: ReadonlyArray<{ readonly prompt: string; readonly target: string }>,
-				baseScore: { readonly meanNLL: number; readonly exact: number },
-			) => {
-				const f32Score = await scoreGGUFFile(f32Path, splitSet)
-				const nearScore = await scoreGGUFFile(q80NearPath, splitSet)
-				const srScore = await scoreGGUFFile(q80SrPath, splitSet)
-				const gainF32 = baseScore.meanNLL - f32Score.meanNLL
-				const gainNear = baseScore.meanNLL - nearScore.meanNLL
-				const gainSr = baseScore.meanNLL - srScore.meanNLL
-				return {
-					f32MeanNLL: f32Score.meanNLL,
-					f32Exact: f32Score.exact,
-					q80NearestMeanNLL: nearScore.meanNLL,
-					q80NearestExact: nearScore.exact,
-					q80SrMeanNLL: srScore.meanNLL,
-					q80SrExact: srScore.exact,
-					gainF32,
-					gainNear,
-					gainSr,
-					nearestRecovery: gainF32 > 0 ? gainNear / gainF32 : Number.NaN,
-					srRecovery: gainF32 > 0 ? gainSr / gainF32 : Number.NaN,
-					nearestLowerNLLThanF32: nearScore.meanNLL <= f32Score.meanNLL,
-				}
-			}
-
 			realResults[regime.name] = {
-				overall: await scoreSplit(overallSet, baseOverall),
-				heldOut: await scoreSplit(heldOutSet, baseHeldOut),
+				overall: await scoreMergedSplit(f32Path, q80NearPath, q80SrPath, overallSet, baseOverall),
+				heldOut: await scoreMergedSplit(f32Path, q80NearPath, q80SrPath, heldOutSet, baseHeldOut),
 			}
 		}
 

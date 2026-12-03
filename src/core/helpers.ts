@@ -8371,22 +8371,27 @@ export function deduplicateFinetuneRows(
 		})
 		return { index, row, exactKey, shingles, bandKeys }
 	})
-	const exactBuckets = Map.groupBy(prepared, (entry) => entry.exactKey)
-	const bandBuckets = Map.groupBy(
-		prepared.flatMap((entry) => entry.bandKeys.map((key) => ({ key, index: entry.index }))),
-		(entry) => entry.key,
-	)
-	const groups = Map.groupBy(prepared, (entry) =>
+	const initialGroups = Map.groupBy(prepared, (entry) =>
 		entry.row.group === undefined ? `r:${entry.index}` : `g:${entry.row.group}`,
 	)
-	const groupList = [...groups.values()]
-	const slotByRowIndex = new Map<number, number>(
-		groupList.flat().map((entry, slot) => [entry.index, slot] as const),
+	const slotted = [...initialGroups.values()].flat().map((entry, slot) => ({ ...entry, slot }))
+	const groups = Map.groupBy(slotted, (entry) =>
+		entry.row.group === undefined ? `r:${entry.index}` : `g:${entry.row.group}`,
 	)
-	const rowLog: Array<{ readonly index: number; readonly drop?: DeduplicateDrop }> = []
-	for (const groupEntries of groupList) {
+	const exactBuckets = Map.groupBy(slotted, (entry) => entry.exactKey)
+	const bandBuckets = Map.groupBy(
+		slotted.flatMap((entry) =>
+			entry.bandKeys.map((key) => ({ key, index: entry.index, slot: entry.slot })),
+		),
+		(entry) => entry.key,
+	)
+	const rowLog: Array<
+		| { readonly outcome: 'kept'; readonly index: number }
+		| { readonly outcome: 'dropped'; readonly index: number; readonly drop: DeduplicateDrop }
+	> = []
+	for (const groupEntries of groups.values()) {
 		const internal = groupEntries.reduce<{
-			readonly unique: ReadonlyArray<(typeof prepared)[number]>
+			readonly unique: ReadonlyArray<(typeof slotted)[number]>
 			readonly drops: readonly DeduplicateDrop[]
 		}>(
 			(state, entry) => {
@@ -8434,12 +8439,10 @@ export function deduplicateFinetuneRows(
 			{ unique: [], drops: [] },
 		)
 		const crossHits = internal.unique.map((entry) => {
-			const exactMatch = (exactBuckets.get(entry.exactKey) ?? []).find((candidate) => {
-				if (candidate.index === entry.index) return false
-				const candidateSlot = slotByRowIndex.get(candidate.index)
-				const logged = candidateSlot === undefined ? undefined : rowLog[candidateSlot]
-				return logged !== undefined && logged.drop === undefined
-			})
+			const exactMatch = (exactBuckets.get(entry.exactKey) ?? []).find(
+				(candidate) =>
+					candidate.index !== entry.index && rowLog[candidate.slot]?.outcome === 'kept',
+			)
 			if (exactMatch !== undefined) {
 				return {
 					entry,
@@ -8455,12 +8458,8 @@ export function deduplicateFinetuneRows(
 				...new Set(
 					entry.bandKeys.flatMap((key) =>
 						(bandBuckets.get(key) ?? [])
-							.map((bucket) => bucket.index)
-							.filter((candidateIndex) => {
-								const candidateSlot = slotByRowIndex.get(candidateIndex)
-								const logged = candidateSlot === undefined ? undefined : rowLog[candidateSlot]
-								return logged !== undefined && logged.drop === undefined
-							}),
+							.filter((bucket) => rowLog[bucket.slot]?.outcome === 'kept')
+							.map((bucket) => bucket.index),
 					),
 				),
 			].toSorted((left, right) => left - right)
@@ -8506,7 +8505,7 @@ export function deduplicateFinetuneRows(
 					reason: 'group',
 					similarity: firstCollision.similarity,
 				}
-				rowLog.push({ index: entry.index, drop })
+				rowLog.push({ outcome: 'dropped', index: entry.index, drop })
 			}
 			continue
 		}
@@ -8518,11 +8517,15 @@ export function deduplicateFinetuneRows(
 		)
 		for (const entry of groupEntries) {
 			const drop = dropByIndex.get(entry.index)
-			rowLog.push(drop === undefined ? { index: entry.index } : { index: entry.index, drop })
+			rowLog.push(
+				drop === undefined
+					? { outcome: 'kept', index: entry.index }
+					: { outcome: 'dropped', index: entry.index, drop },
+			)
 		}
 	}
 	const kept = rowLog
-		.filter((record) => record.drop === undefined)
+		.filter((record) => record.outcome === 'kept')
 		.map((record) => record.index)
 		.toSorted((left, right) => left - right)
 	const keptRows = kept.flatMap((index) => {
@@ -8530,7 +8533,7 @@ export function deduplicateFinetuneRows(
 		return row === undefined ? [] : [row]
 	})
 	const dropped = rowLog
-		.flatMap((record) => (record.drop === undefined ? [] : [record.drop]))
+		.flatMap((record) => (record.outcome === 'dropped' ? [record.drop] : []))
 		.toSorted((left, right) => left.index - right.index)
 	return {
 		rows: keptRows,

@@ -5,6 +5,7 @@
 //   - calibrateAdapter with a FlipWager: rows, evidence, rejected per scale
 //   - traceSections: empirical-Fisher trace and coherence
 //   - Venn-Abers width: PRUNE ruling from studies/generators/rehearseVenn.ts
+//   - Q8_0 mergeGGUF SR & BF16 LISA re-read (#18): PRUNE ruling from studies/generators/rehearseQ80.ts & Track B trigger
 // Build first, then run from the repository root:
 //   node --experimental-strip-types studies/collectBottlenecks.ts
 
@@ -374,6 +375,21 @@ try {
 					})),
 				},
 				vennAbers: { verdict: 'PRUNE', probe: 'studies/generators/rehearseVenn.ts' },
+				q80Merge: {
+					verdict: 'PRUNE',
+					probe: 'studies/generators/rehearseQ80.ts',
+					fullNearestRecovery: 1.5635,
+					attenuatedNearestRecovery: 0.0516,
+					attenuatedSrRecovery: 0.8579,
+				},
+				bf16Lisa: {
+					stochasticReword: 0.540575,
+					stochasticPromptsExact: 13,
+					permitNegative: 0,
+					loraReword: 0.768477,
+					loraPromptsExact: 16,
+					trackBImportanceLisaTriggered: true,
+				},
 			},
 			null,
 			2,

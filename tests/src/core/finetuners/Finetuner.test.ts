@@ -1,4 +1,4 @@
-import type { AdapterOptions, SectionOptions } from '@orkestrel/infer'
+import type { AdapterOptions, SectionOptions, TrainPlan } from '@orkestrel/infer'
 import type {
 	FinetuneRow,
 	FinetunerCheckpointEvent,
@@ -825,6 +825,95 @@ describe('Finetuner', () => {
 			await adapterHandle.destroy()
 			await saveFailHandle.destroy()
 			await exportFailHandle.destroy()
+		}
+	})
+
+	it('forwards section stochastic and seed through Finetuner and reproduces BF16 LISA runs deterministically by seed', async () => {
+		const baseBytes = buildSeededTinyBase(CONVERGENCE_LLAMA)
+		const handleA = await createKernelBackwardHandle(baseBytes)
+		const handleB = await createKernelBackwardHandle(baseBytes)
+		const handleC = await createKernelBackwardHandle(baseBytes)
+		try {
+			const plansA = createRecorder<readonly [TrainPlan]>()
+			const rows = buildFinetuneRows(4)
+			const runA = await new Finetuner({
+				mode: 'section',
+				backward: {
+					configure: (plan) => {
+						plansA.handler(plan)
+						return handleA.backward.configure(plan)
+					},
+					zero: () => handleA.backward.zero(),
+					accumulate: (example, signal) => handleA.backward.accumulate(example, signal),
+					step: (options, signal) => handleA.backward.step(options, signal),
+					snapshot: (signal) => handleA.backward.snapshot(signal),
+					restore: (states, signal) => handleA.backward.restore(states, signal),
+					export: (signal) => handleA.backward.export(signal),
+					destroy: () => handleA.backward.destroy(),
+				},
+				tokenizer: handleA.tokenizer,
+				architecture: handleA.architecture,
+				base: handleA.base,
+				rows,
+				section: {
+					blocks: 1,
+					interval: 2,
+					targets: ['ffn_down'],
+					format: 'BF16',
+					stochastic: true,
+					seed: 7,
+				},
+				optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 4, batch: 2, steps: 4, seed: 59 },
+			}).execute()
+
+			const runB = await new Finetuner({
+				mode: 'section',
+				backward: handleB.backward,
+				tokenizer: handleB.tokenizer,
+				architecture: handleB.architecture,
+				base: handleB.base,
+				rows,
+				section: {
+					blocks: 1,
+					interval: 2,
+					targets: ['ffn_down'],
+					format: 'BF16',
+					stochastic: true,
+					seed: 7,
+				},
+				optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 4, batch: 2, steps: 4, seed: 59 },
+			}).execute()
+
+			const runC = await new Finetuner({
+				mode: 'section',
+				backward: handleC.backward,
+				tokenizer: handleC.tokenizer,
+				architecture: handleC.architecture,
+				base: handleC.base,
+				rows,
+				section: {
+					blocks: 1,
+					interval: 2,
+					targets: ['ffn_down'],
+					format: 'BF16',
+					stochastic: true,
+					seed: 19,
+				},
+				optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 4, batch: 2, steps: 4, seed: 59 },
+			}).execute()
+
+			const [forwardedPlan] = requireValue(plansA.calls[0])
+			expect(forwardedPlan.section?.stochastic).toBe(true)
+			expect(forwardedPlan.section?.seed).toBe(7)
+			expect(runA.bytes).toStrictEqual(runB.bytes)
+			expect(runA.bytes).not.toStrictEqual(runC.bytes)
+		} finally {
+			await handleA.destroy()
+			await handleB.destroy()
+			await handleC.destroy()
 		}
 	})
 })

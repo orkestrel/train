@@ -51,6 +51,7 @@ import type {
 	FinetuneRow,
 	FinetunerOptions,
 	FinetunerSchedule,
+	FinetunerSectionOptions,
 	FinetunerSettings,
 	FitJob,
 	FitSetup,
@@ -7356,11 +7357,53 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 			context: { fold },
 		})
 	}
+	const rawSection: unknown = section
+	if (rawSection !== undefined && !isRecord(rawSection)) {
+		throw new InferError('The section options must be a plain object.', { code: 'ARGUMENT' })
+	}
+	const snappedSection = section === undefined ? undefined : { ...section }
+	if (
+		snappedSection !== undefined &&
+		snappedSection.stochastic !== undefined &&
+		!isBoolean(snappedSection.stochastic)
+	) {
+		throw new InferError('The section stochastic flag must be a boolean.', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (
+		snappedSection !== undefined &&
+		snappedSection.seed !== undefined &&
+		(!isSafeInteger(snappedSection.seed) ||
+			snappedSection.seed < 0 ||
+			snappedSection.seed > 0xffff_ffff)
+	) {
+		throw new InferError(
+			`The section dither seed ${String(snappedSection.seed)} must be an unsigned 32-bit integer.`,
+			{ code: 'ARGUMENT', context: { seed: snappedSection.seed } },
+		)
+	}
+	const rawTargets: unknown = snappedSection?.targets
+	if (rawTargets !== undefined && !isArray(rawTargets)) {
+		throw new InferError('The section targets must be an array.', { code: 'ARGUMENT' })
+	}
+	const rawLayers: unknown = snappedSection?.layers
+	if (rawLayers !== undefined && !isArray(rawLayers)) {
+		throw new InferError('The section layers must be an array.', { code: 'ARGUMENT' })
+	}
+	const resolvedSection: FinetunerSectionOptions | undefined =
+		snappedSection === undefined
+			? undefined
+			: {
+					...snappedSection,
+					...(snappedSection.targets === undefined ? {} : { targets: [...snappedSection.targets] }),
+					...(snappedSection.layers === undefined ? {} : { layers: [...snappedSection.layers] }),
+				}
 	const plan: TrainPlan = {
 		mode,
 		segment,
 		...(adapter === undefined ? {} : { adapter: { ...adapter, seed } }),
-		...(section === undefined ? {} : { section }),
+		...(resolvedSection === undefined ? {} : { section: resolvedSection }),
 	}
 	checkTrainPlan(plan, architecture)
 	if (checkpoint !== undefined) {
@@ -7394,7 +7437,7 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 			...(folds === undefined ? {} : { folds, fold: fold ?? 0 }),
 		},
 		...(adapter === undefined ? {} : { adapter }),
-		...(section === undefined ? {} : { section }),
+		...(resolvedSection === undefined ? {} : { section: resolvedSection }),
 		...(checkpoint === undefined
 			? {}
 			: {

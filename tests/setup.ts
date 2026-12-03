@@ -37,6 +37,7 @@ import type {
 	FeatureMatrix,
 	FinetuneRow,
 	FinetunerOptions,
+	FinetunerSectionOptions,
 	FitJob,
 	FitterContext,
 	RowProvenance,
@@ -2928,4 +2929,32 @@ export function wrapFailingExportBackward(inner: BackwardInterface): BackwardInt
 		},
 		destroy: () => inner.destroy(),
 	}
+}
+
+/** Creates a `FinetunerSectionOptions` object whose `stochastic` and `seed` getters throw if read twice. */
+export function createSingleReadSection(): FinetunerSectionOptions {
+	const counts = { stochastic: 0, seed: 0 }
+	const section: FinetunerSectionOptions = {
+		blocks: 1,
+		interval: 2,
+		targets: ['ffn_down'],
+		format: 'BF16',
+	}
+	Object.defineProperty(section, 'stochastic', {
+		enumerable: true,
+		get(): boolean {
+			counts.stochastic += 1
+			if (counts.stochastic > 1) throw new Error('stochastic read more than once')
+			return true
+		},
+	})
+	Object.defineProperty(section, 'seed', {
+		enumerable: true,
+		get(): number {
+			counts.seed += 1
+			if (counts.seed > 1) throw new Error('seed read more than once')
+			return 7
+		},
+	})
+	return section
 }

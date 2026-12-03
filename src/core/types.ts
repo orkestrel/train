@@ -1873,6 +1873,13 @@ export interface FinetunerSectionOptions {
 	readonly norms?: boolean
 	/** Holds the storage format for inactive overlays and exported section GGUF. Default: `'F32'`. */
 	readonly format?: SectionFormat
+	/**
+	 * If `true`, rounds rotated block overlays stochastically with a counter-seeded dither; if
+	 * `false`, rounds them to nearest. Default: `false`.
+	 */
+	readonly stochastic?: boolean
+	/** Holds the base seed of the stochastic overlay dither, an unsigned 32-bit integer. Default: `0`. */
+	readonly seed?: number
 }
 
 /**

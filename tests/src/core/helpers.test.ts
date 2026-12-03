@@ -4,6 +4,7 @@ import type {
 	AdamState,
 	Checkpoint,
 	CheckpointTarget,
+	FinetunerSectionOptions,
 	SectionTraceResult,
 	TrainerRow,
 	TrainerSettings,
@@ -175,6 +176,7 @@ import {
 	computeWeightedLoss,
 	createInertHost,
 	createKernelBackwardHandle,
+	createSingleReadSection,
 	createTableBackbone,
 	extractCode,
 	FINETUNE_LOCAL_PROVENANCE,
@@ -5004,6 +5006,56 @@ describe('Finetuner helpers and traceSections', () => {
 			expect(Math.max(...gaps)).toBeLessThanOrEqual(1e-5)
 			expect(report.targets.some((target) => target.norm > 0)).toBe(true)
 			expect(await digestBytes(baseBytes)).toBe(beforeDigest)
+		} finally {
+			await handle.destroy()
+		}
+	})
+
+	it('validates and single-read snapshots section stochastic and seed options in resolveFinetunerSettings', async () => {
+		const handle = await createKernelBackwardHandle(buildTinyBase())
+		try {
+			const rows = buildFinetuneRows(4)
+			const singleRead = resolveFinetunerSettings({
+				mode: 'section',
+				backward: handle.backward,
+				tokenizer: handle.tokenizer,
+				architecture: handle.architecture,
+				base: handle.base,
+				rows,
+				section: createSingleReadSection(),
+			})
+			expect(singleRead.section?.stochastic).toBe(true)
+			expect(singleRead.section?.seed).toBe(7)
+
+			const badSection: FinetunerSectionOptions = { format: 'BF16' }
+			Reflect.set(badSection, 'stochastic', 'yes')
+			const badStochastic = captureError(() =>
+				resolveFinetunerSettings({
+					mode: 'section',
+					backward: handle.backward,
+					tokenizer: handle.tokenizer,
+					architecture: handle.architecture,
+					base: handle.base,
+					rows,
+					section: badSection,
+				}),
+			)
+			expect(isInferError(badStochastic) && badStochastic.code).toBe('ARGUMENT')
+
+			for (const badSeed of [-1, 1.5, 0x1_0000_0000]) {
+				const err = captureError(() =>
+					resolveFinetunerSettings({
+						mode: 'section',
+						backward: handle.backward,
+						tokenizer: handle.tokenizer,
+						architecture: handle.architecture,
+						base: handle.base,
+						rows,
+						section: { format: 'BF16', stochastic: true, seed: badSeed },
+					}),
+				)
+				expect(isInferError(err) && err.code).toBe('ARGUMENT')
+			}
 		} finally {
 			await handle.destroy()
 		}

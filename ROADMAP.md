@@ -63,6 +63,18 @@ Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step
   `mergeGGUF` (exact zero-delta preservation; removed if nearest already recovers `>= 95%` of `F32` merge gain)
   and re-run Step 4's `SmolLM2-135M` `BF16` LISA fit under `#33` (`>= 0.650` reword, `>= 15/16` prompts);
   keep Track B importance-sampled LISA triggered only if `BF16` `SR` leaves a gap against LoRA.
+  **Ruling (D108, 2026-12-03):** `FinetunerSectionOptions` forwards `#33`'s opt-in `stochastic?: boolean` and
+  `seed?: number` (default `stochastic: false`) with single-read validation into `TrainPlan.section`. The
+  **`Q8_0` `mergeGGUF` SR half is PRUNED** on empirical evidence from `studies/generators/rehearseQ80.ts`: on real
+  `SmolLM2-135M` full-scale merge (`evalCount = 20`), deterministic nearest already recovers `1.5635 >= 0.95` of
+  `F32` NLL gain (`1.7479` vs `1.1179`, `13/20` exact), while synthetic `0.3%` updates (`zeroDeltaChangedBytes = 0`,
+  single-seed `0.9840` vs nearest `0.0580`) and attenuated `0.05x` merges (`0.8579` vs `0.0516`) confirm the
+  mechanism for sub-LSB regimes; `encodeQ80Values` and `mergeGGUF` remain unchanged. On the live
+  `SmolLM2-135M` `BF16` LISA re-read (`stochastic: true, seed: seal.seed`, 24 steps / 2 rotations), the fit
+  measured `sliceReword: 0.540575`, `shipReword: 0.589255`, `promptsExact: 13/16`, `permitNeg: 0` (vs LoRA
+  `0.768477`, `16/16` and deterministic RNE `0.603`, `13/16`), confirming few-rotation LISA suffers dither
+  variance rather than underflow and leaving a gap against LoRA — **Track B importance-sampled LISA is marked
+  triggered** (held in Track B until scheduled).
 - **19.** **Uncancelled Empirical-Fisher `traceSections`** (Step 7a, `1.5 to 2 hours`): accumulate per-example
   squared gradient norms `F = sum_i ||g_i||_2^2` alongside `M = ||sum_i g_i||_2^2` and coherence `M / (N * F)`
   in `[0, 1]` inside `traceSections`, eliminating opposite-polarity cancellation with zero stored gradients.

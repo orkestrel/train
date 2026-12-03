@@ -7,7 +7,7 @@ The user ruled this sequence on 2026-11-20 as the training half of a finished pa
 the threaded fit, and training rows from Agent's judgments are in place. Every item holds `@orkestrel/infer`'s
 `.orkestrel/infer/tenets.md`.
 
-Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step 4 (`5a2d038`, `VERDICT: PASS`; closing items 2, 3, 4, 5, 8, 11a, 12, and 14 alongside `@orkestrel/infer` items 6, 9, 11, 20a, 22, and the forward/diagnostic portions of item 23), and Step 5 (`50da0e7`, `@orkestrel/train@0.0.1` and `@orkestrel/infer@0.0.1` live on npm) are closed. Closed items leave this file without reusing their numbers. Steps **6a–10** cover `0.0.2+`.
+Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step 4 (`5a2d038`, `VERDICT: PASS`; closing items 2, 3, 4, 5, 8, 11a, 12, and 14 alongside `@orkestrel/infer` items 6, 9, 11, 20a, 22, and the forward/diagnostic portions of item 23), Step 5 (`50da0e7`, `@orkestrel/train@0.0.1` and `@orkestrel/infer@0.0.1` live on npm), Step 6a (`13afbe1`, tag `v0.0.2`), and Step 6b Phase 1 (`7ff4db7`, tag `v0.0.3`, alongside `@orkestrel/infer@0.0.3` `c2e77cc`) are closed (`train` `0.0.4` will also align `@orkestrel/worker` `^0.0.29` alongside `@orkestrel/infer@^0.0.4` at Step 6c close). Closed items leave this file without reusing their numbers. Steps **6c–10** cover `0.0.2+`.
 
 - **6.** After items 1 to 3 close, on the user's word and preceded by items 18–21, take an outside dataset in as training rows, FinQA
   first (`@orkestrel/infer`'s `.orkestrel/infer/research/subjective.md`): the provenance line beside each

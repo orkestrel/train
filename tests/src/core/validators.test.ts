@@ -234,6 +234,88 @@ describe('isCheckpointTarget', () => {
 		)
 		expect(isCheckpointTarget(value)).toBe(false)
 	})
+
+	it.for([
+		['one expert', 1, 6],
+		['two experts', 2, 12],
+		['four experts', 4, 24],
+	] as const)(
+		'accepts a 3D target of %s whose triples hold experts * rows * columns values',
+		([, experts, length]) => {
+			expect(
+				isCheckpointTarget({
+					name: 'blk.0.ffn_gate_exps.weight.lora_a',
+					rows: 2,
+					columns: 3,
+					experts,
+					parameters: Float32Array.from({ length }, (_, index) => Math.fround(index * 0.1)),
+					first: new Float32Array(length),
+					second: new Float32Array(length),
+				}),
+			).toBe(true)
+		},
+	)
+
+	it.for([
+		['zero experts', 0, 6],
+		['negative experts', -2, 12],
+		['fractional experts', 1.5, 9],
+		['NaN experts', Number.NaN, 6],
+		['infinite experts', Number.POSITIVE_INFINITY, 6],
+		['string experts', '2', 12],
+		['null experts', null, 6],
+		['explicit undefined experts', undefined, 6],
+		['a 2D length beside two experts', 2, 6],
+		['a 3D length beside one expert', 1, 12],
+		['an unsafe expert total', 2 ** 52, 6],
+	] as const)('refuses a 3D target with %s', ([, experts, length]) => {
+		expect(
+			isCheckpointTarget({
+				name: 'blk.0.ffn_gate_exps.weight.lora_a',
+				rows: 2,
+				columns: 3,
+				experts,
+				parameters: new Float32Array(length),
+				first: new Float32Array(length),
+				second: new Float32Array(length),
+			}),
+		).toBe(false)
+	})
+
+	it('refuses a 3D target whose moment alone misses the expert-stacked length', () => {
+		expect(
+			isCheckpointTarget({
+				name: 'blk.0.ffn_down_exps.weight.lora_b',
+				rows: 2,
+				columns: 3,
+				experts: 2,
+				parameters: new Float32Array(12),
+				first: new Float32Array(12),
+				second: new Float32Array(6),
+			}),
+		).toBe(false)
+	})
+
+	it('refuses an experts accessor that throws, without throwing', () => {
+		const value = Object.defineProperty(
+			{
+				name: 'blk.0.ffn_up_exps.weight.lora_a',
+				rows: 1,
+				columns: 2,
+				parameters: new Float32Array(4),
+				first: new Float32Array(4),
+				second: new Float32Array(4),
+			},
+			'experts',
+			{
+				enumerable: true,
+				get(): number {
+					throw new Error('read')
+				},
+			},
+		)
+		expect(isCheckpointTarget(value)).toBe(false)
+	})
 })
 
 describe('isCheckpoint', () => {
@@ -261,6 +343,21 @@ describe('isCheckpoint', () => {
 	it('accepts valid checkpoints with omitted or non-negative integer fold', () => {
 		expect(isCheckpoint(validCheckpoint)).toBe(true)
 		expect(isCheckpoint({ ...validCheckpoint, mode: 'section', fold: 0 })).toBe(true)
+	})
+
+	it('accepts a checkpoint mixing 2D and 3D targets and refuses one whose 3D target drops experts', () => {
+		const stackedTarget = {
+			name: 'blk.0.ffn_gate_exps.weight.lora_a',
+			rows: 1,
+			columns: 2,
+			experts: 2,
+			parameters: Float32Array.of(0.1, 0.2, 0.3, 0.4),
+			first: new Float32Array(4),
+			second: new Float32Array(4),
+		}
+		const { experts: _experts, ...flattened } = stackedTarget
+		expect(isCheckpoint({ ...validCheckpoint, targets: [baseTarget, stackedTarget] })).toBe(true)
+		expect(isCheckpoint({ ...validCheckpoint, targets: [baseTarget, flattened] })).toBe(false)
 	})
 
 	it.for([

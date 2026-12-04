@@ -30,7 +30,9 @@ import {
 	MemorySource,
 	readAdapter,
 	readGGUFHeader,
+	readNamedTensor,
 	readSafetensors,
+	Section,
 	SECTION_KEYS,
 	SEED_LIMIT,
 	stepAdamW,
@@ -78,6 +80,7 @@ import {
 	checkFolds,
 	checkLabels,
 	checkPEFTConfig,
+	checkPEFTFamily,
 	checkRowProvenance,
 	CHECKPOINT_KEYS,
 	CHECKPOINT_TENSOR_PREFIXES,
@@ -105,6 +108,8 @@ import {
 	computeOutputs,
 	computePairedBootstrap,
 	computeProbabilities,
+	computeSectionExtents,
+	computeStackedExtents,
 	computeStandard,
 	CORRECTION_SEED,
 	countChanges,
@@ -134,6 +139,7 @@ import {
 	inferAnswerLabel,
 	inferRowLabels,
 	inferStrata,
+	isCheckpointTarget,
 	mergeGGUF,
 	mergeSafetensors,
 	MINHASH_BANDS,
@@ -167,9 +173,11 @@ import {
 	SECTION_PATCH_TYPE,
 	SECTION_PATCH_VERSION,
 	selectPenalty,
+	stateToTarget,
 	stepAdam,
 	stepCheckpointAdam,
 	stepRandom,
+	targetToState,
 	traceHead,
 	traceSections,
 	Trainer,
@@ -188,6 +196,9 @@ import {
 	buildSampleSafetensorsBase,
 	buildSampleSection,
 	buildSeededGradients,
+	buildSeededTinyBase,
+	buildStackedAdapter,
+	buildStackedSection,
 	buildTinyBase,
 	buildVirtualStreamingGGUFSource,
 	buildVirtualStreamingSafetensorsSource,
@@ -204,6 +215,7 @@ import {
 	createTableBackbone,
 	createThrowingIterableArray,
 	extractCode,
+	extractExpertPair,
 	FINETUNE_LOCAL_PROVENANCE,
 	FIT_CASES,
 	FIT_CONTROL_CASE,
@@ -221,6 +233,7 @@ import {
 	TABLE_DIGEST,
 	TINY_ARCHITECTURE,
 	TINY_HYBRID_ARCHITECTURE,
+	TINY_MOE_ARCHITECTURE,
 	TINY_Q4K_ARCHITECTURE,
 	TINY_Q80_ARCHITECTURE,
 	TINY_QWEN35_EQUAL_ARCHITECTURE,
@@ -2617,6 +2630,283 @@ describe('stepCheckpointAdam', () => {
 			isInferError(badRate) && badRate.code,
 		]).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'ARGUMENT', 'ARGUMENT'])
 	})
+
+	it('steps a 3D target exactly as its expert slices step alone and keeps experts', () => {
+		const stacked: CheckpointTarget = {
+			name: 'blk.0.ffn_up_exps.weight.lora_b',
+			rows: 1,
+			columns: 2,
+			experts: 2,
+			parameters: Float32Array.of(1, -1, 0.5, -0.5),
+			first: Float32Array.of(0.1, 0, -0.1, 0.2),
+			second: Float32Array.of(0.01, 0, 0.02, 0.03),
+		}
+		const gradient = Float32Array.of(0.5, -0.25, 0.125, -1)
+		const next = stepCheckpointAdam(stacked, gradient, 3, 0.05)
+		const slices = [0, 1].map((expert) =>
+			stepCheckpointAdam(
+				{
+					name: `expert-${expert}`,
+					rows: 1,
+					columns: 2,
+					parameters: stacked.parameters.slice(2 * expert, 2 * expert + 2),
+					first: stacked.first.slice(2 * expert, 2 * expert + 2),
+					second: stacked.second.slice(2 * expert, 2 * expert + 2),
+				},
+				gradient.slice(2 * expert, 2 * expert + 2),
+				3,
+				0.05,
+			),
+		)
+		expect(next.experts).toBe(2)
+		expect(isCheckpointTarget(next)).toBe(true)
+		expect(Array.from(next.parameters)).toStrictEqual(
+			slices.flatMap((slice) => Array.from(slice.parameters)),
+		)
+		expect(Array.from(next.first)).toStrictEqual(slices.flatMap((slice) => Array.from(slice.first)))
+		expect(Array.from(next.second)).toStrictEqual(
+			slices.flatMap((slice) => Array.from(slice.second)),
+		)
+		expect(slices.some((slice) => Object.hasOwn(slice, 'experts'))).toBe(false)
+	})
+})
+
+describe('computeStackedExtents', () => {
+	it('appends the expert count after the innermost-first extents of one expert matrix', () => {
+		expect(computeStackedExtents([8, 4], 2)).toStrictEqual([8, 4, 2])
+		expect(computeStackedExtents([3, 2], 1)).toStrictEqual([3, 2, 1])
+	})
+
+	it('returns 1D and 2D extents unchanged when experts is undefined', () => {
+		expect(computeStackedExtents([8, 4], undefined)).toStrictEqual([8, 4])
+		expect(computeStackedExtents([8], undefined)).toStrictEqual([8])
+	})
+})
+
+describe('computeSectionExtents', () => {
+	const section = buildStackedSection(TINY_MOE_ARCHITECTURE)
+
+	it('reads a one-row entry as 1D and a stacked entry as [columns, rows, experts]', () => {
+		expect(
+			section.entries.map((entry) => [entry.name, computeSectionExtents(entry)]),
+		).toStrictEqual([
+			['blk.0.ffn_norm.weight', [16]],
+			['blk.0.ffn_gate_exps.weight', [16, 16, 4]],
+			['blk.0.ffn_up_exps.weight', [16, 16, 4]],
+			['blk.0.ffn_down_exps.weight', [16, 16, 4]],
+		])
+	})
+
+	it('keeps 2D extents for a multi-row entry and 3D extents for a one-row expert stack', () => {
+		const { experts: _experts, ...matrix } = requireValue(section.entries[1])
+		const single = { ...matrix, rows: 1, experts: 4, values: new Float32Array(4 * 16) }
+		expect([computeSectionExtents(matrix), computeSectionExtents(single)]).toStrictEqual([
+			[16, 16],
+			[16, 1, 4],
+		])
+	})
+})
+
+describe('stateToTarget and targetToState', () => {
+	it('projects a 3D [experts, rows, columns] state onto a target carrying experts and back without copying', () => {
+		const values = Float32Array.from({ length: 12 }, (_, index) => Math.fround(index * 0.25))
+		const first = Float32Array.from({ length: 12 }, (_, index) => Math.fround(index * 0.01))
+		const second = Float32Array.from({ length: 12 }, (_, index) => Math.fround(index * 0.001))
+		const target = stateToTarget({
+			name: 'blk.0.ffn_gate_exps.weight.lora_a',
+			shape: [2, 2, 3],
+			values,
+			first,
+			second,
+		})
+		expect([target.experts, target.rows, target.columns]).toStrictEqual([2, 2, 3])
+		expect(isCheckpointTarget(target)).toBe(true)
+		expect([
+			Object.is(target.parameters, values),
+			Object.is(target.first, first),
+			Object.is(target.second, second),
+		]).toStrictEqual([true, true, true])
+		const restored = [true, false].map((flat) => targetToState(target, flat))
+		expect(restored.map((state) => state.shape)).toStrictEqual([
+			[2, 2, 3],
+			[2, 2, 3],
+		])
+		expect(restored.every((state) => Object.is(state.values, values))).toBe(true)
+	})
+
+	it('omits experts on 1D and 2D targets and restores their shapes by the flat switch', () => {
+		const matrix = stateToTarget({
+			name: 'blk.0.attn_q.weight.lora_a',
+			shape: [2, 3],
+			values: new Float32Array(6),
+			first: new Float32Array(6),
+			second: new Float32Array(6),
+		})
+		const vector = stateToTarget({
+			name: 'blk.0.ffn_norm.weight',
+			shape: [3],
+			values: Float32Array.of(1, 2, 3),
+			first: new Float32Array(3),
+			second: new Float32Array(3),
+		})
+		expect([Object.hasOwn(matrix, 'experts'), matrix.rows, matrix.columns]).toStrictEqual([
+			false,
+			2,
+			3,
+		])
+		expect([Object.hasOwn(vector, 'experts'), vector.rows, vector.columns]).toStrictEqual([
+			false,
+			1,
+			3,
+		])
+		expect(targetToState(matrix, true).shape).toStrictEqual([2, 3])
+		expect(targetToState(matrix, false).shape).toStrictEqual([2, 3])
+		expect(targetToState(vector, true).shape).toStrictEqual([3])
+		expect(targetToState(vector, false).shape).toStrictEqual([1, 3])
+	})
+
+	it('fills the empty moments of an inactive state with zeros of the parameter length', () => {
+		const target = stateToTarget({
+			name: 'blk.1.ffn_down_exps.weight',
+			shape: [2, 1, 2],
+			values: Float32Array.of(1, 2, 3, 4),
+			first: new Float32Array(0),
+			second: new Float32Array(0),
+		})
+		expect(target.experts).toBe(2)
+		expect(target.first).toStrictEqual(new Float32Array(4))
+		expect(target.second).toStrictEqual(new Float32Array(4))
+		expect(isCheckpointTarget(target)).toBe(true)
+	})
+
+	it('refuses a state holding no extents or more than three with ARGUMENT', () => {
+		const empty = captureError(() =>
+			stateToTarget({
+				name: 'blk.0.scalar',
+				shape: [],
+				values: Float32Array.of(1),
+				first: new Float32Array(1),
+				second: new Float32Array(1),
+			}),
+		)
+		const fourfold = captureError(() =>
+			stateToTarget({
+				name: 'blk.0.hyper',
+				shape: [1, 1, 1, 1],
+				values: Float32Array.of(1),
+				first: new Float32Array(1),
+				second: new Float32Array(1),
+			}),
+		)
+		expect([
+			isInferError(empty) && empty.code,
+			isInferError(fourfold) && fourfold.code,
+		]).toStrictEqual(['ARGUMENT', 'ARGUMENT'])
+	})
+})
+
+describe('buildCheckpointGGUF and readCheckpointGGUF with 3D targets', () => {
+	const stacked: CheckpointTarget = {
+		name: 'blk.0.ffn_gate_exps.weight.lora_a',
+		rows: 2,
+		columns: 3,
+		experts: 2,
+		parameters: Float32Array.from({ length: 12 }, (_, index) => Math.fround(0.5 - index * 0.125)),
+		first: Float32Array.from({ length: 12 }, (_, index) => Math.fround(index * 0.01)),
+		second: Float32Array.from({ length: 12 }, (_, index) => Math.fround(index * 0.001)),
+	}
+	const flat: CheckpointTarget = {
+		name: 'blk.0.attn_q.weight.lora_a',
+		rows: 2,
+		columns: 3,
+		parameters: Float32Array.from({ length: 6 }, (_, index) => Math.fround(index * -0.5)),
+		first: Float32Array.from({ length: 6 }, (_, index) => Math.fround(index * 0.02)),
+		second: Float32Array.from({ length: 6 }, (_, index) => Math.fround(index * 0.002)),
+	}
+	const checkpoint: Checkpoint = {
+		mode: 'adapter',
+		base: 'e'.repeat(64),
+		dataset: 'f'.repeat(64),
+		step: 2,
+		epoch: 0,
+		cursor: 4,
+		seed: 3,
+		rng: 3,
+		config: { rate: 0.01 },
+		targets: [stacked, flat],
+	}
+
+	it('writes [columns, rows, experts] extents for 3D targets and [columns, rows] for 2D targets', () => {
+		const header = readGGUFHeader(buildCheckpointGGUF(checkpoint))
+		expect(header.tensors.map((tensor) => [tensor.name, tensor.dimensions])).toStrictEqual([
+			[`${CHECKPOINT_TENSOR_PREFIXES.parameters}${stacked.name}`, [3, 2, 2]],
+			[`${CHECKPOINT_TENSOR_PREFIXES.first}${stacked.name}`, [3, 2, 2]],
+			[`${CHECKPOINT_TENSOR_PREFIXES.second}${stacked.name}`, [3, 2, 2]],
+			[`${CHECKPOINT_TENSOR_PREFIXES.parameters}${flat.name}`, [3, 2]],
+			[`${CHECKPOINT_TENSOR_PREFIXES.first}${flat.name}`, [3, 2]],
+			[`${CHECKPOINT_TENSOR_PREFIXES.second}${flat.name}`, [3, 2]],
+		])
+	})
+
+	it('round-trips 3D targets bit-for-bit and keeps experts off 2D targets', async () => {
+		const bytes = buildCheckpointGGUF(checkpoint)
+		const read = await readCheckpointGGUF(new MemorySource(bytes))
+		const [readStacked, readFlat] = read.targets
+		expect(readStacked).toStrictEqual(stacked)
+		expect(readFlat).toStrictEqual(flat)
+		expect(Object.hasOwn(requireValue(readFlat), 'experts')).toBe(false)
+		expect(buildCheckpointGGUF(read)).toStrictEqual(bytes)
+	})
+
+	it('round-trips a single-expert target as experts 1 through [columns, rows, 1] extents', async () => {
+		const single: CheckpointTarget = {
+			name: 'blk.0.ffn_up_exps.weight.lora_a',
+			rows: 2,
+			columns: 3,
+			experts: 1,
+			parameters: Float32Array.from({ length: 6 }, (_, index) => Math.fround(0.25 - index * 0.125)),
+			first: Float32Array.from({ length: 6 }, (_, index) => Math.fround(index * 0.03)),
+			second: Float32Array.from({ length: 6 }, (_, index) => Math.fround(index * 0.003)),
+		}
+		const bytes = buildCheckpointGGUF({ ...checkpoint, targets: [single, flat] })
+		expect(readGGUFHeader(bytes).tensors.map((tensor) => tensor.dimensions)).toStrictEqual([
+			[3, 2, 1],
+			[3, 2, 1],
+			[3, 2, 1],
+			[3, 2],
+			[3, 2],
+			[3, 2],
+		])
+		const read = await readCheckpointGGUF(new MemorySource(bytes))
+		expect(read.targets).toStrictEqual([single, flat])
+		expect(buildCheckpointGGUF(read)).toStrictEqual(bytes)
+	})
+
+	it('refuses checkpoint tensors of 1 or 4 extents with FORMAT', async () => {
+		const bytes = buildCheckpointGGUF({ ...checkpoint, targets: [stacked] })
+		const header = readGGUFHeader(bytes)
+		const data = bytes.slice(header.offset)
+		const flattened = buildGGUF(
+			header.metadata,
+			header.tensors.map((tensor) => ({ ...tensor, dimensions: [12] })),
+			data,
+		)
+		const widened = buildGGUF(
+			header.metadata,
+			header.tensors.map((tensor) => ({ ...tensor, dimensions: [3, 2, 2, 1] })),
+			data,
+		)
+		const flattenedOutcome = await captureProduction(() =>
+			readCheckpointGGUF(new MemorySource(flattened)),
+		)
+		const widenedOutcome = await captureProduction(() =>
+			readCheckpointGGUF(new MemorySource(widened)),
+		)
+		expect([extractCode(flattenedOutcome), extractCode(widenedOutcome)]).toStrictEqual([
+			'FORMAT',
+			'FORMAT',
+		])
+	})
 })
 
 describe('stepRandom', () => {
@@ -2892,6 +3182,144 @@ describe('checkAdapterArchitecture', () => {
 			expect(isInferError(error) && error.code).toBe('ARGUMENT')
 		}
 	})
+
+	it('checks the interleaved granitemoe family as llama while admitting its expert stems', () => {
+		const rotary = captureError(() =>
+			checkAdapterArchitecture('granitemoe', ['ffn_gate_exps', 'attn_k'], undefined),
+		)
+		expect(isInferError(rotary) && rotary.code).toBe('ARGUMENT')
+		expect(() =>
+			checkAdapterArchitecture(
+				'granitemoe',
+				['ffn_gate_inp', 'ffn_gate_exps', 'ffn_up_exps', 'ffn_down_exps', 'attn_qkv'],
+				undefined,
+			),
+		).not.toThrow()
+		expect(() =>
+			checkAdapterArchitecture('granitemoe', ['attn_q'], TINY_MOE_ARCHITECTURE),
+		).not.toThrow()
+	})
+})
+
+describe('checkPEFTFamily', () => {
+	it('admits llama and qwen35 2D targets and refuses granitemoe or any expert count with UNSUPPORTED naming GGUF', () => {
+		expect(() => checkPEFTFamily('llama', [{}, {}])).not.toThrow()
+		expect(() => checkPEFTFamily('qwen35')).not.toThrow()
+		const errors = [
+			captureError(() => checkPEFTFamily('granitemoe')),
+			captureError(() => checkPEFTFamily('granitemoe', [{}])),
+			captureError(() => checkPEFTFamily('llama', [{}, { experts: 1 }])),
+			captureError(() => checkPEFTFamily('qwen35', [{ experts: 4 }])),
+		]
+		expect(
+			errors.map((error) => isInferError(error) && [error.code, error.message.includes('GGUF')]),
+		).toStrictEqual([
+			['UNSUPPORTED', true],
+			['UNSUPPORTED', true],
+			['UNSUPPORTED', true],
+			['UNSUPPORTED', true],
+		])
+	})
+})
+
+describe('PEFT and safetensors routes for GGUF-only adapters and sections', () => {
+	const rotary = buildStackedAdapter(TINY_MOE_ARCHITECTURE, { targets: ['attn_q', 'attn_k'] })
+	const stacked = buildStackedAdapter(TINY_MOE_ARCHITECTURE)
+	const llamaStacked = new Adapter({
+		digest: '5'.repeat(64),
+		family: 'llama',
+		alpha: stacked.alpha,
+		pairs: stacked.pairs,
+	})
+	const moeSection = buildStackedSection(TINY_MOE_ARCHITECTURE)
+	const llamaSection = new Section({
+		digest: '6'.repeat(64),
+		family: 'llama',
+		entries: moeSection.entries,
+	})
+	const llamaBase = buildSampleSafetensorsBase(TINY_ARCHITECTURE, 'F32')
+	const llamaPeft = buildAdapterPEFT(
+		buildSampleAdapter(TINY_ARCHITECTURE, { rank: 2, alpha: 4, targets: ['ffn_down'] }),
+	)
+
+	it('refuses granitemoe and 3D expert adapters in buildAdapterPEFT with UNSUPPORTED naming GGUF before the architecture check', async () => {
+		const outcomes = [
+			await captureProduction(() => Promise.resolve(buildAdapterPEFT(rotary))),
+			await captureProduction(() => Promise.resolve(buildAdapterPEFT(stacked))),
+			await captureProduction(() => Promise.resolve(buildAdapterPEFT(llamaStacked))),
+		]
+		expect(
+			outcomes.map((outcome) => [
+				extractCode(outcome),
+				outcome.status === 'rejected' && /GGUF/u.test(String(outcome.reason)),
+			]),
+		).toStrictEqual([
+			['UNSUPPORTED', true],
+			['UNSUPPORTED', true],
+			['UNSUPPORTED', true],
+		])
+	})
+
+	it('refuses a granitemoe family or architecture in readAdapterPEFT with UNSUPPORTED naming GGUF', async () => {
+		const outcomes = [
+			await captureProduction(() => readAdapterPEFT(llamaPeft, { family: 'granitemoe' })),
+			await captureProduction(() =>
+				readAdapterPEFT(llamaPeft, { architecture: TINY_MOE_ARCHITECTURE }),
+			),
+		]
+		expect(
+			outcomes.map((outcome) => [
+				extractCode(outcome),
+				outcome.status === 'rejected' && /GGUF/u.test(String(outcome.reason)),
+			]),
+		).toStrictEqual([
+			['UNSUPPORTED', true],
+			['UNSUPPORTED', true],
+		])
+		expect((await readAdapterPEFT(llamaPeft, { family: 'llama' })).family).toBe('llama')
+	})
+
+	it('refuses granitemoe and 3D expert adapters and sections in mergeSafetensors with UNSUPPORTED naming GGUF', async () => {
+		const outcomes = [
+			await captureProduction(() =>
+				collectAsyncBytes(
+					mergeSafetensors({ source: new MemorySource(llamaBase), adapter: rotary }),
+				),
+			),
+			await captureProduction(() =>
+				collectAsyncBytes(
+					mergeSafetensors({ source: new MemorySource(llamaBase), adapter: stacked }),
+				),
+			),
+			await captureProduction(() =>
+				collectAsyncBytes(
+					mergeSafetensors({ source: new MemorySource(llamaBase), adapter: llamaStacked }),
+				),
+			),
+			await captureProduction(() =>
+				collectAsyncBytes(
+					mergeSafetensors({ source: new MemorySource(llamaBase), section: moeSection }),
+				),
+			),
+			await captureProduction(() =>
+				collectAsyncBytes(
+					mergeSafetensors({ source: new MemorySource(llamaBase), section: llamaSection }),
+				),
+			),
+		]
+		expect(
+			outcomes.map((outcome) => [
+				extractCode(outcome),
+				outcome.status === 'rejected' && /GGUF/u.test(String(outcome.reason)),
+			]),
+		).toStrictEqual([
+			['UNSUPPORTED', true],
+			['UNSUPPORTED', true],
+			['UNSUPPORTED', true],
+			['UNSUPPORTED', true],
+			['UNSUPPORTED', true],
+		])
+	})
 })
 
 describe('addLoRAStrip', () => {
@@ -2910,6 +3338,53 @@ describe('addLoRAStrip', () => {
 		const bottom = addLoRAStrip(base.subarray(2 * pair.columns), pair, 2, pair.rows - 2, 2)
 		expect(Array.from(top)).toStrictEqual(Array.from(whole.subarray(0, 2 * pair.columns)))
 		expect(Array.from(bottom)).toStrictEqual(Array.from(whole.subarray(2 * pair.columns)))
+	})
+
+	it('adds each expert slice of a 3D pair exactly as the matching 2D expert pair does', () => {
+		const adapter = buildStackedAdapter(TINY_MOE_ARCHITECTURE, { targets: ['ffn_gate_exps'] })
+		const pair = requireValue(adapter.pairs[0])
+		const experts = requireValue(pair.experts)
+		const base = Float32Array.from({ length: pair.rows * pair.columns }, (_, index) =>
+			Math.fround(Math.sin(index)),
+		)
+		const indexes = Array.from({ length: experts }, (_, expert) => expert)
+		const merged = indexes.map((expert) => addLoRAStrip(base, pair, 0, pair.rows, 1.5, expert))
+		const expected = indexes.map((expert) =>
+			addLoRAStrip(base, extractExpertPair(pair, expert), 0, pair.rows, 1.5),
+		)
+		expect(merged.map((strip) => viewBytes(strip))).toStrictEqual(
+			expected.map((strip) => viewBytes(strip)),
+		)
+		expect(viewBytes(requireValue(merged[1]))).not.toStrictEqual(viewBytes(requireValue(merged[0])))
+		const lower = addLoRAStrip(base.subarray(3 * pair.columns), pair, 3, pair.rows - 3, 1.5, 3)
+		expect(Array.from(lower)).toStrictEqual(
+			Array.from(requireValue(merged[3]).subarray(3 * pair.columns)),
+		)
+		expect(addLoRAStrip(base, pair, 0, pair.rows, 1.5)).toStrictEqual(merged[0])
+	})
+
+	it('refuses an expert index outside the pair stack with ARGUMENT', () => {
+		const stacked = requireValue(
+			buildStackedAdapter(TINY_MOE_ARCHITECTURE, { targets: ['ffn_up_exps'] }).pairs[0],
+		)
+		const flat = requireValue(
+			buildSampleAdapter(TINY_ARCHITECTURE, { rank: 2, alpha: 4, targets: ['attn_q'] }).pairs[0],
+		)
+		const stackedBase = new Float32Array(stacked.rows * stacked.columns)
+		const flatBase = new Float32Array(flat.rows * flat.columns)
+		const errors = [
+			captureError(() => addLoRAStrip(stackedBase, stacked, 0, stacked.rows, 1, 4)),
+			captureError(() => addLoRAStrip(stackedBase, stacked, 0, stacked.rows, 1, -1)),
+			captureError(() => addLoRAStrip(stackedBase, stacked, 0, stacked.rows, 1, 0.5)),
+			captureError(() => addLoRAStrip(flatBase, flat, 0, flat.rows, 1, 1)),
+		]
+		expect(errors.map((error) => isInferError(error) && error.code)).toStrictEqual([
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+		])
+		expect(() => addLoRAStrip(stackedBase, stacked, 0, stacked.rows, 1, 3)).not.toThrow()
 	})
 })
 
@@ -4567,6 +5042,283 @@ describe('combineAdapters', () => {
 			extractCode(badShape),
 			extractCode(aborted),
 		]).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'ARGUMENT', 'BINDING', 'BINDING', 'BINDING', 'ABORT'])
+	})
+})
+
+describe('buildAdapterGGUF with 3D expert pairs', () => {
+	it('writes [columns, rank, experts] and [rank, rows, experts] extents that readAdapter restores bit-for-bit', async () => {
+		const adapter = buildStackedAdapter(TINY_MOE_ARCHITECTURE, {
+			targets: ['attn_q', 'ffn_gate_exps', 'ffn_down_exps'],
+		})
+		const bytes = buildAdapterGGUF(adapter)
+		const header = readGGUFHeader(bytes)
+		expect(
+			header.tensors
+				.filter((tensor) => tensor.name.startsWith('blk.0.'))
+				.map((tensor) => [tensor.name, tensor.dimensions]),
+		).toStrictEqual([
+			['blk.0.attn_q.weight.lora_a', [16, 2]],
+			['blk.0.attn_q.weight.lora_b', [2, 16]],
+			['blk.0.ffn_gate_exps.weight.lora_a', [16, 2, 4]],
+			['blk.0.ffn_gate_exps.weight.lora_b', [2, 16, 4]],
+			['blk.0.ffn_down_exps.weight.lora_a', [16, 2, 4]],
+			['blk.0.ffn_down_exps.weight.lora_b', [2, 16, 4]],
+		])
+		const reloaded = await readAdapter(new MemorySource(bytes))
+		expect(reloaded.pairs.map((pair) => [pair.name, pair.experts])).toStrictEqual(
+			adapter.pairs.map((pair) => [pair.name, pair.experts]),
+		)
+		expect(reloaded.pairs.map((pair) => [viewBytes(pair.down), viewBytes(pair.up)])).toStrictEqual(
+			adapter.pairs.map((pair) => [viewBytes(pair.down), viewBytes(pair.up)]),
+		)
+	})
+})
+
+describe('combineAdapters with 3D expert pairs', () => {
+	const first = buildStackedAdapter(TINY_MOE_ARCHITECTURE, {
+		rank: 2,
+		alpha: 4,
+		seed: 9301,
+		targets: ['ffn_gate_exps'],
+	})
+	const shared = new Adapter({
+		digest: '1'.repeat(64),
+		family: first.family,
+		alpha: 4,
+		pairs: first.pairs.map((pair) => ({
+			...pair,
+			up: Float32Array.from(pair.up, (value) => Math.fround(value * -0.5)),
+		})),
+	})
+	const other = buildStackedAdapter(TINY_MOE_ARCHITECTURE, {
+		rank: 3,
+		alpha: 6,
+		seed: 9302,
+		targets: ['ffn_gate_exps'],
+	})
+
+	it('merges per expert linearly on a shared basis and by rank concatenation otherwise', async () => {
+		const linear = await combineAdapters([
+			{ adapter: first, weight: 0.6 },
+			{ adapter: shared, weight: 0.4 },
+		])
+		const concatenated = await combineAdapters([
+			{ adapter: first, weight: 0.7 },
+			{ adapter: other, weight: -0.3 },
+		])
+		const head = requireValue(first.pairs[0])
+		const sharedPair = requireValue(shared.pairs[0])
+		const otherPair = requireValue(other.pairs[0])
+		const linearPair = requireValue(linear.pairs[0])
+		const concatenatedPair = requireValue(concatenated.pairs[0])
+		expect([
+			linearPair.experts,
+			linearPair.rank,
+			concatenatedPair.experts,
+			concatenatedPair.rank,
+		]).toStrictEqual([4, 2, 4, 5])
+		const zero = new Float32Array(head.rows * head.columns)
+		const gaps = Array.from({ length: 4 }, (_, expert) => {
+			const expectedLinear = addLoRAStrip(
+				addLoRAStrip(zero, extractExpertPair(head, expert), 0, head.rows, 0.6 * 2),
+				extractExpertPair(sharedPair, expert),
+				0,
+				head.rows,
+				0.4 * 2,
+			)
+			const actualLinear = addLoRAStrip(
+				zero,
+				linearPair,
+				0,
+				head.rows,
+				linearPair.alpha / linearPair.rank,
+				expert,
+			)
+			const expectedConcatenated = addLoRAStrip(
+				addLoRAStrip(zero, extractExpertPair(head, expert), 0, head.rows, 0.7 * 2),
+				extractExpertPair(otherPair, expert),
+				0,
+				head.rows,
+				-0.3 * 2,
+			)
+			const actualConcatenated = addLoRAStrip(
+				zero,
+				concatenatedPair,
+				0,
+				head.rows,
+				concatenatedPair.alpha / concatenatedPair.rank,
+				expert,
+			)
+			return Math.max(
+				...Array.from(expectedLinear, (value, index) =>
+					Math.abs(value - (actualLinear[index] ?? 0)),
+				),
+				...Array.from(expectedConcatenated, (value, index) =>
+					Math.abs(value - (actualConcatenated[index] ?? 0)),
+				),
+			)
+		})
+		expect(Math.max(...gaps)).toBeLessThan(1e-5)
+		expect(Math.max(...Array.from(linearPair.up, Math.abs))).toBeGreaterThan(0)
+		const bytes = buildAdapterGGUF(concatenated)
+		expect(concatenated.digest).toBe(await digestBytes(bytes))
+		const reloaded = await readAdapter(new MemorySource(bytes))
+		expect(reloaded.pairs.map((pair) => [pair.name, pair.rank, pair.experts])).toStrictEqual([
+			['blk.0.ffn_gate_exps.weight', 5, 4],
+			['blk.1.ffn_gate_exps.weight', 5, 4],
+		])
+	})
+
+	it('refuses combining pairs whose expert counts differ with BINDING', async () => {
+		const fewer = buildStackedAdapter(
+			{ ...TINY_MOE_ARCHITECTURE, moe: { experts: 2, active: 1 } },
+			{ targets: ['ffn_gate_exps'] },
+		)
+		const outcome = await captureProduction(() =>
+			combineAdapters([{ adapter: first }, { adapter: fewer }]),
+		)
+		expect(extractCode(outcome)).toBe('BINDING')
+	})
+})
+
+describe('mergeGGUF with 3D expert stacks', () => {
+	it('merges every expert slice of a 3D adapter strip by strip and matches dynamic Backbone + Adapter logits', async () => {
+		const baseBytes = buildSeededTinyBase(TINY_MOE_ARCHITECTURE)
+		const adapter = buildStackedAdapter(TINY_MOE_ARCHITECTURE, { rank: 2, alpha: 4, seed: 9401 })
+		const zeroMerged = await collectAsyncBytes(
+			mergeGGUF({ source: new MemorySource(baseBytes), adapter, scale: 0 }),
+		)
+		expect(zeroMerged).toStrictEqual(baseBytes)
+		const merged = await collectAsyncBytes(
+			mergeGGUF({ source: new MemorySource(baseBytes), adapter, format: 'F32', strip: 3 }),
+		)
+		const pair = requireValue(
+			adapter.pairs.find((entry) => entry.name === 'blk.1.ffn_down_exps.weight'),
+		)
+		const experts = requireValue(pair.experts)
+		const extents = [pair.columns, pair.rows, experts]
+		const before = readNamedTensor(baseBytes, readGGUFHeader(baseBytes), pair.name, extents)
+		const after = readNamedTensor(merged, readGGUFHeader(merged), pair.name, extents)
+		const span = pair.rows * pair.columns
+		const expected = Array.from({ length: experts }, (_, expert) =>
+			Array.from(
+				addLoRAStrip(
+					before.subarray(expert * span, (expert + 1) * span),
+					extractExpertPair(pair, expert),
+					0,
+					pair.rows,
+					pair.alpha / pair.rank,
+				),
+			),
+		).flat()
+		expect(Array.from(after)).toStrictEqual(expected)
+		expect(Array.from(after)).not.toStrictEqual(Array.from(before))
+
+		const dynamicBackbone = await createBackbone(new MemorySource(baseBytes), {
+			executor: createSerialExecutor(),
+			strict: true,
+			adapter,
+		})
+		const mergedBackbone = await createBackbone(new MemorySource(merged), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const tokens = dynamicBackbone.tokenizer.encode('hello')
+			const dynamicLogits = await dynamicBackbone.predict(tokens)
+			const mergedLogits = await mergedBackbone.predict(tokens)
+			const maxDiff = Math.max(
+				...Array.from(dynamicLogits, (value, index) =>
+					Math.abs(value - (mergedLogits[index] ?? 0)),
+				),
+			)
+			expect(maxDiff).toBeLessThan(1e-4)
+		} finally {
+			await dynamicBackbone.destroy()
+			await mergedBackbone.destroy()
+		}
+	})
+
+	it('replaces 3D expert stacks and the 1D gain of a section patch exactly', async () => {
+		const baseBytes = buildSeededTinyBase(TINY_MOE_ARCHITECTURE)
+		const section = buildStackedSection(TINY_MOE_ARCHITECTURE)
+		const merged = await collectAsyncBytes(
+			mergeGGUF({ source: new MemorySource(baseBytes), section, strip: 5 }),
+		)
+		const header = readGGUFHeader(merged)
+		const extents: ReadonlyArray<readonly [name: string, dimensions: readonly number[]]> = [
+			['blk.0.ffn_norm.weight', [16]],
+			['blk.0.ffn_gate_exps.weight', [16, 16, 4]],
+			['blk.0.ffn_up_exps.weight', [16, 16, 4]],
+			['blk.0.ffn_down_exps.weight', [16, 16, 4]],
+		]
+		expect(
+			extents.map(([name, dimensions]) =>
+				viewBytes(readNamedTensor(merged, header, name, dimensions)),
+			),
+		).toStrictEqual(
+			extents.map(([name]) =>
+				viewBytes(requireValue(section.entries.find((entry) => entry.name === name)).values),
+			),
+		)
+	})
+
+	it('refuses a 3D adapter pair whose expert count differs from the base stack with BINDING', async () => {
+		const baseBytes = buildSeededTinyBase(TINY_MOE_ARCHITECTURE)
+		const fewer = buildStackedAdapter(
+			{ ...TINY_MOE_ARCHITECTURE, moe: { experts: 2, active: 1 } },
+			{ targets: ['ffn_up_exps'] },
+		)
+		const outcome = await captureProduction(() =>
+			collectAsyncBytes(mergeGGUF({ source: new MemorySource(baseBytes), adapter: fewer })),
+		)
+		expect(extractCode(outcome)).toBe('BINDING')
+	})
+})
+
+describe('buildSectionGGUF with 3D expert entries', () => {
+	const section = buildStackedSection(TINY_MOE_ARCHITECTURE)
+
+	it.for(['F32', 'BF16'] as const)(
+		'stores 3D expert entries with [columns, rows, experts] extents in %s and readSectionGGUF restores experts',
+		async (format) => {
+			const bytes = buildSectionGGUF(section, format)
+			expect(
+				readGGUFHeader(bytes).tensors.map((tensor) => [tensor.name, tensor.dimensions]),
+			).toStrictEqual([
+				['blk.0.ffn_norm.weight', [16]],
+				['blk.0.ffn_gate_exps.weight', [16, 16, 4]],
+				['blk.0.ffn_up_exps.weight', [16, 16, 4]],
+				['blk.0.ffn_down_exps.weight', [16, 16, 4]],
+			])
+			const reloaded = await readSectionGGUF(new MemorySource(bytes))
+			expect(reloaded.entries.map((entry) => [entry.name, entry.experts])).toStrictEqual([
+				['blk.0.ffn_norm.weight', undefined],
+				['blk.0.ffn_gate_exps.weight', 4],
+				['blk.0.ffn_up_exps.weight', 4],
+				['blk.0.ffn_down_exps.weight', 4],
+			])
+		},
+	)
+
+	it('restores every F32 3D expert entry bit-for-bit', async () => {
+		const reloaded = await readSectionGGUF(new MemorySource(buildSectionGGUF(section, 'F32')))
+		expect(
+			section.entries.map((entry) =>
+				viewBytes(requireValue(reloaded.entries.find((got) => got.name === entry.name)).values),
+			),
+		).toStrictEqual(section.entries.map((entry) => viewBytes(entry.values)))
+	})
+
+	it('restores every BF16 3D expert entry within cosine 0.999', async () => {
+		const reloaded = await readSectionGGUF(new MemorySource(buildSectionGGUF(section, 'BF16')))
+		const cosines = section.entries.map((entry) =>
+			computeCosine(
+				entry.values,
+				requireValue(reloaded.entries.find((got) => got.name === entry.name)).values,
+			),
+		)
+		expect(Math.min(...cosines)).toBeGreaterThanOrEqual(0.999)
 	})
 })
 

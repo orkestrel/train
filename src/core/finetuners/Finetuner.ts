@@ -46,7 +46,9 @@ import {
 	computeFinetunerRate,
 	readCheckpointGGUF,
 	resolveFinetunerSettings,
+	stateToTarget,
 	stepRandom,
+	targetToState,
 } from '../helpers.js'
 
 /**
@@ -59,9 +61,10 @@ import {
  * `admitFinetuneRows` before step 1, partitions group-preserving folds through `assignFolds` and
  * `checkFolds`, advances example ordering deterministically through `stepRandom(rng)`, applies
  * linear warmup with cosine or constant schedules, persists GGUF v3 checkpoints every
- * `checkpoint.every` steps, resumes bit-for-bit on matching `base` and `dataset` bindings
- * (`BINDING` on mismatch), emits typed lifecycle events on `emitter`, and honors `AbortSignal`
- * cooperatively with the `ABORT` code.
+ * `checkpoint.every` steps through `stateToTarget`, resumes bit-for-bit through `targetToState` on
+ * matching `base` and `dataset` bindings (`BINDING` on mismatch), keeps 3D expert-stacked
+ * parameters as `[experts, rows, columns]` across save and resume, emits typed lifecycle events on
+ * `emitter`, and honors `AbortSignal` cooperatively with the `ABORT` code.
  *
  * @example
  * ```ts
@@ -435,27 +438,12 @@ export class Finetuner implements FinetunerInterface {
 	): Promise<boolean> {
 		const rawInactive = loaded.config['inactive']
 		const inactive = new Set<string>(isArray(rawInactive) ? rawInactive.filter(isString) : [])
+		const flat = this.#settings.mode === 'section'
 		const states: readonly ParameterState[] = loaded.targets.map((target) => {
-			const shape =
-				this.#settings.mode === 'section' && target.rows === 1
-					? [target.columns]
-					: [target.rows, target.columns]
-			if (inactive.has(target.name)) {
-				return {
-					name: target.name,
-					shape,
-					values: target.parameters,
-					first: new Float32Array(0),
-					second: new Float32Array(0),
-				}
-			}
-			return {
-				name: target.name,
-				shape,
-				values: target.parameters,
-				first: target.first,
-				second: target.second,
-			}
+			const state = targetToState(target, flat)
+			return inactive.has(target.name)
+				? { ...state, first: new Float32Array(0), second: new Float32Array(0) }
+				: state
 		})
 		await this.#backward.restore(states, signal)
 		this.#step = loaded.step
@@ -488,21 +476,10 @@ export class Finetuner implements FinetunerInterface {
 		const checkpoint = this.#settings.checkpoint
 		if (checkpoint === undefined) return
 		const states = await this.#backward.snapshot(signal)
-		const inactive: string[] = []
-		const targets: readonly CheckpointTarget[] = states.map((state) => {
-			const rows = state.shape.length === 1 ? 1 : (state.shape[0] ?? 1)
-			const columns = state.shape.length === 1 ? (state.shape[0] ?? 1) : (state.shape[1] ?? 1)
-			const isInactive = state.first.length === 0 && state.second.length === 0
-			if (isInactive) inactive.push(state.name)
-			return {
-				name: state.name,
-				rows,
-				columns,
-				parameters: state.values,
-				first: isInactive ? new Float32Array(state.values.length) : state.first,
-				second: isInactive ? new Float32Array(state.values.length) : state.second,
-			}
-		})
+		const inactive = states
+			.filter((state) => state.first.length === 0 && state.second.length === 0)
+			.map((state) => state.name)
+		const targets: readonly CheckpointTarget[] = states.map(stateToTarget)
 		const config: JSONRecord = {
 			rate: this.#settings.optimizer.rate,
 			decay: this.#settings.optimizer.decay,

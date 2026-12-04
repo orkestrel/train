@@ -15,6 +15,7 @@ import type {
 	GGUFTensor,
 	GGUFValue,
 	HeadWeights,
+	ParameterState,
 	SafetensorsFormat,
 	SafetensorsTensor,
 	SectionEntry,
@@ -2975,15 +2976,158 @@ export function checkCheckpointId(id: string): void {
 }
 
 /**
+ * Appends an expert stack count to the GGUF extents of one expert's matrix, or returns the extents
+ * unchanged when the count is undefined.
+ *
+ * @remarks
+ * GGUF stores extents innermost first, so a 3D expert stack reads `[columns, rows, experts]` while
+ * its runtime shape reads `[experts, rows, columns]`.
+ *
+ * @param dimensions - The extents of one expert's matrix, innermost first
+ * @param experts - The expert stack count, or undefined for a 1D or 2D tensor
+ * @returns The tensor's GGUF extents
+ *
+ * @example
+ * ```ts
+ * computeStackedExtents([8, 4], 2) // [8, 4, 2]
+ * computeStackedExtents([8, 4], undefined) // [8, 4]
+ * ```
+ */
+export function computeStackedExtents(
+	dimensions: readonly number[],
+	experts: number | undefined,
+): readonly number[] {
+	return experts === undefined ? dimensions : [...dimensions, experts]
+}
+
+/**
+ * Computes the GGUF extents of one section entry: `[columns]` in 1D, `[columns, rows]` in 2D, or
+ * `[columns, rows, experts]` in 3D.
+ *
+ * @remarks
+ * Reads an entry as 1D when it holds one row and carries no `experts`, so a one-row 3D expert
+ * stack keeps its 3D extents.
+ *
+ * @param entry - The section entry carrying `rows`, `columns`, and an optional `experts` count
+ * @returns The entry's GGUF extents, innermost first
+ *
+ * @example
+ * ```ts
+ * computeSectionExtents(gain) // [16] for a one-row ffn_norm gain
+ * computeSectionExtents(stack) // [16, 16, 4] for a 4-expert ffn_gate_exps stack
+ * ```
+ */
+export function computeSectionExtents(entry: SectionEntry): readonly number[] {
+	return entry.rows === 1 && entry.experts === undefined
+		? [entry.columns]
+		: computeStackedExtents([entry.columns, entry.rows], entry.experts)
+}
+
+/**
+ * Projects one backward engine `ParameterState` onto a checkpoint target, reading a 3D shape as
+ * `[experts, rows, columns]`.
+ *
+ * @remarks
+ * Reads a 1D shape `[columns]` as one row and a 2D shape as `[rows, columns]`, and omits `experts`
+ * for both. Fills both Adam moments with zeros when the state carries empty moments, as an inactive
+ * LISA overlay does. Shares the state's parameter and moment arrays rather than copying them.
+ * Thrown with the `ARGUMENT` code when the shape does not hold one to three extents.
+ *
+ * @param state - The parameter state a backward engine snapshot returned
+ * @returns The checkpoint target holding the state's parameters and moments
+ *
+ * @example
+ * ```ts
+ * const target = stateToTarget({
+ * 	name: 'blk.0.ffn_gate_exps.weight.lora_a',
+ * 	shape: [2, 1, 2],
+ * 	values: Float32Array.of(0.1, 0.2, 0.3, 0.4),
+ * 	first: new Float32Array(4),
+ * 	second: new Float32Array(4),
+ * })
+ * target.experts // 2
+ * ```
+ */
+export function stateToTarget(state: ParameterState): CheckpointTarget {
+	const { name, shape, values } = state
+	if (shape.length < 1 || shape.length > 3) {
+		throw new InferError(
+			`The parameter state ${quoteFaultText(name)} has ${shape.length} extents; expected 1 to 3.`,
+			{ code: 'ARGUMENT', context: { name, extents: shape.length } },
+		)
+	}
+	const columns = shape.at(-1) ?? 1
+	const rows = shape.length === 1 ? 1 : (shape.at(-2) ?? 1)
+	const experts = shape.length === 3 ? shape[0] : undefined
+	const inactive = state.first.length === 0 && state.second.length === 0
+	return {
+		name,
+		rows,
+		columns,
+		...(experts === undefined ? {} : { experts }),
+		parameters: values,
+		first: inactive ? new Float32Array(values.length) : state.first,
+		second: inactive ? new Float32Array(values.length) : state.second,
+	}
+}
+
+/**
+ * Projects one checkpoint target onto a backward engine `ParameterState`, restoring a 3D
+ * `[experts, rows, columns]` shape when the target carries `experts`.
+ *
+ * @remarks
+ * Shares the target's parameter and moment arrays rather than copying them.
+ *
+ * @param target - The checkpoint target to restore
+ * @param flat - If `true`, restores a one-row 1D or 2D target as the 1D shape `[columns]`; if
+ * `false`, restores it as `[1, columns]`
+ * @returns The parameter state a backward engine restores
+ *
+ * @example
+ * ```ts
+ * const state = targetToState(
+ * 	{
+ * 		name: 'blk.0.ffn_gate_exps.weight.lora_a',
+ * 		rows: 1,
+ * 		columns: 2,
+ * 		experts: 2,
+ * 		parameters: Float32Array.of(0.1, 0.2, 0.3, 0.4),
+ * 		first: new Float32Array(4),
+ * 		second: new Float32Array(4),
+ * 	},
+ * 	false,
+ * )
+ * state.shape // [2, 1, 2]
+ * ```
+ */
+export function targetToState(target: CheckpointTarget, flat: boolean): ParameterState {
+	const { name, rows, columns, experts } = target
+	const shape =
+		experts !== undefined
+			? [experts, rows, columns]
+			: flat && rows === 1
+				? [columns]
+				: [rows, columns]
+	return {
+		name,
+		shape,
+		values: target.parameters,
+		first: target.first,
+		second: target.second,
+	}
+}
+
+/**
  * Builds the bytes of a self-describing GGUF v3 training checkpoint file from its metadata and
  * single-precision parameter and Adam moment triples.
  *
  * @remarks
  * Encodes `general.type = "checkpoint"`, `orkestrel.checkpoint.version = 1`, canonicalized JSON
  * `config`, ordered `targets`, and `F32` little-endian tensors `param.<k>`, `adam.m.<k>`, and
- * `adam.v.<k>` aligned to `GGUF_ALIGNMENT`. Omits `orkestrel.checkpoint.fold` completely when
- * `checkpoint.fold` is undefined. Thrown with the `ARGUMENT` code when the checkpoint fails
- * `isCheckpoint`.
+ * `adam.v.<k>` aligned to `GGUF_ALIGNMENT`, with extents `[columns, rows]`, or
+ * `[columns, rows, experts]` for a target that carries `experts`. Omits `orkestrel.checkpoint.fold`
+ * completely when `checkpoint.fold` is undefined. Thrown with the `ARGUMENT` code when the
+ * checkpoint fails `isCheckpoint`.
  *
  * @param checkpoint - The training checkpoint to serialize
  * @returns The GGUF v3 checkpoint file bytes
@@ -3040,23 +3184,14 @@ export function buildCheckpointGGUF(checkpoint: Checkpoint): Uint8Array<ArrayBuf
 	])
 	const parts: ReadonlyArray<
 		readonly [name: string, dimensions: readonly number[], values: Float32Array]
-	> = checkpoint.targets.flatMap((target) => [
-		[
-			`${CHECKPOINT_TENSOR_PREFIXES.parameters}${target.name}`,
-			[target.columns, target.rows],
-			target.parameters,
-		],
-		[
-			`${CHECKPOINT_TENSOR_PREFIXES.first}${target.name}`,
-			[target.columns, target.rows],
-			target.first,
-		],
-		[
-			`${CHECKPOINT_TENSOR_PREFIXES.second}${target.name}`,
-			[target.columns, target.rows],
-			target.second,
-		],
-	])
+	> = checkpoint.targets.flatMap((target) => {
+		const dimensions = computeStackedExtents([target.columns, target.rows], target.experts)
+		return [
+			[`${CHECKPOINT_TENSOR_PREFIXES.parameters}${target.name}`, dimensions, target.parameters],
+			[`${CHECKPOINT_TENSOR_PREFIXES.first}${target.name}`, dimensions, target.first],
+			[`${CHECKPOINT_TENSOR_PREFIXES.second}${target.name}`, dimensions, target.second],
+		]
+	})
 	const ends = parts.map((_, index) =>
 		parts
 			.slice(0, index + 1)
@@ -3236,14 +3371,11 @@ export async function readCheckpointGGUF(
 				)
 			}
 			if (
-				tensor.dimensions.length !== 2 ||
-				!isSafeInteger(tensor.dimensions[0]) ||
-				tensor.dimensions[0] < 1 ||
-				!isSafeInteger(tensor.dimensions[1]) ||
-				tensor.dimensions[1] < 1
+				(tensor.dimensions.length !== 2 && tensor.dimensions.length !== 3) ||
+				!tensor.dimensions.every((extent) => isSafeInteger(extent) && extent >= 1)
 			) {
 				throw new InferError(
-					`The checkpoint tensor ${quoteFaultText(tensorName)} must have positive 2D dimensions.`,
+					`The checkpoint tensor ${quoteFaultText(tensorName)} must have positive 2D or 3D dimensions.`,
 					{ code: 'FORMAT', context: { tensor: tensorName, dimensions: tensor.dimensions } },
 				)
 			}
@@ -3262,9 +3394,10 @@ export async function readCheckpointGGUF(
 				{ code: 'FORMAT', context: { target: name } },
 			)
 		}
-		const [columns = 0, rows = 0] = paramTensor.dimensions
+		const extents = paramTensor.dimensions
+		const [columns = 0, rows = 0, experts] = extents
 		const [parameters, first, second] = tripleNames.map((tensorName) => {
-			const values = readNamedTensor(bytes, header, tensorName, [columns, rows])
+			const values = readNamedTensor(bytes, header, tensorName, extents)
 			if (!values.every(Number.isFinite)) {
 				throw new InferError(
 					`The checkpoint tensor ${quoteFaultText(tensorName)} contains non-finite values.`,
@@ -3282,7 +3415,15 @@ export async function readCheckpointGGUF(
 				},
 			)
 		}
-		return { name, rows, columns, parameters, first, second }
+		return {
+			name,
+			rows,
+			columns,
+			...(experts === undefined ? {} : { experts }),
+			parameters,
+			first,
+			second,
+		}
 	})
 	if (options.base !== undefined && base !== options.base) {
 		throw new InferError(
@@ -3321,8 +3462,9 @@ export async function readCheckpointGGUF(
  * @remarks
  * Uses `ADAM_FIRST`, `ADAM_SECOND`, and `ADAM_EPSILON`, rounding each updated moment and parameter
  * to IEEE 754 single precision with `Math.fround` so resumed steps from a GGUF `F32` checkpoint
- * match uninterrupted runs bit-for-bit. Thrown with the `ARGUMENT` code when target, gradient,
- * step, or rate is invalid.
+ * match uninterrupted runs bit-for-bit. Steps every element of a 3D expert stack alike and keeps the
+ * target's `experts` count. Thrown with the `ARGUMENT` code when target, gradient, step, or rate is
+ * invalid.
  *
  * @param target - The target parameters and moments before the step
  * @param gradient - The single-precision gradient matching `target.parameters.length`
@@ -3389,6 +3531,7 @@ export function stepCheckpointAdam(
 		name: target.name,
 		rows: target.rows,
 		columns: target.columns,
+		...(target.experts === undefined ? {} : { experts: target.experts }),
 		parameters,
 		first,
 		second,
@@ -4115,8 +4258,9 @@ export function permuteRotaryPair(
  *
  * @remarks
  * Prevents silent row-order corruption when converting between GGUF and Hugging Face PEFT or
- * merging into Hugging Face safetensors. Thrown with the `ARGUMENT` code when `architecture` is
- * absent and any target in `targets` requires head-layout metadata.
+ * merging into Hugging Face safetensors. A family whose `ARCHITECTURE_FAMILIES` entry is
+ * `interleaved`, `granitemoe` included, is checked as `llama` is. Thrown with the `ARGUMENT` code
+ * when `architecture` is absent and any target in `targets` requires head-layout metadata.
  *
  * @param family - The decoder architecture family
  * @param targets - The LoRA targets present in the adapter
@@ -4133,21 +4277,54 @@ export function checkAdapterArchitecture(
 	architecture: Architecture | undefined,
 ): void {
 	if (architecture !== undefined) return
-	const requiredTarget =
-		family === 'llama'
-			? targets.find((target) => target === 'attn_q' || target === 'attn_k')
-			: targets.find(
-					(target) =>
-						target === 'attn_qkv' ||
-						target === 'attn_gate' ||
-						target === 'ssm_alpha' ||
-						target === 'ssm_beta' ||
-						target === 'ssm_out',
-				)
+	const sensitive: readonly AdapterTarget[] = ARCHITECTURE_FAMILIES[family].interleaved
+		? ['attn_q', 'attn_k']
+		: ['attn_qkv', 'attn_gate', 'ssm_alpha', 'ssm_beta', 'ssm_out']
+	const requiredTarget = targets.find((target) => sensitive.includes(target))
 	if (requiredTarget !== undefined) {
 		throw new InferError(
 			`Converting or merging ${quoteFaultText(family)} target ${quoteFaultText(requiredTarget)} requires the base architecture option to preserve head layout.`,
 			{ code: 'ARGUMENT', context: { family, target: requiredTarget } },
+		)
+	}
+}
+
+/**
+ * Refuses a Hugging Face PEFT or safetensors route for a decoder family that `PEFT_TARGET_SPECS`
+ * admits for no target, or for any 3D expert-stacked pair or section entry.
+ *
+ * @remarks
+ * Admits a family only when some `PEFT_TARGET_SPECS` entry lists it, which holds for `llama` and
+ * `qwen35` and not for `granitemoe`. A target carrying `experts` has no Hugging Face PEFT or
+ * safetensors layout here. Thrown with the `UNSUPPORTED` code, naming GGUF as the supported route,
+ * when the family is not admitted or any entry in `targets` carries `experts`.
+ *
+ * @param family - The decoder architecture family
+ * @param targets - The adapter pairs or section entries to check for an `experts` count. Default: `[]`
+ *
+ * @example
+ * ```ts
+ * checkPEFTFamily('llama', adapter.pairs)
+ * ```
+ */
+export function checkPEFTFamily(
+	family: ArchitectureFamily,
+	targets: ReadonlyArray<{ readonly experts?: number }> = [],
+): void {
+	const admitted = ADAPTER_TARGETS.some(
+		(target) => PEFT_TARGET_SPECS[target]?.families.includes(family) ?? false,
+	)
+	if (!admitted) {
+		throw new InferError(
+			`The ${quoteFaultText(family)} family has no Hugging Face PEFT or safetensors route; use GGUF.`,
+			{ code: 'UNSUPPORTED', context: { family } },
+		)
+	}
+	const stacked = targets.find((target) => target.experts !== undefined)
+	if (stacked !== undefined) {
+		throw new InferError(
+			`A 3D expert-stacked target has no Hugging Face PEFT or safetensors route for ${quoteFaultText(family)}; use GGUF.`,
+			{ code: 'UNSUPPORTED', context: { family, experts: stacked.experts } },
 		)
 	}
 }
@@ -4159,13 +4336,17 @@ export function checkAdapterArchitecture(
  *
  * @remarks
  * Operates on one strip at a time so streaming merges keep peak memory bounded independent of model
- * size. Thrown with the `ARGUMENT` code when strip extents or `factor` are invalid.
+ * size. For a 3D expert pair, `expert` selects the expert-major slice of `down` at offset
+ * `expert * rank * columns` and of `up` at offset `expert * rows * rank`, and the strip's rows
+ * count within that expert's matrix. Thrown with the `ARGUMENT` code when strip extents, `factor`,
+ * or `expert` are invalid.
  *
  * @param base - The widened base strip of length `rowCount * pair.columns`
  * @param pair - The LoRA adapter pair in the base matrix's layout
- * @param rowStart - The zero-based first output row in the full base matrix
+ * @param rowStart - The zero-based first output row in the expert's base matrix
  * @param rowCount - The number of rows in `base`
  * @param factor - The effective LoRA scale `scale * (pair.alpha / pair.rank)`
+ * @param expert - The zero-based expert index, below `pair.experts ?? 1`. Default: `0`
  * @returns The merged single-precision strip
  *
  * @example
@@ -4179,8 +4360,10 @@ export function addLoRAStrip(
 	rowStart: number,
 	rowCount: number,
 	factor: number,
+	expert = 0,
 ): Float32Array<ArrayBuffer> {
 	const { columns, rows, rank, down, up } = pair
+	const experts = pair.experts ?? 1
 	if (
 		!isSafeInteger(rowStart) ||
 		rowStart < 0 ||
@@ -4188,21 +4371,26 @@ export function addLoRAStrip(
 		rowCount < 1 ||
 		rowStart + rowCount > rows ||
 		base.length !== rowCount * columns ||
-		!isFiniteNumber(factor)
+		!isFiniteNumber(factor) ||
+		!isSafeInteger(expert) ||
+		expert < 0 ||
+		expert >= experts
 	) {
-		throw new InferError('The LoRA merge strip extents or factor are invalid.', {
+		throw new InferError('The LoRA merge strip extents, factor, or expert are invalid.', {
 			code: 'ARGUMENT',
-			context: { rowStart, rowCount, rows, columns, length: base.length, factor },
+			context: { rowStart, rowCount, rows, columns, length: base.length, factor, expert, experts },
 		})
 	}
+	const downStart = expert * rank * columns
+	const upStart = expert * rows * rank
 	const out = new Float32Array(base.length)
 	for (let localRow = 0; localRow < rowCount; localRow += 1) {
-		const upOffset = (rowStart + localRow) * rank
+		const upOffset = upStart + (rowStart + localRow) * rank
 		const rowOffset = localRow * columns
 		for (let column = 0; column < columns; column += 1) {
 			let dot = 0
 			for (let inner = 0; inner < rank; inner += 1) {
-				dot += (up[upOffset + inner] ?? 0) * (down[inner * columns + column] ?? 0)
+				dot += (up[upOffset + inner] ?? 0) * (down[downStart + inner * columns + column] ?? 0)
 			}
 			out[rowOffset + column] = Math.fround((base[rowOffset + column] ?? 0) + factor * dot)
 		}
@@ -4342,8 +4530,8 @@ export function buildSafetensors(
  * @remarks
  * Writes `general.type = "adapter"`, `adapter.type = "lora"`, `general.architecture`,
  * `adapter.lora.alpha`, optional `orkestrel.base`, and canonical `F32` `.lora_a` (`[columns, rank]`)
- * and `.lora_b` (`[rank, rows]`) tensors aligned to `GGUF_ALIGNMENT`. Refuses per-pair alpha drift
- * with the `UNSUPPORTED` code.
+ * and `.lora_b` (`[rank, rows]`) tensors aligned to `GGUF_ALIGNMENT`, each with a trailing
+ * `experts` extent for a 3D expert pair. Refuses per-pair alpha drift with the `UNSUPPORTED` code.
  *
  * @param options - The validated adapter options or live adapter
  * @returns The serialized GGUF v3 LoRA adapter bytes
@@ -4388,12 +4576,12 @@ export function buildAdapterGGUF(
 	const items = ordered.flatMap((pair) => [
 		{
 			name: `${pair.name}.lora_a`,
-			dimensions: [pair.columns, pair.rank],
+			dimensions: computeStackedExtents([pair.columns, pair.rank], pair.experts),
 			bytes: encodeSafetensorsValues(pair.down, 'F32'),
 		},
 		{
 			name: `${pair.name}.lora_b`,
-			dimensions: [pair.rank, pair.rows],
+			dimensions: computeStackedExtents([pair.rank, pair.rows], pair.experts),
 			bytes: encodeSafetensorsValues(pair.up, 'F32'),
 		},
 	])
@@ -4430,8 +4618,9 @@ export function buildAdapterGGUF(
  * deinterleaves `llama` `attn_q` and `attn_k` rotary `up` rows to Hugging Face split-half order,
  * and applies the inverse 4B value-head permutation when `conversion.architecture.delta` has
  * `values !== keys`. Refuses omitting `conversion.architecture` with `ARGUMENT` whenever `llama`
- * targets `attn_q`/`attn_k` or `qwen35` targets DeltaNet projections, refuses mixed ranks or
- * per-pair alpha drift with `UNSUPPORTED`, and refuses family or target mismatches with `BINDING`.
+ * targets `attn_q`/`attn_k` or `qwen35` targets DeltaNet projections, refuses a family no
+ * `PEFT_TARGET_SPECS` entry admits (`granitemoe`), any 3D expert pair, mixed ranks, or per-pair
+ * alpha drift with `UNSUPPORTED`, and refuses family or target mismatches with `BINDING`.
  *
  * @param options - The validated adapter options or live adapter
  * @param conversion - Conversion context carrying `architecture` or `family`
@@ -4448,6 +4637,7 @@ export function buildAdapterPEFT(
 	conversion: PEFTConversionOptions = {},
 ): PEFTBundle {
 	checkAdapterOptions(options)
+	checkPEFTFamily(options.family, options.pairs)
 	if (conversion.family !== undefined && conversion.family !== options.family) {
 		throw new InferError(
 			`The conversion family ${quoteFaultText(conversion.family)} disagrees with adapter family ${quoteFaultText(options.family)}.`,
@@ -4552,9 +4742,9 @@ export function buildAdapterPEFT(
  * precision, interleaves `llama` `attn_q` and `attn_k` rotary `up` rows to GGUF order, applies
  * the 4B value-head permutation when `options.architecture.delta` has `values !== keys`, refuses
  * omitting `options.architecture` with `ARGUMENT` whenever `llama` targets `attn_q`/`attn_k` or
- * `qwen35` targets DeltaNet projections, refuses unsupported PEFT options (`use_rslora`,
- * `use_dora`, `bias !== 'none'`, `peft_type !== 'LORA'`) with `UNSUPPORTED`, and refuses malformed
- * tensors with `FORMAT`.
+ * `qwen35` targets DeltaNet projections, refuses a requested family no `PEFT_TARGET_SPECS` entry
+ * admits (`granitemoe`) and unsupported PEFT options (`use_rslora`, `use_dora`, `bias !== 'none'`,
+ * `peft_type !== 'LORA'`) with `UNSUPPORTED`, and refuses malformed tensors with `FORMAT`.
  *
  * @param bundle - The PEFT configuration and safetensors weights
  * @param options - Conversion family, architecture, base digest, and abort signal
@@ -4570,6 +4760,8 @@ export async function readAdapterPEFT(
 	options: PEFTConversionOptions = {},
 ): Promise<AdapterOptions> {
 	checkSignal(options.signal, 'The PEFT adapter read')
+	if (options.family !== undefined) checkPEFTFamily(options.family)
+	if (options.architecture !== undefined) checkPEFTFamily(options.architecture.family)
 	if (!isObject(bundle)) {
 		throw new InferError('The PEFT bundle must be an object carrying config and weights.', {
 			code: 'FORMAT',
@@ -4985,8 +5177,9 @@ export async function readSafetensorsHeader(
  *
  * @remarks
  * Reads only the base header, validates all adapter and section bindings before yielding any byte,
- * requires `options.architecture` (`ARGUMENT`) whenever `llama` targets `attn_q`/`attn_k` or
- * `qwen35` targets DeltaNet projections, deinterleaves `llama` `attn_q`/`attn_k` rotary rows and
+ * refuses a family no `PEFT_TARGET_SPECS` entry admits (`granitemoe`) and any 3D expert pair or
+ * entry with `UNSUPPORTED`, requires `options.architecture` (`ARGUMENT`) whenever `llama` targets
+ * `attn_q`/`attn_k` or `qwen35` targets DeltaNet projections, deinterleaves `llama` `attn_q`/`attn_k` rotary rows and
  * permutes 4B DeltaNet value heads into Hugging Face layout, emits the output safetensors header
  * upfront, copies untargeted tensors in `chunk`-byte slices, and replaces full-rank `section`
  * tensors, adds scaled LoRA `adapter` deltas, or both in `strip`-row strips preserving each
@@ -5014,6 +5207,8 @@ export async function* mergeSafetensors(
 			code: 'ARGUMENT',
 		})
 	}
+	if (adapter !== undefined) checkPEFTFamily(adapter.family, adapter.pairs)
+	if (section !== undefined) checkPEFTFamily(section.family, section.entries)
 	if (adapter !== undefined && section !== undefined && adapter.family !== section.family) {
 		throw new InferError(
 			`The adapter targets family ${quoteFaultText(adapter.family)}, while the section targets ${quoteFaultText(section.family)}.`,
@@ -5066,7 +5261,7 @@ export async function* mergeSafetensors(
 		}
 		if (architecture === undefined) {
 			const sensitive = section.entries.find((entry) =>
-				section.family === 'llama'
+				ARCHITECTURE_FAMILIES[section.family].interleaved
 					? entry.target === 'attn_q' || entry.target === 'attn_k'
 					: entry.target === 'attn_qkv' ||
 						entry.target === 'attn_gate' ||
@@ -5348,7 +5543,9 @@ export async function* mergeSafetensors(
  * GGUF alignment. 1D section tensors (normalization gains, biases, and decay factors) and 4-tap
  * convolutions keep `'F32'` when `format` is quantized so `@orkestrel/infer` and `llama.cpp` load
  * them cleanly. When both `section` and `adapter` target the same tensor, `section` replaces the
- * base weight first and `adapter` adds its scaled delta on top.
+ * base weight first and `adapter` adds its scaled delta on top. A 3D expert stack (`experts` on the
+ * pair or entry, GGUF extents `[columns, rows, experts]`) merges expert by expert, each expert's
+ * rows strip by strip.
  *
  * @param options - The base byte source, optional adapter and section, output format, optional base/scale, slice sizes, and signal
  * @returns An async generator yielding merged GGUF v3 file chunks
@@ -5428,18 +5625,15 @@ export async function* mergeGGUF(
 					{ code: 'BINDING', context: { name: pair.name } },
 				)
 			}
-			if (
-				baseTensor.dimensions.length !== 2 ||
-				baseTensor.dimensions[0] !== pair.columns ||
-				baseTensor.dimensions[1] !== pair.rows
-			) {
+			const pairExtents = computeStackedExtents([pair.columns, pair.rows], pair.experts)
+			if (!matchesElements(baseTensor.dimensions, pairExtents)) {
 				throw new InferError(
-					`The adapter pair ${quoteFaultText(pair.name)} has shape [${pair.columns}, ${pair.rows}]; the base GGUF tensor has [${baseTensor.dimensions.join(', ')}].`,
+					`The adapter pair ${quoteFaultText(pair.name)} has shape [${pairExtents.join(', ')}]; the base GGUF tensor has [${baseTensor.dimensions.join(', ')}].`,
 					{
 						code: 'BINDING',
 						context: {
 							name: pair.name,
-							dimensions: [pair.columns, pair.rows],
+							dimensions: pairExtents,
 							expected: baseTensor.dimensions,
 						},
 					},
@@ -5512,20 +5706,15 @@ export async function* mergeGGUF(
 					{ code: 'BINDING', context: { name: entry.name } },
 				)
 			}
-			const dimsMatch =
-				entry.rows === 1
-					? baseTensor.dimensions.length === 1 && baseTensor.dimensions[0] === entry.columns
-					: baseTensor.dimensions.length === 2 &&
-						baseTensor.dimensions[0] === entry.columns &&
-						baseTensor.dimensions[1] === entry.rows
-			if (!dimsMatch) {
+			const entryExtents = computeSectionExtents(entry)
+			if (!matchesElements(baseTensor.dimensions, entryExtents)) {
 				throw new InferError(
-					`The section entry ${quoteFaultText(entry.name)} has shape [${entry.columns}, ${entry.rows}]; the base GGUF tensor has [${baseTensor.dimensions.join(', ')}].`,
+					`The section entry ${quoteFaultText(entry.name)} has shape [${entryExtents.join(', ')}]; the base GGUF tensor has [${baseTensor.dimensions.join(', ')}].`,
 					{
 						code: 'BINDING',
 						context: {
 							name: entry.name,
-							dimensions: [entry.columns, entry.rows],
+							dimensions: entryExtents,
 							expected: baseTensor.dimensions,
 						},
 					},
@@ -5653,25 +5842,31 @@ export async function* mergeGGUF(
 		} else {
 			const columns = patchEntry?.columns ?? pair?.columns ?? 1
 			const rows = patchEntry?.rows ?? pair?.rows ?? 1
+			const experts = patchEntry?.experts ?? pair?.experts ?? 1
 			const factor = pair === undefined ? 0 : scale * (pair.alpha / pair.rank)
 			const block = GGUF_BLOCKS[srcTensor.format]
 			const rowBytes = (columns / block.elements) * block.bytes
 			const targetFormat: MergeGGUFFormat = isMergeGGUFFormat(outTensor.format)
 				? outTensor.format
 				: 'F32'
-			for (let rowStart = 0; rowStart < rows; rowStart += stripRows) {
-				checkSignal(signal, 'The GGUF merge')
-				const rowCount = Math.min(stripRows, rows - rowStart)
-				const baseStrip =
-					patchEntry !== undefined
-						? patchEntry.values.slice(rowStart * columns, (rowStart + rowCount) * columns)
-						: widenTensor(
-								await source.read(srcStart + rowStart * rowBytes, rowCount * rowBytes, signal),
-								srcTensor.format,
-							)
-				const merged =
-					pair !== undefined ? addLoRAStrip(baseStrip, pair, rowStart, rowCount, factor) : baseStrip
-				yield encodeGGUFValues(merged, targetFormat)
+			for (let expert = 0; expert < experts; expert += 1) {
+				for (let rowStart = 0; rowStart < rows; rowStart += stripRows) {
+					checkSignal(signal, 'The GGUF merge')
+					const rowCount = Math.min(stripRows, rows - rowStart)
+					const row = expert * rows + rowStart
+					const baseStrip =
+						patchEntry !== undefined
+							? patchEntry.values.slice(row * columns, (row + rowCount) * columns)
+							: widenTensor(
+									await source.read(srcStart + row * rowBytes, rowCount * rowBytes, signal),
+									srcTensor.format,
+								)
+					const merged =
+						pair !== undefined
+							? addLoRAStrip(baseStrip, pair, rowStart, rowCount, factor, expert)
+							: baseStrip
+					yield encodeGGUFValues(merged, targetFormat)
+				}
 			}
 		}
 		const pad = alignOffset(outBytes, alignment) - outBytes
@@ -6662,11 +6857,11 @@ export async function diffWeights(options: WeightDiffOptions): Promise<WeightDif
  *
  * @remarks
  * Validates non-empty entries, finite scalar weights, compatible decoder `family`, compatible
- * `base` digests, and matching `(rows, columns)` shapes per shared target. When every contributor
- * to a target shares the same rank and identical `down` basis matrix (including a single
- * contributor), performs an exact linear merge without increasing rank; otherwise performs exact
- * block-stacked rank concatenation (`down = [A_1; ...; A_m]`, `up = [s_1 B_1, ..., s_m B_m]`) so
- * cross terms remain identically zero. Serializes through `buildAdapterGGUF` to derive the exact
+ * `base` digests, and matching `(rows, columns, experts)` shapes per shared target. When every
+ * contributor to a target shares the same rank and identical `down` basis matrix (including a
+ * single contributor), performs an exact linear merge without increasing rank; otherwise performs
+ * exact block-stacked rank concatenation (`down = [A_1; ...; A_m]`, `up = [s_1 B_1, ..., s_m B_m]`)
+ * within each expert's slice so cross terms remain identically zero. Serializes through `buildAdapterGGUF` to derive the exact
  * SHA-256 `digest` of the returned `Adapter`. Refuses invalid inputs with `ARGUMENT`, incompatible
  * families, bases, or tensor shapes with `BINDING`, and aborted signals with `ABORT`.
  *
@@ -6802,24 +6997,22 @@ export async function combineAdapters(
 				context: { name },
 			})
 		}
-		const { layer, group, slot, target, columns, rows } = head.pair
+		const { layer, group, slot, target, columns, rows, experts } = head.pair
+		const slices = experts ?? 1
+		const stacked = experts === undefined ? {} : { experts }
 		for (const item of bucket) {
 			if (
 				item.pair.layer !== layer ||
 				item.pair.target !== target ||
 				item.pair.columns !== columns ||
-				item.pair.rows !== rows
+				item.pair.rows !== rows ||
+				item.pair.experts !== experts
 			) {
+				const expected = computeStackedExtents([columns, rows], experts)
+				const actual = computeStackedExtents([item.pair.columns, item.pair.rows], item.pair.experts)
 				throw new InferError(
-					`The adapters disagree on shape for ${quoteFaultText(name)}: [${columns}, ${rows}] vs [${item.pair.columns}, ${item.pair.rows}].`,
-					{
-						code: 'BINDING',
-						context: {
-							name,
-							expected: [columns, rows],
-							actual: [item.pair.columns, item.pair.rows],
-						},
-					},
+					`The adapters disagree on shape for ${quoteFaultText(name)}: [${expected.join(', ')}] vs [${actual.join(', ')}].`,
+					{ code: 'BINDING', context: { name, expected, actual } },
 				)
 			}
 		}
@@ -6833,7 +7026,7 @@ export async function combineAdapters(
 		if (matchingBasis) {
 			const rank = head.pair.rank
 			const down = Float32Array.from(head.pair.down)
-			const up = new Float32Array(rows * rank)
+			const up = new Float32Array(slices * rows * rank)
 			const scaleFactor = rank / outAlpha
 			for (let index = 0; index < up.length; index += 1) {
 				let sum = 0
@@ -6851,28 +7044,47 @@ export async function combineAdapters(
 				}
 				up[index] = value
 			}
-			return { name, layer, group, slot, target, columns, rows, rank, alpha: outAlpha, down, up }
+			return {
+				name,
+				layer,
+				group,
+				slot,
+				target,
+				columns,
+				rows,
+				rank,
+				alpha: outAlpha,
+				down,
+				up,
+				...stacked,
+			}
 		}
 		const totalRank = bucket.reduce((sum, item) => sum + item.pair.rank, 0)
 		if (
 			!isSafeInteger(totalRank) ||
-			!isSafeInteger(totalRank * columns) ||
-			!isSafeInteger(rows * totalRank)
+			!isSafeInteger(slices * totalRank * columns) ||
+			!isSafeInteger(slices * rows * totalRank)
 		) {
 			throw new InferError(
 				`The combined rank ${totalRank} for ${quoteFaultText(name)} exceeds safe integer limits.`,
 				{ code: 'ARGUMENT', context: { name, rank: totalRank } },
 			)
 		}
-		const down = new Float32Array(totalRank * columns)
-		const up = new Float32Array(rows * totalRank)
+		const down = new Float32Array(slices * totalRank * columns)
+		const up = new Float32Array(slices * rows * totalRank)
 		let rankOffset = 0
 		for (let itemIndex = 0; itemIndex < bucket.length; itemIndex += 1) {
 			const item = bucket[itemIndex]
 			if (item === undefined) continue
-			down.set(item.pair.down, rankOffset * columns)
+			const span = item.pair.rank * columns
+			for (let expert = 0; expert < slices; expert += 1) {
+				down.set(
+					item.pair.down.subarray(expert * span, (expert + 1) * span),
+					(expert * totalRank + rankOffset) * columns,
+				)
+			}
 			const factor = (totalRank * item.coefficient) / outAlpha
-			for (let row = 0; row < rows; row += 1) {
+			for (let row = 0; row < slices * rows; row += 1) {
 				const dstRow = row * totalRank + rankOffset
 				const srcRow = row * item.pair.rank
 				for (let col = 0; col < item.pair.rank; col += 1) {
@@ -6900,6 +7112,7 @@ export async function combineAdapters(
 			alpha: outAlpha,
 			down,
 			up,
+			...stacked,
 		}
 	})
 	checkSignal(signal, 'The adapter combine')
@@ -7091,8 +7304,9 @@ export function permuteSectionEntry(
  * Admits `'F32'` (default), `'BF16'`, and `'Q8_0'`. When `format` is `'Q8_0'`, 1D tensors and
  * tensors whose column width is not a multiple of 32 are stored as `'F32'` so normalization gains,
  * biases, and 4-tap convolutions round-trip losslessly alongside `Q8_0`-compressed weight matrices.
- * Entries are ordered canonically by ascending layer and `SECTION_TARGETS` order, with top-level
- * entries trailing.
+ * An entry that carries `experts` is stored with the 3D extents `[columns, rows, experts]`. Entries
+ * are ordered canonically by ascending layer and `SECTION_TARGETS` order, with top-level entries
+ * trailing.
  *
  * @param options - The validated section options or live section patch
  * @param format - Storage format for full-rank patch tensors (`'F32'`, `'BF16'`, or `'Q8_0'`). Default: `'F32'`
@@ -7138,7 +7352,7 @@ export function buildSectionGGUF(
 			: [[SECTION_KEYS.base, { encoding: 'string', value: options.base }] as const]),
 	])
 	const items = ordered.map((entry) => {
-		const dimensions = entry.rows === 1 ? [entry.columns] : [entry.columns, entry.rows]
+		const dimensions = computeSectionExtents(entry)
 		const tensorFormat: SectionFormat =
 			format === 'Q8_0' && (entry.rows === 1 || entry.columns % GGUF_BLOCKS.Q8_0.elements !== 0)
 				? 'F32'

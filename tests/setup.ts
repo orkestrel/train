@@ -2241,7 +2241,10 @@ export async function createKernelBackwardHandle(
 	}
 }
 
-/** Builds a full-rank seeded tiny decoder GGUF base for convergence and parity tests. */
+/**
+ * Builds a full-rank seeded tiny decoder GGUF base for convergence and parity tests, writing the
+ * `expert_count` and `expert_used_count` keys when the architecture declares `moe`.
+ */
 export function buildSeededTinyBase(
 	architecture: Architecture = TINY_ARCHITECTURE,
 	seed = 7301,
@@ -2307,6 +2310,13 @@ export function buildSeededTinyBase(
 					['inner', delta.values * delta.head],
 					['taps', delta.taps],
 				]
+	const routed: ReadonlyArray<readonly [name: keyof typeof ARCHITECTURE_KEYS, value: number]> =
+		architecture.moe === undefined
+			? []
+			: [
+					['experts', architecture.moe.experts],
+					['active', architecture.moe.active],
+				]
 	const recurrent: ReadonlyArray<readonly [string, GGUFValue]> =
 		delta === undefined
 			? []
@@ -2328,7 +2338,7 @@ export function buildSeededTinyBase(
 			renderArchitectureKey(family, 'epsilon'),
 			{ encoding: 'float32', value: architecture.epsilon },
 		],
-		...blocks.map(([name, value]): readonly [string, GGUFValue] => [
+		...[...blocks, ...routed].map(([name, value]): readonly [string, GGUFValue] => [
 			renderArchitectureKey(family, name),
 			{ encoding: 'uint32', value },
 		]),
@@ -3011,4 +3021,124 @@ export function buildSectionFinetunerOptions(
 		optimizer: { rate: 0.015, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
 		loop: { epochs: 4, batch: 2, steps: 4, seed: 59 },
 	}
+}
+
+/**
+ * Holds the tiny routed decoder the 3D expert proofs load: 16 wide, 2 blocks, 2 query heads of 8
+ * lanes over 1 key-value head, 4 experts of width 16 with 2 active per token, and the 256 byte tokens.
+ */
+export const TINY_MOE_ARCHITECTURE: Architecture = Object.freeze({
+	family: 'granitemoe',
+	dimension: 16,
+	layers: 2,
+	queries: 2,
+	groups: 1,
+	head: 8,
+	rotary: 8,
+	width: 16,
+	vocabulary: 256,
+	theta: 10_000,
+	epsilon: Math.fround(1e-5),
+	moe: Object.freeze({ experts: 4, active: 2 }),
+})
+
+/**
+ * Builds a deterministic seeded `Adapter` with one pair per requested target on every layer, giving
+ * each 3D expert target an expert-major `[experts, rank, columns]` `down` and `[experts, rows, rank]`
+ * `up` and its `experts` count. Default targets: the three stacked expert projections.
+ */
+export function buildStackedAdapter(
+	architecture: Architecture,
+	options: {
+		readonly rank?: number
+		readonly alpha?: number
+		readonly seed?: number
+		readonly targets?: readonly AdapterTarget[]
+	} = {},
+): AdapterInterface {
+	const rank = options.rank ?? 2
+	const alpha = options.alpha ?? rank * 2
+	const random = seededRandom(options.seed ?? 4301)
+	const targets: readonly AdapterTarget[] = options.targets ?? [
+		'ffn_gate_exps',
+		'ffn_up_exps',
+		'ffn_down_exps',
+	]
+	const layers = Array.from({ length: architecture.layers }, (_, layer) => layer)
+	const pairs = layers.flatMap((layer) =>
+		targets.map((target): AdapterPair => {
+			const extents = computeTensorDimensions(`${target}.weight`, architecture)
+			const [columns = 1, rows = 1, experts] = extents
+			const spec = ADAPTER_TARGET_SPECS[target]
+			return {
+				name: `blk.${layer}.${target}.weight`,
+				layer,
+				group: spec.group,
+				slot: spec.slot,
+				target,
+				columns,
+				rows,
+				rank,
+				alpha,
+				down: Float32Array.from({ length: (experts ?? 1) * rank * columns }, () =>
+					Math.fround((random() - 0.5) * 0.4),
+				),
+				up: Float32Array.from({ length: (experts ?? 1) * rows * rank }, () =>
+					Math.fround((random() - 0.5) * 0.4),
+				),
+				...(experts === undefined ? {} : { experts }),
+			}
+		}),
+	)
+	return new Adapter({ digest: '1'.repeat(64), family: architecture.family, alpha, pairs })
+}
+
+/** Extracts one expert's 2D LoRA pair from a 3D expert pair as views over its `down` and `up` slices. */
+export function extractExpertPair(pair: AdapterPair, expert: number): AdapterPair {
+	const { name, layer, group, slot, target, columns, rows, rank, alpha } = pair
+	return {
+		name,
+		layer,
+		group,
+		slot,
+		target,
+		columns,
+		rows,
+		rank,
+		alpha,
+		down: pair.down.subarray(expert * rank * columns, (expert + 1) * rank * columns),
+		up: pair.up.subarray(expert * rows * rank, (expert + 1) * rows * rank),
+	}
+}
+
+/**
+ * Builds a deterministic seeded `SectionInterface` replacing block 0's 1D `ffn_norm` gain and its
+ * three 3D expert stacks, each stack carrying its `experts` count.
+ */
+export function buildStackedSection(architecture: Architecture, seed = 4401): SectionInterface {
+	const random = seededRandom(seed)
+	const targets: readonly SectionTarget[] = [
+		'ffn_norm',
+		'ffn_gate_exps',
+		'ffn_up_exps',
+		'ffn_down_exps',
+	]
+	const entries = targets.map((target): SectionEntry => {
+		const [columns = 1, rows = 1, experts] = computeTensorDimensions(
+			`${target}.weight`,
+			architecture,
+		)
+		return {
+			name: `blk.0.${target}.weight`,
+			layer: 0,
+			target,
+			rows,
+			columns,
+			values: Float32Array.from({ length: (experts ?? 1) * rows * columns }, () =>
+				Math.fround(1 + (random() - 0.5) * 0.5),
+			),
+			...(experts === undefined ? {} : { experts }),
+		}
+	})
+	return new Section({ digest: '3'.repeat(64), family: architecture.family, entries })
 }

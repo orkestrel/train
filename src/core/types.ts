@@ -969,9 +969,10 @@ export type CheckpointMode = 'adapter' | 'section'
  * precision.
  *
  * @remarks
- * Every float array holds `rows * columns` finite values in row-major order, matching the GGUF v3
- * `F32` tensor triple `param.<name>`, `adam.m.<name>`, and `adam.v.<name>` with extents
- * `[columns, rows]`.
+ * Every float array holds `(experts ?? 1) * rows * columns` finite values, expert-major with each
+ * expert's slice row-major at offset `e * rows * columns`, matching the GGUF v3 `F32` tensor triple
+ * `param.<name>`, `adam.m.<name>`, and `adam.v.<name>` with extents `[columns, rows]`, or
+ * `[columns, rows, experts]` for a 3D expert stack. `experts` is omitted on a 1D or 2D target.
  *
  * @example
  * ```ts
@@ -992,6 +993,8 @@ export interface CheckpointTarget {
 	readonly rows: number
 	/** Holds the number of columns in the target matrix. */
 	readonly columns: number
+	/** Holds the positive expert stack count of a 3D target; omitted for 1D and 2D targets. */
+	readonly experts?: number
 	/** Holds the trainable parameters in row-major single precision. */
 	readonly parameters: Float32Array
 	/** Holds the Adam first-moment estimates in row-major single precision. */

@@ -108,7 +108,9 @@ export function isCheckpointMode(value: unknown): value is CheckpointMode {
  * single-precision parameter and Adam moment arrays of matching length.
  *
  * @remarks
- * Never throws, whatever the value's accessors do.
+ * Each array must hold `(experts ?? 1) * rows * columns` values. An own `experts` member must be a
+ * positive safe integer, so an explicit `undefined`, a zero, a negative, a fraction, a `NaN`, or a
+ * non-number is refused. Never throws, whatever the value's accessors do.
  *
  * @param value - The value to inspect
  * @returns True if the value is a valid checkpoint target; false otherwise
@@ -123,6 +125,15 @@ export function isCheckpointMode(value: unknown): value is CheckpointMode {
  * 	first: Float32Array.of(0, 0),
  * 	second: Float32Array.of(0, 0),
  * }) // true
+ * isCheckpointTarget({
+ * 	name: 'blk.0.ffn_gate_exps.lora_a',
+ * 	rows: 1,
+ * 	columns: 2,
+ * 	experts: 2,
+ * 	parameters: Float32Array.of(0.1, 0.2, 0.3, 0.4),
+ * 	first: new Float32Array(4),
+ * 	second: new Float32Array(4),
+ * }) // true
  * ```
  */
 export function isCheckpointTarget(value: unknown): value is CheckpointTarget {
@@ -131,12 +142,14 @@ export function isCheckpointTarget(value: unknown): value is CheckpointTarget {
 		const allowed: readonly string[] = ['name', 'rows', 'columns', 'parameters', 'first', 'second']
 		const keys = Object.keys(value)
 		if (!allowed.every((key) => Object.hasOwn(value, key))) return false
-		if (!keys.every((key) => allowed.includes(key))) return false
+		if (!keys.every((key) => key === 'experts' || allowed.includes(key))) return false
 		const { name, rows, columns, parameters, first, second } = value
 		if (!isString(name) || name.length === 0 || name.includes('\0')) return false
 		if (!isSafeInteger(rows) || rows < 1 || !isSafeInteger(columns) || columns < 1) return false
-		const total = rows * columns
-		if (!Number.isSafeInteger(total)) return false
+		const experts: unknown = Object.hasOwn(value, 'experts') ? value['experts'] : 1
+		if (!isSafeInteger(experts) || experts < 1) return false
+		const total = experts * rows * columns
+		if (!isSafeInteger(total)) return false
 		if (!isFloat32Array(parameters) || !isFloat32Array(first) || !isFloat32Array(second)) {
 			return false
 		}

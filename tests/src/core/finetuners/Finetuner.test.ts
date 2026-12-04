@@ -11,6 +11,7 @@ import {
 	isInferError,
 	MemorySource,
 	readAdapter,
+	readGGUFHeader,
 	readSection,
 } from '@orkestrel/infer'
 import { compileTemplate } from '@orkestrel/template'
@@ -35,6 +36,7 @@ import {
 	FINETUNE_LOCAL_PROVENANCE,
 	TINY_ARCHITECTURE,
 	TINY_HYBRID_ARCHITECTURE,
+	TINY_MOE_ARCHITECTURE,
 	viewBytes,
 	wrapFailingExportBackward,
 } from '../../../setup.js'
@@ -262,6 +264,149 @@ describe('Finetuner', () => {
 					optimizer: { rate: 0.015, warmup: 2, schedule: 'cosine', clip: 1, decay: 0 },
 					loop: { epochs: 10, batch: 2, steps: 10, seed: 47 },
 					checkpoint: { store: tamperedStore, id: checkpointId, every: 5, resume: true },
+				}).execute()
+				expect(diverged.bytes).not.toStrictEqual(resumed.bytes)
+			} finally {
+				await fullHandle.destroy()
+				await firstHandle.destroy()
+				await secondHandle.destroy()
+				await tamperedHandle.destroy()
+			}
+		},
+	)
+
+	it.for([
+		{
+			label: 'adapter',
+			mode: 'adapter' as const,
+			options: {
+				adapter: {
+					rank: 2,
+					alpha: 4,
+					targets: ['attn_q', 'ffn_gate_exps', 'ffn_up_exps', 'ffn_down_exps'] as const,
+				},
+			},
+		},
+		{
+			label: 'section',
+			mode: 'section' as const,
+			options: {
+				section: {
+					layers: [0] as const,
+					targets: ['ffn_gate_exps', 'ffn_down_exps'] as const,
+					norms: true,
+				},
+			},
+		},
+	])(
+		'resumes a granitemoe $label run bit-for-bit through 3D expert-stacked checkpoint targets and catches tampered rng',
+		{ timeout: 60_000 },
+		async ({ mode, options }) => {
+			const baseBytes = buildSeededTinyBase(TINY_MOE_ARCHITECTURE)
+			const rows = buildFinetuneRows(6)
+			const store = createMemoryCheckpointStore()
+			const checkpointId = `moe-${mode}`
+			const fullHandle = await createKernelBackwardHandle(baseBytes)
+			const firstHandle = await createKernelBackwardHandle(baseBytes)
+			const secondHandle = await createKernelBackwardHandle(baseBytes)
+			const tamperedHandle = await createKernelBackwardHandle(baseBytes)
+			try {
+				const uninterrupted = await new Finetuner({
+					mode,
+					backward: fullHandle.backward,
+					tokenizer: fullHandle.tokenizer,
+					architecture: fullHandle.architecture,
+					base: fullHandle.base,
+					rows,
+					...options,
+					optimizer: { rate: 0.02, warmup: 1, schedule: 'constant', clip: 1, decay: 0 },
+					loop: { epochs: 6, batch: 2, steps: 6, seed: 53 },
+				}).execute()
+
+				const firstRun = new Finetuner({
+					mode,
+					backward: firstHandle.backward,
+					tokenizer: firstHandle.tokenizer,
+					architecture: firstHandle.architecture,
+					base: firstHandle.base,
+					rows,
+					...options,
+					optimizer: { rate: 0.02, warmup: 1, schedule: 'constant', clip: 1, decay: 0 },
+					loop: { epochs: 6, batch: 2, steps: 6, seed: 53 },
+					checkpoint: { store, id: checkpointId, every: 3 },
+				})
+				const stopAtThree = new AbortController()
+				firstRun.emitter.on('checkpoint', (event) => {
+					if (event.step === 3) stopAtThree.abort()
+				})
+				const stoppedOutcome = await captureProduction(() => firstRun.execute(stopAtThree.signal))
+				expect(extractCode(stoppedOutcome)).toBe('ABORT')
+
+				const saved = await readCheckpointGGUF(
+					new MemorySource(requireValue(await store.load(checkpointId)).bytes),
+				)
+				const stacked = saved.targets.filter((target) => target.name.includes('_exps'))
+				const flat = saved.targets.filter((target) => !target.name.includes('_exps'))
+				expect(stacked.length).toBeGreaterThan(0)
+				expect(flat.length).toBeGreaterThan(0)
+				expect(stacked.every((target) => target.experts === 4)).toBe(true)
+				expect(flat.some((target) => Object.hasOwn(target, 'experts'))).toBe(false)
+				expect(
+					stacked.every((target) => target.parameters.length === 4 * target.rows * target.columns),
+				).toBe(true)
+
+				const resumed = await new Finetuner({
+					mode,
+					backward: secondHandle.backward,
+					tokenizer: secondHandle.tokenizer,
+					architecture: secondHandle.architecture,
+					base: secondHandle.base,
+					rows,
+					...options,
+					optimizer: { rate: 0.02, warmup: 1, schedule: 'constant', clip: 1, decay: 0 },
+					loop: { epochs: 6, batch: 2, steps: 6, seed: 53 },
+					checkpoint: { store, id: checkpointId, every: 3, resume: true },
+				}).execute()
+
+				expect(resumed.step).toBe(uninterrupted.step)
+				expect(resumed.epoch).toBe(uninterrupted.epoch)
+				expect(resumed.cursor).toBe(uninterrupted.cursor)
+				expect(resumed.rng).toBe(uninterrupted.rng)
+				expect(resumed.bytes).toStrictEqual(uninterrupted.bytes)
+				expect(resumed.history.map((entry) => entry.loss)).toStrictEqual(
+					uninterrupted.history.slice(3).map((entry) => entry.loss),
+				)
+				const exportedTensors = readGGUFHeader(resumed.bytes).tensors
+				const exportedStacks = exportedTensors.filter((tensor) => tensor.name.includes('_exps'))
+				expect(exportedStacks.length).toBeGreaterThan(0)
+				expect(
+					exportedStacks.every(
+						(tensor) => tensor.dimensions.length === 3 && tensor.dimensions[2] === 4,
+					),
+				).toBe(true)
+				expect(
+					exportedTensors
+						.filter((tensor) => !tensor.name.includes('_exps'))
+						.every((tensor) => tensor.dimensions.length <= 2),
+				).toBe(true)
+
+				// Planted negative control: tampering the step-3 checkpoint rng diverges at step 4.
+				const tamperedStore = createMemoryCheckpointStore()
+				await tamperedStore.save({
+					id: checkpointId,
+					bytes: buildCheckpointGGUF({ ...saved, rng: (saved.rng + 1) >>> 0 }),
+				})
+				const diverged = await new Finetuner({
+					mode,
+					backward: tamperedHandle.backward,
+					tokenizer: tamperedHandle.tokenizer,
+					architecture: tamperedHandle.architecture,
+					base: tamperedHandle.base,
+					rows,
+					...options,
+					optimizer: { rate: 0.02, warmup: 1, schedule: 'constant', clip: 1, decay: 0 },
+					loop: { epochs: 6, batch: 2, steps: 6, seed: 53 },
+					checkpoint: { store: tamperedStore, id: checkpointId, every: 3, resume: true },
 				}).execute()
 				expect(diverged.bytes).not.toStrictEqual(resumed.bytes)
 			} finally {

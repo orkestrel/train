@@ -674,68 +674,69 @@ export const PEFT_BASE_QWEN35_PREFIX = 'model.language_model.layers.'
  * PEFT_TARGET_SPECS.attn_qkv.module // 'linear_attn.in_proj_qkv'
  * ```
  */
-export const PEFT_TARGET_SPECS: Readonly<Record<AdapterTarget, PEFTTargetSpec>> = Object.freeze({
-	attn_q: Object.freeze({
-		module: 'self_attn.q_proj',
-		leaf: 'q_proj',
-		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-	}),
-	attn_k: Object.freeze({
-		module: 'self_attn.k_proj',
-		leaf: 'k_proj',
-		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-	}),
-	attn_v: Object.freeze({
-		module: 'self_attn.v_proj',
-		leaf: 'v_proj',
-		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-	}),
-	attn_output: Object.freeze({
-		module: 'self_attn.o_proj',
-		leaf: 'o_proj',
-		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-	}),
-	attn_qkv: Object.freeze({
-		module: 'linear_attn.in_proj_qkv',
-		leaf: 'in_proj_qkv',
-		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-	}),
-	attn_gate: Object.freeze({
-		module: 'linear_attn.in_proj_z',
-		leaf: 'in_proj_z',
-		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-	}),
-	ssm_beta: Object.freeze({
-		module: 'linear_attn.in_proj_b',
-		leaf: 'in_proj_b',
-		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-	}),
-	ssm_alpha: Object.freeze({
-		module: 'linear_attn.in_proj_a',
-		leaf: 'in_proj_a',
-		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-	}),
-	ssm_out: Object.freeze({
-		module: 'linear_attn.out_proj',
-		leaf: 'out_proj',
-		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-	}),
-	ffn_gate: Object.freeze({
-		module: 'mlp.gate_proj',
-		leaf: 'gate_proj',
-		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-	}),
-	ffn_up: Object.freeze({
-		module: 'mlp.up_proj',
-		leaf: 'up_proj',
-		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-	}),
-	ffn_down: Object.freeze({
-		module: 'mlp.down_proj',
-		leaf: 'down_proj',
-		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-	}),
-})
+export const PEFT_TARGET_SPECS: Readonly<Partial<Record<AdapterTarget, PEFTTargetSpec>>> =
+	Object.freeze({
+		attn_q: Object.freeze({
+			module: 'self_attn.q_proj',
+			leaf: 'q_proj',
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		attn_k: Object.freeze({
+			module: 'self_attn.k_proj',
+			leaf: 'k_proj',
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		attn_v: Object.freeze({
+			module: 'self_attn.v_proj',
+			leaf: 'v_proj',
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		attn_output: Object.freeze({
+			module: 'self_attn.o_proj',
+			leaf: 'o_proj',
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		attn_qkv: Object.freeze({
+			module: 'linear_attn.in_proj_qkv',
+			leaf: 'in_proj_qkv',
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		attn_gate: Object.freeze({
+			module: 'linear_attn.in_proj_z',
+			leaf: 'in_proj_z',
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		ssm_beta: Object.freeze({
+			module: 'linear_attn.in_proj_b',
+			leaf: 'in_proj_b',
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		ssm_alpha: Object.freeze({
+			module: 'linear_attn.in_proj_a',
+			leaf: 'in_proj_a',
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		ssm_out: Object.freeze({
+			module: 'linear_attn.out_proj',
+			leaf: 'out_proj',
+			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+		}),
+		ffn_gate: Object.freeze({
+			module: 'mlp.gate_proj',
+			leaf: 'gate_proj',
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		ffn_up: Object.freeze({
+			module: 'mlp.up_proj',
+			leaf: 'up_proj',
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+		ffn_down: Object.freeze({
+			module: 'mlp.down_proj',
+			leaf: 'down_proj',
+			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+		}),
+	})
 
 /**
  * Matches one Hugging Face PEFT LoRA safetensors tensor name under either the canonical Llama
@@ -1045,129 +1046,130 @@ export const SECTION_PATCH_VERSION = 1
  * SECTION_SAFETENSORS_SPECS.ffn_down.suffix // 'mlp.down_proj.weight'
  * ```
  */
-export const SECTION_SAFETENSORS_SPECS: Readonly<Record<SectionTarget, SectionTargetSpec>> =
-	Object.freeze({
-		attn_norm: Object.freeze({
-			suffix: 'input_layernorm.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-		}),
-		attn_q: Object.freeze({
-			suffix: 'self_attn.q_proj.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-		}),
-		attn_k: Object.freeze({
-			suffix: 'self_attn.k_proj.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-		}),
-		attn_v: Object.freeze({
-			suffix: 'self_attn.v_proj.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-		}),
-		attn_q_norm: Object.freeze({
-			suffix: 'self_attn.q_norm.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-		}),
-		attn_k_norm: Object.freeze({
-			suffix: 'self_attn.k_norm.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-		}),
-		attn_output: Object.freeze({
-			suffix: 'self_attn.o_proj.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-		}),
-		attn_qkv: Object.freeze({
-			suffix: 'linear_attn.in_proj_qkv.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-		}),
-		attn_gate: Object.freeze({
-			suffix: 'linear_attn.in_proj_z.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-		}),
-		ssm_beta: Object.freeze({
-			suffix: 'linear_attn.in_proj_b.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-		}),
-		ssm_alpha: Object.freeze({
-			suffix: 'linear_attn.in_proj_a.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-		}),
-		ssm_conv1d: Object.freeze({
-			suffix: 'linear_attn.conv1d.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-		}),
-		ssm_dt: Object.freeze({
-			suffix: 'linear_attn.dt_bias',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-		}),
-		ssm_a: Object.freeze({
-			suffix: 'linear_attn.A_log',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-		}),
-		ssm_norm: Object.freeze({
-			suffix: 'linear_attn.norm.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-		}),
-		ssm_out: Object.freeze({
-			suffix: 'linear_attn.out_proj.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-		}),
-		ffn_norm: Object.freeze({
-			suffix: 'post_attention_layernorm.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['llama']),
-		}),
-		post_attention_norm: Object.freeze({
-			suffix: 'post_attention_layernorm.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
-		}),
-		ffn_gate: Object.freeze({
-			suffix: 'mlp.gate_proj.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-		}),
-		ffn_up: Object.freeze({
-			suffix: 'mlp.up_proj.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-		}),
-		ffn_down: Object.freeze({
-			suffix: 'mlp.down_proj.weight',
-			top: false,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-		}),
-		token_embd: Object.freeze({
-			suffix: 'embed_tokens.weight',
-			top: true,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-		}),
-		output_norm: Object.freeze({
-			suffix: 'norm.weight',
-			top: true,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-		}),
-		output: Object.freeze({
-			suffix: 'lm_head.weight',
-			top: true,
-			families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
-		}),
-	})
+export const SECTION_SAFETENSORS_SPECS: Readonly<
+	Partial<Record<SectionTarget, SectionTargetSpec>>
+> = Object.freeze({
+	attn_norm: Object.freeze({
+		suffix: 'input_layernorm.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	attn_q: Object.freeze({
+		suffix: 'self_attn.q_proj.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	attn_k: Object.freeze({
+		suffix: 'self_attn.k_proj.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	attn_v: Object.freeze({
+		suffix: 'self_attn.v_proj.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	attn_q_norm: Object.freeze({
+		suffix: 'self_attn.q_norm.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	attn_k_norm: Object.freeze({
+		suffix: 'self_attn.k_norm.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	attn_output: Object.freeze({
+		suffix: 'self_attn.o_proj.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	attn_qkv: Object.freeze({
+		suffix: 'linear_attn.in_proj_qkv.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	attn_gate: Object.freeze({
+		suffix: 'linear_attn.in_proj_z.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	ssm_beta: Object.freeze({
+		suffix: 'linear_attn.in_proj_b.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	ssm_alpha: Object.freeze({
+		suffix: 'linear_attn.in_proj_a.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	ssm_conv1d: Object.freeze({
+		suffix: 'linear_attn.conv1d.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	ssm_dt: Object.freeze({
+		suffix: 'linear_attn.dt_bias',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	ssm_a: Object.freeze({
+		suffix: 'linear_attn.A_log',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	ssm_norm: Object.freeze({
+		suffix: 'linear_attn.norm.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	ssm_out: Object.freeze({
+		suffix: 'linear_attn.out_proj.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	ffn_norm: Object.freeze({
+		suffix: 'post_attention_layernorm.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama']),
+	}),
+	post_attention_norm: Object.freeze({
+		suffix: 'post_attention_layernorm.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['qwen35']),
+	}),
+	ffn_gate: Object.freeze({
+		suffix: 'mlp.gate_proj.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	ffn_up: Object.freeze({
+		suffix: 'mlp.up_proj.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	ffn_down: Object.freeze({
+		suffix: 'mlp.down_proj.weight',
+		top: false,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	token_embd: Object.freeze({
+		suffix: 'embed_tokens.weight',
+		top: true,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	output_norm: Object.freeze({
+		suffix: 'norm.weight',
+		top: true,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+	output: Object.freeze({
+		suffix: 'lm_head.weight',
+		top: true,
+		families: Object.freeze<readonly ArchitectureFamily[]>(['llama', 'qwen35']),
+	}),
+})
 
 /**
  * Holds the default contiguous normalized word-shingle width for `computeMinHashSignature`.

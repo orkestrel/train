@@ -4501,7 +4501,7 @@ export function buildAdapterPEFT(
 	const entries: SafetensorsWriteEntry[] = []
 	for (const rawPair of ordered) {
 		const spec = PEFT_TARGET_SPECS[rawPair.target]
-		if (!spec.families.includes(options.family)) {
+		if (spec === undefined || !spec.families.includes(options.family)) {
 			throw new InferError(
 				`The LoRA target ${quoteFaultText(rawPair.target)} is not admitted by family ${quoteFaultText(options.family)}.`,
 				{ code: 'BINDING', context: { target: rawPair.target, family: options.family } },
@@ -4604,7 +4604,10 @@ export async function readAdapterPEFT(
 		throw new InferError('The PEFT safetensors file holds no LoRA tensors.', { code: 'FORMAT' })
 	}
 	const moduleToTarget = new Map<string, AdapterTarget>(
-		ADAPTER_TARGETS.map((target) => [PEFT_TARGET_SPECS[target].module, target]),
+		ADAPTER_TARGETS.flatMap((target) => {
+			const spec = PEFT_TARGET_SPECS[target]
+			return spec === undefined ? [] : ([[spec.module, target]] as const)
+		}),
 	)
 	const grouped = new Map<
 		string,
@@ -4664,7 +4667,7 @@ export async function readAdapterPEFT(
 			)
 		}
 		if (languageModel !== undefined) languageModelFlags.push(true)
-		if (!PEFT_TARGET_SPECS[target].families.includes('llama')) qwenOnlyFlags.push(true)
+		if (!(PEFT_TARGET_SPECS[target]?.families.includes('llama') ?? false)) qwenOnlyFlags.push(true)
 		const name = `blk.${layer}.${target}.weight`
 		const prior = grouped.get(name)
 		if ((side === 'A' && prior?.a !== undefined) || (side === 'B' && prior?.b !== undefined)) {
@@ -5092,7 +5095,7 @@ export async function* mergeSafetensors(
 	if (adapter !== undefined) {
 		for (const rawPair of adapter.pairs) {
 			const spec = PEFT_TARGET_SPECS[rawPair.target]
-			if (!spec.families.includes(adapter.family)) {
+			if (spec === undefined || !spec.families.includes(adapter.family)) {
 				throw new InferError(
 					`The LoRA target ${quoteFaultText(rawPair.target)} is not admitted by family ${quoteFaultText(adapter.family)}.`,
 					{ code: 'BINDING', context: { target: rawPair.target, family: adapter.family } },
@@ -5142,7 +5145,7 @@ export async function* mergeSafetensors(
 		const fallbackFormat = header.tensors[0]?.format ?? 'F32'
 		for (const rawEntry of section.entries) {
 			const spec = SECTION_SAFETENSORS_SPECS[rawEntry.target]
-			if (!spec.families.includes(section.family)) {
+			if (spec === undefined || !spec.families.includes(section.family)) {
 				throw new InferError(
 					`The section target ${quoteFaultText(rawEntry.target)} is not admitted by family ${quoteFaultText(section.family)}.`,
 					{ code: 'BINDING', context: { target: rawEntry.target, family: section.family } },

@@ -2,6 +2,7 @@ import type { ThreadHostInterface } from '@orkestrel/infer'
 import {
 	computeMixers,
 	createBackbone,
+	createGraphicsBackward,
 	createHead,
 	createInferJudge,
 	createSerialExecutor,
@@ -10,7 +11,7 @@ import {
 	MemorySource,
 	readSafetensors,
 } from '@orkestrel/infer'
-import { createGraphicsBackward, createWebThreadHost } from '@orkestrel/infer/browser'
+import { createWebThreadHost } from '@orkestrel/infer/browser'
 import {
 	captureProduction,
 	createRecorder,

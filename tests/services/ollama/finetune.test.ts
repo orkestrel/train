@@ -128,7 +128,6 @@ const CALIBRATION_FOLD_SETTINGS: TrainerSettings = Object.freeze({
 
 const STUDY_GPU_BROWSER_HTML = `<!doctype html><html><body><script type="module">
 import * as learn from '@orkestrel/infer'
-import * as learnBrowser from '@orkestrel/infer/browser'
 import * as train from '@src/core'
 
 const models = new Map()
@@ -191,7 +190,7 @@ async function ensureForwardBackbone(entry) {
 	entry.backbone = await learn.createBackbone(new learn.MemorySource(entry.buf), {
 		executor: learn.createSerialExecutor(),
 		forward: (opts, sig) =>
-			learnBrowser.createGraphicsForward(
+			learn.createGraphicsForward(
 				{ ...opts, request: { powerPreference: 'high-performance' } },
 				sig,
 			),
@@ -213,7 +212,7 @@ async function runTraceSections(req) {
 	const entry = await ensureModel(req.modelKey, req.modelUrl, req.limit)
 	await releaseForwardBackbone(entry)
 	const spans = train.admitFinetuneRows(req.rows, entry.tokenizer, req.limit)
-	const backward = await learnBrowser.createGraphicsBackward({
+	const backward = await learn.createGraphicsBackward({
 		context: { memory: entry.memory, strict: false, architecture: entry.architecture, limit: req.limit },
 		weights: entry.weights,
 		base: entry.digest,
@@ -245,7 +244,7 @@ async function runTraceSections(req) {
 async function runFinetune(req) {
 	const entry = await ensureModel(req.modelKey, req.modelUrl, req.loop.limit)
 	await releaseForwardBackbone(entry)
-	const backward = await learnBrowser.createGraphicsBackward({
+	const backward = await learn.createGraphicsBackward({
 		context: { memory: entry.memory, strict: false, architecture: entry.architecture, limit: req.loop.limit },
 		weights: entry.weights,
 		base: entry.digest,

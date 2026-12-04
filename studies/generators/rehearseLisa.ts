@@ -178,7 +178,6 @@ function readBrowserLisaOutput(value: unknown): BrowserLisaOutput {
 
 async function executeBrowserLisaRehearsal(input: LisaBrowserInput): Promise<unknown> {
 	const infer = await import('@orkestrel/infer')
-	const inferBrowser = await import('@orkestrel/infer/browser')
 	const train = await import('@orkestrel/train')
 
 	const modelBytes = new Uint8Array(await (await fetch(input.modelURL)).arrayBuffer())
@@ -209,7 +208,7 @@ async function executeBrowserLisaRehearsal(input: LisaBrowserInput): Promise<unk
 			arm === undefined
 				? undefined
 				: await (async () => {
-						const backward = await inferBrowser.createGraphicsBackward({
+						const backward = await infer.createGraphicsBackward({
 							context: { memory, strict: false, architecture, limit: input.limit },
 							weights,
 							base: digest,
@@ -261,7 +260,7 @@ async function executeBrowserLisaRehearsal(input: LisaBrowserInput): Promise<unk
 		const backbone = await infer.createBackbone(new infer.MemorySource(modelBytes), {
 			executor: infer.createSerialExecutor(),
 			forward: (forwardOptions, signal) =>
-				inferBrowser.createGraphicsForward(
+				infer.createGraphicsForward(
 					{ ...forwardOptions, request: { powerPreference: 'high-performance' } },
 					signal,
 				),

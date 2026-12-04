@@ -88,7 +88,6 @@ interface SplitComparison {
 
 async function executeBrowserAdapterFit(input: AdapterFitBrowserInput): Promise<string> {
 	const infer = await import('@orkestrel/infer')
-	const inferBrowser = await import('@orkestrel/infer/browser')
 	const train = await import('@orkestrel/train')
 
 	const modelBytes = new Uint8Array(await (await fetch(input.url)).arrayBuffer())
@@ -100,7 +99,7 @@ async function executeBrowserAdapterFit(input: AdapterFitBrowserInput): Promise<
 	const pages = Math.ceil(weights.length / infer.MEMORY_PAGE)
 	const memory = new WebAssembly.Memory({ initial: pages, maximum: pages })
 	infer.writeWeights(memory, modelBytes, header, weights)
-	const backward = await inferBrowser.createGraphicsBackward({
+	const backward = await infer.createGraphicsBackward({
 		context: { memory, strict: false, architecture, limit: 256 },
 		weights,
 		base: digest,

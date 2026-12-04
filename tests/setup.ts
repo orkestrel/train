@@ -1360,7 +1360,8 @@ export function buildSampleAdapter(
 		const eligible = ADAPTER_TARGETS.filter((target) => {
 			if (options.targets !== undefined && !options.targets.includes(target)) return false
 			const spec = ADAPTER_TARGET_SPECS[target]
-			if (!PEFT_TARGET_SPECS[target].families.includes(architecture.family)) return false
+			if (!(PEFT_TARGET_SPECS[target]?.families.includes(architecture.family) ?? false))
+				return false
 			if (spec.group === 'attention' && mixer !== 'attention') return false
 			if (spec.group === 'delta' && mixer !== 'delta') return false
 			return true
@@ -1431,7 +1432,7 @@ export function buildSampleSafetensorsBase(
 		for (const target of ADAPTER_TARGETS) {
 			const spec = ADAPTER_TARGET_SPECS[target]
 			const peft = PEFT_TARGET_SPECS[target]
-			if (!peft.families.includes(architecture.family)) continue
+			if (peft === undefined || !peft.families.includes(architecture.family)) continue
 			if (spec.group === 'attention' && mixer !== 'attention') continue
 			if (spec.group === 'delta' && mixer !== 'delta') continue
 			const [columns, rows] = computeTensorDimensions(`${target}.weight`, architecture)

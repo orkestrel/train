@@ -7,9 +7,9 @@ The user ruled this sequence on 2026-11-20 as the training half of a finished pa
 the threaded fit, and training rows from Agent's judgments are in place. Every item holds `@orkestrel/infer`'s
 `.orkestrel/infer/tenets.md`.
 
-Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step 4 (`5a2d038`, `VERDICT: PASS`; closing items 2, 3, 4, 5, 8, 11a, 12, and 14 alongside `@orkestrel/infer` items 6, 9, 11, 20a, 22, and the forward/diagnostic portions of item 23), Step 5 (`50da0e7`, `@orkestrel/train@0.0.1` and `@orkestrel/infer@0.0.1` live on npm), Step 6a (`13afbe1`, tag `v0.0.2`), and Step 6b Phase 1 (`7ff4db7`, tag `v0.0.3`, alongside `@orkestrel/infer@0.0.3` `c2e77cc`) are closed (`train` `0.0.4` will also align `@orkestrel/worker` `^0.0.29` alongside `@orkestrel/infer@^0.0.4` at Step 6c close). Closed items leave this file without reusing their numbers. Steps **6c–10** cover `0.0.2+`.
+Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step 4 (`5a2d038`, `VERDICT: PASS`; closing items 2, 3, 4, 5, 8, 11a, 12, and 14 alongside `@orkestrel/infer` items 6, 9, 11, 20a, 22, and the forward/diagnostic portions of item 23), Step 5 (`50da0e7`, `@orkestrel/train@0.0.1` and `@orkestrel/infer@0.0.1`), Step 6a (`13afbe1`, tag `v0.0.2`), Step 6b Phase 1 (`7ff4db7`, tag `v0.0.3`, alongside `@orkestrel/infer@0.0.3` `c2e77cc`), Release `0.0.4` (`12597d1`, adopting `@orkestrel/infer@^0.0.4` and `@orkestrel/interpret@^0.0.31`, closing items 18, 19, 20, 21, and core `executeCheckedCorrection` plus data hygiene helpers for item 16 and item 6), and Release `0.0.5` (`bac857b`, adopting `@orkestrel/infer@^0.0.5` and closing item 13 `3d82c12` for three-dimensional mixture-of-experts adapters) are closed (`package.json` keeps `@orkestrel/worker` at `^0.0.27`). Closed items leave this file without reusing their numbers. Remaining open work spans live `FinQA` and `executeCheckedCorrection` consumption (items 6 and 16 in Wave 2A), item 7 subjective preference training (Wave 3B -> next `@orkestrel/train` release), and triggered Track B items.
 
-- **6.** After items 1 to 3 close, on the user's word and preceded by items 18–21, take an outside dataset in as training rows, FinQA
+- **6.** After `@orkestrel/interpret@0.0.31`, `@orkestrel/infer@0.0.5`, and `@orkestrel/train@0.0.5` are in place (Wave 2A / Step 7b-3, using shipped `admitProvenanceRows`, `deduplicateFinetuneRows`, and `scanSealedOverlap`), take an outside dataset in as training rows, `FinQA`
   first (`@orkestrel/infer`'s `.orkestrel/infer/research/subjective.md`): the provenance line beside each
   row, exact and MinHash near-duplicate checks, 13-word overlap refusal against a sealed set, and paired
   bootstrap intervals (`TrainerRow.group` and grouped folds shipped in Steps 3–4; add `e-means` clustering per
@@ -17,11 +17,11 @@ Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step
   hosted model wrote or labelled enters a fit (`tenets.md`, "Provenance"). Close when a fit on the cleaned
   rows is read against a fit on the raw rows on one sealed set, with a paired interval and a shuffled control.
 - **7.** After item 6 and `@orkestrel/interpret` deterministic read-back (`polarity`, swapped values, and
-  lost labels checked before preference work), on the user's word, train the subjective: a head over a
+  lost labels verified in `0.0.31`), on the user's word, train the subjective (Wave 3B / Step 10b): a head over a
   person's blind choices between two texts that pass every objective rule (calibrated with `fitCalibration`;
-  Venn–Abers width in item 20 was pruned under D108), then a preference loss in an adapter file of its own
-  (early-rejected through item 20 betting
-  `e`-processes and merged through item 11 `TSV-Merge` if stacked rank causes flips). Close when the sealed
+  Venn–Abers width was pruned in `0.0.4`), then a preference loss in an adapter file of its own
+  (early-rejected through shipped betting
+  `e`-processes `advanceFlipWager` and merged through item 11 `TSV-Merge` if stacked rank causes flips). Close when the sealed
   objective reading is unchanged and the choices it makes agree with held-out ones past a shuffled control.
 - **9.** When a sealed read isolates a class of error that an adapter fit does not fix, or shows a
   repeating output loop, edit the weights directly and ship the edit as an adapter file (compressed with
@@ -35,11 +35,6 @@ Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step
   fit, merge, or edit writes weights its sealed read rejects (`@orkestrel/infer`'s `.orkestrel/infer/research/retraining.md`);
   gate Track B `Thin QR-SVD` `TSV-Merge` (`combineAdapters({ orthogonalize: true })`) on any measured
   multi-adapter interference loss.
-- **13.** After infer and train are published, with `@orkestrel/infer`'s item 21, fine-tune mixture-of-experts
-  models: adapters over the router and the experts paired with cold-expert paging and shared positioned-slice
-  storage (`@orkestrel/infer`'s `.orkestrel/infer/research/ssd-paging.md`), read on a sealed set (`@orkestrel/infer`'s
-  `.orkestrel/infer/research/clustering-moe.md`; `3 to 4 hours` after `@orkestrel/infer`'s Step 8 runtime MoE and
-  pager foundation lands).
 - **15.** **Tiny custom micro-models (<10M parameters) trained from scratch** (Step 9, consumer-triggered
   after `0.0.1`): initialize and train bespoke small task-specific micro-models (<10M parameters)
   from random weights with `AdamW` in pure TypeScript over step 4's backward pass (`Muon` permanently
@@ -47,50 +42,10 @@ Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step
   GGUF export and a 6-scalar layerwise `Safe [3/2]` Padé rational activation (`>= 3`-seed equality bar on
   sharp numerical inequality strata) runnable on Node and Chromium WebGPU — keeping general 135M–1B+ LLM
   pretraining from scratch out of scope.
-- **16.** **Checked self-correction loop** (after infer and train publish and item 6 lands): generate candidate
-  answers from the model, check them through `@orkestrel/reason`, refit from the pinned base with `countFlips`
-  plus item 20 betting `e`-processes (`alpha = 0.05` early reject) and sealed keep-sets in `Finetuner`, and
-  accept or discard each round against a fresh sealed set (`@orkestrel/infer`'s `.orkestrel/infer/research/editing.md`;
-  `2 to 3 hours` per round).
+- **16.** **Checked self-correction loop** (`executeCheckedCorrection` landed in core in `0.0.4` `12597d1`; remaining Wave 2A scope runs live consumption after item 6 lands): generate candidate answers from the model, check them through `@orkestrel/reason`, refit from the pinned base with `countFlips` plus `advanceFlipWager` betting `e`-processes (`alpha = 0.05` early reject) and sealed keep-sets in `Finetuner`, and accept or discard each round against a fresh sealed set (`@orkestrel/infer`'s `.orkestrel/infer/research/editing.md`; `2 to 3 hours` per round).
 - **17.** **Large-base `4B–9B+` LISA disk/OPFS overlay spill & triggered full-FT/recipe-selector work** (post-v1):
   spill inactive layer weights to disk or Chromium OPFS during `4B–9B+` LISA fine-tuning (`@orkestrel/infer`'s
-  `.orkestrel/infer/research/ssd-paging.md`, paired with item `13` / `@orkestrel/infer` item `21`; keep exact
+  `.orkestrel/infer/research/ssd-paging.md`, paired with closed item `13` / `@orkestrel/infer` item `21`; keep exact
   `F32` / `BF16` `SR` overlays and exclude Kahan 2-`BF16` as a redundant third path), and keep automatic
   recipe-choosing / full-model fine-tuning beyond Step 4's LoRA and surgical/LISA `Finetuner` deferred until
   concrete downstream consumer or `<10M` scratch needs trigger them.
-- **18.** **Opt-in seeded stochastic rounding forwarding & real-model `BF16` LISA re-read**
-  (Step 7a, `1 to 1.5 hours`, after `@orkestrel/infer` item `33`; ruling D108, `2026-12-03`): forward `@orkestrel/infer`
-  item `33`'s opt-in `stochastic?: boolean` and `seed?: number` (default `stochastic: false`) through
-  `FinetunerSectionOptions` with single-read validation into `TrainPlan.section`. The `Q8_0` `mergeGGUF`
-  stochastic-rounding (SR) half is pruned (`encodeQ80Values` and `mergeGGUF` stay unchanged) on empirical evidence
-  from `studies/generators/rehearseQ80.ts`: on real `SmolLM2-135M` full-scale merge (`overallCount = 28`,
-  `heldOutCount = 8` on `shipment` + `permit`), deterministic nearest achieves lower negative log-likelihood (NLL)
-  than `F32` on both splits (`overall` `nearestRecovery = 1.5964`, `1.8713` against `2.6106` over base `3.8504`,
-  `17/28` exact; `heldOut` `nearestRecovery = 1.6557`, `2.5589` against `3.5716` over base `5.1160`, `4/8` exact;
-  both `>= 0.95`, `verdict: PRUNE`), while synthetic `0.3%` updates (`zeroDeltaChangedBytes = 0`, single-seed
-  `0.9840` against nearest `0.0580`) and attenuated `0.05x` merges (`overall` SR `0.9194` against nearest `0.0216`;
-  `heldOut` SR `0.8897` against nearest `-0.0330`) confirm the mechanism for sub-least-significant-bit regimes. On
-  the live `SmolLM2-135M` `BF16` LISA re-read in `studies/generators/rehearseLisa.ts` (24 steps / 2 rotations,
-  `seed: seal.seed`), the baseline read `sliceReword: 0.285226`, `shipReword: 0.269477`, `promptsExact: 13/16`,
-  deterministic round-to-nearest-even read `sliceReword: 0.590492`, `shipReword: 0.602991`, `promptsExact: 13/16`,
-  `permitNeg: 0`, and MixHash `stochastic: true` measured `sliceReword: 0.540575`, `shipReword: 0.589255`,
-  `promptsExact: 13/16`, `permitNeg: 0` (`verdict: TRIGGER_TRACK_B`, below `>= 0.650` reword and `>= 15/16` prompts),
-  confirming few-rotation LISA incurs dither variance rather than underflow and leaving a gap against LoRA; Track B
-  importance-sampled LISA is marked triggered and stays held in Track B until scheduled.
-- **19.** **Uncancelled Empirical-Fisher `traceSections`** (Step 7a, `1.5 to 2 hours`): accumulate per-example
-  squared gradient norms `F = sum_i ||g_i||_2^2` alongside `M = ||sum_i g_i||_2^2` and coherence `M / (N * F)`
-  in `[0, 1]` inside `traceSections`, eliminating opposite-polarity cancellation with zero stored gradients.
-- **20.** **Anytime betting `e`-process early rejection (Venn–Abers ambiguity width pruned)**
-  (Step 7a, `2.5 to 3.5 hours`; ruling D108, `2026-12-03`): ship the sequential betting `e`-process companion to
-  `countFlips` as `wager?: FlipWagerOptions` on `calibrateAdapter` (one-word grouped option), `advanceFlipWager`,
-  `resolveFlipWagerOptions`, `checkAdapterScaleEvaluation`, `isFlipWager`, `isFlipWagerOptions`, and
-  `FLIP_WAGER_RATE` / `FLIP_WAGER_ALPHA` / `FLIP_WAGER_BATCH` / `FLIP_WAGER_START`, rejecting `0.15`-rate bad scales
-  within `<= 40` mean rows while keeping all `160` rows for safety acceptance, gated by
-  `studies/generators/rehearseWager.ts` (`GO`: null Ville reject rate `0.0252 <= 0.05`, `0.15`-rate power `0.9999`,
-  mean `24.47` rows to reject). The Venn–Abers `[p_0, p_1]` ambiguity-width half is pruned on empirical evidence:
-  `studies/generators/rehearseVenn.ts` returns `PRUNE` on all three regimes (SmolLM2 cross-domain
-  `bootLower95: 0`, `z: -0.013`; SmolLM2 held split `bootLower95: -0.0625`, `z: 1.37 < 2`; synthetic
-  out-of-distribution `bootLower95: -0.0625`, `z: -0.35`), because width abstention failed to beat the Platt-margin
-  and shuffled controls; `HeadRecord`, `fitCalibration`, and `Head` stay unchanged, and no Venn–Abers width enters
-  `src/`.
-- **21.** **Training bottleneck telemetry names & quality collection** (Step 6a runtime hook alongside `@orkestrel/infer` item `30`, then Step 7a quality metrics; `1 to 1.5 hours` total): add `metric` (`[name: TrainMetricName, value: number]`) to `FinetunerEventMap`, emitted only when `emitter.count('metric') > 0` so unsubscribed runs skip timing reads and event emission, and keep `trace` exclusively for causal attribution in `traceHead` and `traceSections`. `Finetuner` emits millisecond boundary timings from `TRAIN_METRICS` (`'step'`, `'accumulate'`, `'update'`, `'rotation'`, `'checkpoint'`, `'export'`) through `metric`, while `studies/collectBottlenecks.ts` collects those timings alongside expected calibration error (ECE), Brier score, `advanceFlipWager` e-values, `traceSections` empirical-Fisher norms, `diffWeights` spectral metrics, and recorded study verdicts. `tests/services/ollama/finetune.test.ts` runs under `service:ollama`, and no separate `test:studies:live` script is added.

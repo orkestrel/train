@@ -7,6 +7,7 @@ import type {
 	TrainQueueResource,
 	TrainQueueResult,
 } from './types.js'
+import { pickDefined } from '@orkestrel/contract'
 import { checkSignal, joinBytes, InferError } from '@orkestrel/infer'
 import { createWorker } from '@orkestrel/worker'
 import { Finetuner } from './finetuners/Finetuner.js'
@@ -77,12 +78,14 @@ export function createTrainQueue(
 ): QueueInterface<TrainQueueJob, TrainQueueResult> {
 	return createWorker<TrainQueueJob, TrainQueueResource, TrainQueueResult>({
 		pool: options.pool,
-		...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
-		...(options.retries === undefined ? {} : { retries: options.retries }),
-		...(options.timeout === undefined ? {} : { timeout: options.timeout }),
-		...(options.store === undefined ? {} : { store: options.store }),
-		...(options.on === undefined ? {} : { on: options.on }),
-		...(options.error === undefined ? {} : { error: options.error }),
+		...pickDefined({
+			concurrency: options.concurrency,
+			retries: options.retries,
+			timeout: options.timeout,
+			store: options.store,
+			on: options.on,
+			error: options.error,
+		}),
 		handler: async (input, resource, context) => {
 			const effective =
 				input.signal === undefined

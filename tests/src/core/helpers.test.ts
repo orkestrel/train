@@ -329,6 +329,24 @@ describe('resolveTrainerSettings', () => {
 		const error = captureError(() => Reflect.apply(resolveTrainerSettings, undefined, args))
 		expect(isInferError(error) && error.code).toBe('ARGUMENT')
 		expect(isInferError(error) && error.message).toMatch(/threads option is a function/)
+		const unknownErr = captureError(() =>
+			Reflect.apply(resolveTrainerSettings, undefined, [{ ...options, extraKey: 1 }]),
+		)
+		expect(isInferError(unknownErr) && unknownErr.code).toBe('ARGUMENT')
+		const throwingGetter = Object.defineProperty(
+			{ backbone, depth: 2, question: CHOICE_QUESTION },
+			'folds',
+			{
+				enumerable: true,
+				get(): number {
+					throw new Error('folds getter threw')
+				},
+			},
+		)
+		const getterErr = captureError(() =>
+			Reflect.apply(resolveTrainerSettings, undefined, [throwingGetter]),
+		)
+		expect(isInferError(getterErr) && getterErr.code).toBe('ARGUMENT')
 	})
 })
 
@@ -1294,6 +1312,20 @@ describe('readTrainerCSV', () => {
 			}),
 		)
 		expect(isInferError(extraOptionKey) && extraOptionKey.code).toBe('ARGUMENT')
+		const extraTopKey = captureError(() =>
+			Reflect.apply(readTrainerCSV, undefined, ['state,label\na,b', JSON.parse('{"unknown":"x"}')]),
+		)
+		expect(isInferError(extraTopKey) && extraTopKey.code).toBe('ARGUMENT')
+		const throwingDelimiter = Object.defineProperty({}, 'delimiter', {
+			enumerable: true,
+			get(): string {
+				throw new Error('delimiter getter threw')
+			},
+		})
+		const getterDelimiter = captureError(() =>
+			Reflect.apply(readTrainerCSV, undefined, ['state,label\na,b', throwingDelimiter]),
+		)
+		expect(isInferError(getterDelimiter) && getterDelimiter.code).toBe('ARGUMENT')
 	})
 })
 
@@ -6097,6 +6129,47 @@ describe('Finetuner helpers and traceSections', () => {
 			expect(isolatedRest.section !== undefined && 'format' in isolatedRest.section).toBe(false)
 			expect(isolatedRest.section !== undefined && 'targets' in isolatedRest.section).toBe(false)
 			expect(isolatedRest.section !== undefined && 'layers' in isolatedRest.section).toBe(false)
+
+			const unknownTop = captureError(() =>
+				Reflect.apply(resolveFinetunerSettings, undefined, [
+					{ ...baseRequest, section: { format: 'BF16' }, extraRoot: 1 },
+				]),
+			)
+			const unknownOptimizer = captureError(() =>
+				Reflect.apply(resolveFinetunerSettings, undefined, [
+					{ ...baseRequest, optimizer: JSON.parse('{"extraOptimizer":1}') },
+				]),
+			)
+			const unknownLoop = captureError(() =>
+				Reflect.apply(resolveFinetunerSettings, undefined, [
+					{ ...baseRequest, loop: JSON.parse('{"extraLoop":1}') },
+				]),
+			)
+			const unknownCheckpoint = captureError(() =>
+				Reflect.apply(resolveFinetunerSettings, undefined, [
+					{
+						...baseRequest,
+						checkpoint: {
+							store: {
+								save: async () => Promise.resolve(),
+								load: async () => Promise.resolve(undefined),
+								has: async () => Promise.resolve(false),
+								list: async () => Promise.resolve([]),
+								remove: async () => Promise.resolve(),
+								clear: async () => Promise.resolve(),
+							},
+							id: 'ckpt-1',
+							every: 1,
+							...JSON.parse('{"extraCheckpoint":1}'),
+						},
+					},
+				]),
+			)
+			expect(
+				[unknownTop, unknownOptimizer, unknownLoop, unknownCheckpoint].map((err) =>
+					isInferError(err) ? err.code : undefined,
+				),
+			).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'ARGUMENT', 'ARGUMENT'])
 		} finally {
 			await handle.destroy()
 		}
@@ -6264,6 +6337,20 @@ describe('computeMinHashSignature', () => {
 		expect(isInferError(badText) && badText.code).toBe('ARGUMENT')
 		const badOptions = captureError(() => computeMinHashSignature('hello world', { shingle: 0 }))
 		expect(isInferError(badOptions) && badOptions.code).toBe('ARGUMENT')
+		const extraMinHash = captureError(() =>
+			Reflect.apply(computeMinHashSignature, undefined, ['hello world', JSON.parse('{"extra":1}')]),
+		)
+		expect(isInferError(extraMinHash) && extraMinHash.code).toBe('ARGUMENT')
+		const throwingSeed = Object.defineProperty({}, 'seed', {
+			enumerable: true,
+			get(): number {
+				throw new Error('seed getter threw')
+			},
+		})
+		const getterMinHash = captureError(() =>
+			Reflect.apply(computeMinHashSignature, undefined, ['hello world', throwingSeed]),
+		)
+		expect(isInferError(getterMinHash) && getterMinHash.code).toBe('ARGUMENT')
 	})
 })
 
@@ -6352,6 +6439,16 @@ describe('deduplicateFinetuneRows', () => {
 			Reflect.apply(deduplicateFinetuneRows, undefined, [[{ completion: 'x' }]]),
 		)
 		expect(isInferError(badRow) && badRow.code).toBe('ARGUMENT')
+		const throwingBands = Object.defineProperty({}, 'bands', {
+			enumerable: true,
+			get(): number {
+				throw new Error('bands getter threw')
+			},
+		})
+		const getterDeduplicate = captureError(() =>
+			Reflect.apply(deduplicateFinetuneRows, undefined, [[], throwingBands]),
+		)
+		expect(isInferError(getterDeduplicate) && getterDeduplicate.code).toBe('ARGUMENT')
 	})
 })
 
@@ -6537,6 +6634,20 @@ describe('computePairedBootstrap', () => {
 			computePairedBootstrap([0, 1], [1, 1], { groups: ['only-one'] }),
 		)
 		expect(isInferError(badGroups) && badGroups.code).toBe('ARGUMENT')
+		const extraBootstrap = captureError(() =>
+			Reflect.apply(computePairedBootstrap, undefined, [[0, 1], [1, 1], JSON.parse('{"extra":1}')]),
+		)
+		expect(isInferError(extraBootstrap) && extraBootstrap.code).toBe('ARGUMENT')
+		const throwingBootstrap = Object.defineProperty({}, 'seed', {
+			enumerable: true,
+			get(): number {
+				throw new Error('seed getter threw')
+			},
+		})
+		const getterBootstrap = captureError(() =>
+			Reflect.apply(computePairedBootstrap, undefined, [[0, 1], [1, 1], throwingBootstrap]),
+		)
+		expect(isInferError(getterBootstrap) && getterBootstrap.code).toBe('ARGUMENT')
 	})
 })
 

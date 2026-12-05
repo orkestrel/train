@@ -47,6 +47,7 @@ import type {
 	ChangeCountResult,
 	Checkpoint,
 	CheckpointReadOptions,
+	CheckpointStoreInterface,
 	CheckpointTarget,
 	ConversationRow,
 	ConversationRowOptions,
@@ -64,7 +65,6 @@ import type {
 	FinetuneRow,
 	FinetunerOptions,
 	FinetunerSchedule,
-	FinetunerSectionOptions,
 	FinetunerSettings,
 	FitJob,
 	FitSetup,
@@ -126,7 +126,9 @@ import {
 import {
 	attempt,
 	canonicalStringify,
+	defaultOption,
 	describeFaults,
+	groupOption,
 	holds,
 	isArray,
 	isBoolean,
@@ -134,13 +136,20 @@ import {
 	isFiniteNumber,
 	isFloat32Array,
 	isFunction,
+	isNonEmptyString,
 	isNumber,
 	isObject,
 	isRecord,
 	isSafeInteger,
 	isString,
 	isUint8Array,
+	optionalGroupOption,
+	optionalOption,
 	parseJSON,
+	pickDefined,
+	requiredOption,
+	resolveOptionFields,
+	resolveOptions,
 	seededRandom,
 } from '@orkestrel/contract'
 import { isCSVError, parseCSV } from '@orkestrel/csv'
@@ -284,7 +293,6 @@ import {
 } from './constants.js'
 import { Trainer } from './trainers/Trainer.js'
 import {
-	isBootstrapOptions,
 	isByteSink,
 	isCheckpoint,
 	isCheckpointId,
@@ -295,9 +303,7 @@ import {
 	isFinetuneRow,
 	isFinetunerSchedule,
 	isFlipWager,
-	isFlipWagerOptions,
 	isMergeGGUFFormat,
-	isMinHashOptions,
 	isPrecisionFormat,
 	isProvenanceEntry,
 	isRowProvenance,
@@ -325,71 +331,108 @@ import {
  * ```
  */
 export function resolveTrainerSettings(options: TrainerOptions): TrainerSettings {
-	const { backbone, depth, question, target } = options
-	if (!isJudgeQuestion(question)) {
-		throw new InferError(
-			'The trainer question is not a judge question: pass a choice, a score, or a noul as @orkestrel/agent defines them.',
-			{ code: 'ARGUMENT' },
-		)
+	const resolved = resolveOptions(
+		options,
+		{
+			question: requiredOption(isJudgeQuestion),
+			backbone: requiredOption(
+				(value): value is TrainerOptions['backbone'] =>
+					isObject(value) && 'architecture' in value && isRecord(value.architecture),
+			),
+			depth: requiredOption((value): value is number => isNumber(value) && matchesCount(value, 1)),
+			target: optionalOption(isString),
+			folds: defaultOption(
+				(value): value is number => isNumber(value) && matchesCount(value, TRAINER_FOLD_FLOOR),
+				TRAINER_FOLDS,
+			),
+			repeats: defaultOption(
+				(value): value is number => isNumber(value) && matchesCount(value, 1),
+				TRAINER_REPEATS,
+			),
+			seed: defaultOption(isSafeInteger, TRAINER_SEED),
+			penalties: defaultOption(
+				(value): value is readonly number[] =>
+					isArray(value) &&
+					value.length > 0 &&
+					value.every((penalty) => isFiniteNumber(penalty) && penalty >= 0),
+				TRAINER_PENALTIES,
+			),
+			threads: optionalOption((value): value is NonNullable<TrainerOptions['threads']> =>
+				isFunction(value),
+			),
+		},
+		{
+			door: 'Trainer',
+			refuse: (fault) => {
+				if (fault.key === 'question') {
+					return new InferError(
+						'The trainer question is not a judge question: pass a choice, a score, or a noul as @orkestrel/agent defines them.',
+						{ code: 'ARGUMENT' },
+					)
+				}
+				if (fault.key === 'threads') {
+					return new InferError(
+						'The trainer threads option is a function that creates a thread host, such as () => createNodeThreadHost({ size: 15 }).',
+						{ code: 'ARGUMENT' },
+					)
+				}
+				if (fault.reason === 'unknown') {
+					return new InferError(
+						`The trainer option ${quoteFaultText(fault.key ?? '')} is not recognized.`,
+						{
+							code: 'ARGUMENT',
+							...(fault.key === undefined ? {} : { context: { key: fault.key } }),
+						},
+					)
+				}
+				if (fault.key === 'penalties') {
+					return new InferError(
+						'The trainer penalties are one or more finite, non-negative L2 strengths.',
+						{ code: 'ARGUMENT' },
+					)
+				}
+				const pathText = isString(fault.path) ? fault.path : fault.path.join('.')
+				return new InferError(
+					`The trainer options failed validation at ${pathText || 'options'}.`,
+					{
+						code: 'ARGUMENT',
+					},
+				)
+			},
+			check: (candidate) => {
+				const labels = collectQuestionKeys(candidate.question)
+				if (labels.some((label) => label.length === 0)) {
+					throw new InferError(
+						'The trainer question offers an empty candidate key; a head names each label by a non-empty key.',
+						{ code: 'ARGUMENT', context: { labels: labels.length } },
+					)
+				}
+				const { layers } = candidate.backbone.architecture
+				if (candidate.depth > layers) {
+					throw new InferError(
+						`The trainer depth is ${candidate.depth}; the backbone embeds at an integer depth from 1 to ${layers}.`,
+						{ code: 'ARGUMENT', context: { depth: candidate.depth, layers } },
+					)
+				}
+				if (candidate.target !== undefined && candidate.question.form !== 'noul') {
+					throw new InferError(
+						`The target ${quoteFaultText(candidate.target)} names the rows a noul's "true" reads, and the question is a ${candidate.question.form}; drop the target and label each row with one of the question's candidate keys.`,
+						{ code: 'ARGUMENT', context: { form: candidate.question.form } },
+					)
+				}
+			},
+		},
+	)
+	const labels = collectQuestionKeys(resolved.question)
+	return {
+		depth: resolved.depth,
+		labels: [...labels],
+		target: resolved.target,
+		folds: resolved.folds,
+		repeats: resolved.repeats,
+		seed: resolved.seed,
+		penalties: [...resolved.penalties],
 	}
-	const labels = collectQuestionKeys(question)
-	if (labels.some((label) => label.length === 0)) {
-		throw new InferError(
-			'The trainer question offers an empty candidate key; a head names each label by a non-empty key.',
-			{ code: 'ARGUMENT', context: { labels: labels.length } },
-		)
-	}
-	const { layers } = backbone.architecture
-	if (!matchesCount(depth, 1) || depth > layers) {
-		throw new InferError(
-			`The trainer depth is ${depth}; the backbone embeds at an integer depth from 1 to ${layers}.`,
-			{ code: 'ARGUMENT', context: { depth, layers } },
-		)
-	}
-	if (target !== undefined && question.form !== 'noul') {
-		throw new InferError(
-			`The target ${quoteFaultText(target)} names the rows a noul's "true" reads, and the question is a ${question.form}; drop the target and label each row with one of the question's candidate keys.`,
-			{ code: 'ARGUMENT', context: { form: question.form } },
-		)
-	}
-	const folds = options.folds ?? TRAINER_FOLDS
-	if (!matchesCount(folds, TRAINER_FOLD_FLOOR)) {
-		throw new InferError(
-			`The trainer runs ${folds} folds; it runs an integer of at least ${TRAINER_FOLD_FLOOR}, one of which holds the calibration rows.`,
-			{ code: 'ARGUMENT', context: { folds } },
-		)
-	}
-	const repeats = options.repeats ?? TRAINER_REPEATS
-	if (!matchesCount(repeats, 1)) {
-		throw new InferError(`The trainer runs ${repeats} repeats; it runs a positive integer.`, {
-			code: 'ARGUMENT',
-			context: { repeats },
-		})
-	}
-	const seed = options.seed ?? TRAINER_SEED
-	if (!Number.isSafeInteger(seed)) {
-		throw new InferError(`The trainer seed is ${seed}; it is a safe integer.`, {
-			code: 'ARGUMENT',
-			context: { seed },
-		})
-	}
-	const penalties = options.penalties ?? TRAINER_PENALTIES
-	if (
-		penalties.length === 0 ||
-		!penalties.every((penalty) => Number.isFinite(penalty) && penalty >= 0)
-	) {
-		throw new InferError(
-			'The trainer penalties are one or more finite, non-negative L2 strengths.',
-			{ code: 'ARGUMENT', context: { penalties: penalties.length } },
-		)
-	}
-	if (options.threads !== undefined && typeof options.threads !== 'function') {
-		throw new InferError(
-			'The trainer threads option is a function that creates a thread host, such as () => createNodeThreadHost({ size: 15 }).',
-			{ code: 'ARGUMENT' },
-		)
-	}
-	return { depth, labels: [...labels], target, folds, repeats, seed, penalties: [...penalties] }
 }
 
 /**
@@ -2026,63 +2069,92 @@ export function readTrainerCSV(text: string, options?: TrainerCSVOptions): reado
 	if (!isString(text)) {
 		throw new InferError('The CSV input must be a string.', { code: 'ARGUMENT' })
 	}
-	if (options !== undefined && !isRecord(options)) {
-		throw new InferError('The CSV options must be a plain object.', { code: 'ARGUMENT' })
-	}
-	const columnsOption = options?.columns
-	if (columnsOption !== undefined) {
-		if (!isRecord(columnsOption)) {
-			throw new InferError('The CSV columns mapping must be a plain object.', { code: 'ARGUMENT' })
-		}
-		const allowedKeys = ['state', 'label', 'group']
-		const extraKeys = Object.keys(columnsOption).filter((key) => !allowedKeys.includes(key))
-		if (extraKeys.length > 0) {
-			throw new InferError(
-				`The CSV columns mapping carries unsupported keys: ${extraKeys.map(quoteFaultText).join(', ')}.`,
-				{ code: 'ARGUMENT', context: { keys: extraKeys } },
-			)
-		}
-		for (const key of allowedKeys) {
-			if (Object.hasOwn(columnsOption, key)) {
-				const mapped = columnsOption[key]
-				if (!isString(mapped) || mapped.length === 0) {
-					throw new InferError(`The CSV ${key} column mapping must be a non-empty string.`, {
+	const resolved = resolveOptions(
+		options,
+		{
+			columns: optionalGroupOption({
+				state: defaultOption(isNonEmptyString, 'state'),
+				label: defaultOption(isNonEmptyString, 'label'),
+				group: optionalOption(isNonEmptyString),
+			}),
+			delimiter: optionalOption(isString),
+		},
+		{
+			door: 'readTrainerCSV',
+			refuse: (fault) => {
+				if (fault.path[0] === 'columns') {
+					if (fault.reason === 'record' && fault.path.length === 1) {
+						return new InferError('The CSV columns mapping must be a plain object.', {
+							code: 'ARGUMENT',
+						})
+					}
+					if (fault.reason === 'unknown') {
+						return new InferError(
+							`The CSV columns mapping carries unsupported keys: ${quoteFaultText(fault.key ?? '')}.`,
+							{
+								code: 'ARGUMENT',
+								...(fault.key === undefined ? {} : { context: { keys: [fault.key] } }),
+							},
+						)
+					}
+					if (fault.key !== undefined) {
+						return new InferError(
+							`The CSV ${fault.key} column mapping must be a non-empty string.`,
+							{
+								code: 'ARGUMENT',
+								context: { key: fault.key },
+							},
+						)
+					}
+				}
+				if (fault.key === 'delimiter') {
+					return new InferError('The CSV delimiter must be a single-character string.', {
 						code: 'ARGUMENT',
-						context: { key },
 					})
 				}
-			}
-		}
-	}
-	const stateColumn = isString(columnsOption?.state) ? columnsOption.state : 'state'
-	const labelColumn = isString(columnsOption?.label) ? columnsOption.label : 'label'
-	const explicitGroup = isString(columnsOption?.group) ? columnsOption.group : undefined
-	if (
-		stateColumn === labelColumn ||
-		(explicitGroup !== undefined &&
-			(explicitGroup === stateColumn || explicitGroup === labelColumn))
-	) {
-		throw new InferError('The CSV column mappings for state, label, and group must be distinct.', {
-			code: 'ARGUMENT',
-			context: {
-				state: stateColumn,
-				label: labelColumn,
-				...(explicitGroup === undefined ? {} : { group: explicitGroup }),
+				if (fault.reason === 'unknown') {
+					return new InferError(
+						`The CSV option ${quoteFaultText(fault.key ?? '')} is not recognized.`,
+						{
+							code: 'ARGUMENT',
+							...(fault.key === undefined ? {} : { context: { key: fault.key } }),
+						},
+					)
+				}
+				return new InferError('The CSV options must be a plain object.', { code: 'ARGUMENT' })
 			},
-		})
-	}
-	const delimiter = options?.delimiter
-	if (delimiter !== undefined && !isString(delimiter)) {
-		throw new InferError('The CSV delimiter must be a single-character string.', {
-			code: 'ARGUMENT',
-		})
-	}
+			check: (candidate) => {
+				const stateCol = candidate.columns?.state ?? 'state'
+				const labelCol = candidate.columns?.label ?? 'label'
+				const groupCol = candidate.columns?.group
+				if (
+					stateCol === labelCol ||
+					(groupCol !== undefined && (groupCol === stateCol || groupCol === labelCol))
+				) {
+					throw new InferError(
+						'The CSV column mappings for state, label, and group must be distinct.',
+						{
+							code: 'ARGUMENT',
+							context: {
+								state: stateCol,
+								label: labelCol,
+								...pickDefined({ group: groupCol }),
+							},
+						},
+					)
+				}
+			},
+		},
+	)
+	const stateColumn = resolved.columns?.state ?? 'state'
+	const labelColumn = resolved.columns?.label ?? 'label'
+	const explicitGroup = resolved.columns?.group
 	const parseOptions: ParseOptions = {
 		header: true,
 		blanks: false,
 		ragged: 'error',
 		strict: true,
-		...(delimiter === undefined ? {} : { delimiter }),
+		...pickDefined({ delimiter: resolved.delimiter }),
 	}
 	const parsedOutcome = attempt<CSVParseResult>(() => parseCSV(text, parseOptions))
 	if (!parsedOutcome.success) {
@@ -2093,8 +2165,7 @@ export function readTrainerCSV(text: string, options?: TrainerCSVOptions): reado
 				cause: caught,
 				context: {
 					code: caught.code,
-					...(caught.line === undefined ? {} : { line: caught.line }),
-					...(caught.column === undefined ? {} : { column: caught.column }),
+					...pickDefined({ line: caught.line, column: caught.column }),
 				},
 			})
 		}
@@ -2118,7 +2189,7 @@ export function readTrainerCSV(text: string, options?: TrainerCSVOptions): reado
 		(stateColumn !== 'group' && labelColumn !== 'group' && columns.includes('group')
 			? 'group'
 			: undefined)
-	if (columnsOption === undefined) {
+	if (resolved.columns === undefined) {
 		const admitted =
 			groupColumn === undefined
 				? [stateColumn, labelColumn]
@@ -6102,20 +6173,35 @@ export async function refitTracedHead(options: RefitHeadOptions): Promise<RefitH
  * ```
  */
 export function resolveFlipWagerOptions(options?: FlipWagerOptions): Required<FlipWagerOptions> {
-	const outcome = attempt(() =>
-		options === undefined ? undefined : isRecord(options) ? { ...options } : false,
+	const resolved = resolveOptionFields(
+		options,
+		{
+			rate: defaultOption(
+				(value): value is number => isFiniteNumber(value) && value > 0 && value < 1,
+				FLIP_WAGER_RATE,
+			),
+			alpha: defaultOption(
+				(value): value is number => isFiniteNumber(value) && value > 0 && value < 1,
+				FLIP_WAGER_ALPHA,
+			),
+			batch: defaultOption(
+				(value): value is number => isSafeInteger(value) && value >= 1,
+				FLIP_WAGER_BATCH,
+			),
+		},
+		{
+			door: 'resolveFlipWagerOptions',
+			refuse: () =>
+				new InferError(
+					'The flip wager options must hold a rate and alpha inside (0, 1) and a batch of at least 1.',
+					{ code: 'ARGUMENT' },
+				),
+		},
 	)
-	const snapshot = outcome.success ? outcome.value : false
-	if (snapshot !== undefined && !isFlipWagerOptions(snapshot)) {
-		throw new InferError(
-			'The flip wager options must hold a rate and alpha inside (0, 1) and a batch of at least 1.',
-			{ code: 'ARGUMENT' },
-		)
-	}
 	return {
-		rate: snapshot?.rate ?? FLIP_WAGER_RATE,
-		alpha: snapshot?.alpha ?? FLIP_WAGER_ALPHA,
-		batch: snapshot?.batch ?? FLIP_WAGER_BATCH,
+		rate: resolved.rate,
+		alpha: resolved.alpha,
+		batch: resolved.batch,
 	}
 }
 
@@ -7510,294 +7596,383 @@ export function computeFinetunerRate(
  * ```
  */
 export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSettings {
-	if (!isRecord(options)) {
-		throw new InferError('The finetuner options must be a plain object.', { code: 'ARGUMENT' })
-	}
-	const { mode, architecture, base, optimizer, loop, adapter, section, checkpoint } = options
-	if (!isCheckpointMode(mode)) {
-		throw new InferError(
-			`The finetuner mode ${quoteFaultText(String(mode))} must be "adapter" or "section".`,
-			{ code: 'ARGUMENT', context: { mode } },
-		)
-	}
-	if (!isString(base) || !SHA256_PATTERN.test(base)) {
-		throw new InferError(
-			`The finetuner base digest ${quoteFaultText(String(base))} must be a 64-character lowercase SHA-256 hex digest.`,
-			{ code: 'ARGUMENT', context: { base } },
-		)
-	}
-	const rate = optimizer?.rate ?? FINETUNER_RATE
-	const decay = optimizer?.decay ?? FINETUNER_DECAY
-	const first = optimizer?.first ?? FINETUNER_FIRST
-	const second = optimizer?.second ?? FINETUNER_SECOND
-	const epsilon = optimizer?.epsilon ?? FINETUNER_EPSILON
-	const clip = optimizer?.clip ?? FINETUNER_CLIP
-	const warmup = optimizer?.warmup ?? FINETUNER_WARMUP
-	const schedule = optimizer?.schedule ?? 'cosine'
-	if (!isFiniteNumber(rate) || rate < 0) {
-		throw new InferError(`The optimizer rate ${rate} must be a non-negative finite number.`, {
-			code: 'ARGUMENT',
-			context: { rate },
-		})
-	}
-	if (!isFiniteNumber(decay) || decay < 0) {
-		throw new InferError(`The optimizer decay ${decay} must be a non-negative finite number.`, {
-			code: 'ARGUMENT',
-			context: { decay },
-		})
-	}
-	if (!isFiniteNumber(first) || first < 0 || first >= 1) {
-		throw new InferError(`The optimizer first moment ${first} must lie in [0, 1).`, {
-			code: 'ARGUMENT',
-			context: { first },
-		})
-	}
-	if (!isFiniteNumber(second) || second < 0 || second >= 1) {
-		throw new InferError(`The optimizer second moment ${second} must lie in [0, 1).`, {
-			code: 'ARGUMENT',
-			context: { second },
-		})
-	}
-	if (!isFiniteNumber(epsilon) || epsilon <= 0) {
-		throw new InferError(`The optimizer epsilon ${epsilon} must be a positive finite number.`, {
-			code: 'ARGUMENT',
-			context: { epsilon },
-		})
-	}
-	if (!isFiniteNumber(clip) || clip < 0) {
-		throw new InferError(`The optimizer clip ${clip} must be a non-negative finite number.`, {
-			code: 'ARGUMENT',
-			context: { clip },
-		})
-	}
-	if (!isSafeInteger(warmup) || warmup < 0) {
-		throw new InferError(`The optimizer warmup ${warmup} must be a non-negative integer.`, {
-			code: 'ARGUMENT',
-			context: { warmup },
-		})
-	}
-	if (!isFinetunerSchedule(schedule)) {
-		throw new InferError(
-			`The optimizer schedule ${quoteFaultText(String(schedule))} must be "cosine" or "constant".`,
-			{ code: 'ARGUMENT', context: { schedule } },
-		)
-	}
-	const epochs = loop?.epochs ?? FINETUNER_EPOCHS
-	const batch = loop?.batch ?? FINETUNER_BATCH
-	const segment = loop?.segment ?? BACKWARD_SEGMENT
-	const limit = loop?.limit ?? FINETUNER_LIMIT
-	const steps = loop?.steps
-	const seed = loop?.seed ?? FINETUNER_SEED
-	const folds = loop?.folds
-	const fold = loop?.fold
-	if (!matchesCount(epochs, 1)) {
-		throw new InferError(`The loop epochs ${epochs} must be a positive integer.`, {
-			code: 'ARGUMENT',
-			context: { epochs },
-		})
-	}
-	if (!matchesCount(batch, 1)) {
-		throw new InferError(`The loop batch size ${batch} must be a positive integer.`, {
-			code: 'ARGUMENT',
-			context: { batch },
-		})
-	}
-	if (!matchesCount(segment, 1)) {
-		throw new InferError(`The loop segment width ${segment} must be a positive integer.`, {
-			code: 'ARGUMENT',
-			context: { segment },
-		})
-	}
-	if (!matchesCount(limit, 2)) {
-		throw new InferError(`The loop token limit ${limit} must be an integer of at least 2.`, {
-			code: 'ARGUMENT',
-			context: { limit },
-		})
-	}
-	if (steps !== undefined && !matchesCount(steps, 1)) {
-		throw new InferError(`The loop steps cap ${steps} must be a positive integer.`, {
-			code: 'ARGUMENT',
-			context: { steps },
-		})
-	}
-	if (!isSafeInteger(seed) || seed < 0 || seed > 0xffff_ffff) {
-		throw new InferError(`The loop seed ${seed} must be an unsigned 32-bit integer.`, {
-			code: 'ARGUMENT',
-			context: { seed },
-		})
-	}
-	if (folds !== undefined) {
-		if (!matchesCount(folds, 2)) {
-			throw new InferError(`The loop folds count ${folds} must be an integer of at least 2.`, {
-				code: 'ARGUMENT',
-				context: { folds },
-			})
-		}
-		const resolvedFold = fold ?? 0
-		if (!isSafeInteger(resolvedFold) || resolvedFold < 0 || resolvedFold >= folds) {
-			throw new InferError(
-				`The loop fold ${resolvedFold} must be an integer from 0 to ${folds - 1}.`,
-				{ code: 'ARGUMENT', context: { fold: resolvedFold, folds } },
-			)
-		}
-	} else if (fold !== undefined) {
-		throw new InferError('The loop fold option requires loop.folds to be set.', {
-			code: 'ARGUMENT',
-			context: { fold },
-		})
-	}
-	const rawSectionValue: unknown = section
-	if (rawSectionValue !== undefined && !isRecord(rawSectionValue)) {
-		throw new InferError('The section options must be a plain object.', { code: 'ARGUMENT' })
-	}
-	const sectionRead =
-		section === undefined
-			? undefined
-			: attempt(() => {
-					const keys = Object.keys(section)
-					const {
-						blocks,
-						interval,
-						targets,
-						layers,
-						norms,
-						format,
-						stochastic,
-						seed: sectionSeed,
-					} = section
-					return { keys, blocks, interval, targets, layers, norms, format, stochastic, sectionSeed }
-				})
-	if (sectionRead !== undefined && !sectionRead.success) {
-		throw new InferError('A section option threw while being read.', { code: 'ARGUMENT' })
-	}
-	const sectionSnapshot = sectionRead?.value
-	if (sectionSnapshot !== undefined) {
-		const allowedKeys: readonly string[] = [
-			'blocks',
-			'interval',
-			'targets',
-			'layers',
-			'norms',
-			'format',
-			'stochastic',
-			'seed',
-		]
-		const extraKey = sectionSnapshot.keys.find((key) => !allowedKeys.includes(key))
-		if (extraKey !== undefined) {
-			throw new InferError(`The section option ${quoteFaultText(extraKey)} is not recognized.`, {
-				code: 'ARGUMENT',
-				context: { key: extraKey },
-			})
-		}
-		const rawNorms: unknown = sectionSnapshot.norms
-		if (rawNorms !== undefined && !isBoolean(rawNorms)) {
-			throw new InferError('The section norms flag must be a boolean.', { code: 'ARGUMENT' })
-		}
-		const rawStochastic: unknown = sectionSnapshot.stochastic
-		if (rawStochastic !== undefined && !isBoolean(rawStochastic)) {
-			throw new InferError('The section stochastic flag must be a boolean.', {
-				code: 'ARGUMENT',
-			})
-		}
-		const rawSectionSeed: unknown = sectionSnapshot.sectionSeed
-		if (rawSectionSeed !== undefined && !isSeed(rawSectionSeed)) {
-			throw new InferError(
-				`The section dither seed ${renderNumber(rawSectionSeed)} must be an integer from 0 to ${SEED_LIMIT}.`,
-				{
-					code: 'ARGUMENT',
-					...(isNumber(rawSectionSeed) ? { context: { seed: rawSectionSeed } } : {}),
-				},
-			)
-		}
-		const rawTargets: unknown = sectionSnapshot.targets
-		if (rawTargets !== undefined && !isArray(rawTargets)) {
-			throw new InferError('The section targets must be an array.', { code: 'ARGUMENT' })
-		}
-		const rawLayers: unknown = sectionSnapshot.layers
-		if (rawLayers !== undefined && !isArray(rawLayers)) {
-			throw new InferError('The section layers must be an array.', { code: 'ARGUMENT' })
-		}
-	}
-	const snappedTargets = sectionSnapshot?.targets
-	const sectionTargetsAttempt =
-		snappedTargets === undefined ? undefined : attempt(() => [...snappedTargets])
-	if (sectionTargetsAttempt !== undefined && !sectionTargetsAttempt.success) {
-		throw new InferError('The section targets threw while being read.', { code: 'ARGUMENT' })
-	}
-	const snappedLayers = sectionSnapshot?.layers
-	const sectionLayersAttempt =
-		snappedLayers === undefined ? undefined : attempt(() => [...snappedLayers])
-	if (sectionLayersAttempt !== undefined && !sectionLayersAttempt.success) {
-		throw new InferError('The section layers threw while being read.', { code: 'ARGUMENT' })
-	}
-	const copiedTargets = sectionTargetsAttempt?.value
-	const copiedLayers = sectionLayersAttempt?.value
-	const resolvedSection: FinetunerSectionOptions | undefined =
-		sectionSnapshot === undefined
-			? undefined
-			: {
-					...(sectionSnapshot.blocks === undefined ? {} : { blocks: sectionSnapshot.blocks }),
-					...(sectionSnapshot.interval === undefined ? {} : { interval: sectionSnapshot.interval }),
-					...(copiedTargets === undefined ? {} : { targets: copiedTargets }),
-					...(copiedLayers === undefined ? {} : { layers: copiedLayers }),
-					...(sectionSnapshot.norms === undefined ? {} : { norms: sectionSnapshot.norms }),
-					...(sectionSnapshot.format === undefined ? {} : { format: sectionSnapshot.format }),
-					...(sectionSnapshot.stochastic === undefined
-						? {}
-						: { stochastic: sectionSnapshot.stochastic }),
-					...(sectionSnapshot.sectionSeed === undefined
-						? {}
-						: { seed: sectionSnapshot.sectionSeed }),
-				}
-	const plan: TrainPlan = {
-		mode,
-		segment,
-		...(adapter === undefined ? {} : { adapter: { ...adapter, seed } }),
-		...(resolvedSection === undefined ? {} : { section: resolvedSection }),
-	}
-	checkTrainPlan(plan, architecture)
-	if (checkpoint !== undefined) {
-		if (!isRecord(checkpoint) || !isObject(checkpoint.store)) {
-			throw new InferError('The checkpoint configuration requires a CheckpointStoreInterface.', {
-				code: 'ARGUMENT',
-			})
-		}
-		checkCheckpointId(checkpoint.id)
-		if (!matchesCount(checkpoint.every, 1)) {
-			throw new InferError(
-				`The checkpoint interval ${checkpoint.every} must be a positive integer.`,
-				{ code: 'ARGUMENT', context: { every: checkpoint.every } },
-			)
-		}
-		if (checkpoint.resume !== undefined && !isBoolean(checkpoint.resume)) {
-			throw new InferError('The checkpoint resume flag must be a boolean.', { code: 'ARGUMENT' })
-		}
-	}
-	return {
-		mode,
-		base,
-		optimizer: { rate, decay, first, second, epsilon, clip, warmup, schedule },
-		loop: {
-			epochs,
-			batch,
-			segment,
-			limit,
-			...(steps === undefined ? {} : { steps }),
-			seed,
-			...(folds === undefined ? {} : { folds, fold: fold ?? 0 }),
-		},
-		...(adapter === undefined ? {} : { adapter }),
-		...(resolvedSection === undefined ? {} : { section: resolvedSection }),
-		...(checkpoint === undefined
-			? {}
-			: {
-					checkpoint: {
-						store: checkpoint.store,
-						id: checkpoint.id,
-						every: checkpoint.every,
-						resume: checkpoint.resume ?? false,
+	const resolved = resolveOptions(
+		options,
+		{
+			mode: requiredOption(isCheckpointMode),
+			backward: requiredOption((value): value is FinetunerOptions['backward'] => isObject(value)),
+			tokenizer: requiredOption((value): value is FinetunerOptions['tokenizer'] => isObject(value)),
+			architecture: requiredOption((value): value is FinetunerOptions['architecture'] =>
+				isObject(value),
+			),
+			base: requiredOption(
+				(value): value is Digest => isString(value) && SHA256_PATTERN.test(value),
+			),
+			rows: requiredOption((value): value is FinetunerOptions['rows'] => isArray(value)),
+			template: optionalOption(
+				(value): value is NonNullable<FinetunerOptions['template']> =>
+					isString(value) || isObject(value),
+			),
+			optimizer: groupOption({
+				rate: defaultOption(
+					(value): value is number => isFiniteNumber(value) && value >= 0,
+					FINETUNER_RATE,
+				),
+				decay: defaultOption(
+					(value): value is number => isFiniteNumber(value) && value >= 0,
+					FINETUNER_DECAY,
+				),
+				first: defaultOption(
+					(value): value is number => isFiniteNumber(value) && value >= 0 && value < 1,
+					FINETUNER_FIRST,
+				),
+				second: defaultOption(
+					(value): value is number => isFiniteNumber(value) && value >= 0 && value < 1,
+					FINETUNER_SECOND,
+				),
+				epsilon: defaultOption(
+					(value): value is number => isFiniteNumber(value) && value > 0,
+					FINETUNER_EPSILON,
+				),
+				clip: defaultOption(
+					(value): value is number => isFiniteNumber(value) && value >= 0,
+					FINETUNER_CLIP,
+				),
+				warmup: defaultOption(
+					(value): value is number => isSafeInteger(value) && value >= 0,
+					FINETUNER_WARMUP,
+				),
+				schedule: defaultOption(isFinetunerSchedule, 'cosine'),
+			}),
+			loop: groupOption({
+				epochs: defaultOption(
+					(value): value is number => isNumber(value) && matchesCount(value, 1),
+					FINETUNER_EPOCHS,
+				),
+				batch: defaultOption(
+					(value): value is number => isNumber(value) && matchesCount(value, 1),
+					FINETUNER_BATCH,
+				),
+				segment: defaultOption(
+					(value): value is number => isNumber(value) && matchesCount(value, 1),
+					BACKWARD_SEGMENT,
+				),
+				limit: defaultOption(
+					(value): value is number => isNumber(value) && matchesCount(value, 2),
+					FINETUNER_LIMIT,
+				),
+				steps: optionalOption(
+					(value): value is number => isNumber(value) && matchesCount(value, 1),
+				),
+				seed: defaultOption(
+					(value): value is number => isSafeInteger(value) && value >= 0 && value <= 0xffff_ffff,
+					FINETUNER_SEED,
+				),
+				folds: optionalOption(
+					(value): value is number => isNumber(value) && matchesCount(value, 2),
+				),
+				fold: optionalOption((value): value is number => isSafeInteger(value) && value >= 0),
+			}),
+			adapter: optionalOption((value): value is NonNullable<FinetunerOptions['adapter']> =>
+				isRecord(value),
+			),
+			section: optionalGroupOption({
+				blocks: optionalOption((value): value is number => isNumber(value)),
+				interval: optionalOption((value): value is number => isNumber(value)),
+				targets: optionalOption((value): value is readonly SectionTarget[] => isArray(value), {
+					normalize: (value) => {
+						const copied = attempt(() => [...value])
+						if (!copied.success) {
+							throw new InferError('The section targets threw while being read.', {
+								code: 'ARGUMENT',
+							})
+						}
+						return copied.value
 					},
 				}),
+				layers: optionalOption((value): value is readonly number[] => isArray(value), {
+					normalize: (value) => {
+						const copied = attempt(() => [...value])
+						if (!copied.success) {
+							throw new InferError('The section layers threw while being read.', {
+								code: 'ARGUMENT',
+							})
+						}
+						return copied.value
+					},
+				}),
+				norms: optionalOption(isBoolean),
+				format: optionalOption(isSectionFormat),
+				stochastic: optionalOption(isBoolean),
+				seed: optionalOption(isSeed),
+			}),
+			checkpoint: optionalGroupOption({
+				store: requiredOption((value): value is CheckpointStoreInterface => isObject(value)),
+				id: requiredOption(isCheckpointId),
+				every: requiredOption(
+					(value): value is number => isNumber(value) && matchesCount(value, 1),
+				),
+				resume: defaultOption(isBoolean, false),
+			}),
+			on: optionalOption((value): value is NonNullable<FinetunerOptions['on']> => isRecord(value)),
+			error: optionalOption((value): value is NonNullable<FinetunerOptions['error']> =>
+				isFunction(value),
+			),
+		},
+		{
+			door: 'Finetuner',
+			refuse: (fault) => {
+				if (fault.path[0] === 'section') {
+					if (fault.reason === 'record' && fault.path.length === 1) {
+						return new InferError('The section options must be a plain object.', {
+							code: 'ARGUMENT',
+						})
+					}
+					if (fault.reason === 'read') {
+						return new InferError('A section option threw while being read.', {
+							code: 'ARGUMENT',
+						})
+					}
+					if (fault.reason === 'unknown') {
+						return new InferError(
+							`The section option ${quoteFaultText(fault.key ?? '')} is not recognized.`,
+							{
+								code: 'ARGUMENT',
+								...(fault.key === undefined ? {} : { context: { key: fault.key } }),
+							},
+						)
+					}
+					if (fault.key === 'norms') {
+						return new InferError('The section norms flag must be a boolean.', { code: 'ARGUMENT' })
+					}
+					if (fault.key === 'stochastic') {
+						return new InferError('The section stochastic flag must be a boolean.', {
+							code: 'ARGUMENT',
+						})
+					}
+					if (fault.key === 'seed') {
+						return new InferError(
+							`The section dither seed ${renderNumber(fault.received)} must be an integer from 0 to ${SEED_LIMIT}.`,
+							{
+								code: 'ARGUMENT',
+								...(isNumber(fault.received) ? { context: { seed: fault.received } } : {}),
+							},
+						)
+					}
+					if (fault.key === 'targets') {
+						return new InferError('The section targets must be an array.', { code: 'ARGUMENT' })
+					}
+					if (fault.key === 'layers') {
+						return new InferError('The section layers must be an array.', { code: 'ARGUMENT' })
+					}
+					return new InferError('The section options contain an invalid value.', {
+						code: 'ARGUMENT',
+					})
+				}
+				if (fault.path.length === 0 && fault.reason === 'record') {
+					return new InferError('The finetuner options must be a plain object.', {
+						code: 'ARGUMENT',
+					})
+				}
+				if (fault.reason === 'read') {
+					return new InferError('A finetuner option threw while being read.', { code: 'ARGUMENT' })
+				}
+				if (fault.reason === 'unknown') {
+					const pathText = isString(fault.path) ? fault.path : fault.path.join('.')
+					return new InferError(
+						`The finetuner option ${quoteFaultText(pathText)} is not recognized.`,
+						{
+							code: 'ARGUMENT',
+							...(fault.key === undefined ? {} : { context: { key: fault.key } }),
+						},
+					)
+				}
+				if (fault.key === 'mode') {
+					return new InferError(
+						`The finetuner mode ${quoteFaultText(String(fault.received))} must be "adapter" or "section".`,
+						{ code: 'ARGUMENT', context: { mode: fault.received } },
+					)
+				}
+				if (fault.key === 'base') {
+					return new InferError(
+						`The finetuner base digest ${quoteFaultText(String(fault.received))} must be a 64-character lowercase SHA-256 hex digest.`,
+						{ code: 'ARGUMENT', context: { base: fault.received } },
+					)
+				}
+				if (fault.path[0] === 'optimizer') {
+					if (fault.key === 'rate') {
+						return new InferError(
+							`The optimizer rate ${String(fault.received)} must be a non-negative finite number.`,
+							{ code: 'ARGUMENT', context: { rate: fault.received } },
+						)
+					}
+					if (fault.key === 'decay') {
+						return new InferError(
+							`The optimizer decay ${String(fault.received)} must be a non-negative finite number.`,
+							{ code: 'ARGUMENT', context: { decay: fault.received } },
+						)
+					}
+					if (fault.key === 'first') {
+						return new InferError(
+							`The optimizer first moment ${String(fault.received)} must lie in [0, 1).`,
+							{ code: 'ARGUMENT', context: { first: fault.received } },
+						)
+					}
+					if (fault.key === 'second') {
+						return new InferError(
+							`The optimizer second moment ${String(fault.received)} must lie in [0, 1).`,
+							{ code: 'ARGUMENT', context: { second: fault.received } },
+						)
+					}
+					if (fault.key === 'epsilon') {
+						return new InferError(
+							`The optimizer epsilon ${String(fault.received)} must be a positive finite number.`,
+							{ code: 'ARGUMENT', context: { epsilon: fault.received } },
+						)
+					}
+					if (fault.key === 'clip') {
+						return new InferError(
+							`The optimizer clip ${String(fault.received)} must be a non-negative finite number.`,
+							{ code: 'ARGUMENT', context: { clip: fault.received } },
+						)
+					}
+					if (fault.key === 'warmup') {
+						return new InferError(
+							`The optimizer warmup ${String(fault.received)} must be a non-negative integer.`,
+							{ code: 'ARGUMENT', context: { warmup: fault.received } },
+						)
+					}
+					if (fault.key === 'schedule') {
+						return new InferError(
+							`The optimizer schedule ${quoteFaultText(String(fault.received))} must be "cosine" or "constant".`,
+							{ code: 'ARGUMENT', context: { schedule: fault.received } },
+						)
+					}
+				}
+				if (fault.path[0] === 'loop') {
+					if (fault.key === 'epochs') {
+						return new InferError(
+							`The loop epochs ${String(fault.received)} must be a positive integer.`,
+							{ code: 'ARGUMENT', context: { epochs: fault.received } },
+						)
+					}
+					if (fault.key === 'batch') {
+						return new InferError(
+							`The loop batch size ${String(fault.received)} must be a positive integer.`,
+							{ code: 'ARGUMENT', context: { batch: fault.received } },
+						)
+					}
+					if (fault.key === 'segment') {
+						return new InferError(
+							`The loop segment width ${String(fault.received)} must be a positive integer.`,
+							{ code: 'ARGUMENT', context: { segment: fault.received } },
+						)
+					}
+					if (fault.key === 'limit') {
+						return new InferError(
+							`The loop token limit ${String(fault.received)} must be an integer of at least 2.`,
+							{ code: 'ARGUMENT', context: { limit: fault.received } },
+						)
+					}
+					if (fault.key === 'steps') {
+						return new InferError(
+							`The loop steps cap ${String(fault.received)} must be a positive integer.`,
+							{ code: 'ARGUMENT', context: { steps: fault.received } },
+						)
+					}
+					if (fault.key === 'seed') {
+						return new InferError(
+							`The loop seed ${String(fault.received)} must be an unsigned 32-bit integer.`,
+							{ code: 'ARGUMENT', context: { seed: fault.received } },
+						)
+					}
+					if (fault.key === 'folds') {
+						return new InferError(
+							`The loop folds count ${String(fault.received)} must be an integer of at least 2.`,
+							{ code: 'ARGUMENT', context: { folds: fault.received } },
+						)
+					}
+				}
+				if (fault.path[0] === 'checkpoint') {
+					if (fault.key === 'store') {
+						return new InferError(
+							'The checkpoint configuration requires a CheckpointStoreInterface.',
+							{ code: 'ARGUMENT' },
+						)
+					}
+					if (fault.key === 'id') {
+						return new InferError('The checkpoint identifier is invalid.', { code: 'ARGUMENT' })
+					}
+					if (fault.key === 'every') {
+						return new InferError(
+							`The checkpoint interval ${String(fault.received)} must be a positive integer.`,
+							{ code: 'ARGUMENT', context: { every: fault.received } },
+						)
+					}
+					if (fault.key === 'resume') {
+						return new InferError('The checkpoint resume flag must be a boolean.', {
+							code: 'ARGUMENT',
+						})
+					}
+				}
+				const pathText = isString(fault.path) ? fault.path : fault.path.join('.')
+				return new InferError(
+					`The finetuner options failed validation at ${pathText || 'options'}.`,
+					{
+						code: 'ARGUMENT',
+					},
+				)
+			},
+			check: (candidate) => {
+				if (candidate.loop.folds !== undefined) {
+					const resolvedFold = candidate.loop.fold ?? 0
+					if (resolvedFold >= candidate.loop.folds) {
+						throw new InferError(
+							`The loop fold ${resolvedFold} must be an integer from 0 to ${candidate.loop.folds - 1}.`,
+							{ code: 'ARGUMENT', context: { fold: resolvedFold, folds: candidate.loop.folds } },
+						)
+					}
+				} else if (candidate.loop.fold !== undefined) {
+					throw new InferError('The loop fold option requires loop.folds to be set.', {
+						code: 'ARGUMENT',
+						context: { fold: candidate.loop.fold },
+					})
+				}
+				const plan: TrainPlan = {
+					mode: candidate.mode,
+					segment: candidate.loop.segment,
+					...pickDefined({
+						adapter:
+							candidate.adapter === undefined
+								? undefined
+								: { ...candidate.adapter, seed: candidate.loop.seed },
+						section: candidate.section,
+					}),
+				}
+				checkTrainPlan(plan, candidate.architecture)
+			},
+		},
+	)
+	return {
+		mode: resolved.mode,
+		base: resolved.base,
+		optimizer: resolved.optimizer,
+		loop: {
+			epochs: resolved.loop.epochs,
+			batch: resolved.loop.batch,
+			segment: resolved.loop.segment,
+			limit: resolved.loop.limit,
+			...pickDefined({ steps: resolved.loop.steps }),
+			seed: resolved.loop.seed,
+			...(resolved.loop.folds === undefined
+				? {}
+				: { folds: resolved.loop.folds, fold: resolved.loop.fold ?? 0 }),
+		},
+		...pickDefined({
+			adapter: resolved.adapter,
+			section: resolved.section,
+			checkpoint: resolved.checkpoint,
+		}),
 	}
 }
 
@@ -8370,19 +8545,28 @@ export function computeMinHashSignature(text: string, options?: MinHashOptions):
 	if (!isString(text)) {
 		throw new InferError('The MinHash text must be a string.', { code: 'ARGUMENT' })
 	}
-	const outcome = attempt(() =>
-		options === undefined ? undefined : isRecord(options) ? { ...options } : false,
+	const { shingle, permutations, seed } = resolveOptionFields(
+		options,
+		{
+			shingle: defaultOption(
+				(value): value is number => isSafeInteger(value) && value >= 1,
+				MINHASH_SHINGLE,
+			),
+			permutations: defaultOption(
+				(value): value is number => isSafeInteger(value) && value >= 1,
+				MINHASH_PERMUTATIONS,
+			),
+			seed: defaultOption(isSeed, MINHASH_SEED),
+		},
+		{
+			door: 'computeMinHashSignature',
+			refuse: () =>
+				new InferError(
+					'The MinHash options must hold positive integer shingle and permutations and an unsigned 32-bit seed.',
+					{ code: 'ARGUMENT' },
+				),
+		},
 	)
-	const snapshot = outcome.success ? outcome.value : false
-	if (snapshot !== undefined && !isMinHashOptions(snapshot)) {
-		throw new InferError(
-			'The MinHash options must hold positive integer shingle and permutations and an unsigned 32-bit seed.',
-			{ code: 'ARGUMENT' },
-		)
-	}
-	const shingle = snapshot?.shingle ?? MINHASH_SHINGLE
-	const permutations = snapshot?.permutations ?? MINHASH_PERMUTATIONS
-	const seed = snapshot?.seed ?? MINHASH_SEED
 	const words = extractNormalizedWords(text)
 	if (words.length === 0) {
 		const empty = new Uint32Array(permutations)
@@ -8475,56 +8659,79 @@ export function deduplicateFinetuneRows(
 	if (!isArray(rows)) {
 		throw new InferError('The rows to deduplicate must be an array.', { code: 'ARGUMENT' })
 	}
-	const optionOutcome = attempt(() =>
-		options === undefined ? undefined : isRecord(options) ? { ...options } : false,
+	const {
+		signature: { shingle, permutations, seed },
+		bands,
+		threshold,
+		atomic,
+	} = resolveOptions(
+		options,
+		{
+			signature: groupOption({
+				shingle: defaultOption(
+					(value): value is number => isSafeInteger(value) && value >= 1,
+					MINHASH_SHINGLE,
+				),
+				permutations: defaultOption(
+					(value): value is number => isSafeInteger(value) && value >= 1,
+					MINHASH_PERMUTATIONS,
+				),
+				seed: defaultOption(isSeed, MINHASH_SEED),
+			}),
+			bands: defaultOption(
+				(value): value is number => isSafeInteger(value) && value >= 1,
+				MINHASH_BANDS,
+			),
+			threshold: defaultOption(
+				(value): value is number => isFiniteNumber(value) && value > 0 && value <= 1,
+				MINHASH_THRESHOLD,
+			),
+			atomic: defaultOption(isBoolean, true),
+		},
+		{
+			door: 'deduplicateFinetuneRows',
+			refuse: (fault) => {
+				if (fault.path[0] === 'signature') {
+					return new InferError(
+						'The deduplicate signature options must be a valid MinHashOptions record.',
+						{ code: 'ARGUMENT' },
+					)
+				}
+				if (fault.reason === 'unknown') {
+					return new InferError('The deduplicate options carry an undeclared member.', {
+						code: 'ARGUMENT',
+					})
+				}
+				if (fault.key === 'bands') {
+					return new InferError('The LSH band count must be a positive integer.', {
+						code: 'ARGUMENT',
+					})
+				}
+				if (fault.key === 'threshold') {
+					return new InferError(
+						'The near-duplicate Jaccard threshold must be a finite number in (0, 1].',
+						{ code: 'ARGUMENT' },
+					)
+				}
+				if (fault.key === 'atomic') {
+					return new InferError('The deduplicate atomic option must be a boolean.', {
+						code: 'ARGUMENT',
+					})
+				}
+				return new InferError('The deduplicate options must be a plain object.', {
+					code: 'ARGUMENT',
+				})
+			},
+			check: (candidate) => {
+				if (candidate.signature.permutations % candidate.bands !== 0) {
+					throw new InferError(
+						`The LSH band count must be a positive integer dividing permutations (${candidate.signature.permutations}).`,
+						{ code: 'ARGUMENT', context: { permutations: candidate.signature.permutations } },
+					)
+				}
+			},
+		},
 	)
-	const optionSnapshot = optionOutcome.success ? optionOutcome.value : false
-	if (optionSnapshot === false) {
-		throw new InferError('The deduplicate options must be a plain object.', { code: 'ARGUMENT' })
-	}
-	if (optionSnapshot !== undefined) {
-		const allowed: readonly string[] = ['signature', 'bands', 'threshold', 'atomic']
-		if (!Object.keys(optionSnapshot).every((key) => allowed.includes(key))) {
-			throw new InferError('The deduplicate options carry an undeclared member.', {
-				code: 'ARGUMENT',
-			})
-		}
-	}
-	const signatureOption = optionSnapshot?.['signature']
-	if (signatureOption !== undefined && !isMinHashOptions(signatureOption)) {
-		throw new InferError(
-			'The deduplicate signature options must be a valid MinHashOptions record.',
-			{
-				code: 'ARGUMENT',
-			},
-		)
-	}
-	const shingle = signatureOption?.shingle ?? MINHASH_SHINGLE
-	const permutations = signatureOption?.permutations ?? MINHASH_PERMUTATIONS
-	const seed = signatureOption?.seed ?? MINHASH_SEED
-	const bandsRaw = optionSnapshot?.['bands']
-	const bands = bandsRaw === undefined ? MINHASH_BANDS : bandsRaw
-	if (!isSafeInteger(bands) || bands < 1 || permutations % bands !== 0) {
-		throw new InferError(
-			`The LSH band count must be a positive integer dividing permutations (${permutations}).`,
-			{ code: 'ARGUMENT', context: { permutations } },
-		)
-	}
-	const thresholdRaw = optionSnapshot?.['threshold']
-	const threshold = thresholdRaw === undefined ? MINHASH_THRESHOLD : thresholdRaw
-	if (!isFiniteNumber(threshold) || threshold <= 0 || threshold > 1) {
-		throw new InferError(
-			'The near-duplicate Jaccard threshold must be a finite number in (0, 1].',
-			{
-				code: 'ARGUMENT',
-			},
-		)
-	}
-	const atomicRaw = optionSnapshot?.['atomic']
-	const atomic = atomicRaw === undefined ? true : atomicRaw
-	if (!isBoolean(atomic)) {
-		throw new InferError('The deduplicate atomic option must be a boolean.', { code: 'ARGUMENT' })
-	}
 	const ownedRows = rows.map((row, index) => {
 		if (!isFinetuneRow(row)) {
 			throw new InferError(`Row ${index} is not a valid FinetuneRow.`, {
@@ -8877,27 +9084,47 @@ export function computePairedBootstrap(
 			{ code: 'ARGUMENT', context: { baseline: baseline.length, candidate: candidate.length } },
 		)
 	}
-	const optionOutcome = attempt(() =>
-		options === undefined ? undefined : isRecord(options) ? { ...options } : false,
+	const { groups, resamples, confidence, seed, permutations } = resolveOptions(
+		options,
+		{
+			groups: optionalOption(
+				(value): value is ReadonlyArray<string | undefined> =>
+					isArray(value) && value.every((entry) => entry === undefined || isNonEmptyString(entry)),
+			),
+			resamples: defaultOption(
+				(value): value is number => isSafeInteger(value) && value >= 1,
+				BOOTSTRAP_RESAMPLES,
+			),
+			confidence: defaultOption(
+				(value): value is number => isFiniteNumber(value) && value > 0 && value < 1,
+				BOOTSTRAP_CONFIDENCE,
+			),
+			seed: defaultOption(isSeed, BOOTSTRAP_SEED),
+			permutations: defaultOption(
+				(value): value is number => isSafeInteger(value) && value >= 1,
+				BOOTSTRAP_PERMUTATIONS,
+			),
+		},
+		{
+			door: 'computePairedBootstrap',
+			refuse: () =>
+				new InferError(
+					'The bootstrap options must hold valid groups, positive resamples and permutations, confidence in (0, 1), and an unsigned 32-bit seed.',
+					{ code: 'ARGUMENT' },
+				),
+			check: (parsed) => {
+				if (parsed.groups !== undefined && parsed.groups.length !== baseline.length) {
+					throw new InferError(
+						`The bootstrap received ${parsed.groups.length} groups for ${baseline.length} observations; pass one group entry per observation.`,
+						{
+							code: 'ARGUMENT',
+							context: { groups: parsed.groups.length, observations: baseline.length },
+						},
+					)
+				}
+			},
+		},
 	)
-	const optionSnapshot = optionOutcome.success ? optionOutcome.value : false
-	if (optionSnapshot !== undefined && !isBootstrapOptions(optionSnapshot)) {
-		throw new InferError(
-			'The bootstrap options must hold valid groups, positive resamples and permutations, confidence in (0, 1), and an unsigned 32-bit seed.',
-			{ code: 'ARGUMENT' },
-		)
-	}
-	const groups = optionSnapshot?.groups
-	if (groups !== undefined && groups.length !== baseline.length) {
-		throw new InferError(
-			`The bootstrap received ${groups.length} groups for ${baseline.length} observations; pass one group entry per observation.`,
-			{ code: 'ARGUMENT', context: { groups: groups.length, observations: baseline.length } },
-		)
-	}
-	const resamples = optionSnapshot?.resamples ?? BOOTSTRAP_RESAMPLES
-	const confidence = optionSnapshot?.confidence ?? BOOTSTRAP_CONFIDENCE
-	const seed = optionSnapshot?.seed ?? BOOTSTRAP_SEED
-	const permutations = optionSnapshot?.permutations ?? BOOTSTRAP_PERMUTATIONS
 	const observations = baseline.length
 	const grouped = Map.groupBy(
 		baseline.map((_, index) => index),

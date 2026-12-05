@@ -24,7 +24,7 @@ import type {
 	FinetunerStepEvent,
 	TrainerSettings,
 } from '../types.js'
-import { isArray, isSafeInteger, isString } from '@orkestrel/contract'
+import { isArray, isSafeInteger, isString, pickDefined } from '@orkestrel/contract'
 import { Emitter } from '@orkestrel/emitter'
 import {
 	Adapter,
@@ -113,10 +113,9 @@ export class Finetuner implements FinetunerInterface {
 		this.#architecture = options.architecture
 		this.#rows = [...options.rows]
 		this.#template = options.template
-		this.#emitter = new Emitter<FinetunerEventMap>({
-			...(options.on === undefined ? {} : { on: options.on }),
-			...(options.error === undefined ? {} : { error: options.error }),
-		})
+		this.#emitter = new Emitter<FinetunerEventMap>(
+			pickDefined({ on: options.on, error: options.error }),
+		)
 	}
 
 	/** Exposes the typed synchronous lifecycle event emitter. */
@@ -147,10 +146,13 @@ export class Finetuner implements FinetunerInterface {
 		const plan: TrainPlan = {
 			mode: settings.mode,
 			segment: settings.loop.segment,
-			...(settings.adapter === undefined
-				? {}
-				: { adapter: { ...settings.adapter, seed: settings.loop.seed } }),
-			...(settings.section === undefined ? {} : { section: settings.section }),
+			...pickDefined({
+				adapter:
+					settings.adapter === undefined
+						? undefined
+						: { ...settings.adapter, seed: settings.loop.seed },
+				section: settings.section,
+			}),
 		}
 		await this.#backward.configure(plan)
 		checkSignal(signal, 'The fine-tuning')
@@ -413,7 +415,7 @@ export class Finetuner implements FinetunerInterface {
 		const loaded = await readCheckpointGGUF(new MemorySource(entry.bytes), {
 			base: this.#settings.base,
 			dataset,
-			...(signal === undefined ? {} : { signal }),
+			...pickDefined({ signal }),
 		})
 		if (loaded.mode !== this.#settings.mode) {
 			throw new InferError(
@@ -503,7 +505,7 @@ export class Finetuner implements FinetunerInterface {
 			cursor: this.#cursor,
 			seed: this.#settings.loop.seed,
 			rng: this.#rng,
-			...(this.#settings.loop.fold === undefined ? {} : { fold: this.#settings.loop.fold }),
+			...pickDefined({ fold: this.#settings.loop.fold }),
 			config,
 			targets,
 		}

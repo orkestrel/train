@@ -9,9 +9,27 @@ import { describe, expect, it } from 'vitest'
 import { buildSampleCheckpoint, extractCode } from '../../../setup.js'
 
 describe('FileCheckpointStore', () => {
-	it('refuses a blank directory option with ARGUMENT', () => {
-		const error = captureError(() => new FileCheckpointStore({ directory: '   ' }))
-		expect(isInferError(error) && error.code).toBe('ARGUMENT')
+	it('refuses blank, non-record, unknown, or unreadable directory options with ARGUMENT', () => {
+		const throwingGetter = Object.defineProperty({}, 'directory', {
+			enumerable: true,
+			get(): string {
+				throw new Error('getter threw')
+			},
+		})
+		const cases = [
+			captureError(() => new FileCheckpointStore({ directory: '   ' })),
+			captureError(() => Reflect.construct(FileCheckpointStore, ['bad'])),
+			captureError(() =>
+				Reflect.construct(FileCheckpointStore, [JSON.parse('{"directory":"/tmp","extra":1}')]),
+			),
+			captureError(() => Reflect.construct(FileCheckpointStore, [throwingGetter])),
+		]
+		expect(cases.map((err) => (isInferError(err) ? err.code : undefined))).toStrictEqual([
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+		])
 	})
 
 	it('saves, checks, loads, lists, removes, and clears checkpoints on the local filesystem', async () => {

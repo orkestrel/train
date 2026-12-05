@@ -1,7 +1,13 @@
 import type { IndexedDBDatabaseInterface } from '@orkestrel/indexeddb'
 import type { CheckpointEntry, CheckpointStoreInterface } from '@src/core'
 import type { IndexedDBCheckpointStoreOptions } from '../types.js'
-import { isRecord, isString, isUint8Array } from '@orkestrel/contract'
+import {
+	defaultOption,
+	isRecord,
+	isString,
+	isUint8Array,
+	resolveOptionFields,
+} from '@orkestrel/contract'
 import { createIndexedDBDatabase, supportsIndexedDB } from '@orkestrel/indexeddb'
 import {
 	buildSourceError,
@@ -40,17 +46,27 @@ export class IndexedDBCheckpointStore implements CheckpointStoreInterface {
 	 * @param options - Optional IndexedDB database name
 	 */
 	constructor(options: IndexedDBCheckpointStoreOptions = {}) {
-		if (!isRecord(options)) {
-			throw new InferError('The IndexedDB checkpoint store options must be a plain object.', {
-				code: 'ARGUMENT',
-			})
-		}
-		const { name = CHECKPOINT_DATABASE_NAME } = options
-		if (!isString(name) || name.trim().length === 0) {
-			throw new InferError('An IndexedDB checkpoint store requires a non-empty database name.', {
-				code: 'ARGUMENT',
-			})
-		}
+		const { name } = resolveOptionFields(
+			options,
+			{
+				name: defaultOption(
+					(value): value is string => isString(value) && value.trim().length > 0,
+					CHECKPOINT_DATABASE_NAME,
+				),
+			},
+			{
+				door: 'IndexedDBCheckpointStore',
+				refuse: (fault) =>
+					new InferError(
+						fault.reason === 'record'
+							? 'The IndexedDB checkpoint store options must be a plain object.'
+							: fault.reason === 'unknown'
+								? `The IndexedDB checkpoint store option ${quoteFaultText(fault.key ?? '')} is not recognized.`
+								: 'An IndexedDB checkpoint store requires a non-empty database name.',
+						{ code: 'ARGUMENT' },
+					),
+			},
+		)
 		if (!supportsIndexedDB()) {
 			throw new InferError('The page offers no IndexedDB, which a checkpoint store persists in.', {
 				code: 'HOST',

@@ -11,6 +11,18 @@ const DATASET_DIGEST = 'b'.repeat(64)
 describe('IndexedDBCheckpointStore', () => {
 	it('refuses invalid options, blank database names, and unavailable IndexedDB cleanly', () => {
 		const badOptions = captureError(() => Reflect.construct(IndexedDBCheckpointStore, ['bad']))
+		const extraOption = captureError(() =>
+			Reflect.construct(IndexedDBCheckpointStore, [JSON.parse('{"extra":"x"}')]),
+		)
+		const throwingGetter = Object.defineProperty({}, 'name', {
+			enumerable: true,
+			get(): string {
+				throw new Error('getter threw')
+			},
+		})
+		const getterError = captureError(() =>
+			Reflect.construct(IndexedDBCheckpointStore, [throwingGetter]),
+		)
 		const blankName = captureError(() => new IndexedDBCheckpointStore({ name: '   ' }))
 		const descriptor = requireValue(Object.getOwnPropertyDescriptor(globalThis, 'indexedDB'))
 		Reflect.defineProperty(globalThis, 'indexedDB', {
@@ -21,9 +33,11 @@ describe('IndexedDBCheckpointStore', () => {
 			const missingHost = captureError(() => new IndexedDBCheckpointStore())
 			expect([
 				isInferError(badOptions) && badOptions.code,
+				isInferError(extraOption) && extraOption.code,
+				isInferError(getterError) && getterError.code,
 				isInferError(blankName) && blankName.code,
 				isInferError(missingHost) && missingHost.code,
-			]).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'HOST'])
+			]).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'ARGUMENT', 'ARGUMENT', 'HOST'])
 		} finally {
 			Reflect.defineProperty(globalThis, 'indexedDB', descriptor)
 		}

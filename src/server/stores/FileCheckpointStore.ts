@@ -1,7 +1,14 @@
 import type { CheckpointEntry, CheckpointStoreInterface } from '@src/core'
 import type { FileCheckpointStoreOptions } from '../types.js'
-import { isCodedError, isRecord, isString, isUint8Array } from '@orkestrel/contract'
-import { checkSignal, InferError } from '@orkestrel/infer'
+import {
+	isCodedError,
+	isRecord,
+	isString,
+	isUint8Array,
+	requiredOption,
+	resolveOptionFields,
+} from '@orkestrel/contract'
+import { checkSignal, InferError, quoteFaultText } from '@orkestrel/infer'
 import { checkCheckpointId, CHECKPOINT_FILE_EXTENSION, isCheckpointId } from '@src/core'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -35,17 +42,25 @@ export class FileCheckpointStore implements CheckpointStoreInterface {
 	 * @param options - The directory configuration
 	 */
 	constructor(options: FileCheckpointStoreOptions) {
-		if (
-			!isRecord(options) ||
-			!isString(options.directory) ||
-			options.directory.trim().length === 0
-		) {
-			throw new InferError(
-				'A file checkpoint store requires a non-empty directory path in options.directory.',
-				{ code: 'ARGUMENT' },
-			)
-		}
-		this.#directory = options.directory
+		const { directory } = resolveOptionFields(
+			options,
+			{
+				directory: requiredOption(
+					(value): value is string => isString(value) && value.trim().length > 0,
+				),
+			},
+			{
+				door: 'FileCheckpointStore',
+				refuse: (fault) =>
+					new InferError(
+						fault.reason === 'unknown'
+							? `The file checkpoint store option ${quoteFaultText(fault.key ?? '')} is not recognized.`
+							: 'A file checkpoint store requires a non-empty directory path in options.directory.',
+						{ code: 'ARGUMENT' },
+					),
+			},
+		)
+		this.#directory = directory
 	}
 
 	/**

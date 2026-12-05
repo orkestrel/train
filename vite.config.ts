@@ -33,6 +33,7 @@ const optimizeDeps = {
 		'@orkestrel/template',
 		'@orkestrel/worker',
 		'@orkestrel/infer/browser',
+		'@orkestrel/worker/browser',
 	],
 }
 

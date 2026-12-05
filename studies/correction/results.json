@@ -1,0 +1,256 @@
+{
+	"version": 1,
+	"date": "2026-12-05",
+	"sealRecordsDigest": "a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3",
+	"baseDigest": "889ea3b9143cdc32146c7d530ce5f3d452ec18069086f6f4167ce9ae72a9691f",
+	"lora": {
+		"rank": 8,
+		"alpha": 16,
+		"targets": ["attn_qkv", "ssm_out", "attn_q", "attn_v", "attn_output", "ffn_down"],
+		"steps": 48,
+		"batch": 2,
+		"limit": 384
+	},
+	"slices": {
+		"anchorsCount": 240,
+		"s1Groups": [
+			"shipment-001",
+			"shipment-002",
+			"shipment-003",
+			"shipment-004",
+			"shipment-005",
+			"shipment-006",
+			"shipment-007",
+			"shipment-008",
+			"shipment-009",
+			"shipment-010"
+		],
+		"s2Groups": [
+			"shipment-011",
+			"shipment-012",
+			"shipment-013",
+			"shipment-014",
+			"shipment-015",
+			"shipment-016",
+			"shipment-017",
+			"shipment-018",
+			"shipment-019",
+			"shipment-020"
+		],
+		"sValGroups": [
+			"shipment-021",
+			"shipment-022",
+			"shipment-023",
+			"shipment-024",
+			"shipment-025",
+			"shipment-026",
+			"shipment-027",
+			"shipment-028"
+		],
+		"sFinalGroups": [
+			"shipment-029",
+			"shipment-030",
+			"shipment-031",
+			"shipment-032",
+			"shipment-033",
+			"shipment-034",
+			"shipment-035",
+			"shipment-036",
+			"shipment-037",
+			"shipment-038",
+			"shipment-039",
+			"shipment-040"
+		],
+		"permitKeepCount": 160
+	},
+	"baseline": {
+		"valScore": 0.3125,
+		"finalScore": 0.25,
+		"finalVerdictAccuracy": 0.5,
+		"finalRewordPassRate": 0,
+		"finalThinkLeakRate": 0.041667,
+		"permitBaselineAccuracy": 0.5
+	},
+	"finalAccepted": {
+		"promotions": 0,
+		"cumulativeRows": 240,
+		"valScore": 0.3125,
+		"finalScore": 0.25,
+		"finalVerdictAccuracy": 0.5,
+		"finalRewordPassRate": 0,
+		"finalThinkLeakRate": 0.041667,
+		"permitFinalFlips": {
+			"total": 160,
+			"kept": 80,
+			"negative": 0,
+			"positive": 0,
+			"wrong": 80,
+			"changed": 0,
+			"rate": 0,
+			"bound": 0.01875,
+			"indexes": {
+				"kept": [
+					0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46,
+					48, 50, 52, 54, 56, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90,
+					92, 94, 96, 98, 100, 102, 104, 106, 108, 110, 112, 114, 116, 118, 120, 122, 124, 126, 128,
+					130, 132, 134, 136, 138, 140, 142, 144, 146, 148, 150, 152, 154, 156, 158
+				],
+				"negative": [],
+				"positive": [],
+				"wrong": [
+					1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 43, 45, 47,
+					49, 51, 53, 55, 57, 59, 61, 63, 65, 67, 69, 71, 73, 75, 77, 79, 81, 83, 85, 87, 89, 91,
+					93, 95, 97, 99, 101, 103, 105, 107, 109, 111, 113, 115, 117, 119, 121, 123, 125, 127, 129,
+					131, 133, 135, 137, 139, 141, 143, 145, 147, 149, 151, 153, 155, 157, 159
+				],
+				"changed": []
+			}
+		},
+		"permitFinalWager": {
+			"rows": 160,
+			"negative": 0,
+			"evidence": -1.714092351018884,
+			"rejected": false
+		}
+	},
+	"rounds": [
+		{
+			"round": 1,
+			"accepted": false,
+			"reason": "wager",
+			"sliceName": "S_1",
+			"promptCount": 20,
+			"sampled": 73,
+			"admitted": 15,
+			"admittedVerdict": 15,
+			"admittedReword": 0,
+			"totalTrainRows": 255,
+			"refitTrainMs": 92977,
+			"peakVramBytes": 163577856,
+			"meanStepMs": 1929.244,
+			"flips": {
+				"total": 160,
+				"kept": 62,
+				"negative": 18,
+				"positive": 80,
+				"wrong": 0,
+				"changed": 98,
+				"rate": 0.1125,
+				"bound": 0.1601960137489307,
+				"indexes": {
+					"kept": [
+						4, 8, 10, 12, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50,
+						54, 56, 58, 60, 64, 66, 68, 70, 72, 76, 78, 80, 82, 84, 86, 88, 90, 94, 96, 98, 100,
+						104, 108, 110, 116, 120, 122, 124, 126, 128, 134, 138, 140, 142, 144, 146, 148, 150,
+						154, 158
+					],
+					"negative": [
+						0, 2, 6, 14, 52, 62, 74, 92, 102, 106, 112, 114, 118, 130, 132, 136, 152, 156
+					],
+					"positive": [
+						1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 43, 45,
+						47, 49, 51, 53, 55, 57, 59, 61, 63, 65, 67, 69, 71, 73, 75, 77, 79, 81, 83, 85, 87, 89,
+						91, 93, 95, 97, 99, 101, 103, 105, 107, 109, 111, 113, 115, 117, 119, 121, 123, 125,
+						127, 129, 131, 133, 135, 137, 139, 141, 143, 145, 147, 149, 151, 153, 155, 157, 159
+					],
+					"wrong": [],
+					"changed": [
+						0, 1, 2, 3, 5, 6, 7, 9, 11, 13, 14, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39,
+						41, 43, 45, 47, 49, 51, 52, 53, 55, 57, 59, 61, 62, 63, 65, 67, 69, 71, 73, 74, 75, 77,
+						79, 81, 83, 85, 87, 89, 91, 92, 93, 95, 97, 99, 101, 102, 103, 105, 106, 107, 109, 111,
+						112, 113, 114, 115, 117, 118, 119, 121, 123, 125, 127, 129, 130, 131, 132, 133, 135,
+						136, 137, 139, 141, 143, 145, 147, 149, 151, 152, 153, 155, 156, 157, 159
+					]
+				}
+			},
+			"wagerRejected": true,
+			"wagerBalance": 3.000701,
+			"valScore": 0.4375,
+			"valDelta": 0.125
+		},
+		{
+			"round": 2,
+			"accepted": false,
+			"reason": "wager",
+			"sliceName": "S_2",
+			"promptCount": 20,
+			"sampled": 70,
+			"admitted": 15,
+			"admittedVerdict": 15,
+			"admittedReword": 0,
+			"totalTrainRows": 255,
+			"refitTrainMs": 92699,
+			"peakVramBytes": 154140672,
+			"meanStepMs": 1923.163,
+			"flips": {
+				"total": 160,
+				"kept": 0,
+				"negative": 80,
+				"positive": 80,
+				"wrong": 0,
+				"changed": 160,
+				"rate": 0.5,
+				"bound": 0.5644757030198607,
+				"indexes": {
+					"kept": [],
+					"negative": [
+						0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44,
+						46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88,
+						90, 92, 94, 96, 98, 100, 102, 104, 106, 108, 110, 112, 114, 116, 118, 120, 122, 124,
+						126, 128, 130, 132, 134, 136, 138, 140, 142, 144, 146, 148, 150, 152, 154, 156, 158
+					],
+					"positive": [
+						1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 43, 45,
+						47, 49, 51, 53, 55, 57, 59, 61, 63, 65, 67, 69, 71, 73, 75, 77, 79, 81, 83, 85, 87, 89,
+						91, 93, 95, 97, 99, 101, 103, 105, 107, 109, 111, 113, 115, 117, 119, 121, 123, 125,
+						127, 129, 131, 133, 135, 137, 139, 141, 143, 145, 147, 149, 151, 153, 155, 157, 159
+					],
+					"wrong": [],
+					"changed": [
+						0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+						24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
+						46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67,
+						68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
+						90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108,
+						109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125,
+						126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
+						143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159
+					]
+				}
+			},
+			"wagerRejected": true,
+			"wagerBalance": 4.237561,
+			"valScore": 0.25,
+			"valDelta": -0.0625
+		}
+	],
+	"plantedControls": [
+		{
+			"name": "wager-flips-rejection",
+			"passed": true,
+			"observedCode": null,
+			"observedReason": "wager",
+			"promotions": 0,
+			"retainedInitialModel": true,
+			"detail": "25 negative keep-set flips triggered wager rejection (wagerRejected=true)."
+		},
+		{
+			"name": "binding-mismatch-refusal",
+			"passed": true,
+			"observedCode": "BINDING",
+			"observedReason": null,
+			"promotions": 0,
+			"retainedInitialModel": true,
+			"detail": "Unpinned fit base refused with InferError code BINDING."
+		},
+		{
+			"name": "empty-batch-stop",
+			"passed": true,
+			"observedCode": null,
+			"observedReason": "empty",
+			"promotions": 0,
+			"retainedInitialModel": true,
+			"detail": "All candidates refused by checker; round recorded reason=empty admitted=0."
+		}
+	]
+}

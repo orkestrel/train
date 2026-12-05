@@ -1,0 +1,65 @@
+{
+	"version": 1,
+	"seed": 20261206,
+	"date": "2026-12-05",
+	"licence": "MIT",
+	"generator": "orkestrel-train-deterministic-register-v1",
+	"domains": {
+		"train": ["logistics", "facilities", "inventory", "procurement"],
+		"sealed": ["treasury", "payroll", "customs", "warranty"]
+	},
+	"counts": {
+		"trainRows": 490,
+		"sealedRows": 280,
+		"sealedCorrections": 68,
+		"sealedHardNegatives": 64,
+		"trainByCategory": {
+			"fact": 70,
+			"rule": 70,
+			"correction": 70,
+			"request": 70,
+			"opinion": 70,
+			"chatter": 70,
+			"distractor": 70
+		},
+		"sealedByCategory": {
+			"fact": 72,
+			"rule": 26,
+			"correction": 68,
+			"request": 34,
+			"opinion": 28,
+			"chatter": 26,
+			"distractor": 26
+		},
+		"hardNegativesByArchetype": {
+			"none": 216,
+			"confirmation": 16,
+			"receipt": 16,
+			"authorization": 16,
+			"instruction": 16
+		}
+	},
+	"artifacts": {
+		"register-train.jsonl": {
+			"bytes": 248599,
+			"lines": 490,
+			"sha256": "2195e6084c38670a127162f2802310110cd41b3441eadf553c2664881c687f2f"
+		},
+		"register-train.provenance.ndjson": {
+			"bytes": 119940,
+			"lines": 490,
+			"sha256": "340a4bed76cea89a11a4ce9dd4e1f885988e7cbbb896f7307b04d152191c6e60"
+		},
+		"register-sealed.jsonl": {
+			"bytes": 140192,
+			"lines": 280,
+			"sha256": "42b88774cef08922b11ff61d492240a294755e2a211d3d191d944c3130d9148a"
+		},
+		"register-sealed.provenance.ndjson": {
+			"bytes": 68490,
+			"lines": 280,
+			"sha256": "06b90f709ca7919d2dd854ae8f2eea2e43c8a85151251b56cee1801e336782e1"
+		}
+	},
+	"digest": "526b61dd1d9feb4e22610f0dd4125543d27a4674b4bff28fe9843421ecfb4276"
+}

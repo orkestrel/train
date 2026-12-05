@@ -16,6 +16,7 @@ import type {
 } from '@src/core'
 import type { Browser, Page } from 'playwright'
 import type { ViteDevServer } from 'vite'
+import type { StudyPromptSpec, StudyRecordRow } from '../../../studies/records/index.ts'
 import { isArray, isNumber, isRecord, isString, parseJSON } from '@orkestrel/contract'
 import {
 	Adapter,
@@ -68,7 +69,6 @@ import { dirname, join } from 'node:path'
 import { chromium } from 'playwright'
 import { createServer as createViteServer } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { StudyPromptSpec, StudyRecordRow } from '../../../studies/records/index.ts'
 import { resolveBrowser, resolvePinnedBrowser } from '../../../configs/browsers.js'
 import {
 	computeStudyWordOverlap,
@@ -78,7 +78,6 @@ import {
 	parseStudyVerdictOutput,
 	readStudySealedFiles,
 	readStudySealManifest,
-	roundStudyMetric,
 	selectStudyHeadroomSlice,
 	STUDY_RECORDS_KEEP_BOUND_CAP,
 	STUDY_RECORDS_KEEP_FLOOR,
@@ -87,6 +86,7 @@ import {
 	STUDY_RECORDS_VERDICT_MAX_TOKENS,
 	verifyStudySeal,
 } from '../../../studies/records/index.ts'
+import { roundStudyMetric } from '../../../studies/shared/index.ts'
 import { srcBrowser } from '../../../vite.config.js'
 import { computeCosine, viewBytes } from '../../setup.js'
 import { createThreadBackwardHandle } from '../../setupServer.js'
@@ -1525,11 +1525,11 @@ describe('sealed fine-tuning pipeline and four-runtime interop', () => {
 				expect(base.loss - adapted.loss).toBeGreaterThan(0)
 
 				// calibrateAdapter with an anytime wager over the CPU backbone.
-				const targetLabels = new Map(
-					spans.map(
-						(span, index) =>
-							[span.tokens[span.prompt] ?? -1, requireValue(tuneRecords[index]).label] as const,
-					),
+				const targetLabels = new Map<number, string>(
+					spans.map((span, index) => [
+						span.tokens[span.prompt] ?? -1,
+						requireValue(tuneRecords[index]).label,
+					]),
 				)
 				const calibrated = await calibrateAdapter({
 					adapter,

@@ -2,34 +2,6 @@ import type { RandomFunction } from '@orkestrel/contract'
 import type { BackboneInterface } from '@orkestrel/infer'
 import type { Subject } from '@orkestrel/reason'
 import type { RowProvenance } from '@orkestrel/train'
-import { parseJSON, seededRandom } from '@orkestrel/contract'
-import { createNarrator, renderAccount, renderSubject } from '@orkestrel/interpret'
-import {
-	createAtom,
-	createLogicalDefinition,
-	createLogicalReasoner,
-	createRule,
-} from '@orkestrel/reason'
-import { checkRowProvenance } from '@orkestrel/train'
-import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import {
-	STUDY_RECORDS_BASE_PROMPTS,
-	STUDY_RECORDS_DATE,
-	STUDY_RECORDS_DOMAINS,
-	STUDY_RECORDS_GENERATOR,
-	STUDY_RECORDS_KEEP_DOMAINS,
-	STUDY_RECORDS_LICENCE,
-	STUDY_RECORDS_REWORD_MAX_TOKENS,
-	STUDY_RECORDS_REWORD_SLICE_PER_DOMAIN,
-	STUDY_RECORDS_SEED,
-	STUDY_RECORDS_TASKS,
-	STUDY_RECORDS_TEST_DOMAINS,
-	STUDY_RECORDS_TRAIN_DOMAINS,
-	STUDY_RECORDS_VERDICT_MAX_TOKENS,
-	STUDY_RECORDS_VERDICT_SLICE_PER_DOMAIN,
-} from './constants.ts'
 import type {
 	StudyAccuracyBucket,
 	StudyDomainCount,
@@ -49,37 +21,39 @@ import type {
 	StudySealManifest,
 	StudyVerdictSample,
 } from './types.ts'
+import { parseJSON, seededRandom } from '@orkestrel/contract'
+import { createNarrator, renderAccount, renderSubject } from '@orkestrel/interpret'
+import {
+	createAtom,
+	createLogicalDefinition,
+	createLogicalReasoner,
+	createRule,
+} from '@orkestrel/reason'
+import { checkRowProvenance } from '@orkestrel/train'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+	computeStudyBytesSHA256,
+	computeStudyTextSHA256,
+	roundStudyMetric,
+} from '../shared/helpers.ts'
+import {
+	STUDY_RECORDS_BASE_PROMPTS,
+	STUDY_RECORDS_DATE,
+	STUDY_RECORDS_DOMAINS,
+	STUDY_RECORDS_GENERATOR,
+	STUDY_RECORDS_KEEP_DOMAINS,
+	STUDY_RECORDS_LICENCE,
+	STUDY_RECORDS_REWORD_MAX_TOKENS,
+	STUDY_RECORDS_REWORD_SLICE_PER_DOMAIN,
+	STUDY_RECORDS_SEED,
+	STUDY_RECORDS_TASKS,
+	STUDY_RECORDS_TEST_DOMAINS,
+	STUDY_RECORDS_TRAIN_DOMAINS,
+	STUDY_RECORDS_VERDICT_MAX_TOKENS,
+	STUDY_RECORDS_VERDICT_SLICE_PER_DOMAIN,
+} from './constants.ts'
 import { isStudyHeadroomReport, isStudySealManifest } from './validators.ts'
-
-/**
- * Computes the lowercase 64-character SHA-256 hex digest of UTF-8 text.
- *
- * @param text - UTF-8 text to hash
- * @returns Lowercase SHA-256 hex digest
- */
-export function computeStudyTextSHA256(text: string): string {
-	return createHash('sha256').update(text, 'utf8').digest('hex')
-}
-
-/**
- * Computes the lowercase 64-character SHA-256 hex digest of raw bytes.
- *
- * @param bytes - Byte sequence to hash
- * @returns Lowercase SHA-256 hex digest
- */
-export function computeStudyBytesSHA256(bytes: Uint8Array): string {
-	return createHash('sha256').update(bytes).digest('hex')
-}
-
-/**
- * Rounds a finite floating-point metric to six decimal places.
- *
- * @param value - Finite metric to round
- * @returns Metric rounded to 6 decimal places
- */
-export function roundStudyMetric(value: number): number {
-	return Math.round(value * 1_000_000) / 1_000_000
-}
 
 /**
  * Builds the five canonical domain specifications (`berth`, `loan`, `lease`, `shipment`, `permit`)
@@ -1122,28 +1096,6 @@ export function readStudySealedFiles(
 }
 
 /**
- * Scans UTF-8 text for any case-insensitive occurrence of hosted-model provenance markers.
- *
- * @param text - Text to scan
- * @returns List of matched hosted-model markers (empty when clean)
- */
-export function findStudyHostedMarkers(text: string): readonly string[] {
-	const lower = text.toLowerCase()
-	const markers: readonly string[] = [
-		'anthropic',
-		'openai',
-		'google',
-		'xai',
-		'claude',
-		'chatgpt',
-		'gpt-',
-		'gemini',
-		'grok',
-	]
-	return markers.filter((marker) => lower.includes(marker))
-}
-
-/**
  * Collects all `.ts` files beneath `directory` and scans them for imports of forbidden
  * consumer-side packages (`@orkestrel/reason`, `@orkestrel/interpret`, `@orkestrel/qualifier`,
  * `@orkestrel/rater`, `@orkestrel/study`).
@@ -1204,8 +1156,10 @@ export async function verifyStudyHeadroomSpotCheck(
 		)
 	}
 	const allRows = STUDY_RECORDS_DOMAINS.flatMap((domain) => bundle.rowsByDomain[domain])
-	const rowById = new Map(allRows.map((row) => [row.id, row] as const))
-	const promptById = new Map(bundle.prompts.map((entry) => [entry.id, entry] as const))
+	const rowById = new Map<string, StudyRecordRow>(allRows.map((row) => [row.id, row]))
+	const promptById = new Map<string, StudyPromptSpec>(
+		bundle.prompts.map((entry) => [entry.id, entry]),
+	)
 
 	for (const id of ['berth-001-verdict', 'permit-001-verdict']) {
 		const row = rowById.get(id)

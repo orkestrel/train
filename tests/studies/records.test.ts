@@ -14,7 +14,6 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-	findStudyHostedMarkers,
 	generateStudyRecordsBundle,
 	readStudyHeadroomReport,
 	readStudySealedFiles,
@@ -31,6 +30,7 @@ import {
 	verifyStudyHeadroomSpotCheck,
 	verifyStudySeal,
 } from '../../studies/records/index.ts'
+import { findStudyHostedMarkers } from '../../studies/shared/index.ts'
 import { OLLAMA_QWEN35_PATH, OLLAMA_SMOLLM2_PATH, TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
 
 const RECORDS_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/records')

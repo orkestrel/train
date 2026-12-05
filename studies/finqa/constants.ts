@@ -1,0 +1,138 @@
+import type { JudgeQuestion } from '@orkestrel/agent'
+import type { StudyLoRASpec } from '../shared/index.ts'
+import type { FinQAArmName, FinQACorruptionKind } from './types.ts'
+import { STUDY_QWEN35_LORA_TARGETS } from '../shared/index.ts'
+
+/** Holds the authoritative raw FinQA dataset download URLs (`CC BY 4.0`). */
+export const FINQA_SOURCE_URLS: Readonly<Record<'train.json' | 'dev.json', string>> = Object.freeze(
+	{
+		'train.json': 'https://raw.githubusercontent.com/czyssrs/FinQA/main/dataset/train.json',
+		'dev.json': 'https://raw.githubusercontent.com/czyssrs/FinQA/main/dataset/dev.json',
+	},
+)
+
+/** Holds the verified dataset licence identifier recorded on every FinQA row. */
+export const FINQA_LICENCE = 'CC-BY-4.0'
+
+/** Enforces consumer-owned attribution-compatible licences admitted in Stage 1 (`Absorb`). */
+export const FINQA_LICENCE_ALLOWLIST: readonly string[] = Object.freeze([
+	'CC-BY-4.0',
+	'MIT',
+	'Apache-2.0',
+])
+
+/** Identifies the non-hosted outside-data generator pipeline in row provenance records. */
+export const FINQA_GENERATOR = 'finqa-expert-human+orkestrel-reason-interpret-v1'
+
+/** Identifies the verified external dataset source name in provenance records. */
+export const FINQA_SOURCE_NAME = 'finqa-ibm-research-cc-by-4.0'
+
+/** Holds the deterministic date stamped on FinQA manifests and provenance ledgers. */
+export const FINQA_DATE = '2026-12-05'
+
+/** Holds the deterministic seed governing company hold-out splits, perturbations, and LoRA steps. */
+export const FINQA_SEAL_SEED = 20261205
+
+/** Holds the target share of whole unseen companies assigned to the sealed evaluation set. */
+export const FINQA_HOLD_COMPANY_SHARE = 0.2
+
+/** Holds the target share of non-sealed companies assigned exclusively to readout calibration. */
+export const FINQA_CAL_COMPANY_SHARE = 0.2
+
+/** Holds the exact balanced count of disjoint calibration verify rows (`20` consistent + `20` discrepant). */
+export const FINQA_CAL_TARGET_ROWS = 40
+
+/** Holds the maximum verification training rows sampled per arm so solo WebGPU fits stay balanced and fast. */
+export const FINQA_TRAIN_CAP_ROWS = 320
+
+/** Holds the exact number of generative `finqa-calc` rows included per training arm. */
+export const FINQA_TRAIN_CALC_ROWS = 64
+
+/** Holds the exact number of sealed unseen-company verification rows scored across all arms. */
+export const FINQA_SEALED_TARGET_ROWS = 200
+
+/** Holds the number of sealed unseen-company rows evaluated on generative `finqa-calc`. */
+export const FINQA_SEALED_CALC_ROWS = 24
+
+/** Holds the WebGPU sequence token limit allocated for FinQA training and `InferJudge` scoring. */
+export const FINQA_SEQUENCE_LIMIT = 384
+
+/** Holds the relative numeric agreement tolerance for `@orkestrel/reason` Stage 3 verification. */
+export const FINQA_NUMERIC_REL_TOL = 1e-3
+
+/** Holds the absolute numeric agreement tolerance for `@orkestrel/reason` Stage 3 verification. */
+export const FINQA_NUMERIC_ABS_TOL = 1e-4
+
+/** Holds the fixed dataset source filenames consumed in Stage 1 (`Absorb`). */
+export const FINQA_RAW_DATASET_FILES: ReadonlyArray<'train.json' | 'dev.json'> = Object.freeze([
+	'train.json',
+	'dev.json',
+])
+
+/** Lists the four FinQA study evaluation arms in canonical order. */
+export const FINQA_ALL_ARM_NAMES: readonly FinQAArmName[] = Object.freeze([
+	'base',
+	'clean',
+	'raw',
+	'shuffled',
+])
+
+/** Lists the deterministic numeric/claim corruption strategies applied to discrepant verify rows. */
+export const FINQA_CORRUPTION_ORDER: readonly FinQACorruptionKind[] = Object.freeze([
+	'sign',
+	'swap',
+	'scale100',
+	'wrongCell',
+])
+
+/** Lists the binary symbolic arithmetic step operations supported in Stage 3 (`Map`). */
+export const FINQA_ALLOWED_SYMBOLIC_OPS: readonly string[] = Object.freeze([
+	'add',
+	'minus',
+	'subtract',
+	'multiply',
+	'divide',
+	'exp',
+])
+
+/** Lists the table-row aggregation step operations supported in Stage 3 (`Map`). */
+export const FINQA_AGGREGATION_OPS: readonly string[] = Object.freeze([
+	'average',
+	'sum',
+	'max',
+	'min',
+])
+
+/** Holds the exact 2-way `JudgeQuestion` shared across `train #6` and `infer #25(c)`. */
+export const FINQA_VERIFY_QUESTION: JudgeQuestion = Object.freeze({
+	form: 'choice',
+	instructions:
+		'Does the candidate financial calculation and answer match the filing evidence and question?',
+	criteria: Object.freeze({
+		consistent: 'The candidate calculation and final figure match the filing evidence and rules.',
+		discrepant:
+			'The candidate calculation or final figure contradicts the filing evidence or arithmetic.',
+	}),
+})
+
+/** Holds the rank-8 Qwen3.5 LoRA adapter configuration used uniformly for clean, raw, and shuffled arms. */
+export const FINQA_LORA_SPEC: StudyLoRASpec = Object.freeze({
+	rank: 8,
+	alpha: 16,
+	targets: STUDY_QWEN35_LORA_TARGETS,
+	optimizer: Object.freeze({
+		rate: 2e-4,
+		warmup: 6,
+		schedule: 'cosine',
+		clip: 1,
+		decay: 0.01,
+	}),
+	loop: Object.freeze({
+		epochs: 1,
+		batch: 2,
+		steps: 64,
+		segment: 64,
+		limit: FINQA_SEQUENCE_LIMIT,
+		seed: FINQA_SEAL_SEED,
+	}),
+})

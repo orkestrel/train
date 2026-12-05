@@ -1,0 +1,317 @@
+import type { JudgeInterface, JudgeQuestion } from '@orkestrel/agent'
+import type { AdapterTarget, Digest, HeadRecord, SectionFormat } from '@orkestrel/infer'
+import type { FinetuneRow, TrainerLabel, TrainerRow, TrainerSelection } from '@orkestrel/train'
+
+/** Names one of the two study base models evaluated in `studies/`. */
+export type StudyModelKey = 'smollm2' | 'qwen35'
+
+/** Configures shared LoRA adapter architecture and optimization hyperparameters across studies. */
+export interface StudyLoRASpec {
+	readonly rank: number
+	readonly alpha: number
+	readonly targets: readonly AdapterTarget[]
+	readonly optimizer: StudyWebGpuFinetuneRequest['optimizer']
+	readonly loop: StudyWebGpuFinetuneRequest['loop']
+}
+
+/** Configures a WebGPU adapter or section fine-tuning request dispatched to Chromium. */
+export interface StudyWebGpuFinetuneRequest {
+	/** Selects the base GGUF model key. */
+	readonly modelKey: StudyModelKey
+	/** Selects adapter or section retraining mode. */
+	readonly mode: 'adapter' | 'section'
+	/** Holds admitted fine-tuning rows with verified provenance. */
+	readonly rows: readonly FinetuneRow[]
+	/** Configures LoRA rank, alpha, and projection targets when `mode === 'adapter'`. */
+	readonly adapter?: {
+		readonly rank: number
+		readonly alpha: number
+		readonly targets: readonly AdapterTarget[]
+	}
+	/** Configures LISA or static block retraining when `mode === 'section'`. */
+	readonly section?: {
+		readonly blocks?: number
+		readonly interval?: number
+		readonly layers?: readonly number[]
+		readonly targets: readonly AdapterTarget[]
+		readonly norms: boolean
+		readonly format: SectionFormat
+	}
+	/** Configures AdamW optimization hyperparameters. */
+	readonly optimizer: {
+		readonly rate: number
+		readonly warmup: number
+		readonly schedule: 'cosine' | 'constant'
+		readonly clip: number
+		readonly decay: number
+	}
+	/** Configures batching, step budget, sequence limit, and held-fold slicing. */
+	readonly loop: {
+		readonly epochs: number
+		readonly batch: number
+		readonly steps: number
+		readonly segment: number
+		readonly limit: number
+		readonly seed: number
+		readonly folds?: number
+		readonly fold?: number
+	}
+}
+
+/** Carries the exported artifact handle, base digest, serialized GGUF bytes, and loss summary from WebGPU training. */
+export interface StudyWebGpuFinetuneResult {
+	/** Holds the pinned base GGUF SHA-256 digest returned by the fitter. */
+	readonly base: Digest
+	/** Holds the in-browser artifact identifier registered for subsequent inference. */
+	readonly handle: string
+	/** Holds the exported GGUF v3 adapter or section patch bytes. */
+	readonly bytes: Uint8Array<ArrayBuffer>
+	/** Holds the wall-clock duration of `Finetuner.execute` in milliseconds. */
+	readonly trainMs: number
+	/** Holds the peak WebGPU VRAM allocation delta measured during training when available. */
+	readonly peakVramBytes: number | null
+	/** Holds mean step wall-clock duration in milliseconds from `Finetuner` lifecycle telemetry. */
+	readonly meanStepMs: number | null
+	/** Holds mean backward accumulate duration in milliseconds from `Finetuner` telemetry. */
+	readonly meanAccumulateMs: number | null
+	/** Holds the initial step training loss. */
+	readonly firstLoss: number
+	/** Holds the final step training loss. */
+	readonly lastLoss: number
+	/** Holds the held fold row indexes excluded from optimization. */
+	readonly held: readonly number[]
+}
+
+/** Carries one state/question pair scored through `createInferJudge({ backbone, readout: true })`. */
+export interface StudyWebGpuJudgeItem {
+	/** Holds the caller-assigned row identifier. */
+	readonly id: string
+	/** Holds the state text supplied to `JudgeInterface.ask`. */
+	readonly state: string
+	/** Holds the `@orkestrel/agent` decision question answered over constrained log-likelihood. */
+	readonly question: JudgeQuestion
+}
+
+/** Configures a batch of WebGPU `InferJudge(readout: true)` evaluations. */
+export interface StudyWebGpuJudgeRequest {
+	/** Selects the base GGUF model key. */
+	readonly modelKey: StudyModelKey
+	/** Holds an optional registered adapter handle bound before scoring. */
+	readonly handle?: string
+	/** Holds an optional scale multiplier applied to the registered adapter. */
+	readonly scale?: number
+	/** Holds the maximum sequence length allocated on the WebGPU forward engine. */
+	readonly limit: number
+	/** Holds whether strict deterministic arithmetic is enabled (`false` uses fast WebGPU kernels). */
+	readonly strict?: boolean
+	/** Holds the state/question pairs to score sequentially. */
+	readonly items: readonly StudyWebGpuJudgeItem[]
+}
+
+/** Carries one item's calibrated `InferJudge` choice distribution and latency. */
+export interface StudyWebGpuJudgeEntry {
+	/** Holds the item identifier matching `StudyWebGpuJudgeItem.id`. */
+	readonly id: string
+	/** Holds the candidate key holding the highest probability. */
+	readonly winner: string
+	/** Holds the exact per-key normalized probability map emitted by `InferJudge`. */
+	readonly probabilities: Readonly<Record<string, number>>
+	/** Holds the wall-clock duration of this item's `ask` call in milliseconds. */
+	readonly ms: number
+}
+
+/** Carries all per-item readout results and aggregate timing from a WebGPU `InferJudge` batch. */
+export interface StudyWebGpuJudgeOutcome {
+	/** Holds the base GGUF digest reported by the loaded backbone. */
+	readonly base: Digest
+	/** Holds aggregate wall-clock milliseconds for the batch. */
+	readonly totalMs: number
+	/** Holds per-item distributions in request order. */
+	readonly items: readonly StudyWebGpuJudgeEntry[]
+}
+
+/** Carries one prompt and optional sampling configuration for WebGPU text generation. */
+export interface StudyWebGpuGenerateItem {
+	/** Holds the caller-assigned row identifier. */
+	readonly id: string
+	/** Holds the prompt text encoded by the model's tokenizer. */
+	readonly prompt: string
+	/** Holds the maximum token budget generated for this prompt. */
+	readonly maxTokens: number
+	/** Holds the sampling temperature (`0` selects greedy `advance`). */
+	readonly temperature?: number
+	/** Holds optional `topK` cut when `temperature > 0`. */
+	readonly topK?: number
+	/** Holds optional deterministic seed when `temperature > 0`. */
+	readonly seed?: number
+	/** Holds an optional early-stop pattern tested on decoded output text. */
+	readonly stopPattern?: string
+}
+
+/** Configures a batch of WebGPU generation calls. */
+export interface StudyWebGpuGenerateRequest {
+	/** Selects the base GGUF model key. */
+	readonly modelKey: StudyModelKey
+	/** Holds an optional registered adapter or section handle. */
+	readonly handle?: string
+	/** Holds an optional adapter scale override. */
+	readonly scale?: number
+	/** Holds the maximum sequence length allocated on the WebGPU forward engine. */
+	readonly limit: number
+	/** Holds whether strict deterministic arithmetic is enabled. */
+	readonly strict?: boolean
+	/** Holds prompts to generate sequentially. */
+	readonly items: readonly StudyWebGpuGenerateItem[]
+}
+
+/** Carries one generated completion string and timing reading. */
+export interface StudyWebGpuGenerateEntry {
+	/** Holds the request item identifier. */
+	readonly id: string
+	/** Holds the decoded generated completion text. */
+	readonly text: string
+	/** Holds the count of emitted tokens. */
+	readonly tokens: number
+	/** Holds the wall-clock duration of generation in milliseconds. */
+	readonly ms: number
+}
+
+/** Carries aggregate and per-prompt WebGPU generation outcomes. */
+export interface StudyWebGpuGenerateOutcome {
+	/** Holds the base GGUF digest reported by the loaded backbone. */
+	readonly base: Digest
+	/** Holds aggregate wall-clock duration in milliseconds. */
+	readonly totalMs: number
+	/** Holds generated completions in request order. */
+	readonly items: readonly StudyWebGpuGenerateEntry[]
+}
+
+/** Configures batch embedding extraction on WebGPU, optionally under a registered adapter. */
+export interface StudyWebGpuEmbedRequest {
+	/** Selects the base GGUF model key. */
+	readonly modelKey: StudyModelKey
+	/** Holds the transformer layer depth passed to `backbone.embed`. */
+	readonly depth: number
+	/** Holds the maximum sequence length allocated on the WebGPU forward engine. */
+	readonly limit: number
+	/** Holds an optional registered adapter handle applied before embedding. */
+	readonly handle?: string
+	/** Holds the state texts embedded in input order. */
+	readonly states: readonly string[]
+}
+
+/** Carries WebGPU pooled state embeddings and aggregate latency. */
+export interface StudyWebGpuEmbedOutcome {
+	/** Holds the base GGUF digest reported by the loaded backbone. */
+	readonly base: Digest
+	/** Holds aggregate embedding duration in milliseconds. */
+	readonly totalMs: number
+	/** Holds one normalized pooled embedding vector per input state. */
+	readonly features: readonly Float32Array[]
+}
+
+/** Configures frozen-feature `Trainer` head fitting on the active WebGPU backbone. */
+export interface StudyWebGpuTrainHeadRequest {
+	/** Selects the base GGUF model key. */
+	readonly modelKey: StudyModelKey
+	/** Holds the transformer layer depth passed to `backbone.embed`. */
+	readonly depth: number
+	/** Holds the maximum sequence length allocated on the WebGPU forward engine. */
+	readonly limit: number
+	/** Holds the head classification question. */
+	readonly question: JudgeQuestion
+	/** Holds the optional binary target label for noul heads. */
+	readonly target?: string
+	/** Holds the stratified fold count (`>= 3`). */
+	readonly folds?: number
+	/** Holds the repeat count (`>= 1`). */
+	readonly repeats?: number
+	/** Holds the deterministic CV split seed. */
+	readonly seed?: number
+	/** Holds candidate L2 regularization strengths evaluated inside CV. */
+	readonly penalties?: readonly number[]
+	/** Holds an optional registered adapter handle applied before embedding. */
+	readonly handle?: string
+	/** Holds an optional adapter scale override. */
+	readonly scale?: number
+	/** Holds the labeled training rows. */
+	readonly rows: readonly TrainerRow[]
+}
+
+/** Carries serialized head GGUF bytes and CV metadata returned by `Trainer.execute`. */
+export interface StudyWebGpuTrainHeadResult {
+	/** Holds the base GGUF digest reported by the loaded backbone. */
+	readonly base: Digest
+	/** Holds the serialized `HeadGGUF` bytes consumable by `createHead`. */
+	readonly bytes: Uint8Array<ArrayBuffer>
+	/** Holds the embedded `orkestrel.*` head metadata record. */
+	readonly record: HeadRecord
+	/** Holds per-label CV AUC and operating table summaries. */
+	readonly labels: readonly TrainerLabel[]
+	/** Holds CV penalty selection readings when multiple penalties were scanned. */
+	readonly selection: readonly TrainerSelection[]
+	/** Holds held calibration split indexes excluded from fitting. */
+	readonly held: readonly number[]
+	/** Holds total training wall-clock duration in milliseconds. */
+	readonly trainMs: number
+}
+
+/** Configures batch scoring of a serialized GGUF `Head` over WebGPU `InferJudge`. */
+export interface StudyWebGpuEvalHeadRequest {
+	/** Selects the base GGUF model key. */
+	readonly modelKey: StudyModelKey
+	/** Holds the maximum sequence length allocated on the WebGPU forward engine. */
+	readonly limit: number
+	/** Holds serialized `HeadGGUF` bytes loaded through `createHead`. */
+	readonly headBytes: Uint8Array<ArrayBuffer>
+	/** Holds an optional registered adapter handle bound before scoring. */
+	readonly handle?: string
+	/** Holds an optional adapter scale override. */
+	readonly scale?: number
+	/** Holds whether strict deterministic arithmetic is enabled. */
+	readonly strict?: boolean
+	/** Holds items scored through `createInferJudge({ backbone, heads: [head] })`. */
+	readonly items: readonly StudyWebGpuJudgeItem[]
+}
+
+/** Exposes a persistent headless Chromium WebGPU study session for training, inference, and readout. */
+export interface StudyWebGpuSession {
+	/** Runs one `Finetuner` adapter or section fit and registers the artifact in-page. */
+	readonly finetune: (request: StudyWebGpuFinetuneRequest) => Promise<StudyWebGpuFinetuneResult>
+	/** Registers externally built adapter GGUF bytes in-page and returns its handle. */
+	readonly registerAdapter: (bytes: Uint8Array<ArrayBuffer>) => Promise<string>
+	/** Fits and calibrates a decision head over WebGPU backbone embeddings. */
+	readonly trainHead: (request: StudyWebGpuTrainHeadRequest) => Promise<StudyWebGpuTrainHeadResult>
+	/** Evaluates a fitted decision head on WebGPU through `createHead` and `InferJudge`. */
+	readonly evalHead: (request: StudyWebGpuEvalHeadRequest) => Promise<StudyWebGpuJudgeOutcome>
+	/** Scores decision questions through `createInferJudge({ backbone, readout: true })`. */
+	readonly judgeReadout: (request: StudyWebGpuJudgeRequest) => Promise<StudyWebGpuJudgeOutcome>
+	/** Generates completions greedily or through seeded sampling on WebGPU. */
+	readonly generate: (request: StudyWebGpuGenerateRequest) => Promise<StudyWebGpuGenerateOutcome>
+	/** Extracts pooled embeddings on WebGPU, optionally through a registered adapter. */
+	readonly embed: (request: StudyWebGpuEmbedRequest) => Promise<StudyWebGpuEmbedOutcome>
+	/** Releases loaded WebGPU models and in-page artifact handles. */
+	readonly clear: () => Promise<void>
+	/** Shuts down Chromium, the local Vite server, and the GGUF file server. */
+	readonly destroy: () => Promise<void>
+}
+
+/** Exposes an isolated CPU-only `ollama.exe` daemon serving `tev1:0.8b` over `/v1/systemone`. */
+export interface StudySystemOneDaemon {
+	/** Holds the dedicated loopback origin (`http://127.0.0.1:<port>`, never `11434`). */
+	readonly origin: string
+	/** Holds the temporary `OLLAMA_MODELS` directory storing the manifest and hard-linked blobs. */
+	readonly modelsDir: string
+	/** Holds the bound `@orkestrel/agent` System One judge targeting `tev1:0.8b`. */
+	readonly judge: JudgeInterface
+	/** Terminates the isolated Ollama process tree and deletes its temporary directory. */
+	readonly destroy: () => Promise<void>
+}
+
+/** Carries proper scoring and confidence calibration metrics for a probabilistic prediction set. */
+export interface StudyCalibrationStats {
+	/** Holds the mean multi-class or binary Brier score (lower is better). */
+	readonly brier: number
+	/** Holds the binned Expected Calibration Error (lower is better). */
+	readonly ece: number
+}

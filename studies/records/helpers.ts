@@ -495,7 +495,11 @@ export function buildStudyDomainRows(
 	if (!validation.valid) {
 		throw new Error(`Invalid logical definition for study domain ${spec.domain}.`)
 	}
-	const narrator = createNarrator({ glossary: spec.glossary })
+	// Preserves the sealed 2026-11-30 (interpret@0.0.32) fact.required wording under interpret@0.0.33+.
+	const narrator = createNarrator({
+		glossary: spec.glossary,
+		lexicon: { frames: { 'fact.required': '{{label}} is {{actual}}' } },
+	})
 	const gaps = narrator.audit([spec.definition])
 	if (gaps.length > 0) {
 		throw new Error(

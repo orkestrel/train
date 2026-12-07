@@ -1,0 +1,50 @@
+{
+	"version": 1,
+	"seed": 20261208,
+	"date": "2026-12-07",
+	"generator": "orkestrel-train-holdout-v1",
+	"domains": {
+		"test": ["freight"],
+		"keep": ["audit"]
+	},
+	"tasks": ["verdict", "reword"],
+	"counts": {
+		"total": 720,
+		"verdicts": 320,
+		"keep": 640,
+		"unseen": 80,
+		"domains": {
+			"audit": {
+				"split": "keep",
+				"total": 640,
+				"verdict": 320,
+				"reword": 320,
+				"met": 320,
+				"unmet": 320,
+				"groups": 320
+			},
+			"freight": {
+				"split": "test",
+				"total": 80,
+				"verdict": 40,
+				"reword": 40,
+				"met": 40,
+				"unmet": 40,
+				"groups": 40
+			}
+		}
+	},
+	"files": {
+		"audit.jsonl": {
+			"bytes": 916118,
+			"lines": 640,
+			"sha256": "e38a57ea092989b47e6fb4751d673e44a2ede5b6c8e50e4fa339b0d5a1c3cdd9"
+		},
+		"freight.jsonl": {
+			"bytes": 104680,
+			"lines": 80,
+			"sha256": "3213cfe69126539ea7804833f5a51b9b870dc56bfc0c7acfc841bf5f1f565924"
+		}
+	},
+	"digest": "3dc258d9bc9f74ff73975d3aa17911990190c5dba5748a5e08992566815f4e7e"
+}

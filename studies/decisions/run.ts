@@ -5,10 +5,11 @@ import {
 	runDecisionEvalAPhase,
 	runDecisionEvalBPhase,
 	runDecisionEvalCPhase,
+	runDecisionRecalibrationPhase,
 	runDecisionSealPhase,
 } from './helpers.ts'
 
-/** Executes `--phase seal`, `eval-a`, `eval-b`, `eval-c`, or `all` for `infer #25`. */
+/** Executes `--phase seal`, `eval-a`, `eval-b`, `eval-c`, `recalibrate`, or `all` for `infer #25`. */
 export async function executeDecisionsCommand(args: readonly string[]): Promise<void> {
 	const phaseIdx = args.indexOf('--phase')
 	const phase = phaseIdx >= 0 ? args[phaseIdx + 1] : 'seal'
@@ -29,15 +30,20 @@ export async function executeDecisionsCommand(args: readonly string[]): Promise<
 		await runDecisionEvalCPhase(studyDir)
 		return
 	}
+	if (phase === 'recalibrate') {
+		await runDecisionRecalibrationPhase(studyDir)
+		return
+	}
 	if (phase === 'all') {
 		await runDecisionSealPhase(studyDir)
 		await runDecisionEvalAPhase(studyDir)
 		await runDecisionEvalBPhase(studyDir)
 		await runDecisionEvalCPhase(studyDir)
+		await runDecisionRecalibrationPhase(studyDir)
 		return
 	}
 	throw new Error(
-		`Unknown decisions phase ${JSON.stringify(phase)}; pass --phase seal, eval-a, eval-b, eval-c, or all.`,
+		`Unknown decisions phase ${JSON.stringify(phase)}; pass --phase seal, eval-a, eval-b, eval-c, recalibrate, or all.`,
 	)
 }
 

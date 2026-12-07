@@ -865,11 +865,7 @@ const PREFERENCE_TODAY_GUARDS = [
 	{ ...PREFERENCE_GUARD_DEFAULT, control: 'unbeaten' },
 ] as const
 
-const PREFERENCE_MATRIX_GUARDS = [
-	...PREFERENCE_TODAY_GUARDS,
-	{ ...PREFERENCE_GUARD_DEFAULT, stack: 'some', orthogonal: 'zero' },
-	{ ...PREFERENCE_GUARD_DEFAULT, stack: 'some', orthogonal: 'some' },
-] as const
+const PREFERENCE_ACTIVE_GUARDS = PREFERENCE_TODAY_GUARDS
 
 const PREFERENCE_RULED_CASES = [
 	{
@@ -943,33 +939,13 @@ const PREFERENCE_RULED_CASES = [
 		observed: { next: 'rejected' },
 	},
 	{
-		label: 'preference-15',
-		subject: { phase: 'sealed', ...PREFERENCE_GUARD_DEFAULT, stack: 'some', orthogonal: 'zero' },
-		observed: { next: 'merged' },
-	},
-	{
-		label: 'preference-16',
-		subject: { phase: 'sealed', ...PREFERENCE_GUARD_DEFAULT, stack: 'some', orthogonal: 'some' },
-		observed: { next: 'rejected' },
-	},
-	{
 		label: 'preference-17',
 		subject: { phase: 'stacked', ...PREFERENCE_GUARD_DEFAULT },
 		observed: { next: 'kept' },
 	},
 	{
-		label: 'preference-18',
-		subject: { phase: 'merged', ...PREFERENCE_GUARD_DEFAULT },
-		observed: { next: 'kept' },
-	},
-	{
 		label: 'preference-19',
 		subject: { phase: 'stacked', ...PREFERENCE_GUARD_DEFAULT, control: 'unbeaten' },
-		observed: { next: 'rejected' },
-	},
-	{
-		label: 'preference-20',
-		subject: { phase: 'merged', ...PREFERENCE_GUARD_DEFAULT, control: 'unbeaten' },
 		observed: { next: 'rejected' },
 	},
 	{
@@ -984,13 +960,7 @@ const PREFERENCE_RULED_CASES = [
 	},
 ] as const
 
-const PREFERENCE_TODAY_CASES = PREFERENCE_RULED_CASES.filter(
-	(entry) =>
-		entry.label !== 'preference-15' &&
-		entry.label !== 'preference-16' &&
-		entry.label !== 'preference-18' &&
-		entry.label !== 'preference-20',
-)
+const PREFERENCE_TODAY_CASES = PREFERENCE_RULED_CASES
 
 describe('src core cleaning and checked self-correction pipeline', () => {
 	it('chains provenance admission, deduplication, overlap scanning, pinned-base Finetuner self-correction, and paired bootstrap end to end', async () => {
@@ -1088,8 +1058,12 @@ describe('src core cleaning and checked self-correction pipeline', () => {
 		expect(scanMatrix(parsed)).toStrictEqual([])
 		expect(scanMatrixConflicts(parsed.rows, 'ruled')).toStrictEqual([])
 		expect(scanMatrixConflicts(parsed.rows, 'today')).toStrictEqual([])
-		expect(collectMatrixOwed([parsed])).toStrictEqual([
-			{ unit: '11', ids: ['preference-15', 'preference-16', 'preference-18', 'preference-20'] },
+		expect(collectMatrixOwed([parsed])).toStrictEqual([])
+		expect(parsed.rows.filter((row) => row.state === 'out').map((row) => row.id)).toStrictEqual([
+			'preference-15',
+			'preference-16',
+			'preference-18',
+			'preference-20',
 		])
 		expect(scanMatrixUnlisted(parsed, 'phase', PREFERENCE_STATES)).toStrictEqual([])
 		expect(scanMatrixUnlisted(parsed, 'rules', ['pass', 'fail'])).toStrictEqual([])
@@ -1116,7 +1090,7 @@ describe('src core cleaning and checked self-correction pipeline', () => {
 				{ phase: 'sealed', ...PREFERENCE_GUARD_DEFAULT, stack: 'some', orthogonal: 'zero' },
 				'ruled',
 			).outcomes,
-		).toStrictEqual({ next: 'merged' })
+		).toStrictEqual({})
 
 		expect(scanMatrixCases(parsed, PREFERENCE_RULED_CASES, 'ruled')).toStrictEqual([])
 		expect(scanMatrixCases(parsed, PREFERENCE_TODAY_CASES, 'today')).toStrictEqual([])
@@ -1124,15 +1098,16 @@ describe('src core cleaning and checked self-correction pipeline', () => {
 		expect(scanMatrixSilent(parsed, todaySubjects, 'next', 'today')).toStrictEqual([])
 		expect(scanMatrixIdle(parsed, ruledSubjects, 'ruled')).toStrictEqual([])
 		expect(scanMatrixIdle(parsed, todaySubjects, 'today')).toStrictEqual([])
+		const activeStates = PREFERENCE_STATES.filter((state) => state !== 'merged')
 		expect(
 			scanMatrixTransitions(parsed, {
 				from: 'phase',
 				to: 'next',
-				states: PREFERENCE_STATES,
+				states: activeStates,
 				events: ['advance'],
 				initial: ['paired'],
 				terminal: ['kept', 'rejected'],
-				guards: PREFERENCE_MATRIX_GUARDS,
+				guards: PREFERENCE_ACTIVE_GUARDS,
 				time: 'ruled',
 			}),
 		).toStrictEqual([])
@@ -1140,7 +1115,7 @@ describe('src core cleaning and checked self-correction pipeline', () => {
 			scanMatrixTransitions(parsed, {
 				from: 'phase',
 				to: 'next',
-				states: PREFERENCE_STATES.filter((state) => state !== 'merged'),
+				states: activeStates,
 				events: ['advance'],
 				initial: ['paired'],
 				terminal: ['kept', 'rejected'],
@@ -1194,11 +1169,11 @@ describe('src core cleaning and checked self-correction pipeline', () => {
 			scanMatrixTransitions(terminalExit, {
 				from: 'phase',
 				to: 'next',
-				states: PREFERENCE_STATES,
+				states: activeStates,
 				events: ['advance'],
 				initial: ['paired'],
 				terminal: ['kept', 'rejected'],
-				guards: PREFERENCE_MATRIX_GUARDS,
+				guards: PREFERENCE_ACTIVE_GUARDS,
 				time: 'ruled',
 			}).some((finding) => finding.detail.includes('terminal state transitions to rejected')),
 		).toBe(true)

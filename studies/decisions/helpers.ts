@@ -1,9 +1,9 @@
 import type { JudgeQuestion, LedgerCategory } from '@orkestrel/agent'
-import type { Digest } from '@orkestrel/infer'
+import type { Digest, HeadWeights } from '@orkestrel/infer'
 import type { FinetuneRow, ProvenanceEntry, RowProvenance, TrainerRow } from '@orkestrel/train'
 import type { FinQAArmMetrics } from '../finqa/index.ts'
-import type { StudyRecordRow } from '../records/index.ts'
-import type { StudyWebGpuJudgeOutcome, StudyWebGpuSession } from '../shared/index.ts'
+import type { StudyRecordLabel, StudyRecordRow } from '../records/index.ts'
+import type { StudyModelKey, StudyWebGpuJudgeOutcome, StudyWebGpuSession } from '../shared/index.ts'
 import type {
 	DecisionDepthCvReading,
 	DecisionDomainContext,
@@ -15,6 +15,9 @@ import type {
 	DecisionEvalCArmMetrics,
 	DecisionEvalCReport,
 	DecisionHardNegativeArchetype,
+	DecisionRecalibrationModelReport,
+	DecisionRecalibrationReport,
+	DecisionRecalibrationSplitMetrics,
 	DecisionRegisterBundle,
 	DecisionRegisterDomain,
 	DecisionRegisterRow,
@@ -29,6 +32,9 @@ import {
 	createInferJudge,
 	createThreadExecutor,
 	MemorySource,
+	readGGUFHeader,
+	readHeadRecord,
+	readHeadWeights,
 } from '@orkestrel/infer'
 import { createFileSource, createNodeThreadHost } from '@orkestrel/infer/server'
 import {
@@ -47,6 +53,12 @@ import {
 	isFinQASealManifest,
 	parseFinQAVerifyJsonl,
 } from '../finqa/index.ts'
+import {
+	generateStudyHoldoutBundle,
+	readStudyHoldoutFiles,
+	readStudyHoldoutSealManifest,
+	verifyStudyHoldoutSeal,
+} from '../holdout/index.ts'
 import {
 	generateStudyRecordsBundle,
 	readStudySealManifest,
@@ -2018,4 +2030,313 @@ export async function runDecisionEvalCPhase(studyDir: string): Promise<DecisionE
 		),
 	)
 	return report
+}
+
+/** Checks element-for-element equality of two `HeadWeights` bundles after `calibrateHead`. */
+export function areDecisionHeadWeightsEqual(left: HeadWeights, right: HeadWeights): boolean {
+	const pairs: ReadonlyArray<readonly [Float32Array, Float32Array]> = [
+		[left.matrix, right.matrix],
+		[left.bias, right.bias],
+		[left.mean, right.mean],
+		[left.scale, right.scale],
+	]
+	return pairs.every(
+		([a, b]) => a.length === b.length && a.every((value, index) => value === b[index]),
+	)
+}
+
+/** Scores binary verdict head predictions over an evaluation split (`permit` or `audit`). */
+export function scoreDecisionVerdictSplit(
+	evalOutcome: StudyWebGpuJudgeOutcome,
+	evalRows: ReadonlyArray<{ readonly label: StudyRecordLabel }>,
+): {
+	readonly accuracy: number
+	readonly auc: number
+	readonly ece: number
+	readonly brier: number
+} {
+	const correct = evalOutcome.items.filter(
+		(item, idx) => item.winner === evalRows[idx]?.label,
+	).length
+	const metProbs = evalOutcome.items.map((item) => item.probabilities['met'] ?? 0)
+	const positives = evalRows.map((row) => row.label === 'met')
+	const calStats = computeStudyCalibrationStats(
+		evalOutcome.items.map((item) => item.probabilities),
+		evalRows.map((row) => row.label),
+	)
+	return {
+		accuracy: roundStudyMetric(correct / Math.max(1, evalRows.length)),
+		auc: roundStudyMetric(computeAUC(metProbs, positives)),
+		ece: calStats.ece,
+		brier: calStats.brier,
+	}
+}
+
+/** Runs live target-domain `calibrateHead` + shuffled control on strictly disjoint slices for one model and domain. */
+export async function evaluateDecisionDomainRecalibration(options: {
+	readonly gpu: StudyWebGpuSession
+	readonly modelKey: StudyModelKey
+	readonly domain: 'permit' | 'audit'
+	readonly headBytes: Uint8Array<ArrayBuffer>
+	readonly calibrationRows: readonly TrainerRow[]
+	readonly evalRows: ReadonlyArray<{
+		readonly id: string
+		readonly state: string
+		readonly label: StudyRecordLabel
+	}>
+	readonly shuffleSeed: number
+}): Promise<DecisionRecalibrationSplitMetrics> {
+	const { gpu, modelKey, domain, headBytes, calibrationRows, evalRows, shuffleSeed } = options
+	const origHeader = readGGUFHeader(headBytes)
+	const origRecord = readHeadRecord(origHeader.metadata)
+	const origWeights = readHeadWeights(headBytes, origHeader, origRecord.labels.length)
+
+	const evalItems = evalRows.map((row) => ({
+		id: row.id,
+		state: row.state,
+		question: DECISION_RECORDS_VERDICT_QUESTION,
+	}))
+	const beforeOutcome = await gpu.evalHead({
+		modelKey,
+		limit: DECISION_SEQUENCE_LIMIT,
+		headBytes,
+		items: evalItems,
+	})
+	const beforeMetrics = scoreDecisionVerdictSplit(beforeOutcome, evalRows)
+
+	const recalibrated = await gpu.calibrateHead({
+		modelKey,
+		limit: DECISION_SEQUENCE_LIMIT,
+		headBytes,
+		question: DECISION_RECORDS_VERDICT_QUESTION,
+		rows: calibrationRows,
+	})
+	const nextHeader = readGGUFHeader(recalibrated.bytes)
+	const nextRecord = readHeadRecord(nextHeader.metadata)
+	const nextWeights = readHeadWeights(recalibrated.bytes, nextHeader, nextRecord.labels.length)
+	const weightsPreserved = areDecisionHeadWeightsEqual(origWeights, nextWeights)
+
+	const afterOutcome = await gpu.evalHead({
+		modelKey,
+		limit: DECISION_SEQUENCE_LIMIT,
+		headBytes: recalibrated.bytes,
+		items: evalItems,
+	})
+	const afterMetrics = scoreDecisionVerdictSplit(afterOutcome, evalRows)
+
+	const rng = seededRandom(shuffleSeed)
+	const shuffledLabels = calibrationRows
+		.map((row) => ({ label: row.label, key: rng() }))
+		.toSorted((left, right) => left.key - right.key)
+		.map((entry) => entry.label)
+	const shuffledRows: readonly TrainerRow[] = calibrationRows.map((row, idx) => ({
+		state: row.state,
+		label: shuffledLabels[idx] ?? row.label,
+		...(row.group === undefined ? {} : { group: row.group }),
+	}))
+	const shuffledCalibrated = await gpu.calibrateHead({
+		modelKey,
+		limit: DECISION_SEQUENCE_LIMIT,
+		headBytes,
+		question: DECISION_RECORDS_VERDICT_QUESTION,
+		rows: shuffledRows,
+	})
+	const shuffledOutcome = await gpu.evalHead({
+		modelKey,
+		limit: DECISION_SEQUENCE_LIMIT,
+		headBytes: shuffledCalibrated.bytes,
+		items: evalItems,
+	})
+	const shuffledMetrics = scoreDecisionVerdictSplit(shuffledOutcome, evalRows)
+
+	return {
+		domain,
+		calibrationRows: calibrationRows.length,
+		evalRows: evalRows.length,
+		beforeCalibration: {
+			temperature: roundStudyMetric(recalibrated.before.temperature),
+			bias: recalibrated.before.bias.map(roundStudyMetric),
+		},
+		afterCalibration: {
+			temperature: roundStudyMetric(recalibrated.calibration.temperature),
+			bias: recalibrated.calibration.bias.map(roundStudyMetric),
+		},
+		beforeAccuracy: beforeMetrics.accuracy,
+		afterAccuracy: afterMetrics.accuracy,
+		beforeEce: beforeMetrics.ece,
+		afterEce: afterMetrics.ece,
+		beforeBrier: beforeMetrics.brier,
+		afterBrier: afterMetrics.brier,
+		aucBefore: beforeMetrics.auc,
+		aucAfter: afterMetrics.auc,
+		shuffledAccuracy: shuffledMetrics.accuracy,
+		shuffledEce: shuffledMetrics.ece,
+		weightsPreserved,
+		calibrateMs: recalibrated.calibrateMs,
+	}
+}
+
+/** Executes `--phase recalibrate`: target-domain `calibrateHead` verification over disjoint `permit` (`32 -> 128`) and `audit` (`40 -> 280`) splits. */
+export async function runDecisionRecalibrationPhase(
+	studyDir: string,
+): Promise<DecisionRecalibrationReport> {
+	const recordsDir = resolve(studyDir, '../records')
+	const recordsSeal = readStudySealManifest(recordsDir)
+	const recordsBundle = generateStudyRecordsBundle(recordsSeal.seed)
+	const permitVerdicts = recordsBundle.rowsByDomain.permit.filter((row) => row.task === 'verdict')
+	const permitCalRows: readonly TrainerRow[] = permitVerdicts.slice(0, 32).map((row) => ({
+		state: row.state,
+		label: row.label,
+		group: row.group,
+	}))
+	const permitEvalRows = permitVerdicts.slice(32)
+
+	const holdoutDir = resolve(studyDir, '../holdout')
+	const holdoutSeal = readStudyHoldoutSealManifest(holdoutDir)
+	const holdoutViolations = verifyStudyHoldoutSeal(
+		holdoutSeal,
+		readStudyHoldoutFiles(holdoutDir, holdoutSeal),
+	)
+	if (holdoutViolations.length > 0) {
+		throw new Error(`Holdout seal check failed: ${holdoutViolations.join(' ')}`)
+	}
+	const holdoutBundle = generateStudyHoldoutBundle(holdoutSeal.seed)
+	const auditVerdicts = holdoutBundle.rows.audit.filter((row) => row.task === 'verdict')
+	const auditCalRows: readonly TrainerRow[] = auditVerdicts.slice(0, 40).map((row) => ({
+		state: row.state,
+		label: row.label,
+		group: row.group,
+	}))
+	const auditEvalRows = auditVerdicts.slice(40)
+
+	const tmpDir = resolve(studyDir, '../../tmp/studies/decisions')
+	const smolHeadPath = join(tmpDir, 'eval-a-smollm2-head.gguf')
+	const qwenHeadPath = join(tmpDir, 'eval-a-qwen35-head.gguf')
+	if (!existsSync(smolHeadPath) || !existsSync(qwenHeadPath)) {
+		throw new Error(
+			'Missing eval-a head GGUFs under tmp/studies/decisions; run --phase eval-a first.',
+		)
+	}
+	const smolHeadBytes = new Uint8Array(readFileSync(smolHeadPath))
+	const qwenHeadBytes = new Uint8Array(readFileSync(qwenHeadPath))
+	const smolDepth = readHeadRecord(readGGUFHeader(smolHeadBytes).metadata).depth
+	const qwenDepth = readHeadRecord(readGGUFHeader(qwenHeadBytes).metadata).depth
+
+	const gpu = await openStudyWebGpuSession()
+	try {
+		const smolPermit = await evaluateDecisionDomainRecalibration({
+			gpu,
+			modelKey: 'smollm2',
+			domain: 'permit',
+			headBytes: smolHeadBytes,
+			calibrationRows: permitCalRows,
+			evalRows: permitEvalRows,
+			shuffleSeed: DECISION_REGISTER_SEED + 701,
+		})
+		const smolAudit = await evaluateDecisionDomainRecalibration({
+			gpu,
+			modelKey: 'smollm2',
+			domain: 'audit',
+			headBytes: smolHeadBytes,
+			calibrationRows: auditCalRows,
+			evalRows: auditEvalRows,
+			shuffleSeed: DECISION_REGISTER_SEED + 702,
+		})
+		const qwenPermit = await evaluateDecisionDomainRecalibration({
+			gpu,
+			modelKey: 'qwen35',
+			domain: 'permit',
+			headBytes: qwenHeadBytes,
+			calibrationRows: permitCalRows,
+			evalRows: permitEvalRows,
+			shuffleSeed: DECISION_REGISTER_SEED + 703,
+		})
+		const qwenAudit = await evaluateDecisionDomainRecalibration({
+			gpu,
+			modelKey: 'qwen35',
+			domain: 'audit',
+			headBytes: qwenHeadBytes,
+			calibrationRows: auditCalRows,
+			evalRows: auditEvalRows,
+			shuffleSeed: DECISION_REGISTER_SEED + 704,
+		})
+
+		const smollm2: DecisionRecalibrationModelReport = {
+			model: 'smollm2:135m-instruct-q8_0',
+			depth: smolDepth,
+			permit: smolPermit,
+			audit: smolAudit,
+		}
+		const qwen35: DecisionRecalibrationModelReport = {
+			model: 'qwen3.5:0.8b',
+			depth: qwenDepth,
+			permit: qwenPermit,
+			audit: qwenAudit,
+		}
+		const recalibration: DecisionRecalibrationReport = {
+			date: '2026-12-07',
+			sealRecordsDigest: recordsSeal.digest,
+			sealHoldoutDigest: holdoutSeal.digest,
+			smollm2,
+			qwen35,
+		}
+		const prev = loadExistingDecisionSuiteReport(studyDir)
+		saveDecisionSuiteReport(studyDir, {
+			...prev,
+			date: '2026-12-07',
+			recalibration,
+		})
+		console.log(
+			JSON.stringify(
+				{
+					phase: 'recalibrate',
+					smollm2: {
+						permit: {
+							beforeAcc: smolPermit.beforeAccuracy,
+							afterAcc: smolPermit.afterAccuracy,
+							beforeEce: smolPermit.beforeEce,
+							afterEce: smolPermit.afterEce,
+							shuffledAcc: smolPermit.shuffledAccuracy,
+							shuffledEce: smolPermit.shuffledEce,
+							weightsPreserved: smolPermit.weightsPreserved,
+						},
+						audit: {
+							beforeAcc: smolAudit.beforeAccuracy,
+							afterAcc: smolAudit.afterAccuracy,
+							beforeEce: smolAudit.beforeEce,
+							afterEce: smolAudit.afterEce,
+							shuffledAcc: smolAudit.shuffledAccuracy,
+							shuffledEce: smolAudit.shuffledEce,
+							weightsPreserved: smolAudit.weightsPreserved,
+						},
+					},
+					qwen35: {
+						permit: {
+							beforeAcc: qwenPermit.beforeAccuracy,
+							afterAcc: qwenPermit.afterAccuracy,
+							beforeEce: qwenPermit.beforeEce,
+							afterEce: qwenPermit.afterEce,
+							shuffledAcc: qwenPermit.shuffledAccuracy,
+							shuffledEce: qwenPermit.shuffledEce,
+							weightsPreserved: qwenPermit.weightsPreserved,
+						},
+						audit: {
+							beforeAcc: qwenAudit.beforeAccuracy,
+							afterAcc: qwenAudit.afterAccuracy,
+							beforeEce: qwenAudit.beforeEce,
+							afterEce: qwenAudit.afterEce,
+							shuffledAcc: qwenAudit.shuffledAccuracy,
+							shuffledEce: qwenAudit.shuffledEce,
+							weightsPreserved: qwenAudit.weightsPreserved,
+						},
+					},
+				},
+				null,
+				2,
+			),
+		)
+		return recalibration
+	} finally {
+		await gpu.destroy()
+	}
 }

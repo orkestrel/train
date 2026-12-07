@@ -25,7 +25,13 @@ Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step
   projection did not remove functional `pvNeg = 1` drift, and `exact-stack` (`F* + simpo@1`) kept
   `0/240` negative flips against `F*` while dropping held-out `pairAgreement` from `31/40` (`0.775`
   standalone `simpo`) to `0/40`; Track B `combineAdapters({ orthogonalize: true })` was not shipped
-  (`preference-15/16/18/20` remain `owed 11` in `tests/fixtures/matrices/preference.md`); Track B ruling (`2026-12-07`) permanently kills weight-space QR (`TB-18a`) and schedules a bounded `2–3 h` joint `F* + P*` composition probe (`TB-18b`) in Track B Wave `B2` (`0/240` objective neg flips and `>= 24/40` preference wins keeps 1-file, otherwise settles on 2 separate adapters and marks `preference-15/16/18/20` `out`).
+  (`preference-15/16/18/20` were `owed 11` in `tests/fixtures/matrices/preference.md`); Track B baseline
+  lock (`2026-12-07`) permanently killed weight-space QR (`TB-18a`), and Wave `B2` completed the bounded
+  `TB-18b` joint `F* + P*` composition scratch probe (weighted stack `W(0.25, 4)` caused `21` permit
+  negative flips against `F*`, joint SFT `J1`/`J2` caused `21`–`25` permit negative flips against `F*`
+  and dropped `shipmentReword` from `1.0` to `0.4`–`0.5`, and shuffled-SFT control `J3` also scored
+  `40/40` pairs), settling `#11` on **2 separate adapters** (`f-star.gguf` + `p-star.gguf`) and retiring
+  `preference-15/16/18/20` to `out` in `tests/fixtures/matrices/preference.md`.
 - **15.** **Tiny custom micro-models (<10M parameters) trained from scratch** (Step 9, consumer-triggered
   after `0.0.1`): initialize and train bespoke small task-specific micro-models (<10M parameters)
   from random weights with `AdamW` in pure TypeScript over step 4's backward pass (`Muon` permanently

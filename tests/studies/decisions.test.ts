@@ -20,6 +20,7 @@ import { TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
 const DECISIONS_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/decisions')
 const RECORDS_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/records')
 const FINQA_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/finqa')
+const HOLDOUT_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/holdout')
 
 describe('infer #25 operational register seal and multi-arm evaluations', () => {
 	it('reproduces register-train (490) and register-sealed (280) bit-for-bit with zero overlap and zero hosted markers', () => {
@@ -62,6 +63,8 @@ describe('infer #25 operational register seal and multi-arm evaluations', () => 
 		const recordsDigest = isRecord(recordsSeal) ? recordsSeal['digest'] : undefined
 		const decisionsDigest = isRecord(decisionsSeal) ? decisionsSeal['digest'] : undefined
 		const finqaDigest = isRecord(finqaSeal) ? finqaSeal['digest'] : undefined
+		const holdoutSeal = parseJSON(readFileSync(join(HOLDOUT_DIR, 'seal.json'), 'utf8'))
+		const holdoutDigest = isRecord(holdoutSeal) ? holdoutSeal['digest'] : undefined
 		const reportRaw = parseJSON(readFileSync(join(DECISIONS_DIR, 'results.json'), 'utf8'))
 		expect(isDecisionsEvalSuiteReport(reportRaw)).toBe(true)
 		const complete =
@@ -96,5 +99,34 @@ describe('infer #25 operational register seal and multi-arm evaluations', () => 
 		expect(complete?.evalC.arms.tev1.latencyP50Ms ?? 0).toBeGreaterThan(0)
 		expect(complete?.evalC.comparisons.cleanVsTev1.observations).toBe(200)
 		expect(complete?.evalC.comparisons.cleanVsTev1.clusters).toBe(90)
+
+		const recal = complete?.recalibration
+		expect(recal).toBeDefined()
+		expect(recal?.sealRecordsDigest).toBe(recordsDigest)
+		expect(recal?.sealHoldoutDigest).toBe(holdoutDigest)
+		expect(recal?.smollm2.permit.weightsPreserved).toBe(true)
+		expect(recal?.smollm2.audit.weightsPreserved).toBe(true)
+		expect(recal?.qwen35.permit.weightsPreserved).toBe(true)
+		expect(recal?.qwen35.audit.weightsPreserved).toBe(true)
+
+		expect(recal?.smollm2.permit.afterEce ?? 1).toBeLessThan(recal?.smollm2.permit.beforeEce ?? 0)
+		expect(recal?.smollm2.audit.afterEce ?? 1).toBeLessThan(recal?.smollm2.audit.beforeEce ?? 0)
+
+		expect(recal?.qwen35.permit.afterAccuracy ?? 0).toBeGreaterThan(
+			recal?.qwen35.permit.beforeAccuracy ?? 1,
+		)
+		expect(recal?.qwen35.permit.afterEce ?? 1).toBeLessThan(recal?.qwen35.permit.beforeEce ?? 0)
+		expect(recal?.qwen35.permit.afterBrier ?? 1).toBeLessThan(recal?.qwen35.permit.beforeBrier ?? 0)
+		expect(recal?.qwen35.permit.afterEce ?? 1).toBeLessThan(recal?.qwen35.permit.shuffledEce ?? 0)
+
+		expect(recal?.qwen35.audit.afterAccuracy ?? 0).toBeGreaterThan(
+			recal?.qwen35.audit.beforeAccuracy ?? 1,
+		)
+		expect(recal?.qwen35.audit.afterEce ?? 1).toBeLessThan(recal?.qwen35.audit.beforeEce ?? 0)
+		expect(recal?.qwen35.audit.afterBrier ?? 1).toBeLessThan(recal?.qwen35.audit.beforeBrier ?? 0)
+		expect(recal?.qwen35.audit.afterEce ?? 1).toBeLessThan(recal?.qwen35.audit.shuffledEce ?? 0)
+		// Before recalibration, T = 0.34187 saturated audit softmax probabilities to exact 0/1 ties (aucBefore = 0.517857);
+		// recalibration un-saturates readout probabilities and recovers the underlying frozen-weight ranking.
+		expect(recal?.qwen35.audit.aucAfter ?? 0).toBeGreaterThanOrEqual(0.9)
 	})
 })

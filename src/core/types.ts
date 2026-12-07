@@ -9,6 +9,7 @@ import type {
 	BackboneInterface,
 	BackwardInterface,
 	ByteSourceInterface,
+	Calibration,
 	ChatTemplateInterface,
 	Digest,
 	GGUFFormat,
@@ -1461,6 +1462,64 @@ export interface RefitHeadResult {
 	readonly before: readonly string[]
 	/** Holds the refitted head's predicted labels on `development`, in row order. */
 	readonly after: readonly string[]
+}
+
+/**
+ * Configures frozen-weight readout recalibration (`temperature` and per-label `bias`) for a
+ * trained decision head over target-domain labelled rows without updating linear weights.
+ *
+ * @example
+ * ```ts
+ * const options: HeadCalibrationOptions = {
+ * 	backbone,
+ * 	question,
+ * 	record,
+ * 	weights,
+ * 	rows,
+ * }
+ * ```
+ */
+export interface HeadCalibrationOptions {
+	/** Holds the backbone that embeds each calibration row's state. */
+	readonly backbone: BackboneInterface
+	/** Holds the decision question matching `record.labels`. */
+	readonly question: JudgeQuestion
+	/** Holds the source head's `orkestrel.*` record carrying binding metadata and prior calibration. */
+	readonly record: HeadRecord
+	/** Holds the source head's frozen linear weights, means, and scales. */
+	readonly weights: HeadWeights
+	/** Holds the target-domain labelled rows used strictly to refit calibration parameters. */
+	readonly rows: readonly TrainerRow[]
+	/** Holds the optional row label read as `true` when `question.form === 'noul'`. */
+	readonly target?: string
+	/** Cancels embedding cooperatively; rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Carries the serialized recalibrated head GGUF bytes, updated `HeadRecord`, frozen weights,
+ * before/after `Calibration` states, and calibrated target operating tables returned by
+ * `calibrateHead`.
+ *
+ * @example
+ * ```ts
+ * const outcome: HeadCalibrationResult = await calibrateHead(options)
+ * outcome.calibration.temperature > 0 // true
+ * ```
+ */
+export interface HeadCalibrationResult {
+	/** Holds the serialized GGUF v3 head bytes carrying the updated calibration parameters. */
+	readonly bytes: Uint8Array<ArrayBuffer>
+	/** Holds the updated `orkestrel.*` head record carrying `calibration`. */
+	readonly record: HeadRecord
+	/** Holds the unchanged linear weights carried from the input head. */
+	readonly weights: HeadWeights
+	/** Holds the fitted target-domain readout temperature and per-label bias vector. */
+	readonly calibration: Calibration
+	/** Holds the prior `Calibration` carried by the input `record`. */
+	readonly before: Calibration
+	/** Holds per-label ROC AUC and operating tables measured over `options.rows` under `calibration`. */
+	readonly labels: readonly TrainerLabel[]
 }
 
 /**
@@ -3072,6 +3131,7 @@ export type CorrectionReason = 'empty' | 'wager' | 'flips' | 'unseen'
  * Carries one round's audit record from `executeCheckedCorrection`.
  *
  * @typeParam TModel - The domain model handle produced in accepted or evaluated rounds
+ * @typeParam TRecipe - Optional deterministic recipe configuration type when `recipes` is supplied
  *
  * @example
  * ```ts
@@ -3086,7 +3146,7 @@ export type CorrectionReason = 'empty' | 'wager' | 'flips' | 'unseen'
  * }
  * ```
  */
-export interface CorrectionRound<TModel = unknown> {
+export interface CorrectionRound<TModel = unknown, TRecipe = undefined> {
 	/** Holds the 1-based round number. */
 	readonly round: number
 	/** True if the round passed every gate and replaced the active model; false otherwise. */
@@ -3097,10 +3157,14 @@ export interface CorrectionRound<TModel = unknown> {
 	readonly base: Digest
 	/** Holds the count of candidates sampled in this round. */
 	readonly sampled: number
-	/** Holds the count of sampled candidates admitted by the `check` predicate. */
+	/** Holds the count of checked candidates admitted into this round's training merge after any `balance` and `ratio` caps. */
 	readonly admitted: number
 	/** Holds the total merged training rows (anchors plus cumulative checked rows) for this round. */
 	readonly total: number
+	/** Holds the count of recipe attempts evaluated in this round when `recipes` is supplied; omitted when `recipes` is absent or `reason === 'empty'`. */
+	readonly attempts?: number
+	/** Holds the accepted recipe when `accepted` is `true`, or final tried recipe when `accepted` is `false`; omitted when `recipes` is absent or `reason === 'empty'`. */
+	readonly recipe?: TRecipe
 	/** Holds the keep-set `countFlips` comparison against the initial baseline, omitted when `reason === 'empty'`. */
 	readonly flips?: FlipCountResult
 	/** Holds the keep-set `advanceFlipWager` state reached in this round, omitted when `reason === 'empty'`. */
@@ -3118,6 +3182,7 @@ export interface CorrectionRound<TModel = unknown> {
  *
  * @typeParam TModel - The domain model handle produced by fitting from the pinned base
  * @typeParam TLabel - The label type compared on the keep-set
+ * @typeParam TRecipe - Optional deterministic recipe configuration type when `recipes` is supplied
  *
  * @example
  * ```ts
@@ -3136,7 +3201,7 @@ export interface CorrectionRound<TModel = unknown> {
  * }
  * ```
  */
-export interface CorrectionOptions<TModel = unknown, TLabel = string> {
+export interface CorrectionOptions<TModel = unknown, TLabel = string, TRecipe = undefined> {
 	/** Holds the pinned 64-character SHA-256 digest of the frozen base model refitted every round. */
 	readonly base: Digest
 	/** Holds the initial baseline model used to sample round 1 and establish baseline readings. */
@@ -3151,6 +3216,12 @@ export interface CorrectionOptions<TModel = unknown, TLabel = string> {
 	readonly rounds: number
 	/** Holds the unsigned 32-bit deterministic seed for keep-set wager ordering. Default: `CORRECTION_SEED`. */
 	readonly seed?: number
+	/** When true, caps each round's labelled admitted rows to the smallest present label count (or zero when only one label is admitted beside multi-label anchors); unlabeled rows pass unchanged. Default: `false`. */
+	readonly balance?: boolean
+	/** Holds the minimum real-anchor share in `(0, 1]` enforced across cumulative merged rows; requires non-empty `anchors`. */
+	readonly ratio?: number
+	/** Holds ordered deterministic fallback recipes tried in turn per round until one clears every keep and unseen gate; refuses an empty array. */
+	readonly recipes?: readonly TRecipe[]
 	/** Samples candidate completions from the active model for one round. */
 	readonly sample: (
 		model: TModel,
@@ -3171,6 +3242,7 @@ export interface CorrectionOptions<TModel = unknown, TLabel = string> {
 		base: Digest,
 		round: number,
 		signal?: AbortSignal,
+		recipe?: TRecipe,
 	) => Promise<CorrectionFit<TModel>> | CorrectionFit<TModel>
 	/** Configures the keep-set regression gate (`countFlips` and `advanceFlipWager`). */
 	readonly keep: CorrectionKeep<TModel, TLabel>
@@ -3185,6 +3257,7 @@ export interface CorrectionOptions<TModel = unknown, TLabel = string> {
  * returned by `executeCheckedCorrection`.
  *
  * @typeParam TModel - The domain model handle returned by fitting from the pinned base
+ * @typeParam TRecipe - Optional deterministic recipe configuration type when `recipes` is supplied
  *
  * @example
  * ```ts
@@ -3192,7 +3265,7 @@ export interface CorrectionOptions<TModel = unknown, TLabel = string> {
  * result.base === options.base // true
  * ```
  */
-export interface CorrectionResult<TModel = unknown> {
+export interface CorrectionResult<TModel = unknown, TRecipe = undefined> {
 	/** Holds the final accepted model, or `initial` when zero rounds were accepted. */
 	readonly model: TModel
 	/** Holds the pinned base model SHA-256 digest verified on every fitted round. */
@@ -3206,7 +3279,7 @@ export interface CorrectionResult<TModel = unknown> {
 	/** Holds the count of rounds that passed every gate and updated the active model. */
 	readonly promotions: number
 	/** Holds the per-round audit records in ascending round order. */
-	readonly rounds: ReadonlyArray<CorrectionRound<TModel>>
+	readonly rounds: ReadonlyArray<CorrectionRound<TModel, TRecipe>>
 }
 
 /**

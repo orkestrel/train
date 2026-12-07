@@ -1,4 +1,4 @@
-import type { HeadRecord } from '@orkestrel/infer'
+import type { Calibration, HeadRecord } from '@orkestrel/infer'
 import type { BootstrapResult, TrainerLabel, TrainerSelection } from '@orkestrel/train'
 import type { StudyCalibrationStats } from './types.ts'
 import { isArray, isFiniteNumber, isNumber, isRecord, isString } from '@orkestrel/contract'
@@ -39,6 +39,17 @@ export function isStudyTrainerSelectionArray(value: unknown): value is readonly 
 	return (
 		isArray(value) &&
 		value.every((item) => isRecord(item) && isNumber(item['penalty']) && isNumber(item['auc']))
+	)
+}
+
+/** Validates a serialized `@orkestrel/infer` `Calibration` record. */
+export function isStudyCalibrationValue(value: unknown): value is Calibration {
+	return (
+		isRecord(value) &&
+		isFiniteNumber(value['temperature']) &&
+		value['temperature'] > 0 &&
+		isArray(value['bias']) &&
+		value['bias'].every(isFiniteNumber)
 	)
 }
 

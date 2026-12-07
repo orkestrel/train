@@ -75,6 +75,7 @@ import {
 	buildSectionGGUF,
 	buildSplits,
 	calibrateAdapter,
+	calibrateHead,
 	CALIBRATION_PRIOR,
 	checkAdapterArchitecture,
 	checkAdapterScaleEvaluation,
@@ -4380,6 +4381,736 @@ describe('refitTracedHead', () => {
 	})
 })
 
+describe('calibrateHead', () => {
+	it('recalibrates temperature and biases across a shifted target domain while keeping weights frozen', async () => {
+		const entries: Array<readonly [string, Float32Array]> = [
+			['a', Float32Array.of(3, 0)],
+			['ab', Float32Array.of(3, 0)],
+			['ac', Float32Array.of(2.9, 0)],
+			['ad', Float32Array.of(3.1, 0)],
+			['ae', Float32Array.of(2.8, 0)],
+			['af', Float32Array.of(3.2, 0)],
+			['b', Float32Array.of(-3, 0)],
+			['ba', Float32Array.of(-3, 0)],
+			['bc', Float32Array.of(-2.9, 0)],
+			['bd', Float32Array.of(-3.1, 0)],
+			['be', Float32Array.of(-2.8, 0)],
+			['bf', Float32Array.of(-3.2, 0)],
+			['b-a1', Float32Array.of(5.8, 0)],
+			['b-a2', Float32Array.of(6.0, 0)],
+			['b-a3', Float32Array.of(6.2, 0)],
+			['b-a4', Float32Array.of(6.4, 0)],
+			['b-b1', Float32Array.of(1.8, 0)],
+			['b-b2', Float32Array.of(2.0, 0)],
+			['b-b3', Float32Array.of(2.2, 0)],
+			['b-b4', Float32Array.of(2.4, 0)],
+		]
+		const tableBackbone = createTableBackbone(entries, { layers: 2 })
+		const domainA: readonly TrainerRow[] = [
+			{ state: 'ab', label: 'alpha' },
+			{ state: 'ac', label: 'alpha' },
+			{ state: 'ad', label: 'alpha' },
+			{ state: 'ae', label: 'alpha' },
+			{ state: 'af', label: 'alpha' },
+			{ state: 'ba', label: 'beta' },
+			{ state: 'bc', label: 'beta' },
+			{ state: 'bd', label: 'beta' },
+			{ state: 'be', label: 'beta' },
+			{ state: 'bf', label: 'beta' },
+		]
+		const initialTrainer = new Trainer({
+			backbone: tableBackbone,
+			depth: 1,
+			question: PAIR_QUESTION,
+			folds: 3,
+			penalties: [0.01],
+		})
+		const initial = await initialTrainer.execute(domainA)
+		const matrixCopy = new Float32Array(initial.weights.matrix)
+		const biasCopy = new Float32Array(initial.weights.bias)
+		const meanCopy = new Float32Array(initial.weights.mean)
+		const scaleCopy = new Float32Array(initial.weights.scale)
+
+		const domainB: readonly TrainerRow[] = [
+			{ state: 'b-a1', label: 'alpha' },
+			{ state: 'b-a2', label: 'alpha' },
+			{ state: 'b-a3', label: 'alpha' },
+			{ state: 'b-a4', label: 'alpha' },
+			{ state: 'b-b1', label: 'beta' },
+			{ state: 'b-b2', label: 'beta' },
+			{ state: 'b-b3', label: 'beta' },
+			{ state: 'b-b4', label: 'beta' },
+		]
+		const targetFeatures = await Promise.all(
+			domainB.map((row) =>
+				tableBackbone.embed(tableBackbone.tokenizer.encode(row.state), initial.record.depth),
+			),
+		)
+		const beforeAcc = computeAccuracy(
+			computeDistributions(
+				computeHeadLogits(initial.weights, targetFeatures),
+				2,
+				initial.record.calibration,
+				tableBackbone.strict,
+			),
+			domainB.map((row) => (row.label === 'alpha' ? 0 : 1)),
+			2,
+		)
+		expect(beforeAcc).toBe(0.5)
+
+		const recalibrated = await calibrateHead({
+			backbone: tableBackbone,
+			question: PAIR_QUESTION,
+			record: initial.record,
+			weights: initial.weights,
+			rows: domainB,
+		})
+		// Mutating caller copies must not leak into returned owned weights.
+		initial.weights.matrix[0] = 999
+		expect(Array.from(recalibrated.weights.matrix)).toStrictEqual(Array.from(matrixCopy))
+		expect(Array.from(recalibrated.weights.bias)).toStrictEqual(Array.from(biasCopy))
+		expect(Array.from(recalibrated.weights.mean)).toStrictEqual(Array.from(meanCopy))
+		expect(Array.from(recalibrated.weights.scale)).toStrictEqual(Array.from(scaleCopy))
+		expect(recalibrated.before).toStrictEqual(initial.record.calibration)
+		expect(recalibrated.calibration.temperature).toBeGreaterThan(0)
+		expect(recalibrated.record.calibration).toStrictEqual(recalibrated.calibration)
+		expect(recalibrated.record.dataset).toBe(await computeDatasetDigest(domainB))
+		expect(recalibrated.record.metrics['calibrated']).toBe(domainB.length)
+		expect(recalibrated.record.metrics['accuracy']).toBe(1)
+		expect(recalibrated.labels).toHaveLength(2)
+		expect(recalibrated.labels[0]?.rows).toBe(4)
+		expect(recalibrated.labels[1]?.rows).toBe(4)
+		expect(recalibrated.labels[0]?.table.length).toBeGreaterThan(0)
+
+		const head = await createHead(new MemorySource(recalibrated.bytes), { backbone: tableBackbone })
+		expect(head.record.calibration.temperature).toBe(recalibrated.calibration.temperature)
+		expect([...head.record.calibration.bias]).toStrictEqual(recalibrated.calibration.bias)
+		const predictedLabels = targetFeatures.map((feature) => {
+			const probs = head.predict(feature)
+			return (probs[0] ?? 0) >= (probs[1] ?? 0) ? 'alpha' : 'beta'
+		})
+		expect(predictedLabels).toStrictEqual(domainB.map((row) => row.label))
+	})
+
+	it('recalibrates a noul head with target on a real backbone and round-trips through createHead', async () => {
+		const realBackbone = await createBackbone(new MemorySource(buildTinyBase()), {
+			executor: createSerialExecutor(),
+			strict: true,
+		})
+		try {
+			const trainer = new Trainer({
+				backbone: realBackbone,
+				depth: 2,
+				question: NOUL_QUESTION,
+				target: 'refund',
+				folds: 3,
+				penalties: [0.1],
+			})
+			const initial = await trainer.execute(TOPIC_ROWS)
+			const recalibrated = await calibrateHead({
+				backbone: realBackbone,
+				question: NOUL_QUESTION,
+				record: initial.record,
+				weights: initial.weights,
+				rows: TOPIC_ROWS,
+				target: 'refund',
+			})
+			expect(recalibrated.record.labels).toStrictEqual(['true', 'false'])
+			expect(recalibrated.before).toStrictEqual(initial.record.calibration)
+			expect(recalibrated.record.metrics['calibrated']).toBe(TOPIC_ROWS.length)
+			const loaded = await createHead(new MemorySource(recalibrated.bytes), {
+				backbone: realBackbone,
+			})
+			expect(loaded.record.calibration.temperature).toBe(recalibrated.calibration.temperature)
+			expect([...loaded.record.calibration.bias]).toStrictEqual(recalibrated.calibration.bias)
+		} finally {
+			await realBackbone.destroy()
+		}
+	})
+
+	it('refuses unknown options, binding mismatches, missing classes, and aborted signals before embedding', async () => {
+		const embeds = createRecorder<readonly [string]>()
+		const countingBackbone = createTableBackbone(
+			[
+				['a', Float32Array.of(1, 0)],
+				['b', Float32Array.of(-1, 0)],
+			],
+			{ layers: 2, record: embeds.handler },
+		)
+		const trainer = new Trainer({
+			backbone: countingBackbone,
+			depth: 1,
+			question: PAIR_QUESTION,
+			folds: 3,
+			penalties: [0.1],
+		})
+		const fitted = await trainer.execute([
+			{ state: 'a', label: 'alpha' },
+			{ state: 'a', label: 'alpha' },
+			{ state: 'a', label: 'alpha' },
+			{ state: 'b', label: 'beta' },
+			{ state: 'b', label: 'beta' },
+			{ state: 'b', label: 'beta' },
+		])
+		const countAfterFit = embeds.count
+		const rows = [
+			{ state: 'a', label: 'alpha' },
+			{ state: 'b', label: 'beta' },
+		]
+		const nonObject = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, ['bad']),
+		)
+		const unknownKey = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, [
+				{
+					backbone: countingBackbone,
+					question: PAIR_QUESTION,
+					record: fitted.record,
+					weights: fitted.weights,
+					rows,
+					extra: 1,
+				},
+			]),
+		)
+		const wrongBase = await captureProduction(() =>
+			calibrateHead({
+				backbone: countingBackbone,
+				question: PAIR_QUESTION,
+				record: { ...fitted.record, base: 'ff'.repeat(32) },
+				weights: fitted.weights,
+				rows,
+			}),
+		)
+		const wrongSignature = await captureProduction(() =>
+			calibrateHead({
+				backbone: countingBackbone,
+				question: TOPIC_QUESTION,
+				record: fitted.record,
+				weights: fitted.weights,
+				rows,
+			}),
+		)
+		const wrongLabels = await captureProduction(() =>
+			calibrateHead({
+				backbone: countingBackbone,
+				question: PAIR_QUESTION,
+				record: { ...fitted.record, labels: ['wrong', 'beta'] },
+				weights: fitted.weights,
+				rows,
+			}),
+		)
+		const wrongPooling = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, [
+				{
+					backbone: countingBackbone,
+					question: PAIR_QUESTION,
+					record: { ...fitted.record, pooling: 'last' },
+					weights: fitted.weights,
+					rows,
+				},
+			]),
+		)
+		const wrongWidth = await captureProduction(() =>
+			calibrateHead({
+				backbone: countingBackbone,
+				question: PAIR_QUESTION,
+				record: fitted.record,
+				weights: {
+					matrix: Float32Array.of(1, 0),
+					bias: Float32Array.of(0, 0),
+					mean: Float32Array.of(0),
+					scale: Float32Array.of(1),
+				},
+				rows,
+			}),
+		)
+		expect(
+			wrongWidth.status === 'rejected' &&
+				wrongWidth.reason instanceof Error &&
+				/width 1.*embeds width 2/.test(wrongWidth.reason.message),
+		).toBe(true)
+		const emptyWeights = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, [
+				{
+					backbone: countingBackbone,
+					question: PAIR_QUESTION,
+					record: fitted.record,
+					weights: {},
+					rows,
+				},
+			]),
+		)
+		const plainArrayWeights = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, [
+				{
+					backbone: countingBackbone,
+					question: PAIR_QUESTION,
+					record: fitted.record,
+					weights: {
+						matrix: [1, 0, 0, 1],
+						bias: [0, 0],
+						mean: [0, 0],
+						scale: [1, 1],
+					},
+					rows,
+				},
+			]),
+		)
+		const throwingRowsGetter = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, [
+				{
+					backbone: countingBackbone,
+					question: PAIR_QUESTION,
+					record: fitted.record,
+					weights: fitted.weights,
+					get rows() {
+						throw new Error('boom-rows')
+					},
+				},
+			]),
+		)
+		const throwingWeightsGetter = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, [
+				{
+					backbone: countingBackbone,
+					question: PAIR_QUESTION,
+					record: fitted.record,
+					weights: {
+						bias: fitted.weights.bias,
+						mean: fitted.weights.mean,
+						scale: fitted.weights.scale,
+						get matrix() {
+							throw new Error('boom-weights')
+						},
+					},
+					rows,
+				},
+			]),
+		)
+		const matrixReads: number[] = []
+		const statefulWeightsGetter = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, [
+				{
+					backbone: countingBackbone,
+					question: PAIR_QUESTION,
+					record: fitted.record,
+					weights: {
+						bias: fitted.weights.bias,
+						mean: fitted.weights.mean,
+						scale: fitted.weights.scale,
+						get matrix() {
+							matrixReads.push(1)
+							return matrixReads.length === 1 ? fitted.weights.matrix : 4
+						},
+					},
+					rows,
+				},
+			]),
+		)
+		const seedReads: number[] = []
+		const statefulSeedGetter = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, [
+				{
+					backbone: countingBackbone,
+					question: PAIR_QUESTION,
+					record: {
+						...fitted.record,
+						get seed() {
+							seedReads.push(1)
+							return seedReads.length === 1 ? fitted.record.seed : 'bad'
+						},
+					},
+					weights: fitted.weights,
+					rows,
+				},
+			]),
+		)
+		const metricsReads: number[] = []
+		const statefulMetricsGetter = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, [
+				{
+					backbone: countingBackbone,
+					question: PAIR_QUESTION,
+					record: {
+						...fitted.record,
+						get metrics() {
+							metricsReads.push(1)
+							return metricsReads.length === 1 ? fitted.record.metrics : 4
+						},
+					},
+					weights: fitted.weights,
+					rows,
+				},
+			]),
+		)
+		const baseReads: number[] = []
+		const statefulBaseSymbolGetter = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, [
+				{
+					backbone: countingBackbone,
+					question: PAIR_QUESTION,
+					record: {
+						...fitted.record,
+						get base() {
+							baseReads.push(1)
+							return baseReads.length === 1 ? fitted.record.base : Symbol('x')
+						},
+					},
+					weights: fitted.weights,
+					rows,
+				},
+			]),
+		)
+		const throwingCalibrationGetter = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, [
+				{
+					backbone: countingBackbone,
+					question: PAIR_QUESTION,
+					record: {
+						...fitted.record,
+						calibration: {
+							get temperature() {
+								throw new Error('boom-calibration')
+							},
+							bias: [0, 0],
+						},
+					},
+					weights: fitted.weights,
+					rows,
+				},
+			]),
+		)
+		const throwingMetricsGetter = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, [
+				{
+					backbone: countingBackbone,
+					question: PAIR_QUESTION,
+					record: {
+						...fitted.record,
+						metrics: {
+							get prior() {
+								throw new Error('boom-metrics')
+							},
+						},
+					},
+					weights: fitted.weights,
+					rows,
+				},
+			]),
+		)
+		const shortBase = await captureProduction(() =>
+			calibrateHead({
+				backbone: countingBackbone,
+				question: PAIR_QUESTION,
+				record: { ...fitted.record, base: 'short' },
+				weights: fitted.weights,
+				rows,
+			}),
+		)
+		const shortSignature = await captureProduction(() =>
+			calibrateHead({
+				backbone: countingBackbone,
+				question: PAIR_QUESTION,
+				record: { ...fitted.record, signature: 'short' },
+				weights: fitted.weights,
+				rows,
+			}),
+		)
+		const shortDataset = await captureProduction(() =>
+			calibrateHead({
+				backbone: countingBackbone,
+				question: PAIR_QUESTION,
+				record: { ...fitted.record, dataset: 'short' },
+				weights: fitted.weights,
+				rows,
+			}),
+		)
+		const emptyMetricKey = await captureProduction(() =>
+			calibrateHead({
+				backbone: countingBackbone,
+				question: PAIR_QUESTION,
+				record: { ...fitted.record, metrics: { '': 1 } },
+				weights: fitted.weights,
+				rows,
+			}),
+		)
+		const dottedMetricKey = await captureProduction(() =>
+			calibrateHead({
+				backbone: countingBackbone,
+				question: PAIR_QUESTION,
+				record: { ...fitted.record, metrics: { 'a.b': 1 } },
+				weights: fitted.weights,
+				rows,
+			}),
+		)
+		const nanMetricValue = await captureProduction(() =>
+			calibrateHead({
+				backbone: countingBackbone,
+				question: PAIR_QUESTION,
+				record: { ...fitted.record, metrics: { bad: Number.NaN } },
+				weights: fitted.weights,
+				rows,
+			}),
+		)
+		const badCalibration = await captureProduction(() =>
+			calibrateHead({
+				backbone: countingBackbone,
+				question: PAIR_QUESTION,
+				record: { ...fitted.record, calibration: { temperature: 0, bias: [0, 0] } },
+				weights: fitted.weights,
+				rows,
+			}),
+		)
+		const singleClass = await captureProduction(() =>
+			calibrateHead({
+				backbone: countingBackbone,
+				question: PAIR_QUESTION,
+				record: fitted.record,
+				weights: fitted.weights,
+				rows: [{ state: 'a', label: 'alpha' }],
+			}),
+		)
+		const badTarget = await captureProduction(() =>
+			calibrateHead({
+				backbone: countingBackbone,
+				question: PAIR_QUESTION,
+				record: fitted.record,
+				weights: fitted.weights,
+				rows,
+				target: 'alpha',
+			}),
+		)
+		const recordThrowReads: number[] = []
+		const secondReadThrowingRecord = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, [
+				{
+					backbone: countingBackbone,
+					question: PAIR_QUESTION,
+					record: {
+						...fitted.record,
+						get seed() {
+							recordThrowReads.push(1)
+							if (recordThrowReads.length === 1) return fitted.record.seed
+							throw new Error('boom-record-read2')
+						},
+					},
+					weights: fitted.weights,
+					rows,
+				},
+			]),
+		)
+		const weightThrowReads: number[] = []
+		const secondReadThrowingWeights = await captureProduction(() =>
+			Reflect.apply(calibrateHead, undefined, [
+				{
+					backbone: countingBackbone,
+					question: PAIR_QUESTION,
+					record: fitted.record,
+					weights: {
+						bias: fitted.weights.bias,
+						mean: fitted.weights.mean,
+						scale: fitted.weights.scale,
+						get matrix() {
+							weightThrowReads.push(1)
+							if (weightThrowReads.length === 1) return fitted.weights.matrix
+							throw new Error('boom-weights-read2')
+						},
+					},
+					rows,
+				},
+			]),
+		)
+		const aborted = await captureProduction(() =>
+			calibrateHead({
+				backbone: countingBackbone,
+				question: PAIR_QUESTION,
+				record: fitted.record,
+				weights: fitted.weights,
+				rows,
+				signal: AbortSignal.abort(),
+			}),
+		)
+		expect(embeds.count).toBe(countAfterFit)
+		expect([
+			extractCode(nonObject),
+			extractCode(unknownKey),
+			extractCode(wrongBase),
+			extractCode(wrongSignature),
+			extractCode(wrongLabels),
+			extractCode(wrongPooling),
+			extractCode(wrongWidth),
+			extractCode(emptyWeights),
+			extractCode(plainArrayWeights),
+			extractCode(throwingRowsGetter),
+			extractCode(throwingWeightsGetter),
+			extractCode(statefulWeightsGetter),
+			extractCode(statefulSeedGetter),
+			extractCode(statefulMetricsGetter),
+			extractCode(statefulBaseSymbolGetter),
+			extractCode(throwingCalibrationGetter),
+			extractCode(throwingMetricsGetter),
+			extractCode(shortBase),
+			extractCode(shortSignature),
+			extractCode(shortDataset),
+			extractCode(emptyMetricKey),
+			extractCode(dottedMetricKey),
+			extractCode(nanMetricValue),
+			extractCode(badCalibration),
+			extractCode(singleClass),
+			extractCode(badTarget),
+			extractCode(secondReadThrowingRecord),
+			extractCode(secondReadThrowingWeights),
+			extractCode(aborted),
+		]).toStrictEqual([
+			'ARGUMENT',
+			'ARGUMENT',
+			'BINDING',
+			'BINDING',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ABORT',
+		])
+		expect([
+			secondReadThrowingRecord.status === 'rejected' &&
+				secondReadThrowingRecord.reason instanceof Error &&
+				secondReadThrowingRecord.reason.message,
+			statefulSeedGetter.status === 'rejected' &&
+				statefulSeedGetter.reason instanceof Error &&
+				statefulSeedGetter.reason.message,
+			secondReadThrowingWeights.status === 'rejected' &&
+				secondReadThrowingWeights.reason instanceof Error &&
+				secondReadThrowingWeights.reason.message,
+			statefulWeightsGetter.status === 'rejected' &&
+				statefulWeightsGetter.reason instanceof Error &&
+				statefulWeightsGetter.reason.message,
+		]).toStrictEqual([
+			'The head record threw while being read.',
+			'The head record failed validation while being copied.',
+			'The head weights threw while being read.',
+			'The head weights must hold Float32Array tensors.',
+		])
+	})
+
+	it('isolates caller mutations during embed, rejects wrong embed width, and aborts after the embed loop', async () => {
+		const baseBackbone = createTableBackbone(
+			[
+				['a', Float32Array.of(1, 0)],
+				['b', Float32Array.of(-1, 0)],
+			],
+			{ layers: 2 },
+		)
+		const trainer = new Trainer({
+			backbone: baseBackbone,
+			depth: 1,
+			question: PAIR_QUESTION,
+			folds: 3,
+			penalties: [0.1],
+		})
+		const fitted = await trainer.execute([
+			{ state: 'a', label: 'alpha' },
+			{ state: 'a', label: 'alpha' },
+			{ state: 'a', label: 'alpha' },
+			{ state: 'b', label: 'beta' },
+			{ state: 'b', label: 'beta' },
+			{ state: 'b', label: 'beta' },
+		])
+		const mutatingMetrics: Record<string, number> = { ...fitted.record.metrics, prior: 42 }
+		const mutatingWeights = {
+			matrix: new Float32Array(fitted.weights.matrix),
+			bias: new Float32Array(fitted.weights.bias),
+			mean: new Float32Array(fitted.weights.mean),
+			scale: new Float32Array(fitted.weights.scale),
+		}
+		const expectedMatrix = new Float32Array(mutatingWeights.matrix)
+		const rows = [
+			{ state: 'a', label: 'alpha' },
+			{ state: 'b', label: 'beta' },
+		]
+		const recalibrated = await calibrateHead({
+			backbone: {
+				...baseBackbone,
+				embed: async (tokens, depth, signal) => {
+					mutatingWeights.matrix[0] = 999
+					mutatingWeights.scale[0] = Number.NaN
+					mutatingMetrics['prior'] = Number.NaN
+					return baseBackbone.embed(tokens, depth, signal)
+				},
+			},
+			question: PAIR_QUESTION,
+			record: { ...fitted.record, metrics: mutatingMetrics },
+			weights: mutatingWeights,
+			rows,
+		})
+		expect(Array.from(recalibrated.weights.matrix)).toStrictEqual(Array.from(expectedMatrix))
+		expect(recalibrated.record.metrics['prior']).toBe(42)
+
+		const wrongEmbedWidth = await captureProduction(() =>
+			calibrateHead({
+				backbone: {
+					...baseBackbone,
+					embed: async () => Float32Array.of(1),
+				},
+				question: PAIR_QUESTION,
+				record: fitted.record,
+				weights: fitted.weights,
+				rows,
+			}),
+		)
+		expect(extractCode(wrongEmbedWidth)).toBe('ARGUMENT')
+
+		const controller = new AbortController()
+		const abortCalls: number[] = []
+		const strictReads: number[] = []
+		const postLoopAbort = await captureProduction(() =>
+			calibrateHead({
+				backbone: {
+					...baseBackbone,
+					get strict() {
+						strictReads.push(1)
+						return baseBackbone.strict
+					},
+					embed: async (tokens, depth) => {
+						const vector = await baseBackbone.embed(tokens, depth)
+						abortCalls.push(1)
+						if (abortCalls.length === rows.length) controller.abort()
+						return vector
+					},
+				},
+				question: PAIR_QUESTION,
+				record: fitted.record,
+				weights: fitted.weights,
+				rows,
+				signal: controller.signal,
+			}),
+		)
+		expect(abortCalls).toHaveLength(rows.length)
+		expect(strictReads).toHaveLength(0)
+		expect(extractCode(postLoopAbort)).toBe('ABORT')
+	})
+})
+
 describe('calibrateAdapter', () => {
 	const groupedRows: readonly TrainerRow[] = [
 		{ state: 'r0', label: 'met', group: 'g0' },
@@ -6989,6 +7720,676 @@ describe('executeCheckedCorrection', () => {
 			unseen: { baseline: 0.5, score: () => Number.NaN },
 		}).catch((error: unknown) => error)
 		expect(isInferError(nonFiniteScore) && nonFiniteScore.code).toBe('ARGUMENT')
+	})
+
+	it('balances labelled rows per round, drops single-class labelled skew beside multi-label anchors, and passes unlabeled rows', async () => {
+		const multiAnchors: readonly FinetuneRow[] = [
+			{ prompt: 'p', completion: 'a1', label: 'met', provenance },
+			{ prompt: 'p', completion: 'a2', label: 'unmet', provenance },
+		]
+		const balancePrompts = [
+			{ prompt: 'q0', label: 'met' },
+			{ prompt: 'q1', label: 'unmet' },
+			{ prompt: 'q2' },
+		]
+		const fittedRows: Array<readonly FinetuneRow[]> = []
+		const skewResult = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors: multiAnchors,
+			prompts: balancePrompts,
+			provenance,
+			rounds: 1,
+			balance: true,
+			sample: () => [
+				{ index: 1, completion: 'u1' },
+				{ index: 0, completion: 'm1' },
+				{ index: 1, completion: 'u2' },
+				{ index: 2, completion: 'free1' },
+				{ index: 1, completion: 'u3' },
+				{ index: 0, completion: 'm2' },
+				{ index: 1, completion: 'u4' },
+				{ index: 2, completion: 'free2' },
+				{ index: 1, completion: 'u5' },
+				{ index: 1, completion: 'u6' },
+			],
+			check: () => true,
+			fit: (rows, base) => {
+				fittedRows.push(rows)
+				return { model: 'balanced', base }
+			},
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		expect(skewResult.promotions).toBe(1)
+		expect(skewResult.rounds[0]?.admitted).toBe(6)
+		expect(fittedRows[0]?.slice(2).map((row) => row.completion)).toStrictEqual([
+			'u1',
+			'm1',
+			'u2',
+			'free1',
+			'm2',
+			'free2',
+		])
+
+		const singleClassFitLog: number[] = []
+		const singleClassOnly = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors: multiAnchors,
+			prompts: balancePrompts,
+			provenance,
+			rounds: 1,
+			balance: true,
+			sample: () => [
+				{ index: 1, completion: 'u1' },
+				{ index: 1, completion: 'u2' },
+				{ index: 1, completion: 'u3' },
+				{ index: 1, completion: 'u4' },
+			],
+			check: () => true,
+			fit: (_rows, base) => {
+				singleClassFitLog.push(1)
+				return { model: 'never', base }
+			},
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		expect(singleClassFitLog).toHaveLength(0)
+		expect(singleClassOnly.rounds[0]?.reason).toBe('empty')
+		expect(singleClassOnly.rounds[0]?.admitted).toBe(0)
+
+		const singlePlusUnlabeled = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors: multiAnchors,
+			prompts: balancePrompts,
+			provenance,
+			rounds: 1,
+			balance: true,
+			sample: () => [
+				{ index: 1, completion: 'u1' },
+				{ index: 2, completion: 'free-only' },
+				{ index: 1, completion: 'u2' },
+			],
+			check: () => true,
+			fit: (_rows, base) => ({ model: 'unlabeled-kept', base }),
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		expect(singlePlusUnlabeled.rounds[0]?.admitted).toBe(1)
+		expect(singlePlusUnlabeled.rows.slice(2).map((row) => row.completion)).toStrictEqual([
+			'free-only',
+		])
+	})
+
+	it('enforces real-anchor share ratio across rounds and preserves balance under tight caps', async () => {
+		const eightAnchors: readonly FinetuneRow[] = Array.from({ length: 8 }, (_, index) => ({
+			prompt: `a-${index}`,
+			completion: `anchor-${index}`,
+			label: index < 4 ? 'met' : 'unmet',
+			provenance,
+		}))
+		const cappedResult = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors: eightAnchors,
+			prompts,
+			provenance,
+			rounds: 2,
+			ratio: 0.8,
+			sample: (_m, _p, round) => [
+				{ index: 0, completion: `c1-r${round}` },
+				{ index: 1, completion: `c2-r${round}` },
+				{ index: 0, completion: `c3-r${round}` },
+			],
+			check: () => true,
+			fit: (_rows, base, round) => ({ model: `m-${round}`, base }),
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: (_m, round) => 0.5 + round * 0.1 },
+		})
+		expect(cappedResult.rounds[0]?.accepted).toBe(true)
+		expect(cappedResult.rounds[0]?.admitted).toBe(2)
+		expect(cappedResult.rounds[0]?.total).toBe(10)
+		expect(cappedResult.rounds[1]?.accepted).toBe(false)
+		expect(cappedResult.rounds[1]?.reason).toBe('empty')
+		expect(cappedResult.rows).toHaveLength(10)
+
+		const mixedPrompts = [
+			{ prompt: 'q0', label: 'met' },
+			{ prompt: 'q1', label: 'unmet' },
+			{ prompt: 'q2' },
+		]
+		const balancedCap = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors: eightAnchors,
+			prompts: mixedPrompts,
+			provenance,
+			rounds: 1,
+			balance: true,
+			ratio: 0.5,
+			sample: () => [
+				...Array.from({ length: 5 }, (_, idx) => ({ index: 0, completion: `m-${idx}` })),
+				...Array.from({ length: 5 }, (_, idx) => ({ index: 1, completion: `u-${idx}` })),
+				{ index: 2, completion: 'unlabeled-1' },
+				{ index: 2, completion: 'unlabeled-2' },
+			],
+			check: () => true,
+			fit: (_rows, base) => ({ model: 'balanced-capped', base }),
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		const addedBalanced = balancedCap.rows.slice(8)
+		expect(addedBalanced).toHaveLength(8)
+		expect(addedBalanced.filter((row) => row.label === 'met')).toHaveLength(4)
+		expect(addedBalanced.filter((row) => row.label === 'unmet')).toHaveLength(4)
+
+		const nineAnchors: readonly FinetuneRow[] = Array.from({ length: 9 }, (_, index) => ({
+			prompt: `n-${index}`,
+			completion: `na-${index}`,
+			label: index < 5 ? 'met' : 'unmet',
+			provenance,
+		}))
+		const tightBudgetEmpty = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors: nineAnchors,
+			prompts: mixedPrompts,
+			provenance,
+			rounds: 1,
+			balance: true,
+			ratio: 0.9,
+			sample: () => [
+				{ index: 0, completion: 'm1' },
+				{ index: 0, completion: 'm2' },
+				{ index: 1, completion: 'u1' },
+				{ index: 1, completion: 'u2' },
+			],
+			check: () => true,
+			fit: (_rows, base) => ({ model: 'never', base }),
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		expect(tightBudgetEmpty.rounds[0]?.reason).toBe('empty')
+		expect(tightBudgetEmpty.rounds[0]?.admitted).toBe(0)
+
+		const invalidRatioCodes = await Promise.all([
+			captureProduction(() =>
+				executeCheckedCorrection({
+					base: pinnedBase,
+					initial: 'base',
+					anchors,
+					prompts,
+					provenance,
+					rounds: 1,
+					ratio: 0,
+					sample: () => [],
+					check: () => true,
+					fit: (_r, base) => ({ model: 'm', base }),
+					keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+					unseen: { baseline: 0.5, score: () => 0.8 },
+				}),
+			),
+			captureProduction(() =>
+				executeCheckedCorrection({
+					base: pinnedBase,
+					initial: 'base',
+					anchors,
+					prompts,
+					provenance,
+					rounds: 1,
+					ratio: 1.1,
+					sample: () => [],
+					check: () => true,
+					fit: (_r, base) => ({ model: 'm', base }),
+					keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+					unseen: { baseline: 0.5, score: () => 0.8 },
+				}),
+			),
+			captureProduction(() =>
+				executeCheckedCorrection({
+					base: pinnedBase,
+					initial: 'base',
+					anchors,
+					prompts,
+					provenance,
+					rounds: 1,
+					ratio: Number.NaN,
+					sample: () => [],
+					check: () => true,
+					fit: (_r, base) => ({ model: 'm', base }),
+					keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+					unseen: { baseline: 0.5, score: () => 0.8 },
+				}),
+			),
+			captureProduction(() =>
+				executeCheckedCorrection({
+					base: pinnedBase,
+					initial: 'base',
+					anchors: [],
+					prompts,
+					provenance,
+					rounds: 1,
+					ratio: 0.8,
+					sample: () => [],
+					check: () => true,
+					fit: (_r, base) => ({ model: 'm', base }),
+					keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+					unseen: { baseline: 0.5, score: () => 0.8 },
+				}),
+			),
+		])
+		expect(invalidRatioCodes.map(extractCode)).toStrictEqual([
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+			'ARGUMENT',
+		])
+	})
+
+	it('sweeps deterministic fallback recipes until one passes, handles exhaustion and BINDING drift, and omits recipe metadata when recipes is absent', async () => {
+		const recipes = [
+			{ rate: 2e-4, scale: 1 },
+			{ rate: 1e-4, scale: 0.5 },
+			{ rate: 1e-4, scale: 0.25 },
+		] as const
+		const keepExpected = Array.from({ length: 20 }, () => 'ok')
+		const seenRecipes: Array<(typeof recipes)[number] | undefined> = []
+		const fallbackPass = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors,
+			prompts,
+			provenance,
+			rounds: 1,
+			recipes,
+			sample: () => [{ index: 0, completion: 'good-r1' }],
+			check: () => true,
+			fit: (_rows, base, _round, _signal, recipe) => {
+				seenRecipes.push(recipe)
+				return { model: `scale-${recipe?.scale ?? 0}`, base }
+			},
+			keep: {
+				expected: keepExpected,
+				baseline: keepExpected,
+				wager: { alpha: FLIP_WAGER_ALPHA },
+				predict: (model) =>
+					model === 'scale-1'
+						? keepExpected.map((label, idx) => (idx < 6 ? 'wrong' : label))
+						: keepExpected,
+			},
+			unseen: { baseline: 0.5, score: () => 0.85 },
+		})
+		expect(seenRecipes).toStrictEqual([recipes[0], recipes[1]])
+		expect(fallbackPass.promotions).toBe(1)
+		expect(fallbackPass.model).toBe('scale-0.5')
+		expect(fallbackPass.rounds[0]?.accepted).toBe(true)
+		expect(fallbackPass.rounds[0]?.attempts).toBe(2)
+		expect(fallbackPass.rounds[0]?.recipe).toStrictEqual(recipes[1])
+
+		const exhausted = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors,
+			prompts,
+			provenance,
+			rounds: 1,
+			recipes,
+			sample: () => [{ index: 0, completion: 'good-r1' }],
+			check: () => true,
+			fit: (_rows, base, _round, _signal, recipe) => ({ model: `try-${recipe?.scale ?? 0}`, base }),
+			keep: {
+				expected: keepExpected,
+				baseline: keepExpected,
+				predict: () => keepExpected,
+			},
+			unseen: { baseline: 0.8, score: () => 0.7 },
+		})
+		expect(exhausted.promotions).toBe(0)
+		expect(exhausted.model).toBe('base')
+		expect(exhausted.rounds[0]?.accepted).toBe(false)
+		expect(exhausted.rounds[0]?.reason).toBe('unseen')
+		expect(exhausted.rounds[0]?.attempts).toBe(3)
+		expect(exhausted.rounds[0]?.recipe).toStrictEqual(recipes[2])
+
+		const secondAttemptDrift = await captureProduction(() =>
+			executeCheckedCorrection({
+				base: pinnedBase,
+				initial: 'base',
+				anchors,
+				prompts,
+				provenance,
+				rounds: 1,
+				recipes,
+				sample: () => [{ index: 0, completion: 'good-r1' }],
+				check: () => true,
+				fit: (_rows, base, _round, _signal, recipe) => ({
+					model: 'm',
+					base: recipe?.scale === 0.5 ? '0'.repeat(64) : base,
+				}),
+				keep: {
+					expected: keepExpected,
+					baseline: keepExpected,
+					predict: () => keepExpected,
+				},
+				unseen: { baseline: 0.8, score: () => 0.7 },
+			}),
+		)
+		expect(extractCode(secondAttemptDrift)).toBe('BINDING')
+
+		const fitArgCounts: number[] = []
+		const withoutRecipes = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors,
+			prompts,
+			provenance,
+			rounds: 1,
+			sample: () => [{ index: 0, completion: 'good' }],
+			check: () => true,
+			fit: (...args) => {
+				fitArgCounts.push(args.length)
+				return { model: 'plain', base: args[1] }
+			},
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		expect(fitArgCounts).toStrictEqual([4])
+		const plainRound = withoutRecipes.rounds[0]
+		expect(plainRound).toBeDefined()
+		expect(plainRound !== undefined && 'attempts' in plainRound).toBe(false)
+		expect(plainRound !== undefined && 'recipe' in plainRound).toBe(false)
+
+		const badOptionsCodes = await Promise.all([
+			captureProduction(() =>
+				executeCheckedCorrection({
+					base: pinnedBase,
+					initial: 'base',
+					anchors,
+					prompts,
+					provenance,
+					rounds: 1,
+					recipes: [],
+					sample: () => [],
+					check: () => true,
+					fit: (_r, base) => ({ model: 'm', base }),
+					keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+					unseen: { baseline: 0.5, score: () => 0.8 },
+				}),
+			),
+			captureProduction(() =>
+				Reflect.apply(executeCheckedCorrection, undefined, [
+					{
+						base: pinnedBase,
+						initial: 'base',
+						anchors,
+						prompts,
+						provenance,
+						rounds: 1,
+						balance: 'yes',
+						sample: () => [],
+						check: () => true,
+						fit: (_r: readonly FinetuneRow[], base: string) => ({ model: 'm', base }),
+						keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+						unseen: { baseline: 0.5, score: () => 0.8 },
+					},
+				]),
+			),
+		])
+		expect(badOptionsCodes.map(extractCode)).toStrictEqual(['ARGUMENT', 'ARGUMENT'])
+	})
+
+	it('covers single-label anchor pass-through, IEEE-754 ratio boundary recovery, tiny ratio, unlabeled cap, empty recipe metadata omission, and attempt wager seeding', async () => {
+		const singleAnchors: readonly FinetuneRow[] = [
+			{ prompt: 's0', completion: 'a0', label: 'met', provenance },
+		]
+		const unlabeledAnchors: readonly FinetuneRow[] = [
+			{ prompt: 'u0', completion: 'a1', provenance },
+		]
+		const singleAnchorPass = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors: singleAnchors,
+			prompts: [{ prompt: 'q0', label: 'met' }],
+			provenance,
+			rounds: 1,
+			balance: true,
+			sample: () => [
+				{ index: 0, completion: 'c1' },
+				{ index: 0, completion: 'c2' },
+			],
+			check: () => true,
+			fit: (_r, base) => ({ model: 'single-ok', base }),
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		expect(singleAnchorPass.promotions).toBe(1)
+		expect(singleAnchorPass.rounds[0]?.admitted).toBe(2)
+
+		const unlabeledAnchorPass = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors: unlabeledAnchors,
+			prompts: [{ prompt: 'q0', label: 'met' }],
+			provenance,
+			rounds: 1,
+			balance: true,
+			sample: () => [
+				{ index: 0, completion: 'c1' },
+				{ index: 0, completion: 'c2' },
+			],
+			check: () => true,
+			fit: (_r, base) => ({ model: 'unlabeled-ok', base }),
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		expect(unlabeledAnchorPass.promotions).toBe(1)
+		expect(unlabeledAnchorPass.rounds[0]?.admitted).toBe(2)
+
+		const sevenAnchors: readonly FinetuneRow[] = Array.from({ length: 7 }, (_, index) => ({
+			prompt: `p7-${index}`,
+			completion: `a7-${index}`,
+			label: index < 4 ? 'met' : 'unmet',
+			provenance,
+		}))
+		const ieeeBoundary = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors: sevenAnchors,
+			prompts,
+			provenance,
+			rounds: 1,
+			ratio: 0.14,
+			sample: () =>
+				Array.from({ length: 50 }, (_, index) => ({ index: 0, completion: `c-${index}` })),
+			check: () => true,
+			fit: (_r, base) => ({ model: 'ieee-50', base }),
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		expect(ieeeBoundary.rounds[0]?.admitted).toBe(43)
+		expect(ieeeBoundary.rounds[0]?.total).toBe(50)
+
+		const minRatio = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors: singleAnchors,
+			prompts,
+			provenance,
+			rounds: 1,
+			ratio: Number.MIN_VALUE,
+			sample: () => [
+				{ index: 0, completion: 'c1' },
+				{ index: 0, completion: 'c2' },
+			],
+			check: () => true,
+			fit: (_r, base) => ({ model: 'min-ratio', base }),
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		expect(minRatio.promotions).toBe(1)
+		expect(minRatio.rounds[0]?.admitted).toBe(2)
+
+		const finiteTinyRatio = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors: Array.from({ length: 3 }, (_, index) => ({
+				prompt: `p3-${index}`,
+				completion: `a3-${index}`,
+				provenance,
+			})),
+			prompts,
+			provenance,
+			rounds: 1,
+			ratio: 1e-25,
+			sample: () => [
+				{ index: 0, completion: 'c1' },
+				{ index: 0, completion: 'c2' },
+			],
+			check: () => true,
+			fit: (_r, base) => ({ model: 'tiny-finite', base }),
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		expect(finiteTinyRatio.promotions).toBe(1)
+		expect(finiteTinyRatio.rounds[0]?.admitted).toBe(2)
+
+		const eightAnchors: readonly FinetuneRow[] = Array.from({ length: 8 }, (_, index) => ({
+			prompt: `p8-${index}`,
+			completion: `a8-${index}`,
+			label: index < 4 ? 'met' : 'unmet',
+			provenance,
+		}))
+		const mixedPrompts = [
+			{ prompt: 'q0', label: 'met' },
+			{ prompt: 'q1', label: 'unmet' },
+			{ prompt: 'q2' },
+		]
+		const defaultBalanceOff = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors: eightAnchors.slice(0, 2),
+			prompts: mixedPrompts,
+			provenance,
+			rounds: 1,
+			sample: () => [
+				{ index: 0, completion: 'm0' },
+				{ index: 1, completion: 'u0' },
+				{ index: 1, completion: 'u1' },
+				{ index: 1, completion: 'u2' },
+			],
+			check: () => true,
+			fit: (_r, base) => ({ model: 'unbalanced-default', base }),
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		expect(defaultBalanceOff.promotions).toBe(1)
+		expect(defaultBalanceOff.rounds[0]?.admitted).toBe(4)
+		expect(defaultBalanceOff.rows.slice(2).map((row) => row.completion)).toStrictEqual([
+			'm0',
+			'u0',
+			'u1',
+			'u2',
+		])
+		const balancedWithUnlabeledCap = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors: eightAnchors,
+			prompts: mixedPrompts,
+			provenance,
+			rounds: 1,
+			balance: true,
+			ratio: 8 / 17,
+			sample: () => [
+				...Array.from({ length: 4 }, (_, index) => ({ index: 0, completion: `m-${index}` })),
+				...Array.from({ length: 4 }, (_, index) => ({ index: 1, completion: `u-${index}` })),
+				{ index: 2, completion: 'free-a' },
+				{ index: 2, completion: 'free-b' },
+			],
+			check: () => true,
+			fit: (_r, base) => ({ model: 'capped-unlabeled', base }),
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		const addedRows = balancedWithUnlabeledCap.rows.slice(8)
+		expect(balancedWithUnlabeledCap.rounds[0]?.admitted).toBe(9)
+		expect(addedRows.filter((row) => row.label === 'met')).toHaveLength(4)
+		expect(addedRows.filter((row) => row.label === 'unmet')).toHaveLength(4)
+		expect(
+			addedRows.filter((row) => row.label === undefined).map((row) => row.completion),
+		).toStrictEqual(['free-a'])
+
+		const emptyWithRecipes = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors,
+			prompts,
+			provenance,
+			rounds: 1,
+			recipes: [{ scale: 1 }],
+			sample: () => [{ index: 0, completion: 'rejected' }],
+			check: () => false,
+			fit: (_r, base) => ({ model: 'never', base }),
+			keep: { expected: ['ok'], baseline: ['ok'], predict: () => ['ok'] },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		const emptyRound = emptyWithRecipes.rounds[0]
+		expect(emptyRound?.reason).toBe('empty')
+		expect(emptyRound !== undefined && 'attempts' in emptyRound).toBe(false)
+		expect(emptyRound !== undefined && 'recipe' in emptyRound).toBe(false)
+
+		const keepExpected = Array.from({ length: 20 }, () => 'ok')
+		const keepWithTwoFlips = keepExpected.map((label, index) => (index < 2 ? 'wrong' : label))
+		const plainAttempt = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors,
+			prompts,
+			provenance,
+			rounds: 1,
+			sample: () => [{ index: 0, completion: 'c' }],
+			check: () => true,
+			fit: (_r, base) => ({ model: 'plain', base }),
+			keep: { expected: keepExpected, baseline: keepExpected, predict: () => keepWithTwoFlips },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		const attemptZero = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors,
+			prompts,
+			provenance,
+			rounds: 1,
+			recipes: ['r0'],
+			sample: () => [{ index: 0, completion: 'c' }],
+			check: () => true,
+			fit: (_r, base) => ({ model: 'r0', base }),
+			keep: { expected: keepExpected, baseline: keepExpected, predict: () => keepWithTwoFlips },
+			unseen: { baseline: 0.5, score: () => 0.8 },
+		})
+		expect(attemptZero.rounds[0]?.wager).toStrictEqual(plainAttempt.rounds[0]?.wager)
+
+		const attemptOne = await executeCheckedCorrection({
+			base: pinnedBase,
+			initial: 'base',
+			anchors,
+			prompts,
+			provenance,
+			rounds: 1,
+			recipes: ['r0', 'r1'],
+			sample: () => [{ index: 0, completion: 'c' }],
+			check: () => true,
+			fit: (_r, base, _round, _sig, recipe) => ({ model: recipe ?? 'none', base }),
+			keep: {
+				expected: keepExpected,
+				baseline: keepExpected,
+				predict: (model) => (model === 'r0' ? keepExpected : keepWithTwoFlips),
+			},
+			unseen: { baseline: 0.5, score: (model) => (model === 'r0' ? 0.4 : 0.8) },
+		})
+		expect(attemptOne.rounds[0]?.attempts).toBe(2)
+		expect(attemptOne.rounds[0]?.wager).not.toStrictEqual(attemptZero.rounds[0]?.wager)
 	})
 })
 

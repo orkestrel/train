@@ -5,11 +5,16 @@ import type {
 	FinetuneRow,
 	ProvenanceRow,
 } from '@orkestrel/train'
+import type { StudyHoldoutRow } from '../holdout/index.ts'
 import type { StudyGeneratedBundle, StudyRecordLabel, StudyRecordRow } from '../records/index.ts'
 import type { StudyWebGpuSession } from '../shared/index.ts'
 import type {
+	CorrectionHoldoutDomainSummary,
+	CorrectionHoldoutSummary,
 	CorrectionLiveRoundSummary,
+	CorrectionModelHandle,
 	CorrectionPlantedControlSummary,
+	CorrectionRecipe,
 	CorrectionStudyReport,
 	ShipmentGroundTruth,
 } from './types.ts'
@@ -28,6 +33,12 @@ import {
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
+	generateStudyHoldoutBundle,
+	readStudyHoldoutFiles,
+	readStudyHoldoutSealManifest,
+	verifyStudyHoldoutSeal,
+} from '../holdout/index.ts'
+import {
 	buildStudyDomainSpecs,
 	buildStudySubject,
 	generateStudyRecordsBundle,
@@ -41,10 +52,12 @@ import {
 	roundStudyMetric,
 } from '../shared/index.ts'
 import {
+	CORRECTION_ANCHOR_RATIO,
 	CORRECTION_DEFAULT_PROVENANCE,
 	CORRECTION_FLIP_WAGER_ALPHA,
 	CORRECTION_KEEP_FLIP_LIMIT,
 	CORRECTION_LORA_SPEC,
+	CORRECTION_RECIPES,
 	CORRECTION_ROLLOUT_MODES,
 	CORRECTION_SEQUENCE_LIMIT,
 	CORRECTION_STUDY_DATE,
@@ -180,14 +193,14 @@ export function normalizeAcceptedCompletion(
 	return task === 'verdict' ? ` ${clean}` : ` ${clean}\n`
 }
 
-/** Builds checked `CorrectionPrompt` descriptors across `S_1` + `S_2`. */
+/** Builds checked `CorrectionPrompt` descriptors across `S_1` + `S_2`, labelling verdict rows for balanced admission. */
 export function buildCorrectionPromptSpecs(
 	rows: readonly StudyRecordRow[],
 ): readonly CorrectionPrompt[] {
 	return rows.map((row) => ({
 		prompt: row.prompt,
 		group: row.group,
-		label: row.label,
+		...(row.task === 'verdict' ? { label: row.label } : {}),
 	}))
 }
 
@@ -228,7 +241,7 @@ export async function probeCorrectionBindingMismatch(options: {
 	}
 }
 
-/** Executes the 3 planted falsification controls through shipped `executeCheckedCorrection`. */
+/** Executes the 4 planted falsification controls through shipped `executeCheckedCorrection`. */
 export async function runPlantedCorrectionControls(
 	baseDigest: Digest,
 ): Promise<readonly CorrectionPlantedControlSummary[]> {
@@ -330,6 +343,45 @@ export async function runPlantedCorrectionControls(
 		emptyResult.promotions === 0 &&
 		emptyResult.model === 'initial-model'
 
+	// Control 4: Exhausting all fallback recipes retains the initial model and records full attempt count.
+	const recipeExhaustionResult = await executeCheckedCorrection<string, string, CorrectionRecipe>({
+		base: baseDigest,
+		initial: 'initial-model',
+		anchors,
+		prompts,
+		provenance: defaultProv,
+		rounds: 1,
+		seed: CORRECTION_STUDY_SEED,
+		recipes: CORRECTION_RECIPES,
+		sample: () => [{ index: 0, completion: ' met' }],
+		check: () => true,
+		fit: async (_rows, base, _round, _signal, recipe) => ({
+			model: `exhausted-${recipe?.scale ?? 0}`,
+			base,
+		}),
+		keep: {
+			expected: keepExpected,
+			wager: { alpha: CORRECTION_FLIP_WAGER_ALPHA },
+			limit: CORRECTION_KEEP_FLIP_LIMIT,
+			predict: (model) =>
+				model === 'initial-model'
+					? keepExpected
+					: keepExpected.map((val, idx) => (idx < 10 ? (val === 'met' ? 'unmet' : 'met') : val)),
+		},
+		unseen: {
+			score: (model) => (model === 'initial-model' ? 0.5 : 0.8),
+		},
+	})
+	const exhaustionRound = recipeExhaustionResult.rounds[0]
+	const finalRecipe = CORRECTION_RECIPES[CORRECTION_RECIPES.length - 1]
+	const exhaustionPassed =
+		exhaustionRound?.accepted === false &&
+		exhaustionRound.attempts === CORRECTION_RECIPES.length &&
+		exhaustionRound.recipe?.rate === finalRecipe?.rate &&
+		exhaustionRound.recipe?.scale === finalRecipe?.scale &&
+		recipeExhaustionResult.promotions === 0 &&
+		recipeExhaustionResult.model === 'initial-model'
+
 	return [
 		{
 			name: 'wager-flips-rejection',
@@ -358,6 +410,15 @@ export async function runPlantedCorrectionControls(
 			retainedInitialModel: emptyResult.model === 'initial-model',
 			detail: `All candidates refused by checker; round recorded reason=${String(emptyRound?.reason)} admitted=${String(emptyRound?.admitted)}.`,
 		},
+		{
+			name: 'recipe-exhaustion-retention',
+			passed: exhaustionPassed,
+			observedCode: null,
+			observedReason: exhaustionRound?.reason ?? null,
+			promotions: recipeExhaustionResult.promotions,
+			retainedInitialModel: recipeExhaustionResult.model === 'initial-model',
+			detail: `Exhausted ${String(exhaustionRound?.attempts)} recipes (final scale=${String(exhaustionRound?.recipe?.scale)}) and retained initial model.`,
+		},
 	]
 }
 
@@ -366,11 +427,11 @@ export function resolveCorrectionTmpDir(studyDir: string): string {
 	return resolve(studyDir, '../../tmp/studies/correction')
 }
 
-/** Evaluates one held-out `shipment` slice (`S_val` or `S_final`) on verdict accuracy, reword pass rate, and think leaks. */
+/** Evaluates all `shipment` (`S_val` or `S_final`) items on WebGPU under an optional scaled adapter handle. */
 export async function evaluateCorrectionSlice(
 	gpu: StudyWebGpuSession,
 	groundTruthMap: ReadonlyMap<string, ShipmentGroundTruth>,
-	handle: string | undefined,
+	model: CorrectionModelHandle,
 	rows: readonly StudyRecordRow[],
 ): Promise<{
 	readonly score: number
@@ -380,7 +441,7 @@ export async function evaluateCorrectionSlice(
 }> {
 	const gen = await gpu.generate({
 		modelKey: 'qwen35',
-		...(handle === undefined ? {} : { handle }),
+		...(model === undefined ? {} : { handle: model.handle, scale: model.scale }),
 		limit: CORRECTION_SEQUENCE_LIMIT,
 		items: rows.map((row) => ({
 			id: row.id,
@@ -427,17 +488,17 @@ export async function evaluateCorrectionSlice(
 	}
 }
 
-/** Evaluates all `permit` keep-set verdict prompts (`N = 160`) using greedy WebGPU decoding. */
-export async function predictCorrectionKeepSet(
+/** Evaluates binary verdict prompts (`permit` or `holdout`) using greedy WebGPU decoding. */
+export async function predictCorrectionVerdictRows(
 	gpu: StudyWebGpuSession,
-	permitVerdict: readonly StudyRecordRow[],
-	handle: string | undefined,
+	verdictRows: ReadonlyArray<{ readonly id: string; readonly prompt: string }>,
+	model: CorrectionModelHandle,
 ): Promise<readonly string[]> {
 	const gen = await gpu.generate({
 		modelKey: 'qwen35',
-		...(handle === undefined ? {} : { handle }),
+		...(model === undefined ? {} : { handle: model.handle, scale: model.scale }),
 		limit: CORRECTION_SEQUENCE_LIMIT,
-		items: permitVerdict.map((row) => ({
+		items: verdictRows.map((row) => ({
 			id: row.id,
 			prompt: row.prompt,
 			maxTokens: 6,
@@ -451,6 +512,36 @@ export async function predictCorrectionKeepSet(
 		const word = trimmed.match(/\b(met|unmet)\b/iu)?.[1]?.toLowerCase()
 		return word ?? 'unparseable'
 	})
+}
+
+/** Evaluates all `permit` keep-set verdict prompts (`N = 160`) using greedy WebGPU decoding. */
+export async function predictCorrectionKeepSet(
+	gpu: StudyWebGpuSession,
+	permitVerdict: readonly StudyRecordRow[],
+	model: CorrectionModelHandle,
+): Promise<readonly string[]> {
+	return predictCorrectionVerdictRows(gpu, permitVerdict, model)
+}
+
+/** Summarizes baseline-vs-final accuracy and negative flips over one sealed `studies/holdout/` domain verdict set. */
+export async function evaluateCorrectionHoldoutDomain(
+	gpu: StudyWebGpuSession,
+	rows: readonly StudyHoldoutRow[],
+	baselinePreds: readonly string[],
+	finalModel: CorrectionModelHandle,
+): Promise<CorrectionHoldoutDomainSummary> {
+	const verdictRows = rows.filter((row) => row.task === 'verdict')
+	const expected = verdictRows.map((row) => row.label)
+	const after = await predictCorrectionVerdictRows(gpu, verdictRows, finalModel)
+	const baselineCorrect = baselinePreds.filter((pred, idx) => pred === expected[idx]).length
+	const finalCorrect = after.filter((pred, idx) => pred === expected[idx]).length
+	const flips = countFlips({ expected, before: baselinePreds, after })
+	return {
+		count: verdictRows.length,
+		baselineAccuracy: roundStudyMetric(baselineCorrect / Math.max(1, verdictRows.length)),
+		finalAccuracy: roundStudyMetric(finalCorrect / Math.max(1, verdictRows.length)),
+		flips,
+	}
 }
 
 /** Resolves the Qwen3.5 GGUF digest from `results.json` or `studies/records/headroom.json` for offline controls. */
@@ -504,8 +595,34 @@ export async function runLiveCorrectionStudy(studyDir: string): Promise<Correcti
 		digest: computeStudyTextSHA256(`${seal.digest}:shipment-checked`),
 	}
 
+	const holdoutDir = resolve(studyDir, '../holdout')
+	const holdoutSeal = readStudyHoldoutSealManifest(holdoutDir)
+	const holdoutViolations = verifyStudyHoldoutSeal(
+		holdoutSeal,
+		readStudyHoldoutFiles(holdoutDir, holdoutSeal),
+	)
+	if (holdoutViolations.length > 0) {
+		throw new Error(`Holdout seal check failed: ${holdoutViolations.join(' ')}`)
+	}
+	const holdoutBundle = generateStudyHoldoutBundle(holdoutSeal.seed)
+	const holdoutAuditVerdicts = holdoutBundle.rows.audit.filter((row) => row.task === 'verdict')
+	const holdoutFreightVerdicts = holdoutBundle.rows.freight.filter((row) => row.task === 'verdict')
+
 	const gpu = await openStudyWebGpuSession()
 	try {
+		const cachedFits = new Map<
+			string,
+			{
+				readonly handle: string
+				readonly base: Digest
+				readonly bytes: Uint8Array<ArrayBuffer>
+				readonly admittedVerdict: number
+				readonly admittedReword: number
+				readonly refitTrainMs: number
+				readonly peakVramBytes: number | null
+				readonly meanStepMs: number | null
+			}
+		>()
 		const roundFitTelemetry = new Map<
 			number,
 			{
@@ -536,11 +653,25 @@ export async function runLiveCorrectionStudy(studyDir: string): Promise<Correcti
 			Math.max(1, expectedKeep.length)
 		const baselineVal = await evaluateCorrectionSlice(gpu, groundTruthMap, undefined, sVal)
 		const baselineFinal = await evaluateCorrectionSlice(gpu, groundTruthMap, undefined, sFinal)
+		const baselineHoldoutAuditPreds = await predictCorrectionVerdictRows(
+			gpu,
+			holdoutAuditVerdicts,
+			undefined,
+		)
+		const baselineHoldoutFreightPreds = await predictCorrectionVerdictRows(
+			gpu,
+			holdoutFreightVerdicts,
+			undefined,
+		)
 		console.log(
 			`[correction] baseline permitAcc=${roundStudyMetric(baselineKeepAcc)} val=${baselineVal.score} final=${baselineFinal.score}`,
 		)
 
-		const correctionResult = await executeCheckedCorrection<string | undefined, string>({
+		const correctionResult = await executeCheckedCorrection<
+			CorrectionModelHandle,
+			string,
+			CorrectionRecipe
+		>({
 			base: liveBaseDigest,
 			initial: undefined,
 			anchors,
@@ -548,7 +679,10 @@ export async function runLiveCorrectionStudy(studyDir: string): Promise<Correcti
 			provenance: defaultProvenance,
 			rounds: 2,
 			seed: CORRECTION_STUDY_SEED,
-			sample: async (activeHandle, _allPrompts, round) => {
+			balance: true,
+			ratio: CORRECTION_ANCHOR_RATIO,
+			recipes: CORRECTION_RECIPES,
+			sample: async (activeModel, _allPrompts, round) => {
 				const sliceRows = round === 1 ? s1 : s2
 				const offset = round === 1 ? 0 : s1.length
 				const sliceName = round === 1 ? 'S_1' : 'S_2'
@@ -561,7 +695,9 @@ export async function runLiveCorrectionStudy(studyDir: string): Promise<Correcti
 							: CORRECTION_STUDY_SEED + round * 1000 + mode.seedOffset
 					const gen = await gpu.generate({
 						modelKey: 'qwen35',
-						...(activeHandle === undefined ? {} : { handle: activeHandle }),
+						...(activeModel === undefined
+							? {}
+							: { handle: activeModel.handle, scale: activeModel.scale }),
 						limit: CORRECTION_SEQUENCE_LIMIT,
 						items: sliceRows.map((row) => ({
 							id: `${row.id}-r${round}-${mode.seedOffset ?? 'g'}`,
@@ -617,7 +753,22 @@ export async function runLiveCorrectionStudy(studyDir: string): Promise<Correcti
 				return checkShipmentCandidate({ row, completion: candidate.completion, groundTruth: gt })
 					.passed
 			},
-			fit: async (rows, _pinnedBase, round) => {
+			fit: async (rows, _pinnedBase, round, _signal, recipe) => {
+				const rate = recipe?.rate ?? CORRECTION_LORA_SPEC.optimizer.rate
+				const scale = recipe?.scale ?? 1
+				const cacheKey = `${round}:${rate}`
+				const existing = cachedFits.get(cacheKey)
+				if (existing !== undefined) {
+					roundFitTelemetry.set(round, {
+						admittedVerdict: existing.admittedVerdict,
+						admittedReword: existing.admittedReword,
+						refitTrainMs: existing.refitTrainMs,
+						peakVramBytes: existing.peakVramBytes,
+						meanStepMs: existing.meanStepMs,
+					})
+					console.log(`[correction] round ${round} reusing cached rate=${rate} at scale=${scale}`)
+					return { model: { handle: existing.handle, scale }, base: existing.base }
+				}
 				// Always refits a fresh rank-8 LoRA directly from the pinned base (never stacking adapters).
 				const fitRes = await gpu.finetune({
 					modelKey: 'qwen35',
@@ -628,7 +779,10 @@ export async function runLiveCorrectionStudy(studyDir: string): Promise<Correcti
 						alpha: CORRECTION_LORA_SPEC.alpha,
 						targets: CORRECTION_LORA_SPEC.targets,
 					},
-					optimizer: CORRECTION_LORA_SPEC.optimizer,
+					optimizer: {
+						...CORRECTION_LORA_SPEC.optimizer,
+						rate,
+					},
 					loop: {
 						...CORRECTION_LORA_SPEC.loop,
 						seed: CORRECTION_STUDY_SEED + round * 17,
@@ -645,29 +799,36 @@ export async function runLiveCorrectionStudy(studyDir: string): Promise<Correcti
 				const admittedReword = admittedRows.filter(
 					(r) => taskByPrompt.get(r.prompt ?? '') === 'reword',
 				).length
-				roundFitTelemetry.set(round, {
+				const telemetry = {
 					admittedVerdict,
 					admittedReword,
 					refitTrainMs: fitRes.trainMs,
 					peakVramBytes: fitRes.peakVramBytes,
 					meanStepMs: fitRes.meanStepMs,
+				}
+				cachedFits.set(cacheKey, {
+					handle: fitRes.handle,
+					base: fitRes.base,
+					bytes: fitRes.bytes,
+					...telemetry,
 				})
+				roundFitTelemetry.set(round, telemetry)
 				console.log(
-					`[correction] round ${round} refit ms=${fitRes.trainMs} stepMs=${fitRes.meanStepMs} vramBytes=${fitRes.peakVramBytes} lastLoss=${fitRes.lastLoss}`,
+					`[correction] round ${round} refit rate=${rate} scale=${scale} ms=${fitRes.trainMs} stepMs=${fitRes.meanStepMs} vramBytes=${fitRes.peakVramBytes} lastLoss=${fitRes.lastLoss}`,
 				)
-				return { model: fitRes.handle, base: fitRes.base }
+				return { model: { handle: fitRes.handle, scale }, base: fitRes.base }
 			},
 			keep: {
 				expected: expectedKeep,
 				baseline: baselineKeepPreds,
 				wager: { alpha: CORRECTION_FLIP_WAGER_ALPHA },
 				limit: CORRECTION_KEEP_FLIP_LIMIT,
-				predict: async (handle) => predictCorrectionKeepSet(gpu, permitVerdict, handle),
+				predict: async (model) => predictCorrectionKeepSet(gpu, permitVerdict, model),
 			},
 			unseen: {
 				baseline: baselineVal.score,
-				score: async (handle) =>
-					(await evaluateCorrectionSlice(gpu, groundTruthMap, handle, sVal)).score,
+				score: async (model) =>
+					(await evaluateCorrectionSlice(gpu, groundTruthMap, model, sVal)).score,
 			},
 		})
 
@@ -697,6 +858,24 @@ export async function runLiveCorrectionStudy(studyDir: string): Promise<Correcti
 			correctionResult.model,
 			sFinal,
 		)
+		const holdoutAudit = await evaluateCorrectionHoldoutDomain(
+			gpu,
+			holdoutAuditVerdicts,
+			baselineHoldoutAuditPreds,
+			correctionResult.model,
+		)
+		const holdoutFreight = await evaluateCorrectionHoldoutDomain(
+			gpu,
+			holdoutFreightVerdicts,
+			baselineHoldoutFreightPreds,
+			correctionResult.model,
+		)
+		const holdoutSummary: CorrectionHoldoutSummary = {
+			sealHoldoutDigest: holdoutSeal.digest,
+			audit: holdoutAudit,
+			freight: holdoutFreight,
+			totalNegativeFlips: holdoutAudit.flips.negative + holdoutFreight.flips.negative,
+		}
 
 		const roundSummaries: readonly CorrectionLiveRoundSummary[] = correctionResult.rounds.map(
 			(r) => {
@@ -705,6 +884,8 @@ export async function runLiveCorrectionStudy(studyDir: string): Promise<Correcti
 					round: r.round,
 					accepted: r.accepted,
 					...(r.reason === undefined ? {} : { reason: r.reason }),
+					...(r.attempts === undefined ? {} : { attempts: r.attempts }),
+					...(r.recipe === undefined ? {} : { recipe: r.recipe }),
 					sliceName: r.round === 1 ? 'S_1' : 'S_2',
 					promptCount: (r.round === 1 ? s1 : s2).length,
 					sampled: r.sampled,
@@ -772,6 +953,12 @@ export async function runLiveCorrectionStudy(studyDir: string): Promise<Correcti
 			},
 			rounds: roundSummaries,
 			plantedControls,
+			strategy: {
+				balance: true,
+				ratio: CORRECTION_ANCHOR_RATIO,
+				recipes: CORRECTION_RECIPES,
+			},
+			holdout: holdoutSummary,
 		}
 
 		writeFileSync(join(studyDir, 'results.json'), `${JSON.stringify(report, null, '\t')}\n`, 'utf8')

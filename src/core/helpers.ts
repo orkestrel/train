@@ -7,6 +7,7 @@ import type {
 	AdapterTarget,
 	Architecture,
 	ArchitectureFamily,
+	BackboneInterface,
 	ByteSourceInterface,
 	Calibration,
 	ChatTemplateInterface,
@@ -14,6 +15,7 @@ import type {
 	GGUFFormat,
 	GGUFTensor,
 	GGUFValue,
+	HeadRecord,
 	HeadWeights,
 	ParameterState,
 	SafetensorsFormat,
@@ -77,6 +79,8 @@ import type {
 	FormatChangeEntry,
 	FormatChangeOptions,
 	FormatChangeResult,
+	HeadCalibrationOptions,
+	HeadCalibrationResult,
 	HeadTraceOptions,
 	HeadTraceResult,
 	HeadTraceToken,
@@ -118,6 +122,7 @@ import type {
 	TensorWeightDiff,
 	TrainerCSVOptions,
 	TrainerCut,
+	TrainerLabel,
 	TrainerOptions,
 	TrainerRow,
 	TrainerSelection,
@@ -174,6 +179,7 @@ import {
 	BACKWARD_SEGMENT,
 	buildChatMessages,
 	buildGGUF,
+	buildHeadGGUF,
 	checkAdapterBinding,
 	checkAdapterOptions,
 	checkHeadWeights,
@@ -182,6 +188,7 @@ import {
 	checkSignal,
 	checkTrainPlan,
 	computeElements,
+	computeSignature,
 	computeTensorBytes,
 	digestBytes,
 	encodeGGUFBigInts,
@@ -6182,6 +6189,376 @@ export async function refitTracedHead(options: RefitHeadOptions): Promise<RefitH
 }
 
 /**
+ * Recalibrates a trained linear head's scalar readout temperature and per-label biases over a
+ * target-domain labelled dataset while keeping all linear projection weights frozen.
+ *
+ * @remarks
+ * Validates `options` through strict option resolution (`resolveOptions`) and checks `record.base`,
+ * `record.pooling === 'mean'`, `record.signature` parity against `question`, `record.labels`,
+ * `weights`, `record.calibration`, `record.dataset`, `record.metrics`, and non-empty class coverage
+ * across `rows` before embedding any row. Embeds each target row once through `backbone.embed`,
+ * runs `fitCalibration` over the frozen-weight logits, writes the updated `calibration`, target
+ * `dataset` digest, `metrics.calibrated`, `metrics.auc`, and `metrics.accuracy` into an updated
+ * `HeadRecord`, and serializes a drop-in GGUF v3 head byte array with `buildHeadGGUF`.
+ *
+ * @param options - The backbone, question, source head record and frozen weights, target rows, and signal
+ * @returns The serialized GGUF v3 bytes, updated `HeadRecord`, frozen weights, before/after calibrations, and per-label readings
+ *
+ * @example
+ * ```ts
+ * const calibrated = await calibrateHead({ backbone, question, record, weights, rows })
+ * calibrated.weights.matrix.length === weights.matrix.length // true
+ * ```
+ */
+export async function calibrateHead(
+	options: HeadCalibrationOptions,
+): Promise<HeadCalibrationResult> {
+	const resolved = resolveOptions(
+		options,
+		{
+			backbone: requiredOption(
+				(value): value is BackboneInterface =>
+					isObject(value) && holds(() => 'architecture' in value && isRecord(value.architecture)),
+			),
+			question: requiredOption(isJudgeQuestion),
+			record: requiredOption(
+				(value): value is HeadRecord =>
+					isRecord(value) &&
+					holds(() => {
+						const base = value['base']
+						const depth = value['depth']
+						const pooling = value['pooling']
+						const signature = value['signature']
+						const labels = value['labels']
+						const calibration = value['calibration']
+						const dataset = value['dataset']
+						const seed = value['seed']
+						const metrics = value['metrics']
+						if (
+							!isString(base) ||
+							!isNumber(depth) ||
+							!isString(pooling) ||
+							!isString(signature) ||
+							!isArray(labels) ||
+							!labels.every(isString) ||
+							!isRecord(calibration) ||
+							!isString(dataset) ||
+							!isSafeInteger(seed) ||
+							!isRecord(metrics)
+						) {
+							return false
+						}
+						const temperature = calibration['temperature']
+						const bias = calibration['bias']
+						return (
+							isFiniteNumber(temperature) &&
+							temperature > 0 &&
+							isArray(bias) &&
+							bias.every(isFiniteNumber) &&
+							Object.entries(metrics).every(
+								([name, metricValue]) =>
+									name.length > 0 && !name.includes('.') && isFiniteNumber(metricValue),
+							)
+						)
+					}),
+				{
+					normalize: (value) => {
+						const copied = attempt((): HeadRecord | undefined => {
+							const {
+								base,
+								depth,
+								pooling,
+								signature,
+								labels,
+								calibration,
+								dataset,
+								seed,
+								metrics,
+							} = value
+							if (
+								!isString(base) ||
+								!isNumber(depth) ||
+								!isString(pooling) ||
+								!isString(signature) ||
+								!isArray(labels) ||
+								!isRecord(calibration) ||
+								!isString(dataset) ||
+								!isSafeInteger(seed) ||
+								!isRecord(metrics)
+							) {
+								return undefined
+							}
+							const { temperature, bias } = calibration
+							if (!isFiniteNumber(temperature) || temperature <= 0 || !isArray(bias)) {
+								return undefined
+							}
+							const rawLabels = [...labels]
+							const copiedLabels = rawLabels.filter(isString)
+							if (copiedLabels.length !== rawLabels.length) return undefined
+							const rawBias = [...bias]
+							const copiedBias = rawBias.filter(isFiniteNumber)
+							if (copiedBias.length !== rawBias.length) return undefined
+							const rawMetrics = Object.entries(metrics)
+							const validEntries = rawMetrics.filter(
+								(entry): entry is [string, number] =>
+									entry[0].length > 0 && !entry[0].includes('.') && isFiniteNumber(entry[1]),
+							)
+							if (validEntries.length !== rawMetrics.length) return undefined
+							return {
+								base,
+								depth,
+								pooling,
+								signature,
+								labels: copiedLabels,
+								calibration: {
+									temperature,
+									bias: copiedBias,
+								},
+								dataset,
+								seed,
+								metrics: Object.fromEntries(validEntries),
+							}
+						})
+						if (!copied.success) {
+							throw new InferError('The head record threw while being read.', {
+								code: 'ARGUMENT',
+							})
+						}
+						if (copied.value === undefined) {
+							throw new InferError('The head record failed validation while being copied.', {
+								code: 'ARGUMENT',
+							})
+						}
+						return copied.value
+					},
+				},
+			),
+			weights: requiredOption(
+				(value): value is HeadWeights =>
+					isRecord(value) &&
+					holds(
+						() =>
+							isFloat32Array(value['matrix']) &&
+							isFloat32Array(value['bias']) &&
+							isFloat32Array(value['mean']) &&
+							isFloat32Array(value['scale']),
+					),
+				{
+					normalize: (value) => {
+						const copied = attempt((): HeadWeights | undefined => {
+							const { matrix, bias, mean, scale } = value
+							if (
+								!isFloat32Array(matrix) ||
+								!isFloat32Array(bias) ||
+								!isFloat32Array(mean) ||
+								!isFloat32Array(scale)
+							) {
+								return undefined
+							}
+							return {
+								matrix: new Float32Array(matrix),
+								bias: new Float32Array(bias),
+								mean: new Float32Array(mean),
+								scale: new Float32Array(scale),
+							}
+						})
+						if (!copied.success) {
+							throw new InferError('The head weights threw while being read.', {
+								code: 'ARGUMENT',
+							})
+						}
+						if (copied.value === undefined) {
+							throw new InferError('The head weights must hold Float32Array tensors.', {
+								code: 'ARGUMENT',
+							})
+						}
+						return copied.value
+					},
+				},
+			),
+			rows: requiredOption((value): value is readonly TrainerRow[] => isArray(value)),
+			target: optionalOption(isString),
+			signal: optionalOption((value): value is AbortSignal => value instanceof AbortSignal),
+		},
+		{
+			door: 'calibrateHead',
+			refuse: (fault) => {
+				if (fault.reason === 'unknown') {
+					return new InferError(
+						`The head calibration option ${quoteFaultText(fault.key ?? '')} is not recognized.`,
+						{
+							code: 'ARGUMENT',
+							...(fault.key === undefined ? {} : { context: { key: fault.key } }),
+						},
+					)
+				}
+				const pathText = isString(fault.path) ? fault.path : fault.path.join('.')
+				return new InferError(
+					`The head calibration options failed validation at ${pathText || 'options'}.`,
+					{ code: 'ARGUMENT' },
+				)
+			},
+		},
+	)
+	const { backbone, question, record, weights, rows, target, signal } = resolved
+	checkSignal(signal, 'The head calibration')
+	if (!SHA256_PATTERN.test(record.base)) {
+		throw new InferError(
+			`The head base digest ${quoteFaultText(record.base)} must be a 64-character lowercase SHA-256 hex digest.`,
+			{ code: 'ARGUMENT' },
+		)
+	}
+	if (record.base !== backbone.digest) {
+		throw new InferError(
+			`The head binds base ${quoteFaultText(record.base)}, not backbone ${quoteFaultText(backbone.digest)}.`,
+			{ code: 'BINDING', context: { expected: record.base, actual: backbone.digest } },
+		)
+	}
+	if (record.pooling !== 'mean') {
+		throw new InferError(
+			`The head pooling is ${quoteFaultText(record.pooling)}; head recalibration requires mean pooling.`,
+			{ code: 'ARGUMENT', context: { pooling: record.pooling } },
+		)
+	}
+	const settings = resolveTrainerSettings({
+		backbone,
+		depth: record.depth,
+		question,
+		...(target === undefined ? {} : { target }),
+	})
+	if (!SHA256_PATTERN.test(record.signature)) {
+		throw new InferError(
+			`The head signature ${quoteFaultText(record.signature)} must be a 64-character lowercase SHA-256 hex digest.`,
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const expectedSignature = await computeSignature(question)
+	checkSignal(signal, 'The head calibration')
+	if (record.signature !== expectedSignature) {
+		throw new InferError(
+			`The head binds signature ${quoteFaultText(record.signature)}, not question ${quoteFaultText(expectedSignature)}.`,
+			{ code: 'BINDING', context: { expected: record.signature, actual: expectedSignature } },
+		)
+	}
+	const classes = settings.labels.length
+	if (
+		record.labels.length !== classes ||
+		record.labels.some((label, index) => label !== settings.labels[index])
+	) {
+		throw new InferError(
+			'The head record labels do not match the candidate labels of the question.',
+			{ code: 'ARGUMENT', context: { record: record.labels.length, question: classes } },
+		)
+	}
+	checkHeadWeights(weights, classes)
+	const { dimension } = backbone.architecture
+	if (weights.mean.length !== dimension) {
+		throw new InferError(
+			`The head weights have width ${weights.mean.length}; the backbone embeds width ${dimension}.`,
+			{ code: 'ARGUMENT', context: { classes, dimension, width: weights.mean.length } },
+		)
+	}
+	if (
+		!isFiniteNumber(record.calibration.temperature) ||
+		record.calibration.temperature <= 0 ||
+		!isArray(record.calibration.bias) ||
+		record.calibration.bias.length !== classes ||
+		!record.calibration.bias.every(isFiniteNumber)
+	) {
+		throw new InferError(
+			`The head calibration requires a positive finite temperature and ${classes} finite label biases.`,
+			{ code: 'ARGUMENT', context: { classes } },
+		)
+	}
+	if (!SHA256_PATTERN.test(record.dataset)) {
+		throw new InferError(
+			`The head dataset digest ${quoteFaultText(record.dataset)} must be a 64-character lowercase SHA-256 hex digest.`,
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const validMetrics = Object.entries(record.metrics).every(
+		([name, value]) => name.length > 0 && !name.includes('.') && isFiniteNumber(value),
+	)
+	if (!validMetrics) {
+		throw new InferError(
+			'The head metrics must map non-empty single-segment keys to finite numbers.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const before: Calibration = {
+		temperature: record.calibration.temperature,
+		bias: [...record.calibration.bias],
+	}
+	const admitted = admitRows(rows)
+	const labelIndexes = inferRowLabels(admitted, settings)
+	const emptyClass = settings.labels.findIndex((_, position) => !labelIndexes.includes(position))
+	if (emptyClass >= 0) {
+		const missingLabel = settings.labels[emptyClass] ?? ''
+		throw new InferError(
+			`No calibration row reads the label ${quoteFaultText(missingLabel)}; head calibration requires at least one row for every label.`,
+			{ code: 'ARGUMENT', context: { label: missingLabel } },
+		)
+	}
+	const encoded = encodeStates(admitted, backbone.tokenizer, backbone.limit)
+	const features: Float32Array[] = []
+	for (const tokens of encoded) {
+		checkSignal(signal, 'The head calibration')
+		const feature = await backbone.embed(tokens, record.depth, signal)
+		const actual = isFloat32Array(feature) ? feature.length : 0
+		if (!isFloat32Array(feature) || actual !== dimension) {
+			throw new InferError(
+				`The backbone returned ${actual} feature values; expected ${dimension}.`,
+				{ code: 'ARGUMENT', context: { dimension, actual } },
+			)
+		}
+		features.push(feature)
+	}
+	checkSignal(signal, 'The head calibration')
+	const logits = computeHeadLogits(weights, features)
+	const calibration = fitCalibration(logits, labelIndexes, classes, backbone.strict)
+	const distributions = computeDistributions(logits, classes, calibration, backbone.strict)
+	const aucs = computeLabelAUCs(distributions, labelIndexes, classes)
+	const accuracy = computeAccuracy(distributions, labelIndexes, classes)
+	const labels: readonly TrainerLabel[] = settings.labels.map((label, position) => ({
+		label,
+		rows: labelIndexes.filter((value) => value === position).length,
+		auc: aucs[position] ?? 0,
+		table: buildOperatingTable(
+			extractScores(distributions, classes, position),
+			labelIndexes.map((value) => value === position),
+		),
+	}))
+	const auc = labels.reduce((sum, reading) => sum + reading.auc, 0) / labels.length
+	const dataset = await computeDatasetDigest(admitted)
+	checkSignal(signal, 'The head calibration')
+	const updatedRecord: HeadRecord = {
+		base: record.base,
+		depth: record.depth,
+		pooling: record.pooling,
+		signature: record.signature,
+		labels: [...settings.labels],
+		calibration,
+		dataset,
+		seed: record.seed,
+		metrics: {
+			...record.metrics,
+			calibrated: admitted.length,
+			auc,
+			accuracy,
+		},
+	}
+	const bytes = buildHeadGGUF(updatedRecord, weights)
+	return {
+		bytes,
+		record: updatedRecord,
+		weights,
+		calibration,
+		before,
+		labels,
+	}
+}
+
+/**
  * Resolves and validates `FlipWagerOptions`, filling omitted fields with the flip-wager defaults.
  *
  * @remarks
@@ -9296,22 +9673,25 @@ export function computePairedBootstrap(
 
 /**
  * Executes multi-round checked self-correction, sampling and checking candidates, refitting from
- * the pinned base, and gating each round on keep-set flips and unseen score.
+ * the pinned base, enforcing optional per-round label balance and real-anchor shares, sweeping
+ * optional ordered fallback recipes, and gating each round on keep-set flips and unseen score.
  *
  * @remarks
- * Validates `base`, `anchors`, `prompts`, `provenance`, `rounds`, `seed`, `keep`, and `unseen`
- * before round 1. Every round samples candidate completions from the active model through
- * `sample`, admits only candidates where `check` returns `true`, attaches verified local
- * provenance, merges them with `anchors` and prior accepted checked rows, and calls `fit` with the
- * pinned `base` digest—refusing any fitted model whose returned `base` differs with `InferError`
- * code `BINDING`. Each fitted candidate is gated by `countFlips` plus `advanceFlipWager` (`alpha`
- * defaults to `FLIP_WAGER_ALPHA`, `0.05`) in seeded order over `keep.expected`, optional
- * `keep.limit`, and improvement on `unseen.score` before replacing the active model. Thrown with
- * code `ARGUMENT` on invalid options or callback outputs, `BINDING` on base-digest drift, and
- * `ABORT` when `signal` aborts.
+ * Validates `base`, `anchors`, `prompts`, `provenance`, `rounds`, `seed`, `balance`, `ratio`,
+ * `recipes`, `keep`, and `unseen` before round 1. Every round samples candidate completions from the
+ * active model through `sample`, admits candidates where `check` returns `true`, attaches verified
+ * local provenance, applies `balance` and `ratio` caps if configured, merges them with `anchors`
+ * and prior accepted checked rows, and calls `fit` with the pinned `base` digest—refusing any
+ * fitted model whose returned `base` differs with `InferError` code `BINDING`. When `recipes` is
+ * set, recipes run in order until one clears every keep and unseen gate, seeding the keep-set wager
+ * with `(seed + round + attemptIndex * 997) >>> 0`. Rejected rounds leave the active model and
+ * cumulative training set unchanged while recording the rejecting gate (`'empty'`, `'wager'`,
+ * `'flips'`, or `'unseen'`) in the audit trail. Thrown with code `ARGUMENT` on invalid options or
+ * callback outputs, `BINDING` on base-digest drift, and `ABORT` when `signal` aborts.
  *
  * @typeParam TModel - The domain model handle returned by fitting from the pinned base
  * @typeParam TLabel - The label type compared on the keep-set
+ * @typeParam TRecipe - Optional deterministic recipe configuration type when `recipes` is supplied
  * @param options - The pinned base, initial model, anchors, prompts, provenance, callbacks, and gates
  * @returns The final accepted model, cumulative accepted rows, scores, and per-round audit trail
  *
@@ -9321,9 +9701,11 @@ export function computePairedBootstrap(
  * result.base === options.base // true
  * ```
  */
-export async function executeCheckedCorrection<TModel = unknown, TLabel = string>(
-	options: CorrectionOptions<TModel, TLabel>,
-): Promise<CorrectionResult<TModel>> {
+export async function executeCheckedCorrection<
+	TModel = unknown,
+	TLabel = string,
+	TRecipe = undefined,
+>(options: CorrectionOptions<TModel, TLabel, TRecipe>): Promise<CorrectionResult<TModel, TRecipe>> {
 	if (!isRecord(options)) {
 		throw new InferError('The checked correction options must be a plain object.', {
 			code: 'ARGUMENT',
@@ -9336,6 +9718,9 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 		prompts,
 		provenance,
 		rounds: roundCount,
+		balance,
+		ratio,
+		recipes,
 		sample,
 		check,
 		fit,
@@ -9423,6 +9808,34 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 			code: 'ARGUMENT',
 		})
 	}
+	if (balance !== undefined && !isBoolean(balance)) {
+		throw new InferError('The correction balance option must be a boolean.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const balanceEnabled = balance ?? false
+	if (ratio !== undefined && (!isFiniteNumber(ratio) || ratio <= 0 || ratio > 1)) {
+		throw new InferError(
+			`The correction real-anchor ratio is ${String(ratio)}; pass a finite number inside (0, 1].`,
+			{ code: 'ARGUMENT', context: { ratio } },
+		)
+	}
+	if (ratio !== undefined && ownedAnchors.length === 0) {
+		throw new InferError('The correction real-anchor ratio requires at least one anchor row.', {
+			code: 'ARGUMENT',
+			context: { ratio },
+		})
+	}
+	if (recipes !== undefined && (!isArray(recipes) || recipes.length === 0)) {
+		throw new InferError('The correction recipes option must be a non-empty array.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const ownedRecipes: readonly TRecipe[] | undefined =
+		recipes === undefined ? undefined : [...recipes]
+	const anchorLabels = new Set(
+		ownedAnchors.flatMap((anchor) => (anchor.label === undefined ? [] : [anchor.label])),
+	)
 	if (!isFunction(sample) || !isFunction(check) || !isFunction(fit)) {
 		throw new InferError('The correction options must provide sample, check, and fit callbacks.', {
 			code: 'ARGUMENT',
@@ -9502,7 +9915,7 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 		})
 	}
 	const steps: Array<{
-		readonly round: CorrectionRound<TModel>
+		readonly round: CorrectionRound<TModel, TRecipe>
 		readonly added: readonly FinetuneRow[]
 	}> = []
 	const roundNumbers = Array.from({ length: roundCount }, (_, index) => index + 1)
@@ -9578,7 +9991,76 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 			}
 			checkedLog.push(builtRow)
 		}
-		if (checkedLog.length === 0) {
+		const checkedEntries = checkedLog.map((row, rowIndex) => ({ row, rowIndex }))
+		const labelledGroups = Map.groupBy(
+			checkedEntries.filter((entry) => entry.row.label !== undefined),
+			(entry) => entry.row.label ?? '',
+		)
+		const perLabelCap = !balanceEnabled
+			? Number.POSITIVE_INFINITY
+			: labelledGroups.size === 0
+				? Number.POSITIVE_INFINITY
+				: labelledGroups.size === 1
+					? anchorLabels.size >= 2
+						? 0
+						: Number.POSITIVE_INFINITY
+					: Math.min(...[...labelledGroups.values()].map((group) => group.length))
+		const balancedLabelIndexes = new Set(
+			[...labelledGroups.values()].flatMap((group) =>
+				(Number.isFinite(perLabelCap) ? group.slice(0, perLabelCap) : group).map(
+					(entry) => entry.rowIndex,
+				),
+			),
+		)
+		const balancedEntries = !balanceEnabled
+			? checkedEntries
+			: checkedEntries.filter(
+					(entry) => entry.row.label === undefined || balancedLabelIndexes.has(entry.rowIndex),
+				)
+		const rawMax = ratio === undefined ? Number.POSITIVE_INFINITY : ownedAnchors.length / ratio
+		const flooredMax = Math.floor(rawMax)
+		const ratioMaxTotal =
+			ratio === undefined || !Number.isFinite(rawMax) || flooredMax >= Number.MAX_SAFE_INTEGER
+				? Number.POSITIVE_INFINITY
+				: ([flooredMax + 1, flooredMax, Math.max(ownedAnchors.length, flooredMax - 1)].find(
+						(total) => ownedAnchors.length / total >= ratio,
+					) ?? ownedAnchors.length)
+		const ratioBudget = Number.isFinite(ratioMaxTotal)
+			? Math.max(0, ratioMaxTotal - cumulativeRows.length)
+			: Number.POSITIVE_INFINITY
+		const balancedLabelGroups = Map.groupBy(
+			balancedEntries.filter((entry) => entry.row.label !== undefined),
+			(entry) => entry.row.label ?? '',
+		)
+		const classCount = balancedLabelGroups.size
+		const balancedCount =
+			classCount > 0
+				? Math.min(...[...balancedLabelGroups.values()].map((group) => group.length))
+				: 0
+		const capPerClass =
+			classCount > 0 ? Math.min(balancedCount, Math.floor(ratioBudget / classCount)) : 0
+		const unlabeledCap = Math.max(0, ratioBudget - capPerClass * classCount)
+		const ratioKeptIndexes =
+			balancedEntries.length <= ratioBudget || !balanceEnabled || classCount <= 1
+				? undefined
+				: new Set<number>([
+						...[...balancedLabelGroups.values()].flatMap((group) =>
+							group.slice(0, capPerClass).map((entry) => entry.rowIndex),
+						),
+						...balancedEntries
+							.filter((entry) => entry.row.label === undefined)
+							.slice(0, unlabeledCap)
+							.map((entry) => entry.rowIndex),
+					])
+		const selectedRows: readonly FinetuneRow[] =
+			balancedEntries.length <= ratioBudget
+				? balancedEntries.map((entry) => entry.row)
+				: !balanceEnabled || classCount <= 1
+					? balancedEntries.slice(0, ratioBudget).map((entry) => entry.row)
+					: balancedEntries
+							.filter((entry) => ratioKeptIndexes?.has(entry.rowIndex) ?? false)
+							.map((entry) => entry.row)
+		if (selectedRows.length === 0) {
 			steps.push({
 				round: {
 					round,
@@ -9593,81 +10075,122 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 			})
 			continue
 		}
-		const mergedRows: readonly FinetuneRow[] = [...cumulativeRows, ...checkedLog]
-		checkSignal(signal, 'The checked correction')
-		const fitted = await fit(mergedRows, base, round, signal)
-		checkSignal(signal, 'The checked correction')
-		if (!isRecord(fitted) || !Object.hasOwn(fitted, 'model') || !isString(fitted.base)) {
-			throw new InferError(
-				`Round ${round} fit callback must return a CorrectionFit carrying model and base.`,
-				{ code: 'ARGUMENT', context: { round } },
-			)
-		}
-		if (fitted.base !== base) {
-			throw new InferError(
-				`Round ${round} refitted from base ${quoteFaultText(fitted.base)}, not pinned base ${quoteFaultText(base)}.`,
-				{ code: 'BINDING', context: { round, expected: base, actual: fitted.base } },
-			)
-		}
-		const keepPredictions = await keepPredict(fitted.model, round, signal)
-		checkSignal(signal, 'The checked correction')
-		if (!isArray(keepPredictions) || keepPredictions.length !== keepExpected.length) {
-			throw new InferError(
-				`Round ${round} keep predictions must return ${keepExpected.length} entries.`,
-				{ code: 'ARGUMENT', context: { round, expected: keepExpected.length } },
-			)
-		}
-		const flips = countFlips({
-			expected: keepExpected,
-			before: keepBaseline,
-			after: keepPredictions,
-		})
-		const negativeSet = new Set<number>(flips.indexes.negative)
-		const orderRandom = seededRandom((seed + round) >>> 0)
-		const order = Array.from({ length: keepExpected.length }, (_, index) => ({
-			index,
-			key: orderRandom(),
-		}))
-			.toSorted((left, right) => left.key - right.key)
-			.map((entry) => entry.index)
-		const wager = order.reduce(
-			(current, rowIndex) => advanceFlipWager(current, negativeSet.has(rowIndex), resolvedWager),
-			FLIP_WAGER_START,
-		)
-		const score = await unseenScore(fitted.model, round, signal)
-		checkSignal(signal, 'The checked correction')
-		if (!isFiniteNumber(score)) {
-			throw new InferError(`Round ${round} unseen score callback must return a finite number.`, {
-				code: 'ARGUMENT',
-				context: { round },
+		const mergedRows: readonly FinetuneRow[] = [...cumulativeRows, ...selectedRows]
+		const recipeEntries: ReadonlyArray<readonly [number, TRecipe]> | undefined =
+			ownedRecipes === undefined ? undefined : ownedRecipes.map((recipe, index) => [index, recipe])
+		const attemptCount = recipeEntries === undefined ? 1 : recipeEntries.length
+		let lastOutcome:
+			| {
+					readonly attempt: number
+					readonly flips: FlipCountResult
+					readonly wager: FlipWager
+					readonly score: number
+					readonly delta: number
+					readonly model: TModel
+					readonly reason: CorrectionReason | undefined
+					readonly entry?: readonly [number, TRecipe]
+			  }
+			| undefined = undefined
+		for (let trial = 0; trial < attemptCount; trial += 1) {
+			checkSignal(signal, 'The checked correction')
+			const recipeEntry = recipeEntries?.[trial]
+			const fitted =
+				recipeEntry !== undefined
+					? await fit(mergedRows, base, round, signal, recipeEntry[1])
+					: await fit(mergedRows, base, round, signal)
+			checkSignal(signal, 'The checked correction')
+			if (!isRecord(fitted) || !Object.hasOwn(fitted, 'model') || !isString(fitted.base)) {
+				throw new InferError(
+					`Round ${round} fit callback must return a CorrectionFit carrying model and base.`,
+					{ code: 'ARGUMENT', context: { round } },
+				)
+			}
+			if (fitted.base !== base) {
+				throw new InferError(
+					`Round ${round} refitted from base ${quoteFaultText(fitted.base)}, not pinned base ${quoteFaultText(base)}.`,
+					{ code: 'BINDING', context: { round, expected: base, actual: fitted.base } },
+				)
+			}
+			const keepPredictions = await keepPredict(fitted.model, round, signal)
+			checkSignal(signal, 'The checked correction')
+			if (!isArray(keepPredictions) || keepPredictions.length !== keepExpected.length) {
+				throw new InferError(
+					`Round ${round} keep predictions must return ${keepExpected.length} entries.`,
+					{ code: 'ARGUMENT', context: { round, expected: keepExpected.length } },
+				)
+			}
+			const flips = countFlips({
+				expected: keepExpected,
+				before: keepBaseline,
+				after: keepPredictions,
 			})
-		}
-		const delta = score - activeScore
-		const unseenPassed = unseenMargin === undefined ? score > activeScore : delta >= unseenMargin
-		const reason: CorrectionReason | undefined = wager.rejected
-			? 'wager'
-			: keepLimit !== undefined && flips.negative > keepLimit
-				? 'flips'
-				: !unseenPassed
-					? 'unseen'
-					: undefined
-		const accepted = reason === undefined
-		steps.push({
-			round: {
-				round,
-				accepted,
-				...(reason === undefined ? {} : { reason }),
-				base,
-				sampled: candidates.length,
-				admitted: checkedLog.length,
-				total: mergedRows.length,
+			const negativeSet = new Set<number>(flips.indexes.negative)
+			const orderRandom = seededRandom((seed + round + trial * 997) >>> 0)
+			const order = Array.from({ length: keepExpected.length }, (_, index) => ({
+				index,
+				key: orderRandom(),
+			}))
+				.toSorted((left, right) => left.key - right.key)
+				.map((entry) => entry.index)
+			const wager = order.reduce(
+				(current, rowIndex) => advanceFlipWager(current, negativeSet.has(rowIndex), resolvedWager),
+				FLIP_WAGER_START,
+			)
+			const score = await unseenScore(fitted.model, round, signal)
+			checkSignal(signal, 'The checked correction')
+			if (!isFiniteNumber(score)) {
+				throw new InferError(`Round ${round} unseen score callback must return a finite number.`, {
+					code: 'ARGUMENT',
+					context: { round },
+				})
+			}
+			const delta = score - activeScore
+			const unseenPassed = unseenMargin === undefined ? score > activeScore : delta >= unseenMargin
+			const reason: CorrectionReason | undefined = wager.rejected
+				? 'wager'
+				: keepLimit !== undefined && flips.negative > keepLimit
+					? 'flips'
+					: !unseenPassed
+						? 'unseen'
+						: undefined
+			lastOutcome = {
+				attempt: trial,
 				flips,
 				wager,
 				score,
 				delta,
 				model: fitted.model,
+				reason,
+				...(recipeEntry === undefined ? {} : { entry: recipeEntry }),
+			}
+			if (reason === undefined) break
+		}
+		if (lastOutcome === undefined) {
+			throw new InferError(`Round ${round} evaluated zero recipe attempts.`, {
+				code: 'ARGUMENT',
+				context: { round },
+			})
+		}
+		const accepted = lastOutcome.reason === undefined
+		steps.push({
+			round: {
+				round,
+				accepted,
+				...(lastOutcome.reason === undefined ? {} : { reason: lastOutcome.reason }),
+				base,
+				sampled: candidates.length,
+				admitted: selectedRows.length,
+				total: mergedRows.length,
+				...(lastOutcome.entry !== undefined
+					? { attempts: lastOutcome.attempt + 1, recipe: lastOutcome.entry[1] }
+					: {}),
+				flips: lastOutcome.flips,
+				wager: lastOutcome.wager,
+				score: lastOutcome.score,
+				delta: lastOutcome.delta,
+				model: lastOutcome.model,
 			},
-			added: checkedLog,
+			added: selectedRows,
 		})
 	}
 	const finalAccepted = steps.findLast((entry) => entry.round.accepted)

@@ -1,5 +1,5 @@
 import type { LedgerCategory } from '@orkestrel/agent'
-import type { Digest } from '@orkestrel/infer'
+import type { Calibration, Digest } from '@orkestrel/infer'
 import type {
 	BootstrapResult,
 	ProvenanceEntry,
@@ -224,6 +224,44 @@ export interface DecisionEvalCReport {
 	}
 }
 
+/** Captures baseline, calibrated, and shuffled-control metrics for one target-domain `calibrateHead` split. */
+export interface DecisionRecalibrationSplitMetrics {
+	readonly domain: 'permit' | 'audit'
+	readonly calibrationRows: number
+	readonly evalRows: number
+	readonly beforeCalibration: Calibration
+	readonly afterCalibration: Calibration
+	readonly beforeAccuracy: number
+	readonly afterAccuracy: number
+	readonly beforeEce: number
+	readonly afterEce: number
+	readonly beforeBrier: number
+	readonly afterBrier: number
+	readonly aucBefore: number
+	readonly aucAfter: number
+	readonly shuffledAccuracy: number
+	readonly shuffledEce: number
+	readonly weightsPreserved: boolean
+	readonly calibrateMs: number
+}
+
+/** Captures target-domain `calibrateHead` metrics for one base model across `permit` and `audit`. */
+export interface DecisionRecalibrationModelReport {
+	readonly model: 'smollm2:135m-instruct-q8_0' | 'qwen3.5:0.8b'
+	readonly depth: number
+	readonly permit: DecisionRecalibrationSplitMetrics
+	readonly audit: DecisionRecalibrationSplitMetrics
+}
+
+/** Captures live WebGPU target-domain head recalibration verification across `SmolLM2` and `Qwen3.5`. */
+export interface DecisionRecalibrationReport {
+	readonly date: string
+	readonly sealRecordsDigest: Digest
+	readonly sealHoldoutDigest: Digest
+	readonly smollm2: DecisionRecalibrationModelReport
+	readonly qwen35: DecisionRecalibrationModelReport
+}
+
 /** Carries the top-level tracked report saved to `studies/decisions/results.json`. */
 export interface DecisionsEvalSuiteReport {
 	readonly version: 1
@@ -231,4 +269,5 @@ export interface DecisionsEvalSuiteReport {
 	readonly evalA: DecisionEvalAReport | null
 	readonly evalB: DecisionEvalBReport | null
 	readonly evalC: DecisionEvalCReport | null
+	readonly recalibration?: DecisionRecalibrationReport
 }

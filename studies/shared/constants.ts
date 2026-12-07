@@ -364,6 +364,40 @@ async function runTrainHead(req) {
 	}
 }
 
+async function runCalibrateHead(req) {
+	const entry = await ensureModel(req.modelKey, req.modelUrl, req.limit)
+	const bb = await ensureForwardBackbone(entry, false)
+	await applyHandle(bb, req.handle, req.scale)
+	const t0 = performance.now()
+	try {
+		const headBytes = decodeBase64(req.headBase64)
+		const header = infer.readGGUFHeader(headBytes)
+		const record = infer.readHeadRecord(header.metadata)
+		const weights = infer.readHeadWeights(headBytes, header, record.labels.length)
+		const result = await train.calibrateHead({
+			backbone: bb,
+			question: req.question,
+			record,
+			weights,
+			rows: req.rows,
+			...(req.target === undefined ? {} : { target: req.target }),
+		})
+		const calibrateMs = Math.round(performance.now() - t0)
+		return {
+			base: bb.digest,
+			base64: encodeBase64(result.bytes),
+			record: result.record,
+			before: result.before,
+			calibration: result.calibration,
+			labels: result.labels,
+			calibrateMs,
+		}
+	} finally {
+		await bb.adapt?.(undefined)
+		await bb.section?.(undefined)
+	}
+}
+
 async function runEvalHead(req) {
 	const entry = await ensureModel(req.modelKey, req.modelUrl, req.limit)
 	const bb = await ensureForwardBackbone(entry, req.strict === true)
@@ -477,6 +511,7 @@ globalThis.studySharedGpu = {
 		if (req.op === 'finetune') return runFinetune(req)
 		if (req.op === 'registerAdapter') return runRegisterAdapter(req)
 		if (req.op === 'trainHead') return runTrainHead(req)
+		if (req.op === 'calibrateHead') return runCalibrateHead(req)
 		if (req.op === 'evalHead') return runEvalHead(req)
 		if (req.op === 'judgeReadout') return runJudgeReadout(req)
 		if (req.op === 'generate') return runGenerate(req)

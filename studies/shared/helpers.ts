@@ -5,6 +5,7 @@ import type {
 	StudyCalibrationStats,
 	StudyModelKey,
 	StudySystemOneDaemon,
+	StudyWebGpuCalibrateHeadResult,
 	StudyWebGpuEmbedOutcome,
 	StudyWebGpuFinetuneResult,
 	StudyWebGpuGenerateEntry,
@@ -62,6 +63,7 @@ import {
 	STUDY_TEV1_MODEL,
 } from './constants.ts'
 import {
+	isStudyCalibrationValue,
 	isStudyHeadRecordValue,
 	isStudySha256,
 	isStudyTrainerLabelArray,
@@ -231,6 +233,33 @@ export function parseStudyWebGpuTrainHeadResult(value: unknown): StudyWebGpuTrai
 		selection: value['selection'],
 		held,
 		trainMs: value['trainMs'],
+	}
+}
+
+/** Validates and parses a WebGPU `calibrateHead` outcome. */
+export function parseStudyWebGpuCalibrateHeadResult(
+	value: unknown,
+): StudyWebGpuCalibrateHeadResult {
+	if (
+		!isRecord(value) ||
+		!isString(value['base']) ||
+		!isString(value['base64']) ||
+		!isFiniteNumber(value['calibrateMs']) ||
+		!isStudyHeadRecordValue(value['record']) ||
+		!isStudyCalibrationValue(value['before']) ||
+		!isStudyCalibrationValue(value['calibration']) ||
+		!isStudyTrainerLabelArray(value['labels'])
+	) {
+		throw new Error('Malformed WebGPU calibrateHead reply.')
+	}
+	return {
+		base: value['base'],
+		bytes: decodeStudyBase64(value['base64']),
+		record: value['record'],
+		before: value['before'],
+		calibration: value['calibration'],
+		labels: value['labels'],
+		calibrateMs: value['calibrateMs'],
 	}
 }
 
@@ -720,6 +749,21 @@ export async function openStudyWebGpuSession(): Promise<StudyWebGpuSession> {
 					...(req.repeats === undefined ? {} : { repeats: req.repeats }),
 					...(req.seed === undefined ? {} : { seed: req.seed }),
 					...(req.penalties === undefined ? {} : { penalties: req.penalties }),
+					...(req.handle === undefined ? {} : { handle: req.handle }),
+					...(req.scale === undefined ? {} : { scale: req.scale }),
+					rows: req.rows,
+				}),
+			),
+		calibrateHead: async (req) =>
+			parseStudyWebGpuCalibrateHeadResult(
+				await dispatchStudySharedGpu(page, {
+					op: 'calibrateHead',
+					modelKey: req.modelKey,
+					modelUrl: buildStudyModelUrl(fileOrigin, req.modelKey),
+					limit: req.limit,
+					headBase64: encodeStudyBase64(req.headBytes),
+					question: req.question,
+					...(req.target === undefined ? {} : { target: req.target }),
 					...(req.handle === undefined ? {} : { handle: req.handle }),
 					...(req.scale === undefined ? {} : { scale: req.scale }),
 					rows: req.rows,

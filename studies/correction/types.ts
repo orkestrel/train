@@ -26,11 +26,38 @@ export interface CorrectionSampleAudit {
 	readonly checkerPassed: boolean
 }
 
+/** Captures one deterministic candidate recipe configuration swept per round. */
+export interface CorrectionRecipe {
+	readonly rate: number
+	readonly scale: number
+}
+
+/** Identifies the active WebGPU model handle and inference scale carried between gates. */
+export type CorrectionModelHandle = { readonly handle: string; readonly scale: number } | undefined
+
+/** Captures baseline-vs-final accuracy and flip counts over one disjoint holdout domain. */
+export interface CorrectionHoldoutDomainSummary {
+	readonly count: number
+	readonly baselineAccuracy: number
+	readonly finalAccuracy: number
+	readonly flips: FlipCountResult
+}
+
+/** Summarizes fresh sealed `studies/holdout/` zero-regression checks (`320` audit + `40` freight verdicts). */
+export interface CorrectionHoldoutSummary {
+	readonly sealHoldoutDigest: Digest
+	readonly audit: CorrectionHoldoutDomainSummary
+	readonly freight: CorrectionHoldoutDomainSummary
+	readonly totalNegativeFlips: number
+}
+
 /** Captures one live round outcome persisted in `studies/correction/results.json`. */
 export interface CorrectionLiveRoundSummary {
 	readonly round: number
 	readonly accepted: boolean
 	readonly reason?: CorrectionReason
+	readonly attempts?: number
+	readonly recipe?: CorrectionRecipe
 	readonly sliceName: string
 	readonly promptCount: number
 	readonly sampled: number
@@ -50,7 +77,11 @@ export interface CorrectionLiveRoundSummary {
 
 /** Captures one planted falsification control exercised over shipped `executeCheckedCorrection`. */
 export interface CorrectionPlantedControlSummary {
-	readonly name: 'wager-flips-rejection' | 'binding-mismatch-refusal' | 'empty-batch-stop'
+	readonly name:
+		| 'wager-flips-rejection'
+		| 'binding-mismatch-refusal'
+		| 'empty-batch-stop'
+		| 'recipe-exhaustion-retention'
 	readonly passed: boolean
 	readonly observedCode: string | null
 	readonly observedReason: CorrectionReason | null
@@ -102,4 +133,10 @@ export interface CorrectionStudyReport {
 	}
 	readonly rounds: readonly CorrectionLiveRoundSummary[]
 	readonly plantedControls: readonly CorrectionPlantedControlSummary[]
+	readonly strategy?: {
+		readonly balance: boolean
+		readonly ratio: number
+		readonly recipes: readonly CorrectionRecipe[]
+	}
+	readonly holdout?: CorrectionHoldoutSummary
 }

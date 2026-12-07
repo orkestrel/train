@@ -1,9 +1,10 @@
 import type { RowProvenance } from '@orkestrel/train'
 import type { StudyLoRASpec } from '../shared/index.ts'
+import type { CorrectionRecipe } from './types.ts'
 import { STUDY_QWEN35_LORA_TARGETS } from '../shared/index.ts'
 
 /** Holds the study date stamped in `studies/correction/results.json`. */
-export const CORRECTION_STUDY_DATE = '2026-12-05'
+export const CORRECTION_STUDY_DATE = '2026-12-07'
 
 /** Holds the deterministic seed governing `executeCheckedCorrection` sampling and wager ordering. */
 export const CORRECTION_STUDY_SEED = 20261207
@@ -16,6 +17,17 @@ export const CORRECTION_FLIP_WAGER_ALPHA = 0.05
 
 /** Enforces zero tolerated negative flips on the `permit` keep-set. */
 export const CORRECTION_KEEP_FLIP_LIMIT = 0
+
+/** Enforces at least an `85%` real-anchor share across cumulative refit training rows. */
+export const CORRECTION_ANCHOR_RATIO = 0.85
+
+/** Holds the ordered deterministic recipe ladder evaluated per round inside `executeCheckedCorrection`. */
+export const CORRECTION_RECIPES: readonly CorrectionRecipe[] = Object.freeze([
+	Object.freeze({ rate: 1e-4, scale: 1 }),
+	Object.freeze({ rate: 1e-4, scale: 0.75 }),
+	Object.freeze({ rate: 1e-4, scale: 0.5 }),
+	Object.freeze({ rate: 1e-4, scale: 0.25 }),
+])
 
 /** Holds the sampling temperatures and topK used for 1 greedy + 3 seeded rollouts per prompt. */
 export const CORRECTION_ROLLOUT_MODES: ReadonlyArray<{
@@ -45,7 +57,7 @@ export const CORRECTION_LORA_SPEC: StudyLoRASpec = Object.freeze({
 	alpha: 16,
 	targets: STUDY_QWEN35_LORA_TARGETS,
 	optimizer: Object.freeze({
-		rate: 2e-4,
+		rate: 1e-4,
 		warmup: 4,
 		schedule: 'cosine',
 		clip: 1,

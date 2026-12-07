@@ -7,6 +7,9 @@ import type {
 	DecisionEvalCArmMetrics,
 	DecisionEvalCReport,
 	DecisionHardNegativeArchetype,
+	DecisionRecalibrationModelReport,
+	DecisionRecalibrationReport,
+	DecisionRecalibrationSplitMetrics,
 	DecisionRegisterDomain,
 	DecisionRegisterRow,
 	DecisionRegisterSealManifest,
@@ -17,6 +20,7 @@ import { isArray, isBoolean, isFiniteNumber, isRecord, isString } from '@orkestr
 import {
 	isStudyBootstrapResult,
 	isStudyCalibrationStats,
+	isStudyCalibrationValue,
 	isStudySha256,
 	isStudyTrainerLabelArray,
 } from '../shared/index.ts'
@@ -192,13 +196,70 @@ export function isDecisionEvalCReport(value: unknown): value is DecisionEvalCRep
 	)
 }
 
+/** Validates one `DecisionRecalibrationSplitMetrics` entry. */
+export function isDecisionRecalibrationSplitMetrics(
+	value: unknown,
+): value is DecisionRecalibrationSplitMetrics {
+	return (
+		isRecord(value) &&
+		(value['domain'] === 'permit' || value['domain'] === 'audit') &&
+		isFiniteNumber(value['calibrationRows']) &&
+		isFiniteNumber(value['evalRows']) &&
+		isStudyCalibrationValue(value['beforeCalibration']) &&
+		isStudyCalibrationValue(value['afterCalibration']) &&
+		isFiniteNumber(value['beforeAccuracy']) &&
+		isFiniteNumber(value['afterAccuracy']) &&
+		isFiniteNumber(value['beforeEce']) &&
+		isFiniteNumber(value['afterEce']) &&
+		isFiniteNumber(value['beforeBrier']) &&
+		isFiniteNumber(value['afterBrier']) &&
+		isFiniteNumber(value['aucBefore']) &&
+		isFiniteNumber(value['aucAfter']) &&
+		isFiniteNumber(value['shuffledAccuracy']) &&
+		isFiniteNumber(value['shuffledEce']) &&
+		isBoolean(value['weightsPreserved']) &&
+		isFiniteNumber(value['calibrateMs'])
+	)
+}
+
+/** Validates one `DecisionRecalibrationModelReport` entry. */
+export function isDecisionRecalibrationModelReport(
+	value: unknown,
+): value is DecisionRecalibrationModelReport {
+	if (!isRecord(value)) return false
+	const modelOk =
+		value['model'] === 'smollm2:135m-instruct-q8_0' || value['model'] === 'qwen3.5:0.8b'
+	return (
+		modelOk &&
+		isFiniteNumber(value['depth']) &&
+		isDecisionRecalibrationSplitMetrics(value['permit']) &&
+		isDecisionRecalibrationSplitMetrics(value['audit'])
+	)
+}
+
+/** Validates a populated `DecisionRecalibrationReport` entry. */
+export function isDecisionRecalibrationReport(
+	value: unknown,
+): value is DecisionRecalibrationReport {
+	return (
+		isRecord(value) &&
+		isString(value['date']) &&
+		isStudySha256(value['sealRecordsDigest']) &&
+		isStudySha256(value['sealHoldoutDigest']) &&
+		isDecisionRecalibrationModelReport(value['smollm2']) &&
+		isDecisionRecalibrationModelReport(value['qwen35'])
+	)
+}
+
 /** Validates a parsed `DecisionsEvalSuiteReport` saved to `studies/decisions/results.json`. */
 export function isDecisionsEvalSuiteReport(value: unknown): value is DecisionsEvalSuiteReport {
 	if (!isRecord(value) || value['version'] !== 1 || !isString(value['date'])) return false
 	const evalAOk = value['evalA'] === null || isDecisionEvalAReport(value['evalA'])
 	const evalBOk = value['evalB'] === null || isDecisionEvalBReport(value['evalB'])
 	const evalCOk = value['evalC'] === null || isDecisionEvalCReport(value['evalC'])
-	return evalAOk && evalBOk && evalCOk
+	const recalOk =
+		value['recalibration'] === undefined || isDecisionRecalibrationReport(value['recalibration'])
+	return evalAOk && evalBOk && evalCOk && recalOk
 }
 
 /** Validates one `DecisionEvalCArmMetrics` entry (used for typed cache loading). */

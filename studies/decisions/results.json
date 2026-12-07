@@ -1,6 +1,6 @@
 {
 	"version": 1,
-	"date": "2026-12-05",
+	"date": "2026-12-07",
 	"evalA": {
 		"sealRecordsDigest": "a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3",
 		"sealedRowCount": 200,
@@ -2357,6 +2357,119 @@
 					"probability": 0.6653346653346653,
 					"seed": 2667729132
 				}
+			}
+		}
+	},
+	"recalibration": {
+		"date": "2026-12-07",
+		"sealRecordsDigest": "a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3",
+		"sealHoldoutDigest": "3dc258d9bc9f74ff73975d3aa17911990190c5dba5748a5e08992566815f4e7e",
+		"smollm2": {
+			"model": "smollm2:135m-instruct-q8_0",
+			"depth": 18,
+			"permit": {
+				"domain": "permit",
+				"calibrationRows": 32,
+				"evalRows": 128,
+				"beforeCalibration": {
+					"temperature": 0.504679,
+					"bias": [0, 0.481545]
+				},
+				"afterCalibration": {
+					"temperature": 4.6963,
+					"bias": [0, -1.406472]
+				},
+				"beforeAccuracy": 0.5,
+				"afterAccuracy": 0.507813,
+				"beforeEce": 0.499998,
+				"afterEce": 0.07242,
+				"beforeBrier": 0.999997,
+				"afterBrier": 0.513356,
+				"aucBefore": 0.522705,
+				"aucAfter": 0.522705,
+				"shuffledAccuracy": 0.5,
+				"shuffledEce": 0.06012,
+				"weightsPreserved": true,
+				"calibrateMs": 993
+			},
+			"audit": {
+				"domain": "audit",
+				"calibrationRows": 40,
+				"evalRows": 280,
+				"beforeCalibration": {
+					"temperature": 0.504679,
+					"bias": [0, 0.481545]
+				},
+				"afterCalibration": {
+					"temperature": 14.666681,
+					"bias": [0, -2.371307]
+				},
+				"beforeAccuracy": 0.5,
+				"afterAccuracy": 0.482143,
+				"beforeEce": 0.5,
+				"afterEce": 0.095421,
+				"beforeBrier": 1,
+				"afterBrier": 0.494071,
+				"aucBefore": 0.634949,
+				"aucAfter": 0.634949,
+				"shuffledAccuracy": 0.482143,
+				"shuffledEce": 0.104199,
+				"weightsPreserved": true,
+				"calibrateMs": 1292
+			}
+		},
+		"qwen35": {
+			"model": "qwen3.5:0.8b",
+			"depth": 12,
+			"permit": {
+				"domain": "permit",
+				"calibrationRows": 32,
+				"evalRows": 128,
+				"beforeCalibration": {
+					"temperature": 0.34187,
+					"bias": [0, 0.116338]
+				},
+				"afterCalibration": {
+					"temperature": 1.75158,
+					"bias": [0, -1.702053]
+				},
+				"beforeAccuracy": 0.6875,
+				"afterAccuracy": 0.835938,
+				"beforeEce": 0.309167,
+				"afterEce": 0.014313,
+				"beforeBrier": 0.607053,
+				"afterBrier": 0.231561,
+				"aucBefore": 0.938477,
+				"aucAfter": 0.938477,
+				"shuffledAccuracy": 0.84375,
+				"shuffledEce": 0.25268,
+				"weightsPreserved": true,
+				"calibrateMs": 3237
+			},
+			"audit": {
+				"domain": "audit",
+				"calibrationRows": 40,
+				"evalRows": 280,
+				"beforeCalibration": {
+					"temperature": 0.34187,
+					"bias": [0, 0.116338]
+				},
+				"afterCalibration": {
+					"temperature": 6.877397,
+					"bias": [0, 3.060869]
+				},
+				"beforeAccuracy": 0.5,
+				"afterAccuracy": 0.807143,
+				"beforeEce": 0.5,
+				"afterEce": 0.147813,
+				"beforeBrier": 1,
+				"afterBrier": 0.32252,
+				"aucBefore": 0.517857,
+				"aucAfter": 0.940153,
+				"shuffledAccuracy": 0.821429,
+				"shuffledEce": 0.237712,
+				"weightsPreserved": true,
+				"calibrateMs": 4203
 			}
 		}
 	}

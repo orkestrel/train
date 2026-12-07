@@ -107,6 +107,7 @@ describe('src core entry', () => {
 			'buildSectionGGUF',
 			'buildSplits',
 			'calibrateAdapter',
+			'calibrateHead',
 			'checkAdapterArchitecture',
 			'checkAdapterScaleEvaluation',
 			'checkCheckpointId',

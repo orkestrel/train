@@ -1,5 +1,11 @@
 import type { JudgeInterface, JudgeQuestion } from '@orkestrel/agent'
-import type { AdapterTarget, Digest, HeadRecord, SectionFormat } from '@orkestrel/infer'
+import type {
+	AdapterTarget,
+	Calibration,
+	Digest,
+	HeadRecord,
+	SectionFormat,
+} from '@orkestrel/infer'
 import type {
 	FinetuneRow,
 	FinetunerOptions,
@@ -270,6 +276,44 @@ export interface StudyWebGpuTrainHeadResult {
 	readonly trainMs: number
 }
 
+/** Configures target-domain `calibrateHead` over an existing serialized decision head on WebGPU. */
+export interface StudyWebGpuCalibrateHeadRequest {
+	/** Selects the base GGUF model key. */
+	readonly modelKey: StudyModelKey
+	/** Holds the maximum sequence length allocated on the WebGPU forward engine. */
+	readonly limit: number
+	/** Holds serialized `HeadGGUF` bytes loaded for frozen-weight calibration. */
+	readonly headBytes: Uint8Array<ArrayBuffer>
+	/** Holds the head classification question matching the source head. */
+	readonly question: JudgeQuestion
+	/** Holds the optional binary target label for noul heads. */
+	readonly target?: string
+	/** Holds an optional registered adapter handle applied before embedding. */
+	readonly handle?: string
+	/** Holds an optional adapter scale override. */
+	readonly scale?: number
+	/** Holds the target-domain labelled rows used to refit temperature and bias. */
+	readonly rows: readonly TrainerRow[]
+}
+
+/** Carries recalibrated head bytes, frozen record metadata, and before/after calibration states. */
+export interface StudyWebGpuCalibrateHeadResult {
+	/** Holds the base GGUF digest reported by the loaded backbone. */
+	readonly base: Digest
+	/** Holds the recalibrated `HeadGGUF` bytes consumable by `createHead`. */
+	readonly bytes: Uint8Array<ArrayBuffer>
+	/** Holds the updated embedded `orkestrel.*` head metadata record. */
+	readonly record: HeadRecord
+	/** Holds the source head calibration prior to target recalibration. */
+	readonly before: Calibration
+	/** Holds the fitted target-domain temperature and per-label biases. */
+	readonly calibration: Calibration
+	/** Holds per-label ROC AUC and operating tables on `rows`. */
+	readonly labels: readonly TrainerLabel[]
+	/** Holds total recalibration wall-clock duration in milliseconds. */
+	readonly calibrateMs: number
+}
+
 /** Configures batch scoring of a serialized GGUF `Head` over WebGPU `InferJudge`. */
 export interface StudyWebGpuEvalHeadRequest {
 	/** Selects the base GGUF model key. */
@@ -354,6 +398,10 @@ export interface StudyWebGpuSession {
 	readonly registerAdapter: (bytes: Uint8Array<ArrayBuffer>) => Promise<string>
 	/** Fits and calibrates a decision head over WebGPU backbone embeddings. */
 	readonly trainHead: (request: StudyWebGpuTrainHeadRequest) => Promise<StudyWebGpuTrainHeadResult>
+	/** Recalibrates temperature and biases of an existing decision head over target-domain WebGPU embeddings. */
+	readonly calibrateHead: (
+		request: StudyWebGpuCalibrateHeadRequest,
+	) => Promise<StudyWebGpuCalibrateHeadResult>
 	/** Evaluates a fitted decision head on WebGPU through `createHead` and `InferJudge`. */
 	readonly evalHead: (request: StudyWebGpuEvalHeadRequest) => Promise<StudyWebGpuJudgeOutcome>
 	/** Scores decision questions through `createInferJudge({ backbone, readout: true })`. */

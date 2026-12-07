@@ -31,7 +31,11 @@ import {
 	verifyStudySeal,
 } from '../../studies/records/index.ts'
 import { findStudyHostedMarkers } from '../../studies/shared/index.ts'
-import { OLLAMA_QWEN35_PATH, OLLAMA_SMOLLM2_PATH, TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
+import {
+	resolveOllamaQwen35Path,
+	resolveOllamaSmolLM2Path,
+	TRAIN_WORKSPACE_ROOT,
+} from '../setupOllama.js'
 
 const RECORDS_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/records')
 const FOLD_SETTINGS: TrainerSettings = Object.freeze({
@@ -185,11 +189,14 @@ describe('sealed studies/records baseline and side-package isolation', () => {
 		expect(qwen35Recorded.reword.sampleCount).toBe(10)
 		expect(qwen35Recorded.prompts.sampleCount).toBe(16)
 
-		const smollm2Backbone = await createBackbone(await createFileSource(OLLAMA_SMOLLM2_PATH), {
-			executor: createThreadExecutor(createNodeThreadHost()),
-			strict: true,
-			limit: 512,
-		})
+		const smollm2Backbone = await createBackbone(
+			await createFileSource(resolveOllamaSmolLM2Path()),
+			{
+				executor: createThreadExecutor(createNodeThreadHost()),
+				strict: true,
+				limit: 512,
+			},
+		)
 		const smollm2Mismatches = await verifyStudyHeadroomSpotCheck(
 			smollm2Backbone,
 			smollm2Recorded,
@@ -197,7 +204,7 @@ describe('sealed studies/records baseline and side-package isolation', () => {
 		).finally(() => smollm2Backbone.destroy())
 		expect(smollm2Mismatches).toEqual([])
 
-		const qwen35Backbone = await createBackbone(await createFileSource(OLLAMA_QWEN35_PATH), {
+		const qwen35Backbone = await createBackbone(await createFileSource(resolveOllamaQwen35Path()), {
 			executor: createThreadExecutor(createNodeThreadHost()),
 			strict: true,
 			limit: 512,

@@ -12,13 +12,12 @@ import {
 } from '@orkestrel/infer'
 import { createFileSource } from '@orkestrel/infer/server'
 import { waitForCondition } from '@orkestrel/test'
-import { removeTree, terminateChild, terminatePid } from '@orkestrel/test/server'
+import { createLoopback, removeTree, terminateChild, terminatePid } from '@orkestrel/test/server'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream, existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { request } from 'node:http'
-import { createServer } from 'node:net'
+import { createServer, request } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { text } from 'node:stream/consumers'
@@ -226,20 +225,14 @@ export function checkIsolatedOrigin(origin: string): string {
  *
  * @returns An ephemeral loopback port number
  */
-export function findEphemeralLoopbackPort(): Promise<number> {
-	return new Promise<number>((done, fail) => {
-		const server = createServer()
-		server.once('error', fail)
-		server.listen(0, '127.0.0.1', () => {
-			const address = server.address()
-			if (address === null || typeof address === 'string' || address.port === 11434) {
-				server.close(() => fail(new Error('Failed to acquire a non-11434 loopback port.')))
-				return
-			}
-			const { port } = address
-			server.close(() => done(port))
-		})
-	})
+export async function findEphemeralLoopbackPort(): Promise<number> {
+	const loopback = await createLoopback(createServer())
+	const { port } = loopback
+	await loopback.destroy()
+	if (port === 11434) {
+		throw new Error('Failed to acquire a non-11434 loopback port.')
+	}
+	return port
 }
 
 /**

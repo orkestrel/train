@@ -17,6 +17,7 @@ import {
 	captureProduction,
 	collectMatrixOwed,
 	dropMatrixRow,
+	parseMatrix,
 	replaceMatrixWhy,
 	requireValue,
 	scanMatrix,
@@ -28,8 +29,10 @@ import {
 	scanMatrixSpoken,
 	scanMatrixTransitions,
 	scanMatrixUnlisted,
+	traceMatrix,
 } from '@orkestrel/test'
 import { readMatrix } from '@orkestrel/test/server'
+import { readFileSync } from 'node:fs'
 import {
 	admitProvenanceRows,
 	buildCheckpointGGUF,
@@ -45,6 +48,7 @@ import {
 	deduplicateFinetuneRows,
 	executeCheckedCorrection,
 	Finetuner,
+	PREFERENCE_STATES,
 	readCheckpointGGUF,
 	resolveTrainerSettings,
 	scanSealedOverlap,
@@ -68,6 +72,7 @@ import {
 	FINETUNE_LOCAL_PROVENANCE,
 	extractCode,
 	JUDGE_MODEL,
+	PREFERENCE_SPOKEN_RULES,
 	REFUND_QUESTION,
 	TINY_HYBRID_ARCHITECTURE,
 	TINY_HYBRID_HEADS,
@@ -834,6 +839,159 @@ describe('src core trainer matrix', () => {
 	}, 60_000)
 })
 
+const PREFERENCE_GUARD_DEFAULT = {
+	rules: 'pass',
+	provenance: 'local',
+	overlap: 'clean',
+	repeat: 'steady',
+	head: 'met',
+	wager: 'safe',
+	alone: 'zero',
+	stack: 'zero',
+	orthogonal: 'absent',
+	control: 'beaten',
+} as const
+
+const PREFERENCE_TODAY_GUARDS = [
+	PREFERENCE_GUARD_DEFAULT,
+	{ ...PREFERENCE_GUARD_DEFAULT, rules: 'fail' },
+	{ ...PREFERENCE_GUARD_DEFAULT, provenance: 'hosted' },
+	{ ...PREFERENCE_GUARD_DEFAULT, overlap: 'flagged' },
+	{ ...PREFERENCE_GUARD_DEFAULT, repeat: 'unsteady' },
+	{ ...PREFERENCE_GUARD_DEFAULT, head: 'unmet' },
+	{ ...PREFERENCE_GUARD_DEFAULT, wager: 'unsafe' },
+	{ ...PREFERENCE_GUARD_DEFAULT, alone: 'some' },
+	{ ...PREFERENCE_GUARD_DEFAULT, stack: 'some', orthogonal: 'absent' },
+	{ ...PREFERENCE_GUARD_DEFAULT, control: 'unbeaten' },
+] as const
+
+const PREFERENCE_MATRIX_GUARDS = [
+	...PREFERENCE_TODAY_GUARDS,
+	{ ...PREFERENCE_GUARD_DEFAULT, stack: 'some', orthogonal: 'zero' },
+	{ ...PREFERENCE_GUARD_DEFAULT, stack: 'some', orthogonal: 'some' },
+] as const
+
+const PREFERENCE_RULED_CASES = [
+	{
+		label: 'preference-1',
+		subject: { phase: 'paired', ...PREFERENCE_GUARD_DEFAULT },
+		observed: { next: 'chosen' },
+	},
+	{
+		label: 'preference-2',
+		subject: { phase: 'paired', ...PREFERENCE_GUARD_DEFAULT, rules: 'fail' },
+		observed: { next: 'rejected' },
+	},
+	{
+		label: 'preference-3',
+		subject: { phase: 'paired', ...PREFERENCE_GUARD_DEFAULT, provenance: 'hosted' },
+		observed: { next: 'rejected' },
+	},
+	{
+		label: 'preference-4',
+		subject: { phase: 'paired', ...PREFERENCE_GUARD_DEFAULT, overlap: 'flagged' },
+		observed: { next: 'rejected' },
+	},
+	{
+		label: 'preference-5',
+		subject: { phase: 'chosen', ...PREFERENCE_GUARD_DEFAULT },
+		observed: { next: 'judged' },
+	},
+	{
+		label: 'preference-6',
+		subject: { phase: 'chosen', ...PREFERENCE_GUARD_DEFAULT, repeat: 'unsteady' },
+		observed: { next: 'rejected' },
+	},
+	{
+		label: 'preference-7',
+		subject: { phase: 'chosen', ...PREFERENCE_GUARD_DEFAULT, head: 'unmet' },
+		observed: { next: 'rejected' },
+	},
+	{
+		label: 'preference-8',
+		subject: { phase: 'judged', ...PREFERENCE_GUARD_DEFAULT },
+		observed: { next: 'fitted' },
+	},
+	{
+		label: 'preference-9',
+		subject: { phase: 'fitted', ...PREFERENCE_GUARD_DEFAULT },
+		observed: { next: 'scaled' },
+	},
+	{
+		label: 'preference-10',
+		subject: { phase: 'fitted', ...PREFERENCE_GUARD_DEFAULT, wager: 'unsafe' },
+		observed: { next: 'rejected' },
+	},
+	{
+		label: 'preference-11',
+		subject: { phase: 'scaled', ...PREFERENCE_GUARD_DEFAULT },
+		observed: { next: 'sealed' },
+	},
+	{
+		label: 'preference-12',
+		subject: { phase: 'scaled', ...PREFERENCE_GUARD_DEFAULT, alone: 'some' },
+		observed: { next: 'rejected' },
+	},
+	{
+		label: 'preference-13',
+		subject: { phase: 'sealed', ...PREFERENCE_GUARD_DEFAULT },
+		observed: { next: 'stacked' },
+	},
+	{
+		label: 'preference-14',
+		subject: { phase: 'sealed', ...PREFERENCE_GUARD_DEFAULT, stack: 'some', orthogonal: 'absent' },
+		observed: { next: 'rejected' },
+	},
+	{
+		label: 'preference-15',
+		subject: { phase: 'sealed', ...PREFERENCE_GUARD_DEFAULT, stack: 'some', orthogonal: 'zero' },
+		observed: { next: 'merged' },
+	},
+	{
+		label: 'preference-16',
+		subject: { phase: 'sealed', ...PREFERENCE_GUARD_DEFAULT, stack: 'some', orthogonal: 'some' },
+		observed: { next: 'rejected' },
+	},
+	{
+		label: 'preference-17',
+		subject: { phase: 'stacked', ...PREFERENCE_GUARD_DEFAULT },
+		observed: { next: 'kept' },
+	},
+	{
+		label: 'preference-18',
+		subject: { phase: 'merged', ...PREFERENCE_GUARD_DEFAULT },
+		observed: { next: 'kept' },
+	},
+	{
+		label: 'preference-19',
+		subject: { phase: 'stacked', ...PREFERENCE_GUARD_DEFAULT, control: 'unbeaten' },
+		observed: { next: 'rejected' },
+	},
+	{
+		label: 'preference-20',
+		subject: { phase: 'merged', ...PREFERENCE_GUARD_DEFAULT, control: 'unbeaten' },
+		observed: { next: 'rejected' },
+	},
+	{
+		label: 'preference-21',
+		subject: { phase: 'kept', ...PREFERENCE_GUARD_DEFAULT },
+		observed: { next: 'kept' },
+	},
+	{
+		label: 'preference-22',
+		subject: { phase: 'rejected', ...PREFERENCE_GUARD_DEFAULT },
+		observed: { next: 'rejected' },
+	},
+] as const
+
+const PREFERENCE_TODAY_CASES = PREFERENCE_RULED_CASES.filter(
+	(entry) =>
+		entry.label !== 'preference-15' &&
+		entry.label !== 'preference-16' &&
+		entry.label !== 'preference-18' &&
+		entry.label !== 'preference-20',
+)
+
 describe('src core cleaning and checked self-correction pipeline', () => {
 	it('chains provenance admission, deduplication, overlap scanning, pinned-base Finetuner self-correction, and paired bootstrap end to end', async () => {
 		const baseBytes = buildTinyBase()
@@ -914,4 +1072,135 @@ describe('src core cleaning and checked self-correction pipeline', () => {
 			await handle.destroy()
 		}
 	}, 60_000)
+
+	it('parses and verifies tests/fixtures/matrices/preference.md cleanly', () => {
+		const raw = readFileSync(
+			new URL('../../fixtures/matrices/preference.md', import.meta.url),
+			'utf8',
+		)
+		const parsed = parseMatrix('preference', raw)
+		const engine = createProvenanceReasonEngine()
+		const ruledSubjects = PREFERENCE_RULED_CASES.map((entry) => entry.subject)
+		const todaySubjects = PREFERENCE_TODAY_CASES.map((entry) => entry.subject)
+
+		expect(parsed.findings).toStrictEqual([])
+		expect(parsed.rows.length).toBe(22)
+		expect(scanMatrix(parsed)).toStrictEqual([])
+		expect(scanMatrixConflicts(parsed.rows, 'ruled')).toStrictEqual([])
+		expect(scanMatrixConflicts(parsed.rows, 'today')).toStrictEqual([])
+		expect(collectMatrixOwed([parsed])).toStrictEqual([
+			{ unit: '11', ids: ['preference-15', 'preference-16', 'preference-18', 'preference-20'] },
+		])
+		expect(scanMatrixUnlisted(parsed, 'phase', PREFERENCE_STATES)).toStrictEqual([])
+		expect(scanMatrixUnlisted(parsed, 'rules', ['pass', 'fail'])).toStrictEqual([])
+		expect(scanMatrixUnlisted(parsed, 'provenance', ['local', 'hosted'])).toStrictEqual([])
+		expect(scanMatrixUnlisted(parsed, 'overlap', ['clean', 'flagged'])).toStrictEqual([])
+		expect(scanMatrixUnlisted(parsed, 'repeat', ['steady', 'unsteady'])).toStrictEqual([])
+		expect(scanMatrixUnlisted(parsed, 'head', ['met', 'unmet'])).toStrictEqual([])
+		expect(scanMatrixUnlisted(parsed, 'wager', ['safe', 'unsafe'])).toStrictEqual([])
+		expect(scanMatrixUnlisted(parsed, 'alone', ['zero', 'some'])).toStrictEqual([])
+		expect(scanMatrixUnlisted(parsed, 'stack', ['zero', 'some'])).toStrictEqual([])
+		expect(scanMatrixUnlisted(parsed, 'orthogonal', ['absent', 'zero', 'some'])).toStrictEqual([])
+		expect(scanMatrixUnlisted(parsed, 'control', ['beaten', 'unbeaten'])).toStrictEqual([])
+
+		expect(
+			traceMatrix(
+				parsed,
+				{ phase: 'sealed', ...PREFERENCE_GUARD_DEFAULT, stack: 'some', orthogonal: 'absent' },
+				'today',
+			).outcomes,
+		).toStrictEqual({ next: 'rejected' })
+		expect(
+			traceMatrix(
+				parsed,
+				{ phase: 'sealed', ...PREFERENCE_GUARD_DEFAULT, stack: 'some', orthogonal: 'zero' },
+				'ruled',
+			).outcomes,
+		).toStrictEqual({ next: 'merged' })
+
+		expect(scanMatrixCases(parsed, PREFERENCE_RULED_CASES, 'ruled')).toStrictEqual([])
+		expect(scanMatrixCases(parsed, PREFERENCE_TODAY_CASES, 'today')).toStrictEqual([])
+		expect(scanMatrixSilent(parsed, ruledSubjects, 'next', 'ruled')).toStrictEqual([])
+		expect(scanMatrixSilent(parsed, todaySubjects, 'next', 'today')).toStrictEqual([])
+		expect(scanMatrixIdle(parsed, ruledSubjects, 'ruled')).toStrictEqual([])
+		expect(scanMatrixIdle(parsed, todaySubjects, 'today')).toStrictEqual([])
+		expect(
+			scanMatrixTransitions(parsed, {
+				from: 'phase',
+				to: 'next',
+				states: PREFERENCE_STATES,
+				events: ['advance'],
+				initial: ['paired'],
+				terminal: ['kept', 'rejected'],
+				guards: PREFERENCE_MATRIX_GUARDS,
+				time: 'ruled',
+			}),
+		).toStrictEqual([])
+		expect(
+			scanMatrixTransitions(parsed, {
+				from: 'phase',
+				to: 'next',
+				states: PREFERENCE_STATES.filter((state) => state !== 'merged'),
+				events: ['advance'],
+				initial: ['paired'],
+				terminal: ['kept', 'rejected'],
+				guards: PREFERENCE_TODAY_GUARDS,
+				time: 'today',
+			}),
+		).toStrictEqual([])
+		expect(scanMatrixSpoken(parsed, PREFERENCE_SPOKEN_RULES)).toStrictEqual([])
+		expect(engine.validate(buildMatrixDefinition(parsed, 'today')).valid).toBe(true)
+		expect(engine.validate(buildMatrixDefinition(parsed, 'ruled')).valid).toBe(true)
+		expect(scanMatrixReason(parsed, todaySubjects, engine, 'today')).toStrictEqual([])
+		expect(scanMatrixReason(parsed, ruledSubjects, engine, 'ruled')).toStrictEqual([])
+
+		const diverged = scanMatrixCases(
+			parsed,
+			[cloneProvenanceCaseWithObserved(requireValue(PREFERENCE_TODAY_CASES[0]), 'next', 'kept')],
+			'today',
+		)
+		expect(diverged.some((finding) => finding.rule === 'outcome')).toBe(true)
+
+		const withoutRow = dropMatrixRow(parsed, 'preference-14')
+		expect(scanMatrixSilent(withoutRow, todaySubjects, 'next', 'today').length).toBeGreaterThan(0)
+		const conflicted = appendMatrixConflict(
+			parsed,
+			'preference-11',
+			'next',
+			'kept',
+			'preference-999',
+		)
+		expect(scanMatrix(conflicted).some((finding) => finding.rule === 'conflict')).toBe(true)
+
+		const ungrounded = replaceMatrixWhy(
+			parsed,
+			'preference-8',
+			'Fits and exports after the keep-set wager passes.',
+		)
+		expect(
+			scanMatrixSpoken(ungrounded, PREFERENCE_SPOKEN_RULES).some(
+				(finding) => finding.id === 'preference-8' && finding.rule === 'condition',
+			),
+		).toBe(true)
+
+		const terminalExit = parseMatrix(
+			'preference',
+			raw.replace(
+				/(\|\s*preference-21\s*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|\s*)kept(\s*\|)/u,
+				'$1rejected$2',
+			),
+		)
+		expect(
+			scanMatrixTransitions(terminalExit, {
+				from: 'phase',
+				to: 'next',
+				states: PREFERENCE_STATES,
+				events: ['advance'],
+				initial: ['paired'],
+				terminal: ['kept', 'rejected'],
+				guards: PREFERENCE_MATRIX_GUARDS,
+				time: 'ruled',
+			}).some((finding) => finding.detail.includes('terminal state transitions to rejected')),
+		).toBe(true)
+	})
 })

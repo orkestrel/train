@@ -90,12 +90,22 @@ import type {
 	PEFTConfig,
 	PEFTConversionOptions,
 	PrecisionFormat,
+	PreferenceBiasResult,
+	PreferenceComparison,
+	PreferenceRow,
+	PreferenceScale,
 	ProvenanceEntry,
 	ProvenanceResult,
 	ProvenanceRow,
 	RefitHeadOptions,
 	RefitHeadResult,
 	RefitHeadTrace,
+	RewriteReference,
+	RewriteRule,
+	RewriteRuleOptions,
+	RewriteRuleResult,
+	RewriteSelection,
+	RewriteSettings,
 	RowProvenance,
 	SafetensorsWriteEntry,
 	SealedOverlapMatch,
@@ -128,6 +138,7 @@ import {
 	canonicalStringify,
 	defaultOption,
 	describeFaults,
+	escapeRegExp,
 	groupOption,
 	holds,
 	isArray,
@@ -281,6 +292,14 @@ import {
 	PEFT_TARGET_SPECS,
 	PEFT_TENSOR_PATTERN,
 	PRECISION_FORMATS,
+	PREFERENCE_BETA,
+	PREFERENCE_FLOOR,
+	PREFERENCE_MARGIN,
+	PREFERENCE_WEIGHT,
+	REWRITE_HEDGES,
+	REWRITE_RATIO,
+	REWRITE_RULES,
+	REWRITE_WINDOW,
 	ROW_KEYS,
 	SECTION_PATCH_TYPE,
 	SECTION_PATCH_VERSION,
@@ -305,7 +324,12 @@ import {
 	isFlipWager,
 	isMergeGGUFFormat,
 	isPrecisionFormat,
+	isPreferenceComparison,
+	isPreferenceLoss,
+	isPreferenceRow,
 	isProvenanceEntry,
+	isRewriteRule,
+	isRewriteVerification,
 	isRowProvenance,
 	isTrainerRow,
 } from './validators.js'
@@ -7714,6 +7738,9 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 				),
 				resume: defaultOption(isBoolean, false),
 			}),
+			preference: optionalOption((value): value is NonNullable<FinetunerOptions['preference']> =>
+				isRecord(value),
+			),
 			on: optionalOption((value): value is NonNullable<FinetunerOptions['on']> => isRecord(value)),
 			error: optionalOption((value): value is NonNullable<FinetunerOptions['error']> =>
 				isFunction(value),
@@ -7915,6 +7942,11 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 						})
 					}
 				}
+				if (fault.key === 'preference') {
+					return new InferError('The preference options must be a plain object.', {
+						code: 'ARGUMENT',
+					})
+				}
 				const pathText = isString(fault.path) ? fault.path : fault.path.join('.')
 				return new InferError(
 					`The finetuner options failed validation at ${pathText || 'options'}.`,
@@ -7938,6 +7970,28 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 						context: { fold: candidate.loop.fold },
 					})
 				}
+				if (candidate.preference !== undefined) {
+					resolveFinetunerPreference(candidate.preference)
+					if (candidate.mode !== 'adapter') {
+						throw new InferError(
+							'Preference optimization requires mode "adapter"; section mode is not supported.',
+							{ code: 'ARGUMENT', context: { mode: candidate.mode } },
+						)
+					}
+					for (const [rowIndex, row] of candidate.rows.entries()) {
+						if (
+							!isRecord(row) ||
+							!isString(row['rejected']) ||
+							row['rejected'].length === 0 ||
+							row['rejected'] === row['completion']
+						) {
+							throw new InferError(
+								`The finetune row at index ${rowIndex} requires a distinct non-empty "rejected" completion under preference optimization.`,
+								{ code: 'ARGUMENT', context: { row: rowIndex } },
+							)
+						}
+					}
+				}
 				const plan: TrainPlan = {
 					mode: candidate.mode,
 					segment: candidate.loop.segment,
@@ -7953,6 +8007,8 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 			},
 		},
 	)
+	const resolvedPreference =
+		resolved.preference === undefined ? undefined : resolveFinetunerPreference(resolved.preference)
 	return {
 		mode: resolved.mode,
 		base: resolved.base,
@@ -7972,6 +8028,7 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 			adapter: resolved.adapter,
 			section: resolved.section,
 			checkpoint: resolved.checkpoint,
+			preference: resolvedPreference,
 		}),
 	}
 }
@@ -8139,6 +8196,7 @@ export async function computeFinetuneDatasetDigest(rows: readonly FinetuneRow[])
 			...(row.prompt === undefined ? {} : { prompt: row.prompt }),
 			...(row.messages === undefined ? {} : { messages: row.messages }),
 			completion: row.completion,
+			...(row.rejected === undefined ? {} : { rejected: row.rejected }),
 			...(row.group === undefined ? {} : { group: row.group }),
 			...(row.label === undefined ? {} : { label: row.label }),
 			provenance: row.provenance,
@@ -8504,6 +8562,7 @@ export function admitProvenanceRows(
 				? {}
 				: { messages: candidate.messages.map((message) => ({ ...message })) }),
 			completion: candidate.completion,
+			...(candidate.rejected === undefined ? {} : { rejected: candidate.rejected }),
 			...(candidate.group === undefined ? {} : { group: candidate.group }),
 			...(candidate.label === undefined ? {} : { label: candidate.label }),
 			provenance: ownedProvenance,
@@ -8745,6 +8804,7 @@ export function deduplicateFinetuneRows(
 				? {}
 				: { messages: row.messages.map((message) => ({ ...message })) }),
 			completion: row.completion,
+			...(row.rejected === undefined ? {} : { rejected: row.rejected }),
 			...(row.group === undefined ? {} : { group: row.group }),
 			...(row.label === undefined ? {} : { label: row.label }),
 			provenance: {
@@ -8770,7 +8830,10 @@ export function deduplicateFinetuneRows(
 							return `${role}: ${content}`
 						})
 						.join('\n')
-		const combined = `${promptText}\n${row.completion}`
+		const combined =
+			row.rejected === undefined
+				? `${promptText}\n${row.completion}`
+				: `${promptText}\n${row.completion}\n${row.rejected}`
 		const words = extractNormalizedWords(combined)
 		const exactKey =
 			words.length > 0
@@ -9307,6 +9370,7 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 				? {}
 				: { messages: anchor.messages.map((message) => ({ ...message })) }),
 			completion: anchor.completion,
+			...(anchor.rejected === undefined ? {} : { rejected: anchor.rejected }),
 			...(anchor.group === undefined ? {} : { group: anchor.group }),
 			...(anchor.label === undefined ? {} : { label: anchor.label }),
 			provenance: {
@@ -9619,5 +9683,602 @@ export async function executeCheckedCorrection<TModel = unknown, TLabel = string
 		rows: finalRows,
 		promotions: steps.filter((entry) => entry.round.accepted).length,
 		rounds: steps.map((entry) => entry.round),
+	}
+}
+
+/**
+ * Validates and populates defaults for discriminated `FinetunerPreferenceOptions`.
+ *
+ * @param raw - Candidate `FinetunerOptions.preference` value
+ * @returns Validated preference settings with default coefficients populated
+ *
+ * @example
+ * ```ts
+ * resolveFinetunerPreference({ loss: 'orpo' }) // { loss: 'orpo', weight: 0.1 }
+ * ```
+ */
+export function resolveFinetunerPreference(
+	raw: unknown,
+): NonNullable<FinetunerSettings['preference']> {
+	if (!isRecord(raw) || !isPreferenceLoss(raw['loss'])) {
+		throw new InferError('The preference options must specify loss as "orpo" or "simpo".', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (raw['loss'] === 'orpo') {
+		const resolved = resolveOptions(
+			raw,
+			{
+				loss: requiredOption((value): value is 'orpo' => value === 'orpo'),
+				weight: defaultOption(
+					(value): value is number => isFiniteNumber(value) && value > 0,
+					PREFERENCE_WEIGHT,
+				),
+			},
+			{
+				door: 'resolveFinetunerPreference',
+				refuse: (fault) => {
+					if (fault.reason === 'unknown') {
+						return new InferError(
+							'The ORPO preference options accept only "loss" and optional "weight".',
+							{ code: 'ARGUMENT' },
+						)
+					}
+					return new InferError(
+						`The ORPO preference weight ${renderNumber(raw['weight'])} must be a positive finite number.`,
+						{ code: 'ARGUMENT', context: { weight: raw['weight'] } },
+					)
+				},
+			},
+		)
+		return { loss: resolved.loss, weight: resolved.weight }
+	}
+	const resolved = resolveOptions(
+		raw,
+		{
+			loss: requiredOption((value): value is 'simpo' => value === 'simpo'),
+			beta: defaultOption(
+				(value): value is number => isFiniteNumber(value) && value > 0,
+				PREFERENCE_BETA,
+			),
+			margin: defaultOption(
+				(value): value is number => isFiniteNumber(value) && value >= 0,
+				PREFERENCE_MARGIN,
+			),
+		},
+		{
+			door: 'resolveFinetunerPreference',
+			refuse: (fault) => {
+				if (fault.reason === 'unknown') {
+					return new InferError(
+						'The SimPO preference options accept only "loss", optional "beta", and optional "margin".',
+						{ code: 'ARGUMENT' },
+					)
+				}
+				if (fault.key === 'beta') {
+					return new InferError(
+						`The SimPO preference beta ${renderNumber(raw['beta'])} must be a positive finite number.`,
+						{ code: 'ARGUMENT', context: { beta: raw['beta'] } },
+					)
+				}
+				return new InferError(
+					`The SimPO preference margin ${renderNumber(raw['margin'])} must be a non-negative finite number.`,
+					{ code: 'ARGUMENT', context: { margin: raw['margin'] } },
+				)
+			},
+		},
+	)
+	return { loss: resolved.loss, beta: resolved.beta, margin: resolved.margin }
+}
+
+/**
+ * Validates `RewriteReference` and resolves `RewriteRuleOptions` defaults using `resolveOptions`.
+ *
+ * @param reference - Canonical reference strings shared across rewrite checks
+ * @param options - Optional rule subset, bounds, verification callback, and abort signal
+ * @returns Normalized word metrics and validated options with defaults populated
+ *
+ * @example
+ * ```ts
+ * resolveRewriteOptions({ line: 'Loan approval holds.', source: 'Score 700.', cues: ['holds'], values: ['700'] }, { rules: ['opener'] }).rules // ['opener']
+ * ```
+ */
+export function resolveRewriteOptions(
+	reference: RewriteReference,
+	options?: RewriteRuleOptions,
+): RewriteSettings {
+	if (
+		!isRecord(reference) ||
+		!isString(reference['line']) ||
+		!isString(reference['source']) ||
+		!isArray(reference['cues']) ||
+		!reference['cues'].every(isString) ||
+		!isArray(reference['values']) ||
+		!reference['values'].every(isString)
+	) {
+		throw new InferError(
+			'The rewrite reference must carry string line/source and string[] cues/values.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const lineWords = extractNormalizedWords(reference.line).length
+	if (lineWords === 0) {
+		throw new InferError('The rewrite reference line must carry at least one word.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const resolved = resolveOptions(
+		options,
+		{
+			verify: optionalOption((value): value is NonNullable<RewriteRuleOptions['verify']> =>
+				isFunction(value),
+			),
+			rules: defaultOption(
+				(value): value is readonly RewriteRule[] => isArray(value) && value.every(isRewriteRule),
+				REWRITE_RULES,
+			),
+			ratio: defaultOption(
+				(value): value is number => isFiniteNumber(value) && value > 0,
+				REWRITE_RATIO,
+			),
+			window: defaultOption(
+				(value): value is number => isSafeInteger(value) && value >= 1,
+				REWRITE_WINDOW,
+			),
+			hedges: defaultOption(
+				(value): value is readonly string[] => isArray(value) && value.every(isString),
+				REWRITE_HEDGES,
+			),
+			signal: optionalOption((value): value is AbortSignal => value instanceof AbortSignal),
+		},
+		{
+			door: 'scanRewriteRules',
+			refuse: (fault) => {
+				if (fault.reason === 'record' && fault.path.length === 0) {
+					return new InferError('The rewrite rule options must be a plain object.', {
+						code: 'ARGUMENT',
+					})
+				}
+				if (fault.reason === 'unknown') {
+					return new InferError(
+						`The rewrite rule option ${quoteFaultText(fault.key ?? '')} is not recognized.`,
+						{ code: 'ARGUMENT', context: { key: fault.key } },
+					)
+				}
+				if (fault.key === 'verify') {
+					return new InferError('The rewrite verify option must be a callback function.', {
+						code: 'ARGUMENT',
+					})
+				}
+				if (fault.key === 'rules') {
+					return new InferError('The rewrite rule list must carry valid RewriteRule names.', {
+						code: 'ARGUMENT',
+					})
+				}
+				if (fault.key === 'ratio') {
+					return new InferError(
+						'The rewrite length ratio bound must be a positive finite number.',
+						{ code: 'ARGUMENT' },
+					)
+				}
+				if (fault.key === 'window') {
+					return new InferError('The rewrite copy window must be a positive integer.', {
+						code: 'ARGUMENT',
+					})
+				}
+				if (fault.key === 'hedges') {
+					return new InferError('The rewrite hedge list must carry strings.', {
+						code: 'ARGUMENT',
+					})
+				}
+				return new InferError('The rewrite abort signal must be an AbortSignal instance.', {
+					code: 'ARGUMENT',
+				})
+			},
+			check: (candidate) => {
+				const activeSet = new Set<RewriteRule>(candidate.rules)
+				if ((activeSet.has('verify') || activeSet.has('ground')) && !isFunction(candidate.verify)) {
+					throw new InferError(
+						'The rewrite verify callback is required when "verify" or "ground" is active.',
+						{ code: 'ARGUMENT' },
+					)
+				}
+			},
+		},
+	)
+	checkSignal(resolved.signal, 'The rewrite rule scan')
+	return {
+		words: lineWords,
+		source: extractNormalizedWords(reference.source),
+		rules: resolved.rules,
+		ratio: resolved.ratio,
+		window: resolved.window,
+		hedges: resolved.hedges,
+		...pickDefined({ verify: resolved.verify, signal: resolved.signal }),
+	}
+}
+
+/**
+ * Evaluates a candidate rewrite against deterministic structural rules and optional caller
+ * read-back verification without throwing on failing text.
+ *
+ * @param text - Candidate rewrite text to scan
+ * @param reference - Canonical line, source account, expected verdict cues, and formatted values
+ * @param options - Rule subset, length ratio cap, copy window, hedges, verification callback, and abort signal
+ * @returns Finding summary carrying pass status, ordered failed rules, word count, and length ratio
+ *
+ * @example
+ * ```ts
+ * const result = await scanRewriteRules('Loan approval holds.', { line: 'Loan approval holds.', source: 'Loan approval holds.', cues: ['holds'], values: [] }, { rules: ['opener', 'hedge', 'question', 'length'] })
+ * result.passed // true
+ * ```
+ */
+export async function scanRewriteRules(
+	text: string,
+	reference: RewriteReference,
+	options?: RewriteRuleOptions,
+): Promise<RewriteRuleResult> {
+	if (!isString(text)) {
+		throw new InferError('The rewrite candidate text must be a string.', { code: 'ARGUMENT' })
+	}
+	const {
+		words: lineWords,
+		source: sourceWords,
+		rules: activeRules,
+		ratio: maxRatio,
+		window: copyWindow,
+		hedges,
+		verify: verifyCallback,
+		signal,
+	} = resolveRewriteOptions(reference, options)
+	const activeSet = new Set<RewriteRule>(activeRules)
+	const needsVerifier = activeSet.has('verify') || activeSet.has('ground')
+
+	const textWords = extractNormalizedWords(text)
+	const words = textWords.length
+	const ratio = words / lineWords
+	const verification =
+		needsVerifier && verifyCallback !== undefined ? await verifyCallback(text, signal) : undefined
+	checkSignal(signal, 'The rewrite rule scan')
+	if (needsVerifier && !isRewriteVerification(verification)) {
+		throw new InferError(
+			'The rewrite verify callback must return a valid RewriteVerification object.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+
+	const openingEnd = text.search(/[?!\n]|\.(?=\s|$)/u)
+	const openingLower = (openingEnd >= 0 ? text.slice(0, openingEnd) : text).toLowerCase()
+	const textLower = text.toLowerCase()
+
+	const failed = REWRITE_RULES.filter((rule) => {
+		if (!activeSet.has(rule)) return false
+		switch (rule) {
+			case 'verify':
+				return verification?.passed !== true
+			case 'ground':
+				return (verification?.unexpected ?? 0) > 0
+			case 'opener': {
+				const nonEmptyCues = reference.cues.filter((cue) => cue.trim().length > 0)
+				if (nonEmptyCues.length === 0) return false
+				return !nonEmptyCues.some((cue) =>
+					new RegExp(
+						`(?<![\\p{L}\\p{N}])${escapeRegExp(cue.toLowerCase())}(?![\\p{L}\\p{N}])`,
+						'u',
+					).test(openingLower),
+				)
+			}
+			case 'hedge':
+				return hedges.some(
+					(phrase) =>
+						phrase.trim().length > 0 &&
+						new RegExp(
+							`(?<![\\p{L}\\p{N}])${escapeRegExp(phrase.toLowerCase())}(?![\\p{L}\\p{N}])`,
+							'u',
+						).test(textLower),
+				)
+			case 'question':
+				return text.includes('?')
+			case 'length':
+				return words === 0 || ratio > maxRatio
+			case 'repeat': {
+				const allowedCounts = new Map<string, number>()
+				for (const val of reference.values) {
+					if (val.trim().length === 0) continue
+					allowedCounts.set(val, (allowedCounts.get(val) ?? 0) + 1)
+				}
+				const claimed = new Uint8Array(text.length)
+				for (const [val, maxCount] of [...allowedCounts.entries()].toSorted(
+					([left], [right]) => right.length - left.length,
+				)) {
+					const pattern = new RegExp(
+						`(?<![\\w]|\\d[.,])${escapeRegExp(val)}(?![\\w]|[.,]\\d)`,
+						'gu',
+					)
+					const fresh = [...text.matchAll(pattern)].filter((match) => {
+						const start = match.index
+						const end = start + match[0].length
+						return !claimed.subarray(start, end).some((flag) => flag !== 0)
+					})
+					if (fresh.length > maxCount) return true
+					for (const match of fresh) {
+						claimed.fill(1, match.index, match.index + match[0].length)
+					}
+				}
+				return false
+			}
+			case 'copy': {
+				if (copyWindow > textWords.length || copyWindow > sourceWords.length) return false
+				const sourceWindows = new Set<string>(
+					Array.from({ length: sourceWords.length - copyWindow + 1 }, (_, start) =>
+						sourceWords.slice(start, start + copyWindow).join('\u0000'),
+					),
+				)
+				for (let start = 0; start <= textWords.length - copyWindow; start += 1) {
+					if (sourceWindows.has(textWords.slice(start, start + copyWindow).join('\u0000'))) {
+						return true
+					}
+				}
+				return false
+			}
+		}
+	})
+	return { passed: failed.length === 0, failed, words, ratio }
+}
+
+/**
+ * Selects the shortest rule-passing rewrite candidate (word count, then character count, then index).
+ *
+ * @param texts - Candidate rewrites in generation order
+ * @param reference - Canonical reference strings shared across candidates
+ * @param options - Deterministic rule options and verification callback
+ * @returns Selected candidate index/text (when any passed), passing count, and per-candidate findings
+ *
+ * @example
+ * ```ts
+ * const picked = await selectRewrite(['Perhaps holds.', 'Holds.'], { line: 'Holds.', source: 'Holds.', cues: ['holds'], values: [] }, { rules: ['opener', 'hedge'] })
+ * picked.index // 1
+ * ```
+ */
+export async function selectRewrite(
+	texts: readonly string[],
+	reference: RewriteReference,
+	options?: RewriteRuleOptions,
+): Promise<RewriteSelection> {
+	if (!isArray(texts) || !texts.every(isString)) {
+		throw new InferError('The rewrite candidates must be an array of strings.', {
+			code: 'ARGUMENT',
+		})
+	}
+	resolveRewriteOptions(reference, options)
+	const results: RewriteRuleResult[] = []
+	for (const candidate of texts) {
+		results.push(await scanRewriteRules(candidate, reference, options))
+	}
+	const passing = results
+		.map((result, index) => ({ result, index, text: texts[index] ?? '' }))
+		.filter((item) => item.result.passed)
+		.toSorted(
+			(left, right) =>
+				left.result.words - right.result.words ||
+				left.text.length - right.text.length ||
+				left.index - right.index,
+		)
+	const best = passing[0]
+	return {
+		...pickDefined({ index: best?.index, text: best?.text }),
+		passed: passing.length,
+		results,
+	}
+}
+
+/**
+ * Formats a shared context and two ordered candidate completions into one judge head input state.
+ *
+ * @param context - Non-empty source context
+ * @param first - Non-empty candidate presented in slot one
+ * @param second - Non-empty candidate presented in slot two
+ * @returns Canonical judge prompt ending at `Preference:`
+ *
+ * @example
+ * ```ts
+ * renderPreferenceState('Loan', 'Clear.', 'Passes.')
+ * ```
+ */
+export function renderPreferenceState(context: string, first: string, second: string): string {
+	if (
+		!isNonEmptyString(context) ||
+		!isNonEmptyString(first) ||
+		!isNonEmptyString(second) ||
+		context.trim().length === 0 ||
+		first.trim().length === 0 ||
+		second.trim().length === 0
+	) {
+		throw new InferError('The preference context, first, and second texts must be non-empty.', {
+			code: 'ARGUMENT',
+		})
+	}
+	return `Context:\n${context}\n\nFirst:\n${first}\n\nSecond:\n${second}\n\nPreference:`
+}
+
+/**
+ * Converts blind pairwise `PreferenceRow` judgments into order-balanced `TrainerRow` records
+ * keeping both `(first, second)` and `(second, first)` inside one shared `group` fold.
+ *
+ * @param rows - Blind preference rows with local provenance and distinct candidates
+ * @returns Two order-balanced `TrainerRow` entries per input row
+ *
+ * @example
+ * ```ts
+ * buildPreferenceRows([{ context: 'A', first: 'B', second: 'C', choice: 'first', group: 'g1', provenance }]).length // 2
+ * ```
+ */
+export function buildPreferenceRows(rows: readonly PreferenceRow[]): readonly TrainerRow[] {
+	if (!isArray(rows) || rows.length === 0) {
+		throw new InferError('The preference rows must be a non-empty array.', { code: 'ARGUMENT' })
+	}
+	return rows.flatMap((row, index): readonly TrainerRow[] => {
+		if (!isPreferenceRow(row)) {
+			throw new InferError(
+				`The preference row at index ${index} is malformed: pass non-empty context, distinct first/second, non-empty group, valid choice, and provenance.`,
+				{ code: 'ARGUMENT', context: { row: index } },
+			)
+		}
+		checkRowProvenance(row.provenance)
+		return [
+			{
+				state: renderPreferenceState(row.context, row.first, row.second),
+				label: row.choice,
+				group: row.group,
+			},
+			{
+				state: renderPreferenceState(row.context, row.second, row.first),
+				label: row.choice === 'first' ? 'second' : 'first',
+				group: row.group,
+			},
+		]
+	})
+}
+
+/**
+ * Summarizes order-averaged preference agreement, slot-swap flips, slot-1 lean, length affinity,
+ * and best fixed-length baseline across paired forward and reverse judge readings.
+ *
+ * @param comparisons - Paired forward/reverse probabilities, reference choices, and word lengths
+ * @returns Order consistency, position bias, and length bias summary
+ *
+ * @example
+ * ```ts
+ * computePreferenceBias([{ forward: 0.8, reverse: 0.2, choice: 'first', lengths: [10, 14] }]).agreement // 1
+ * ```
+ */
+export function computePreferenceBias(
+	comparisons: readonly PreferenceComparison[],
+): PreferenceBiasResult {
+	if (
+		!isArray(comparisons) ||
+		comparisons.length === 0 ||
+		!comparisons.every(isPreferenceComparison)
+	) {
+		throw new InferError('The preference comparisons must be a non-empty array of valid records.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const pairs = comparisons.length
+	const stats = comparisons.reduce(
+		(acc, item) => {
+			const forwardPickFirst = item.forward >= 0.5
+			const reversePickFirst = item.reverse < 0.5
+			const flipped = forwardPickFirst !== reversePickFirst
+			const avgFirst = 0.5 * (item.forward + (1 - item.reverse))
+			const winner: PreferenceRow['choice'] = avgFirst >= 0.5 ? 'first' : 'second'
+			const agreed = winner === item.choice
+			const leanDelta = 0.5 * (item.forward + item.reverse) - 0.5
+			const [lenFirst, lenSecond] = item.lengths
+			const unequal = lenFirst !== lenSecond
+			const pickedLonger =
+				unequal &&
+				((winner === 'first' && lenFirst > lenSecond) ||
+					(winner === 'second' && lenSecond > lenFirst))
+			const shorterHit = !unequal
+				? 0.5
+				: (item.choice === 'first' && lenFirst < lenSecond) ||
+					  (item.choice === 'second' && lenSecond < lenFirst)
+					? 1
+					: 0
+			const longerHit = !unequal
+				? 0.5
+				: (item.choice === 'first' && lenFirst > lenSecond) ||
+					  (item.choice === 'second' && lenSecond > lenFirst)
+					? 1
+					: 0
+			return {
+				agreed: acc.agreed + (agreed ? 1 : 0),
+				flips: acc.flips + (flipped ? 1 : 0),
+				leanSum: acc.leanSum + leanDelta,
+				unequal: acc.unequal + (unequal ? 1 : 0),
+				longerPicks: acc.longerPicks + (pickedLonger ? 1 : 0),
+				shorterHits: acc.shorterHits + shorterHit,
+				longerHits: acc.longerHits + longerHit,
+			}
+		},
+		{
+			agreed: 0,
+			flips: 0,
+			leanSum: 0,
+			unequal: 0,
+			longerPicks: 0,
+			shorterHits: 0,
+			longerHits: 0,
+		},
+	)
+	return {
+		pairs,
+		agreement: stats.agreed / pairs,
+		flips: stats.flips,
+		rate: stats.flips / pairs,
+		lean: stats.leanSum / pairs,
+		longer: stats.unequal === 0 ? 0 : stats.longerPicks / stats.unequal,
+		baseline: Math.max(stats.shorterHits, stats.longerHits) / pairs,
+	}
+}
+
+/**
+ * Computes exact ORPO or SimPO pairwise loss, margin, and analytical backward multipliers
+ * `(chosen, rejected)` from current per-token mean negative log-likelihoods.
+ *
+ * @param chosenLoss - Mean token cross-entropy NLL (`>= 0`) of the preferred completion
+ * @param rejectedLoss - Mean token cross-entropy NLL (`>= 0`) of the dispreferred completion
+ * @param options - Preference objective configuration (`'orpo'` default with `PREFERENCE_WEIGHT`)
+ * @returns Signed gradient multipliers (`chosen >= 0`, `rejected <= 0`), objective loss, and margin
+ *
+ * @example
+ * ```ts
+ * computePreferenceScale(1.2, 1.5, { loss: 'simpo', beta: 2, margin: 0.5 }).rejected < 0 // true
+ * ```
+ */
+export function computePreferenceScale(
+	chosenLoss: number,
+	rejectedLoss: number,
+	options?: FinetunerOptions['preference'],
+): PreferenceScale {
+	if (!isFiniteNumber(chosenLoss) || chosenLoss < 0) {
+		throw new InferError(
+			`The chosen preference loss ${renderNumber(chosenLoss)} must be a non-negative finite number.`,
+			{ code: 'ARGUMENT', context: { chosenLoss } },
+		)
+	}
+	if (!isFiniteNumber(rejectedLoss) || rejectedLoss < 0) {
+		throw new InferError(
+			`The rejected preference loss ${renderNumber(rejectedLoss)} must be a non-negative finite number.`,
+			{ code: 'ARGUMENT', context: { rejectedLoss } },
+		)
+	}
+	const resolved = resolveFinetunerPreference(
+		options ?? { loss: 'orpo', weight: PREFERENCE_WEIGHT },
+	)
+	if (resolved.loss === 'orpo') {
+		const lw = Math.max(PREFERENCE_FLOOR, chosenLoss)
+		const ll = Math.max(PREFERENCE_FLOOR, rejectedLoss)
+		const oneMinusPw = -Math.expm1(-lw)
+		const oneMinusPl = -Math.expm1(-ll)
+		const delta = -lw - Math.log(oneMinusPw) - (-ll - Math.log(oneMinusPl))
+		const q = delta >= 0 ? Math.exp(-delta) / (1 + Math.exp(-delta)) : 1 / (1 + Math.exp(delta))
+		const logSig = delta >= 0 ? -Math.log1p(Math.exp(-delta)) : delta - Math.log1p(Math.exp(delta))
+		const chosen = 1 + (resolved.weight * q) / oneMinusPw
+		const rawRejected = -(resolved.weight * q) / oneMinusPl
+		const rejected = rawRejected === 0 ? 0 : rawRejected
+		const loss = chosenLoss - resolved.weight * logSig
+		return { chosen, rejected, loss, margin: delta }
+	}
+	const z = resolved.beta * (rejectedLoss - chosenLoss) - resolved.margin
+	const q = z >= 0 ? Math.exp(-z) / (1 + Math.exp(-z)) : 1 / (1 + Math.exp(z))
+	const logSig = z >= 0 ? -Math.log1p(Math.exp(-z)) : z - Math.log1p(Math.exp(z))
+	const scale = resolved.beta * q
+	return {
+		chosen: scale === 0 ? 0 : scale,
+		rejected: scale === 0 ? 0 : -scale,
+		loss: -logSig,
+		margin: z,
 	}
 }

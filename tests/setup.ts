@@ -2585,6 +2585,22 @@ export const TRAINER_MATRIX_SPOKEN_RULES: ReadonlyArray<
 	[/\bzero-flip\b|\bevery candidate\b/iu, ['calibration']],
 ])
 
+/** Defines spoken-prose grounding rules audited against `preference.md`. */
+export const PREFERENCE_SPOKEN_RULES: ReadonlyArray<
+	readonly [pattern: RegExp, fields: readonly string[]]
+> = Object.freeze([
+	[/\brewrite rule\b|\bevery rule\b/iu, ['rules']],
+	[/\bclean origin\b|\bhosted-model\b/iu, ['provenance']],
+	[/\bno sealed overlap\b|\boverlapping sealed\b/iu, ['overlap']],
+	[/\bswapped repeat consistency\b/iu, ['repeat']],
+	[/\bbias and control bars\b|\bbias or control bar\b/iu, ['head']],
+	[/\bkeep-set wager\b/iu, ['wager']],
+	[/\bstandalone adapter\b/iu, ['alone']],
+	[/\bexact stack\b|\bexact additive stack\b/iu, ['stack']],
+	[/\borthogonalized merge\b/iu, ['orthogonal']],
+	[/\bshuffled control arm\b/iu, ['control']],
+])
+
 /** Carries a precomputed 2-step checkpoint and 4-step uninterrupted reference for one `(mode, rotation)` pair. */
 export interface TrainerMatrixSeed {
 	/** Holds the step-2 GGUF checkpoint bytes. */

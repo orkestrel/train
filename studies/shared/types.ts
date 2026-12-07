@@ -1,6 +1,12 @@
 import type { JudgeInterface, JudgeQuestion } from '@orkestrel/agent'
 import type { AdapterTarget, Digest, HeadRecord, SectionFormat } from '@orkestrel/infer'
-import type { FinetuneRow, TrainerLabel, TrainerRow, TrainerSelection } from '@orkestrel/train'
+import type {
+	FinetuneRow,
+	FinetunerOptions,
+	TrainerLabel,
+	TrainerRow,
+	TrainerSelection,
+} from '@orkestrel/train'
 
 /** Names one of the two study base models evaluated in `studies/`. */
 export type StudyModelKey = 'smollm2' | 'qwen35'
@@ -56,6 +62,8 @@ export interface StudyWebGpuFinetuneRequest {
 		readonly folds?: number
 		readonly fold?: number
 	}
+	/** Configures optional reference-free preference loss (`orpo` or `simpo`). */
+	readonly preference?: FinetunerOptions['preference']
 }
 
 /** Carries the exported artifact handle, base digest, serialized GGUF bytes, and loss summary from WebGPU training. */
@@ -78,6 +86,12 @@ export interface StudyWebGpuFinetuneResult {
 	readonly firstLoss: number
 	/** Holds the final step training loss. */
 	readonly lastLoss: number
+	/** Holds the initial step preference objective loss when preference optimization ran. */
+	readonly firstPreferenceLoss?: number
+	/** Holds the final step preference objective loss when preference optimization ran. */
+	readonly lastPreferenceLoss?: number
+	/** Holds mean step batch win rate (`chosenNll < rejectedNll`) when preference optimization ran. */
+	readonly meanStepWinRate?: number
 	/** Holds the held fold row indexes excluded from optimization. */
 	readonly held: readonly number[]
 }
@@ -274,6 +288,64 @@ export interface StudyWebGpuEvalHeadRequest {
 	readonly items: readonly StudyWebGpuJudgeItem[]
 }
 
+/** Carries one prompt and chosen/rejected completion pair scored by token cross-entropy NLL. */
+export interface StudyWebGpuScorePairItem {
+	/** Holds the caller-assigned pair identifier. */
+	readonly id: string
+	/** Holds the shared prompt prefix text. */
+	readonly prompt: string
+	/** Holds the preferred completion text. */
+	readonly chosen: string
+	/** Holds the dispreferred completion text. */
+	readonly rejected: string
+}
+
+/** Configures a batch of WebGPU pairwise completion NLL scoring calls. */
+export interface StudyWebGpuScorePairsRequest {
+	/** Selects the base GGUF model key. */
+	readonly modelKey: StudyModelKey
+	/** Holds an optional registered adapter or section handle. */
+	readonly handle?: string
+	/** Holds an optional adapter scale override. */
+	readonly scale?: number
+	/** Holds the maximum sequence length allocated on the WebGPU forward engine. */
+	readonly limit: number
+	/** Holds whether strict deterministic arithmetic is enabled. */
+	readonly strict?: boolean
+	/** Holds the chosen/rejected completion pairs to score sequentially. */
+	readonly items: readonly StudyWebGpuScorePairItem[]
+}
+
+/** Carries mean token cross-entropy NLL and win indicator for one chosen/rejected pair. */
+export interface StudyWebGpuScorePairEntry {
+	/** Holds the request pair identifier. */
+	readonly id: string
+	/** Holds mean per-token cross-entropy NLL of the chosen completion. */
+	readonly chosenNll: number
+	/** Holds mean per-token cross-entropy NLL of the rejected completion. */
+	readonly rejectedNll: number
+	/** Holds chosen completion token count. */
+	readonly chosenTokens: number
+	/** Holds rejected completion token count. */
+	readonly rejectedTokens: number
+	/** Holds `rejectedNll - chosenNll` (positive when chosen has lower NLL). */
+	readonly margin: number
+	/** True when `chosenNll < rejectedNll`. */
+	readonly won: boolean
+	/** Holds the wall-clock duration for scoring this pair in milliseconds. */
+	readonly ms: number
+}
+
+/** Carries aggregate and per-pair WebGPU pairwise NLL scoring outcomes. */
+export interface StudyWebGpuScorePairsOutcome {
+	/** Holds the base GGUF digest reported by the loaded backbone. */
+	readonly base: Digest
+	/** Holds aggregate wall-clock duration in milliseconds. */
+	readonly totalMs: number
+	/** Holds per-pair NLL scoring entries in request order. */
+	readonly items: readonly StudyWebGpuScorePairEntry[]
+}
+
 /** Exposes a persistent headless Chromium WebGPU study session for training, inference, and readout. */
 export interface StudyWebGpuSession {
 	/** Runs one `Finetuner` adapter or section fit and registers the artifact in-page. */
@@ -288,6 +360,10 @@ export interface StudyWebGpuSession {
 	readonly judgeReadout: (request: StudyWebGpuJudgeRequest) => Promise<StudyWebGpuJudgeOutcome>
 	/** Generates completions greedily or through seeded sampling on WebGPU. */
 	readonly generate: (request: StudyWebGpuGenerateRequest) => Promise<StudyWebGpuGenerateOutcome>
+	/** Scores chosen/rejected completion pairs by mean token cross-entropy NLL on WebGPU. */
+	readonly scorePairs: (
+		request: StudyWebGpuScorePairsRequest,
+	) => Promise<StudyWebGpuScorePairsOutcome>
 	/** Extracts pooled embeddings on WebGPU, optionally through a registered adapter. */
 	readonly embed: (request: StudyWebGpuEmbedRequest) => Promise<StudyWebGpuEmbedOutcome>
 	/** Releases loaded WebGPU models and in-page artifact handles. */

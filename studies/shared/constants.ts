@@ -147,6 +147,7 @@ async function runFinetune(req) {
 			rows: req.rows,
 			...(req.adapter === undefined ? {} : { adapter: req.adapter }),
 			...(req.section === undefined ? {} : { section: req.section }),
+			...(req.preference === undefined ? {} : { preference: req.preference }),
 			optimizer: req.optimizer,
 			loop: req.loop,
 		})
@@ -168,6 +169,8 @@ async function runFinetune(req) {
 			adapter: result.adapter,
 			section: result.section,
 		})
+		const prefSteps = result.history.filter((h) => typeof h.preference === 'number' && Number.isFinite(h.preference))
+		const winSteps = result.history.filter((h) => typeof h.wins === 'number' && Number.isFinite(h.wins))
 		return {
 			base: result.adapter?.base ?? result.section?.base ?? entry.digest,
 			handle,
@@ -178,6 +181,17 @@ async function runFinetune(req) {
 			meanAccumulateMs: accStats.count > 0 ? Math.round((accStats.total / accStats.count) * 1000) / 1000 : null,
 			firstLoss: result.history[0] ? result.history[0].loss : 0,
 			lastLoss: result.history.length > 0 ? result.history[result.history.length - 1].loss : 0,
+			...(prefSteps.length > 0
+				? {
+						firstPreferenceLoss: prefSteps[0].preference,
+						lastPreferenceLoss: prefSteps[prefSteps.length - 1].preference,
+					}
+				: {}),
+			...(winSteps.length > 0
+				? {
+						meanStepWinRate: winSteps.reduce((sum, s) => sum + s.wins, 0) / winSteps.length,
+					}
+				: {}),
 			held: [...result.held],
 		}
 	} finally {
@@ -386,6 +400,69 @@ async function runEvalHead(req) {
 	}
 }
 
+async function computeCompletionNll(bb, promptIds, completionIds, limit) {
+	if (promptIds.length === 0 || completionIds.length === 0) {
+		throw new Error('Pair scoring requires non-empty prompt and completion tokens.')
+	}
+	const fullIds = [...promptIds, ...completionIds]
+	if (fullIds.length > limit) {
+		throw new Error('Pair scoring sequence length ' + String(fullIds.length) + ' exceeds limit ' + String(limit))
+	}
+	let nllSum = 0
+	for (let pos = promptIds.length; pos < fullIds.length; pos += 1) {
+		const logits = await bb.predict(fullIds.slice(0, pos))
+		const targetId = fullIds[pos]
+		let maxLogit = Number.NEGATIVE_INFINITY
+		for (let i = 0; i < logits.length; i += 1) {
+			if (logits[i] > maxLogit) maxLogit = logits[i]
+		}
+		let sumExp = 0
+		for (let i = 0; i < logits.length; i += 1) {
+			sumExp += Math.exp(logits[i] - maxLogit)
+		}
+		const nll = -(logits[targetId] - maxLogit - Math.log(sumExp))
+		nllSum += nll
+	}
+	return nllSum / completionIds.length
+}
+
+async function runScorePairs(req) {
+	const entry = await ensureModel(req.modelKey, req.modelUrl, req.limit)
+	const bb = await ensureForwardBackbone(entry, req.strict === true)
+	await applyHandle(bb, req.handle, req.scale)
+	const items = []
+	const tStart = performance.now()
+	try {
+		for (const item of req.items) {
+			const t0 = performance.now()
+			const promptIds = bb.tokenizer.encode(item.prompt)
+			const chosenIds = bb.tokenizer.encode(item.chosen)
+			const rejectedIds = bb.tokenizer.encode(item.rejected)
+			const chosenNll = await computeCompletionNll(bb, promptIds, chosenIds, req.limit)
+			const rejectedNll = await computeCompletionNll(bb, promptIds, rejectedIds, req.limit)
+			const margin = rejectedNll - chosenNll
+			items.push({
+				id: item.id,
+				chosenNll,
+				rejectedNll,
+				chosenTokens: chosenIds.length,
+				rejectedTokens: rejectedIds.length,
+				margin,
+				won: chosenNll < rejectedNll,
+				ms: Math.round((performance.now() - t0) * 1000) / 1000,
+			})
+		}
+		return {
+			base: bb.digest,
+			totalMs: Math.round((performance.now() - tStart) * 1000) / 1000,
+			items,
+		}
+	} finally {
+		await bb.adapt?.(undefined)
+		await bb.section?.(undefined)
+	}
+}
+
 async function runClear() {
 	for (const entry of models.values()) {
 		await releaseForwardBackbone(entry)
@@ -403,6 +480,7 @@ globalThis.studySharedGpu = {
 		if (req.op === 'evalHead') return runEvalHead(req)
 		if (req.op === 'judgeReadout') return runJudgeReadout(req)
 		if (req.op === 'generate') return runGenerate(req)
+		if (req.op === 'scorePairs') return runScorePairs(req)
 		if (req.op === 'embed') return runEmbed(req)
 		if (req.op === 'clear') return runClear()
 		throw new Error('Unknown studySharedGpu op ' + String(req.op))

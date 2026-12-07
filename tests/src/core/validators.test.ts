@@ -16,11 +16,23 @@ import {
 	isPEFTBundle,
 	isPEFTConfig,
 	isPrecisionFormat,
+	isPreferenceChoice,
+	isPreferenceComparison,
+	isPreferenceLoss,
+	isPreferenceRow,
+	isPreferenceState,
 	isProvenanceEntry,
+	isRewriteRule,
+	isRewriteVerification,
 	isRowProvenance,
 	isTrainerRow,
+	PREFERENCE_CHOICES,
+	PREFERENCE_LOSSES,
+	PREFERENCE_STATES,
+	REWRITE_RULES,
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
+import { FINETUNE_LOCAL_PROVENANCE } from '../../setup.js'
 
 describe('isTrainerRow', () => {
 	it('accepts a record of string state, string label, and optional non-empty string group', () => {
@@ -776,5 +788,61 @@ describe('isCorrectionCandidate', () => {
 		['null', null],
 	] as const)('refuses correction candidate with %s', ([, candidate]) => {
 		expect(isCorrectionCandidate(candidate)).toBe(false)
+	})
+})
+
+describe('Wave 3B preference & rewrite validators', () => {
+	it('validates rewrite rules, verifications, preference rows, comparisons, losses, states, and rejected rows', () => {
+		for (const rule of REWRITE_RULES) expect(isRewriteRule(rule)).toBe(true)
+		expect(isRewriteRule('opening')).toBe(false)
+
+		expect(isRewriteVerification({ passed: true, unexpected: 0 })).toBe(true)
+		expect(isRewriteVerification({ passed: true, unexpected: -1 })).toBe(false)
+		expect(isRewriteVerification({ passed: 'yes', unexpected: 0 })).toBe(false)
+
+		for (const choice of PREFERENCE_CHOICES) expect(isPreferenceChoice(choice)).toBe(true)
+		expect(isPreferenceChoice('third')).toBe(false)
+
+		for (const loss of PREFERENCE_LOSSES) expect(isPreferenceLoss(loss)).toBe(true)
+		expect(isPreferenceLoss('dpo')).toBe(false)
+
+		for (const state of PREFERENCE_STATES) expect(isPreferenceState(state)).toBe(true)
+		expect(isPreferenceState('unknown')).toBe(false)
+
+		const row = {
+			context: 'Account: Credit score is 700.',
+			first: 'Loan approval holds because credit score is 700.',
+			second: 'Loan approval passes with credit score 700.',
+			choice: 'first',
+			group: 'loan-001',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		}
+		expect(isPreferenceRow(row)).toBe(true)
+		expect(isPreferenceRow({ ...row, context: '   ' })).toBe(false)
+		expect(isPreferenceRow({ ...row, second: row.first })).toBe(false)
+
+		expect(
+			isPreferenceComparison({ forward: 0.8, reverse: 0.2, choice: 'first', lengths: [10, 14] }),
+		).toBe(true)
+		expect(
+			isPreferenceComparison({ forward: 1.2, reverse: 0.2, choice: 'first', lengths: [10, 14] }),
+		).toBe(false)
+
+		expect(
+			isFinetuneRow({
+				prompt: 'Context:',
+				completion: ' A',
+				rejected: ' B',
+				provenance: FINETUNE_LOCAL_PROVENANCE,
+			}),
+		).toBe(true)
+		expect(
+			isFinetuneRow({
+				prompt: 'Context:',
+				completion: ' A',
+				rejected: 42,
+				provenance: FINETUNE_LOCAL_PROVENANCE,
+			}),
+		).toBe(false)
 	})
 })

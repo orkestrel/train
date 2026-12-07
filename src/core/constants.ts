@@ -11,6 +11,10 @@ import type {
 	MergeGGUFFormat,
 	PEFTTargetSpec,
 	PrecisionFormat,
+	PreferenceChoice,
+	PreferenceLoss,
+	PreferenceState,
+	RewriteRule,
 	SectionTargetSpec,
 } from './types.js'
 
@@ -1281,3 +1285,144 @@ export const BOOTSTRAP_SEED = 0
  * ```
  */
 export const CORRECTION_SEED = 0
+
+/**
+ * Lists the deterministic rewrite rule names in canonical evaluation order.
+ *
+ * @example
+ * ```ts
+ * REWRITE_RULES[0] // 'verify'
+ * ```
+ */
+export const REWRITE_RULES: readonly RewriteRule[] = Object.freeze([
+	'verify',
+	'ground',
+	'opener',
+	'hedge',
+	'question',
+	'length',
+	'repeat',
+	'copy',
+])
+
+/**
+ * Lists default hedge words and phrases refused by the rewrite `hedge` rule.
+ *
+ * @example
+ * ```ts
+ * REWRITE_HEDGES.includes('perhaps') // true
+ * ```
+ */
+export const REWRITE_HEDGES: readonly string[] = Object.freeze([
+	'maybe',
+	'perhaps',
+	'probably',
+	'possibly',
+	'apparently',
+	'seems to',
+	'might be',
+	'could be',
+	'likely',
+	'appears to',
+])
+
+/**
+ * Holds the default maximum candidate-to-reference word ratio for `scanRewriteRules`.
+ *
+ * @example
+ * ```ts
+ * REWRITE_RATIO // 1.5
+ * ```
+ */
+export const REWRITE_RATIO = 1.5
+
+/**
+ * Holds the default copied contiguous word-run threshold for `scanRewriteRules`.
+ *
+ * @example
+ * ```ts
+ * REWRITE_WINDOW // 8
+ * ```
+ */
+export const REWRITE_WINDOW = 8
+
+/**
+ * Lists valid slot choice literals for blind preference pairs.
+ *
+ * @example
+ * ```ts
+ * PREFERENCE_CHOICES // ['first', 'second']
+ * ```
+ */
+export const PREFERENCE_CHOICES: readonly PreferenceChoice[] = Object.freeze(['first', 'second'])
+
+/**
+ * Lists supported reference-free preference optimization loss objectives.
+ *
+ * @example
+ * ```ts
+ * PREFERENCE_LOSSES // ['orpo', 'simpo']
+ * ```
+ */
+export const PREFERENCE_LOSSES: readonly PreferenceLoss[] = Object.freeze(['orpo', 'simpo'])
+
+/**
+ * Lists canonical lifecycle states modeled in `tests/fixtures/matrices/preference.md`.
+ *
+ * @example
+ * ```ts
+ * PREFERENCE_STATES[0] // 'paired'
+ * ```
+ */
+export const PREFERENCE_STATES: readonly PreferenceState[] = Object.freeze([
+	'paired',
+	'chosen',
+	'judged',
+	'fitted',
+	'scaled',
+	'sealed',
+	'stacked',
+	'merged',
+	'kept',
+	'rejected',
+])
+
+/**
+ * Holds the default ORPO odds-ratio weighting coefficient (`lambda`).
+ *
+ * @example
+ * ```ts
+ * PREFERENCE_WEIGHT // 0.1
+ * ```
+ */
+export const PREFERENCE_WEIGHT = 0.1
+
+/**
+ * Holds the default SimPO reward scaling factor (`beta`).
+ *
+ * @example
+ * ```ts
+ * PREFERENCE_BETA // 2
+ * ```
+ */
+export const PREFERENCE_BETA = 2
+
+/**
+ * Holds the default SimPO target reward margin (`gamma`).
+ *
+ * @example
+ * ```ts
+ * PREFERENCE_MARGIN // 0.5
+ * ```
+ */
+export const PREFERENCE_MARGIN = 0.5
+
+/**
+ * Holds the lower mean NLL clamp keeping ORPO `1 - P` numerically bounded away from zero.
+ *
+ * @example
+ * ```ts
+ * PREFERENCE_FLOOR // 1e-6
+ * ```
+ */
+export const PREFERENCE_FLOOR = 1e-6

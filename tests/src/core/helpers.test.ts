@@ -6,6 +6,9 @@ import type {
 	CheckpointTarget,
 	FinetuneRow,
 	FinetunerSectionOptions,
+	PreferenceComparison,
+	PreferenceRow,
+	RewriteRuleOptions,
 	SectionTraceResult,
 	TrainerRow,
 	TrainerSettings,
@@ -67,6 +70,7 @@ import {
 	buildFitSetup,
 	buildHeadWeights,
 	buildOperatingTable,
+	buildPreferenceRows,
 	buildSafetensors,
 	buildSectionGGUF,
 	buildSplits,
@@ -107,6 +111,8 @@ import {
 	computeMinHashSignature,
 	computeOutputs,
 	computePairedBootstrap,
+	computePreferenceBias,
+	computePreferenceScale,
 	computeProbabilities,
 	computeSectionExtents,
 	computeStackedExtents,
@@ -156,6 +162,9 @@ import {
 	permuteRotaryPair,
 	permuteSectionEntry,
 	poolOutcomes,
+	PREFERENCE_BETA,
+	PREFERENCE_MARGIN,
+	PREFERENCE_WEIGHT,
 	readAdapterPEFT,
 	readCheckpointGGUF,
 	readFitWeights,
@@ -165,14 +174,19 @@ import {
 	readTrainerRows,
 	refitTracedHead,
 	renderFinetunePrompt,
+	renderPreferenceState,
 	renderRowRefusal,
+	resolveFinetunerPreference,
 	resolveFinetunerSettings,
 	resolveFlipWagerOptions,
+	resolveRewriteOptions,
 	resolveTrainerSettings,
+	scanRewriteRules,
 	scanSealedOverlap,
 	SECTION_PATCH_TYPE,
 	SECTION_PATCH_VERSION,
 	selectPenalty,
+	selectRewrite,
 	stateToTarget,
 	stepAdam,
 	stepCheckpointAdam,
@@ -6245,6 +6259,16 @@ describe('admitProvenanceRows', () => {
 		const fromArray = admitProvenanceRows([sidecarRow], [{ index: 0, provenance: firstProvenance }])
 		expect(fromArray.paired).toBe(1)
 		expect(fromArray.inline).toBe(0)
+
+		const prefRow: FinetuneRow = {
+			prompt: 'user: Compare.\nassistant: ',
+			completion: 'Choice one.',
+			rejected: 'Choice two.',
+			group: 'pref-1',
+			provenance: { ...firstProvenance },
+		}
+		const prefAdmitted = admitProvenanceRows([prefRow])
+		expect(prefAdmitted.rows[0]?.rejected).toBe('Choice two.')
 	})
 
 	it('refuses missing provenance, hosted markers, sidecar disagreements, duplicate or out-of-range indexes, __proto__ keys, and malformed ledgers', () => {
@@ -6405,6 +6429,39 @@ describe('deduplicateFinetuneRows', () => {
 		expect(nonAtomic.grouped).toBe(0)
 		expect(nonAtomic.exact).toBe(2)
 		expect(nonAtomic.near).toBe(1)
+	})
+
+	it('preserves rejected completions and treats preference pairs differing only in rejected as distinct', () => {
+		const prefRows: readonly FinetuneRow[] = [
+			{
+				prompt: 'Summarize alpha beta gamma delta epsilon.',
+				completion: 'Accepted concise clause one.',
+				rejected: 'Alternative phrasing alpha one.',
+				group: 'pref-a',
+				provenance,
+			},
+			{
+				prompt: 'Summarize alpha beta gamma delta epsilon.',
+				completion: 'Accepted concise clause one.',
+				rejected: 'Completely unrelated long paragraph two with extra tokens and numbers.',
+				group: 'pref-b',
+				provenance,
+			},
+			{
+				prompt: 'Summarize alpha beta gamma delta epsilon.',
+				completion: 'Accepted concise clause one.',
+				rejected: 'Alternative phrasing alpha one.',
+				group: 'pref-c',
+				provenance,
+			},
+		]
+		const deduped = deduplicateFinetuneRows(prefRows, { atomic: false })
+		expect(deduped.kept).toStrictEqual([0, 1])
+		expect(deduped.rows[0]?.rejected).toBe('Alternative phrasing alpha one.')
+		expect(deduped.rows[1]?.rejected).toBe(
+			'Completely unrelated long paragraph two with extra tokens and numbers.',
+		)
+		expect(deduped.exact).toBe(1)
 	})
 
 	it('points every dropped witness in an atomically dropped group with internal duplicates to a kept row', () => {
@@ -6932,5 +6989,307 @@ describe('executeCheckedCorrection', () => {
 			unseen: { baseline: 0.5, score: () => Number.NaN },
 		}).catch((error: unknown) => error)
 		expect(isInferError(nonFiniteScore) && nonFiniteScore.code).toBe('ARGUMENT')
+	})
+})
+
+describe('Wave 3B rewrite rules & preference helpers', () => {
+	it('scans all 8 rewrite rules and selects shortest passing candidate', async () => {
+		const ref = {
+			line: 'Loan approval holds because score is 700.',
+			source: 'Loan approval holds because score is at least 680 and credit score is 700.',
+			cues: ['holds', 'does not hold'],
+			values: ['700', '700'],
+		}
+
+		const ok = await scanRewriteRules('Loan approval holds, as credit score is 700.', ref, {
+			verify: () => ({ passed: true, unexpected: 0 }),
+		})
+		expect(ok.passed).toBe(true)
+		expect(ok.failed).toStrictEqual([])
+
+		const badVerify = await scanRewriteRules('Loan approval holds.', ref, {
+			verify: () => ({ passed: false, unexpected: 1 }),
+		})
+		expect(badVerify.passed).toBe(false)
+		expect(badVerify.failed).toStrictEqual(['verify', 'ground'])
+
+		const badSurface = await scanRewriteRules(
+			'Maybe credit score is 700, 700, 700? holds in second sentence. Credit score holds here because score is at least 680 and credit score is 700 and extra filler words expand beyond the cap.',
+			ref,
+			{ rules: ['opener', 'hedge', 'question', 'length', 'repeat', 'copy'], window: 5, ratio: 1.2 },
+		)
+		expect(badSurface.passed).toBe(false)
+		expect(badSurface.failed).toStrictEqual([
+			'opener',
+			'hedge',
+			'question',
+			'length',
+			'repeat',
+			'copy',
+		])
+
+		const selected = await selectRewrite(
+			[
+				'Perhaps loan approval holds because score is 700.',
+				'Loan approval holds because credit score is 700 today.',
+				'Loan approval holds for 700.',
+				'Loan approval holds on 700.',
+			],
+			ref,
+			{ verify: () => ({ passed: true, unexpected: 0 }) },
+		)
+		expect(selected.passed).toBe(3)
+		expect(selected.index).toBe(3)
+		expect(selected.text).toBe('Loan approval holds on 700.')
+
+		const none = await selectRewrite(['Perhaps?'], ref, { rules: ['hedge', 'question'] })
+		expect(none.passed).toBe(0)
+		expect(none.index).toBeUndefined()
+		expect(none.text).toBeUndefined()
+
+		const stop = new AbortController()
+		stop.abort()
+		await expect(
+			scanRewriteRules('Holds.', ref, {
+				verify: () => ({ passed: true, unexpected: 0 }),
+				signal: stop.signal,
+			}),
+		).rejects.toMatchObject({
+			code: 'ABORT',
+		})
+
+		// Regression tests for decimal/comma numeric boundaries, $ currency prefix, and option validation
+		const decimalOpener = await scanRewriteRules(
+			'At 3.5 percent, berth clearance holds.',
+			{
+				line: 'Berth clearance holds.',
+				source: 'Draft 11.7 berth clearance holds.',
+				cues: ['holds'],
+				values: ['11.7'],
+			},
+			{ rules: ['opener'] },
+		)
+		expect(decimalOpener.passed).toBe(true)
+
+		const leadingDecimalRepeat = await scanRewriteRules(
+			'Vessel draft is 11.7 and crew is 7.',
+			{
+				line: 'Draft is 11.7 and crew is 7.',
+				source: 'Draft is 11.7 and crew is 7.',
+				cues: [],
+				values: ['11.7', '7'],
+			},
+			{ rules: ['repeat'] },
+		)
+		expect(leadingDecimalRepeat.passed).toBe(true)
+
+		const leadingCommaRepeat = await scanRewriteRules(
+			'Credit score is 556 and income is 1,556.',
+			{
+				line: 'Score is 556 and income is 1,556.',
+				source: 'Score is 556 and income is 1,556.',
+				cues: [],
+				values: ['556', '1,556'],
+			},
+			{ rules: ['repeat'] },
+		)
+		expect(leadingCommaRepeat.passed).toBe(true)
+
+		const repeatedDollar = await scanRewriteRules(
+			'Amount is $700 and $700.',
+			{ line: 'Amount is $700.', source: 'Amount is $700.', cues: [], values: ['700'] },
+			{ rules: ['repeat'] },
+		)
+		expect(repeatedDollar.passed).toBe(false)
+		expect(repeatedDollar.failed).toStrictEqual(['repeat'])
+
+		const distinctPrefixValues = await scanRewriteRules(
+			'Score is 700 and fee is $700.',
+			{
+				line: 'Score 700 fee $700.',
+				source: 'Score 700 fee $700.',
+				cues: [],
+				values: ['700', '$700'],
+			},
+			{ rules: ['repeat'] },
+		)
+		expect(distinctPrefixValues.passed).toBe(true)
+
+		const distinctSignedValues = await scanRewriteRules(
+			'Delta is -5 and items is 5.',
+			{
+				line: 'Delta -5 items 5.',
+				source: 'Delta -5 items 5.',
+				cues: [],
+				values: ['-5', '5'],
+			},
+			{ rules: ['repeat'] },
+		)
+		expect(distinctSignedValues.passed).toBe(true)
+
+		const distinctPercentValues = await scanRewriteRules(
+			'Share is 50% and count is 50.',
+			{
+				line: 'Share 50% count 50.',
+				source: 'Share 50% count 50.',
+				cues: [],
+				values: ['50%', '50'],
+			},
+			{ rules: ['repeat'] },
+		)
+		expect(distinctPercentValues.passed).toBe(true)
+
+		const repeatedDollarPair = await scanRewriteRules(
+			'Score is 700 and fee is $700 and $700.',
+			{
+				line: 'Score 700 fee $700.',
+				source: 'Score 700 fee $700.',
+				cues: [],
+				values: ['700', '$700'],
+			},
+			{ rules: ['repeat'] },
+		)
+		expect(repeatedDollarPair.passed).toBe(false)
+		expect(repeatedDollarPair.failed).toStrictEqual(['repeat'])
+
+		const repeatedPlainBesideDollar = await scanRewriteRules(
+			'Score is 700, 700, and fee is $700.',
+			{
+				line: 'Score 700 fee $700.',
+				source: 'Score 700 fee $700.',
+				cues: [],
+				values: ['700', '$700'],
+			},
+			{ rules: ['repeat'] },
+		)
+		expect(repeatedPlainBesideDollar.passed).toBe(false)
+		expect(repeatedPlainBesideDollar.failed).toStrictEqual(['repeat'])
+
+		expect(resolveRewriteOptions(ref, { rules: ['opener'] }).rules).toStrictEqual(['opener'])
+		const unknownRuleOpts: RewriteRuleOptions = { rules: ['opener'] }
+		Reflect.set(unknownRuleOpts, 'ratios', 2)
+		await expect(scanRewriteRules('Holds.', ref, unknownRuleOpts)).rejects.toMatchObject({
+			code: 'ARGUMENT',
+		})
+		const badVerifyOpts: RewriteRuleOptions = { rules: ['opener'] }
+		Reflect.set(badVerifyOpts, 'verify', 'bad')
+		await expect(scanRewriteRules('Holds.', ref, badVerifyOpts)).rejects.toMatchObject({
+			code: 'ARGUMENT',
+		})
+		await expect(selectRewrite([], { line: '', source: '', cues: [], values: [] })).rejects.toThrow(
+			/at least one word/,
+		)
+		await expect(selectRewrite([], ref, { ratio: -1 })).rejects.toThrow(/positive finite number/)
+	})
+
+	it('builds order-balanced preference rows and measures judge consistency and length bias', () => {
+		const state = renderPreferenceState('Account X', 'First line.', 'Second line.')
+		expect(state).toContain('Context:\nAccount X\n\nFirst:\nFirst line.\n\nSecond:\nSecond line.')
+
+		const pairOne: PreferenceRow = {
+			context: 'Account X',
+			first: 'Short.',
+			second: 'A longer variant.',
+			choice: 'first',
+			group: 'g1',
+			provenance: {
+				source: 'local-unit',
+				licence: 'MIT',
+				generator: 'unit-v1',
+				date: '2026-12-06',
+				digest: 'a'.repeat(64),
+			},
+		}
+		const pairs: readonly PreferenceRow[] = [
+			pairOne,
+			{
+				context: 'Account Y',
+				first: 'Longer wording.',
+				second: 'Brief.',
+				choice: 'second',
+				group: 'g2',
+				provenance: pairOne.provenance,
+			},
+		]
+		const trainerRows = buildPreferenceRows(pairs)
+		expect(trainerRows.length).toBe(4)
+		expect(trainerRows[0]?.label).toBe('first')
+		expect(trainerRows[0]?.group).toBe('g1')
+		expect(trainerRows[1]?.label).toBe('second')
+		expect(trainerRows[1]?.group).toBe('g1')
+		expect(trainerRows[2]?.label).toBe('second')
+		expect(trainerRows[3]?.label).toBe('first')
+
+		expect(() => buildPreferenceRows([{ ...pairOne, second: pairOne.first }])).toThrow(/malformed/)
+
+		const comparisons: readonly PreferenceComparison[] = [
+			{ forward: 0.85, reverse: 0.25, choice: 'first', lengths: [4, 7] },
+			{ forward: 0.2, reverse: 0.9, choice: 'second', lengths: [8, 4] },
+			{ forward: 0.6, reverse: 0.6, choice: 'first', lengths: [5, 5] },
+		]
+		const bias = computePreferenceBias(comparisons)
+		expect(bias.pairs).toBe(3)
+		expect(bias.agreement).toBe(1)
+		expect(bias.flips).toBe(1)
+		expect(bias.rate).toBeCloseTo(1 / 3, 6)
+		expect(bias.lean).toBeCloseTo((0.55 - 0.5 + (0.55 - 0.5) + (0.6 - 0.5)) / 3, 6)
+		expect(bias.longer).toBe(0)
+		expect(bias.baseline).toBeCloseTo((1 + 1 + 0.5) / 3, 6)
+
+		const allTies = computePreferenceBias([
+			{ forward: 0.8, reverse: 0.2, choice: 'first', lengths: [5, 5] },
+		])
+		expect(allTies.longer).toBe(0)
+		expect(allTies.baseline).toBe(0.5)
+	})
+
+	it('matches exact analytical derivatives for ORPO and SimPO and clamps zero-scale underflow cleanly', () => {
+		const eps = 1e-6
+		for (const opts of [
+			{ loss: 'orpo' as const, weight: PREFERENCE_WEIGHT },
+			{ loss: 'simpo' as const, beta: PREFERENCE_BETA, margin: PREFERENCE_MARGIN },
+		]) {
+			const w = 1.15
+			const l = 1.62
+			const center = computePreferenceScale(w, l, opts)
+			const dw =
+				(computePreferenceScale(w + eps, l, opts).loss -
+					computePreferenceScale(w - eps, l, opts).loss) /
+				(2 * eps)
+			const dl =
+				(computePreferenceScale(w, l + eps, opts).loss -
+					computePreferenceScale(w, l - eps, opts).loss) /
+				(2 * eps)
+			expect(center.chosen).toBeCloseTo(dw, 5)
+			expect(center.rejected).toBeCloseTo(dl, 5)
+			expect(center.chosen).toBeGreaterThanOrEqual(0)
+			expect(center.rejected).toBeLessThanOrEqual(0)
+		}
+
+		const extremeSimpo = computePreferenceScale(0, 1000, {
+			loss: 'simpo',
+			beta: 2,
+			margin: 0.5,
+		})
+		expect(Object.is(extremeSimpo.chosen, 0)).toBe(true)
+		expect(Object.is(extremeSimpo.rejected, 0)).toBe(true)
+
+		expect(resolveFinetunerPreference({ loss: 'orpo' })).toStrictEqual({
+			loss: 'orpo',
+			weight: PREFERENCE_WEIGHT,
+		})
+		expect(() => resolveFinetunerPreference({ loss: 'orpo', beta: 2 })).toThrow(
+			/only "loss" and optional "weight"/,
+		)
+		expect(() => resolveFinetunerPreference({ loss: 'simpo', weight: 0.1 })).toThrow(
+			/only "loss", optional "beta", and optional "margin"/,
+		)
+		expect(() => computePreferenceScale(-1, 1)).toThrow(/non-negative finite number/)
+		expect(() => computePreferenceScale(1, 1, { loss: 'orpo', weight: 0 })).toThrow(
+			/positive finite number/,
+		)
+		expect(() => computePreferenceScale(1, 1, { loss: 'simpo', beta: 0 })).toThrow(
+			/positive finite number/,
+		)
 	})
 })

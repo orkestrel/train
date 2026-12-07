@@ -11,6 +11,8 @@ import type {
 	StudyWebGpuGenerateOutcome,
 	StudyWebGpuJudgeEntry,
 	StudyWebGpuJudgeOutcome,
+	StudyWebGpuScorePairEntry,
+	StudyWebGpuScorePairsOutcome,
 	StudyWebGpuSession,
 	StudyWebGpuTrainHeadResult,
 } from './types.ts'
@@ -170,6 +172,18 @@ export function parseStudyWebGpuFinetuneResult(value: unknown): StudyWebGpuFinet
 	const peakVramBytes = assertNullableFiniteNumber(value['peakVramBytes'], 'peakVramBytes')
 	const meanStepMs = assertNullableFiniteNumber(value['meanStepMs'], 'meanStepMs')
 	const meanAccumulateMs = assertNullableFiniteNumber(value['meanAccumulateMs'], 'meanAccumulateMs')
+	const firstPreferenceLoss = value['firstPreferenceLoss']
+	const lastPreferenceLoss = value['lastPreferenceLoss']
+	const meanStepWinRate = value['meanStepWinRate']
+	if (firstPreferenceLoss !== undefined && !isFiniteNumber(firstPreferenceLoss)) {
+		throw new Error('Malformed WebGPU finetune firstPreferenceLoss.')
+	}
+	if (lastPreferenceLoss !== undefined && !isFiniteNumber(lastPreferenceLoss)) {
+		throw new Error('Malformed WebGPU finetune lastPreferenceLoss.')
+	}
+	if (meanStepWinRate !== undefined && !isFiniteNumber(meanStepWinRate)) {
+		throw new Error('Malformed WebGPU finetune meanStepWinRate.')
+	}
 	const held = value['held'].map((idx) => {
 		if (!isNumber(idx)) throw new Error('Malformed WebGPU finetune held index.')
 		return idx
@@ -184,6 +198,9 @@ export function parseStudyWebGpuFinetuneResult(value: unknown): StudyWebGpuFinet
 		meanAccumulateMs,
 		firstLoss: value['firstLoss'],
 		lastLoss: value['lastLoss'],
+		...(firstPreferenceLoss === undefined ? {} : { firstPreferenceLoss }),
+		...(lastPreferenceLoss === undefined ? {} : { lastPreferenceLoss }),
+		...(meanStepWinRate === undefined ? {} : { meanStepWinRate }),
 		held,
 	}
 }
@@ -294,6 +311,50 @@ export function parseStudyWebGpuGenerateOutcome(value: unknown): StudyWebGpuGene
 		base: value['base'],
 		totalMs: value['totalMs'],
 		items: value['items'].map((item) => parseStudyWebGpuGenerateEntry(item)),
+	}
+}
+
+/** Validates and parses a single pairwise NLL scoring entry from Chromium RPC. */
+export function parseStudyWebGpuScorePairEntry(value: unknown): StudyWebGpuScorePairEntry {
+	if (
+		!isRecord(value) ||
+		!isString(value['id']) ||
+		!isFiniteNumber(value['chosenNll']) ||
+		!isFiniteNumber(value['rejectedNll']) ||
+		!isNumber(value['chosenTokens']) ||
+		!isNumber(value['rejectedTokens']) ||
+		!isFiniteNumber(value['margin']) ||
+		typeof value['won'] !== 'boolean' ||
+		!isNumber(value['ms'])
+	) {
+		throw new Error('Malformed WebGPU scorePairs entry.')
+	}
+	return {
+		id: value['id'],
+		chosenNll: value['chosenNll'],
+		rejectedNll: value['rejectedNll'],
+		chosenTokens: value['chosenTokens'],
+		rejectedTokens: value['rejectedTokens'],
+		margin: value['margin'],
+		won: value['won'],
+		ms: value['ms'],
+	}
+}
+
+/** Validates and parses a WebGPU pairwise NLL scoring batch outcome. */
+export function parseStudyWebGpuScorePairsOutcome(value: unknown): StudyWebGpuScorePairsOutcome {
+	if (
+		!isRecord(value) ||
+		!isString(value['base']) ||
+		!isNumber(value['totalMs']) ||
+		!isArray(value['items'])
+	) {
+		throw new Error('Malformed WebGPU scorePairs reply.')
+	}
+	return {
+		base: value['base'],
+		totalMs: value['totalMs'],
+		items: value['items'].map((item) => parseStudyWebGpuScorePairEntry(item)),
 	}
 }
 
@@ -613,6 +674,7 @@ export async function openStudyWebGpuSession(): Promise<StudyWebGpuSession> {
 						rows: req.rows,
 						...(req.adapter === undefined ? {} : { adapter: req.adapter }),
 						...(req.section === undefined ? {} : { section: req.section }),
+						...(req.preference === undefined ? {} : { preference: req.preference }),
 						optimizer: req.optimizer,
 						loop: req.loop,
 					}),
@@ -694,6 +756,19 @@ export async function openStudyWebGpuSession(): Promise<StudyWebGpuSession> {
 			parseStudyWebGpuGenerateOutcome(
 				await dispatchStudySharedGpu(page, {
 					op: 'generate',
+					modelKey: req.modelKey,
+					modelUrl: buildStudyModelUrl(fileOrigin, req.modelKey),
+					...(req.handle === undefined ? {} : { handle: req.handle }),
+					...(req.scale === undefined ? {} : { scale: req.scale }),
+					limit: req.limit,
+					strict: req.strict === true,
+					items: req.items,
+				}),
+			),
+		scorePairs: async (req) =>
+			parseStudyWebGpuScorePairsOutcome(
+				await dispatchStudySharedGpu(page, {
+					op: 'scorePairs',
 					modelKey: req.modelKey,
 					modelUrl: buildStudyModelUrl(fileOrigin, req.modelKey),
 					...(req.handle === undefined ? {} : { handle: req.handle }),

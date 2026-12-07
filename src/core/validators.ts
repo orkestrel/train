@@ -15,7 +15,14 @@ import type {
 	PEFTBundle,
 	PEFTConfig,
 	PrecisionFormat,
+	PreferenceChoice,
+	PreferenceComparison,
+	PreferenceLoss,
+	PreferenceRow,
+	PreferenceState,
 	ProvenanceEntry,
+	RewriteRule,
+	RewriteVerification,
 	RowProvenance,
 	TrainerRow,
 } from './types.js'
@@ -34,7 +41,14 @@ import {
 	isUint8Array,
 } from '@orkestrel/contract'
 import { isSeed, SHA256_PATTERN } from '@orkestrel/infer'
-import { CHECKPOINT_ID_PATTERN, ROW_KEYS } from './constants.js'
+import {
+	CHECKPOINT_ID_PATTERN,
+	PREFERENCE_CHOICES,
+	PREFERENCE_LOSSES,
+	PREFERENCE_STATES,
+	REWRITE_RULES,
+	ROW_KEYS,
+} from './constants.js'
 
 /**
  * Checks whether a value is a training row: a plain record of a string `state`, a string `label`,
@@ -398,6 +412,7 @@ export function isFinetuneRow(value: unknown): value is FinetuneRow {
 			'prompt',
 			'messages',
 			'completion',
+			'rejected',
 			'group',
 			'label',
 			'provenance',
@@ -405,6 +420,9 @@ export function isFinetuneRow(value: unknown): value is FinetuneRow {
 		const keys = Object.keys(value)
 		if (!keys.every((key) => allowed.includes(key))) return false
 		if (!isString(value['completion'])) return false
+		if (Object.hasOwn(value, 'rejected') && value['rejected'] !== undefined) {
+			if (!isString(value['rejected'])) return false
+		}
 		const hasPrompt = Object.hasOwn(value, 'prompt') && value['prompt'] !== undefined
 		const hasMessages = Object.hasOwn(value, 'messages') && value['messages'] !== undefined
 		if (hasPrompt === hasMessages) return false
@@ -697,4 +715,167 @@ export function isCorrectionCandidate(value: unknown): value is CorrectionCandid
 		if (!isSafeInteger(index) || index < 0 || !isString(completion)) return false
 		return provenance === undefined || isRowProvenance(provenance)
 	})
+}
+
+/**
+ * Checks whether a value names a canonical deterministic rewrite rule.
+ *
+ * @param value - The value to inspect
+ * @returns True if `value` belongs to `REWRITE_RULES`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isRewriteRule('hedge') // true
+ * isRewriteRule('unknown') // false
+ * ```
+ */
+export function isRewriteRule(value: unknown): value is RewriteRule {
+	return holds(() => REWRITE_RULES.some((rule) => rule === value))
+}
+
+/**
+ * Checks whether a value is a well-formed `RewriteVerification` read-back outcome.
+ *
+ * @param value - The value to inspect
+ * @returns True if `value` carries boolean `passed` and non-negative integer `unexpected`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isRewriteVerification({ passed: true, unexpected: 0 }) // true
+ * isRewriteVerification({ passed: true, unexpected: -1 }) // false
+ * ```
+ */
+export function isRewriteVerification(value: unknown): value is RewriteVerification {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['passed', 'unexpected']
+		if (!Object.keys(value).every((key) => allowed.includes(key))) return false
+		return (
+			isBoolean(value['passed']) && isSafeInteger(value['unexpected']) && value['unexpected'] >= 0
+		)
+	})
+}
+
+/**
+ * Checks whether a value names one of the two preference candidate slots (`'first'` or `'second'`).
+ *
+ * @param value - The value to inspect
+ * @returns True if `value` is `'first'` or `'second'`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isPreferenceChoice('first') // true
+ * isPreferenceChoice('third') // false
+ * ```
+ */
+export function isPreferenceChoice(value: unknown): value is PreferenceChoice {
+	return holds(() => PREFERENCE_CHOICES.some((choice) => choice === value))
+}
+
+/**
+ * Checks whether a value is a well-formed `PreferenceRow` carrying non-empty context/candidates/group,
+ * valid `choice`, and valid `provenance`.
+ *
+ * @param value - The value to inspect
+ * @returns True if `value` is a valid preference comparison row; false otherwise
+ *
+ * @example
+ * ```ts
+ * isPreferenceRow({ context: 'A', first: 'B', second: 'C', choice: 'first', group: 'g1', provenance })
+ * ```
+ */
+export function isPreferenceRow(value: unknown): value is PreferenceRow {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = [
+			'context',
+			'first',
+			'second',
+			'choice',
+			'group',
+			'provenance',
+		]
+		if (!Object.keys(value).every((key) => allowed.includes(key))) return false
+		return (
+			isString(value['context']) &&
+			value['context'].trim().length > 0 &&
+			isString(value['first']) &&
+			value['first'].trim().length > 0 &&
+			isString(value['second']) &&
+			value['second'].trim().length > 0 &&
+			value['first'] !== value['second'] &&
+			isPreferenceChoice(value['choice']) &&
+			isString(value['group']) &&
+			value['group'].trim().length > 0 &&
+			isRowProvenance(value['provenance'])
+		)
+	})
+}
+
+/**
+ * Checks whether a value is a valid `PreferenceComparison` carrying bounded forward/reverse
+ * probabilities, reference choice, and non-negative integer word lengths.
+ *
+ * @param value - The value to inspect
+ * @returns True if `value` matches `PreferenceComparison`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isPreferenceComparison({ forward: 0.7, reverse: 0.4, choice: 'first', lengths: [12, 19] }) // true
+ * ```
+ */
+export function isPreferenceComparison(value: unknown): value is PreferenceComparison {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['forward', 'reverse', 'choice', 'lengths']
+		if (!Object.keys(value).every((key) => allowed.includes(key))) return false
+		const { forward, reverse, choice, lengths } = value
+		if (
+			!isFiniteNumber(forward) ||
+			forward < 0 ||
+			forward > 1 ||
+			!isFiniteNumber(reverse) ||
+			reverse < 0 ||
+			reverse > 1 ||
+			!isPreferenceChoice(choice) ||
+			!isArray(lengths) ||
+			lengths.length !== 2
+		) {
+			return false
+		}
+		const [firstLen, secondLen] = lengths
+		return isSafeInteger(firstLen) && firstLen >= 0 && isSafeInteger(secondLen) && secondLen >= 0
+	})
+}
+
+/**
+ * Checks whether a value names a supported reference-free preference optimization loss (`'orpo'` or `'simpo'`).
+ *
+ * @param value - The value to inspect
+ * @returns True if `value` is `'orpo'` or `'simpo'`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isPreferenceLoss('orpo') // true
+ * isPreferenceLoss('dpo') // false
+ * ```
+ */
+export function isPreferenceLoss(value: unknown): value is PreferenceLoss {
+	return holds(() => PREFERENCE_LOSSES.some((loss) => loss === value))
+}
+
+/**
+ * Checks whether a value names a valid preference adapter lifecycle state.
+ *
+ * @param value - The value to inspect
+ * @returns True if `value` belongs to `PREFERENCE_STATES`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isPreferenceState('stacked') // true
+ * isPreferenceState('unknown') // false
+ * ```
+ */
+export function isPreferenceState(value: unknown): value is PreferenceState {
+	return holds(() => PREFERENCE_STATES.some((state) => state === value))
 }

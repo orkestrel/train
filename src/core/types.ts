@@ -1774,6 +1774,8 @@ export interface FinetuneRow {
 	readonly messages?: readonly Message[]
 	/** Holds the supervised completion text scored by teacher-forced cross-entropy. */
 	readonly completion: string
+	/** Holds the optional rejected completion text paired against `completion` under preference optimization (`rejected !== completion` required when `preference` is active). */
+	readonly rejected?: string
 	/** Holds the optional group identifier kept together in one cross-validation fold. */
 	readonly group?: string
 	/** Holds the optional stratum label used for stratified fold assignment. */
@@ -1945,6 +1947,8 @@ export interface FinetunerOptions {
 	readonly section?: FinetunerSectionOptions
 	/** Holds optional periodic GGUF checkpointing and resume settings. */
 	readonly checkpoint?: FinetunerCheckpointOptions
+	/** Holds optional reference-free preference loss configuration (`orpo` or `simpo`). */
+	readonly preference?: FinetunerPreferenceOptions
 	/** Holds optional initial event listeners wired at construction. */
 	readonly on?: EmitterHooks<FinetunerEventMap>
 	/** Holds the optional emitter listener-error handler. */
@@ -1997,6 +2001,8 @@ export interface FinetunerSettings {
 		readonly every: number
 		readonly resume: boolean
 	}
+	/** Holds resolved preference optimization settings when configured. */
+	readonly preference?: FinetunerPreferenceSettings
 }
 
 /**
@@ -2045,14 +2051,18 @@ export interface FinetunerStepEvent {
 	readonly epoch: number
 	/** Holds the dataset cursor after this step. */
 	readonly cursor: number
-	/** Holds the token-weighted mean cross-entropy loss across the batch. */
+	/** Holds the token-weighted mean cross-entropy loss across the batch (chosen completion NLL when preference optimization is active). */
 	readonly loss: number
-	/** Holds the total target completion tokens scored in the batch. */
+	/** Holds the total target completion tokens scored in the batch (chosen completion tokens when preference optimization is active). */
 	readonly tokens: number
 	/** Holds the learning rate applied on this step. */
 	readonly rate: number
 	/** Holds the pre-clip global L2 gradient norm returned by the backward engine. */
 	readonly norm: number
+	/** Holds mean pairwise `PreferenceScale.loss` across the batch when preference optimization is active. */
+	readonly preference?: number
+	/** Holds the share of batch pairs where chosen mean NLL is strictly less than rejected mean NLL. */
+	readonly wins?: number
 }
 
 /**
@@ -3198,3 +3208,325 @@ export interface CorrectionResult<TModel = unknown> {
 	/** Holds the per-round audit records in ascending round order. */
 	readonly rounds: ReadonlyArray<CorrectionRound<TModel>>
 }
+
+/**
+ * Names one deterministic structural or verification rule a rewrite must pass.
+ *
+ * @example
+ * ```ts
+ * const rule: RewriteRule = 'hedge'
+ * ```
+ */
+export type RewriteRule =
+	| 'verify'
+	| 'ground'
+	| 'opener'
+	| 'hedge'
+	| 'question'
+	| 'length'
+	| 'repeat'
+	| 'copy'
+
+/**
+ * Carries the canonical reference strings one rewrite is checked against.
+ *
+ * @example
+ * ```ts
+ * const reference: RewriteReference = { line: 'Loan approval holds', source: 'Loan approval holds', cues: ['holds'], values: ['700'] }
+ * ```
+ */
+export interface RewriteReference {
+	/** Holds the non-empty canonical rendering (`>= 1` tokenized word) the `length` rule measures against. */
+	readonly line: string
+	/** Holds the source account text the rewrite rewords, checked by the `copy` window rule. */
+	readonly source: string
+	/** Holds valid verdict phrases, at least one of which must stand in the opening sentence for `opener`. */
+	readonly cues: readonly string[]
+	/** Holds formatted subject values, each allowed in text at most up to its multiplicity in `values`. */
+	readonly values: readonly string[]
+}
+
+/**
+ * Carries the caller's read-back verdict and ungrounded number count for one rewrite.
+ *
+ * @example
+ * ```ts
+ * const verification: RewriteVerification = { passed: true, unexpected: 0 }
+ * ```
+ */
+export interface RewriteVerification {
+	/** Holds whether read-back verification passed against the result. */
+	readonly passed: boolean
+	/** Holds the count of numeric tokens present in text yet ungrounded in the result. */
+	readonly unexpected: number
+}
+
+/**
+ * Configures deterministic rewrite rule scanning and selection (`scanRewriteRules` and `selectRewrite`).
+ *
+ * @example
+ * ```ts
+ * const options: RewriteRuleOptions = { verify: () => ({ passed: true, unexpected: 0 }) }
+ * ```
+ */
+export interface RewriteRuleOptions {
+	/** Reads a candidate rewrite back against the caller's own verification callback (required when `'verify'` or `'ground'` is active). */
+	readonly verify?: (
+		text: string,
+		signal?: AbortSignal,
+	) => Promise<RewriteVerification> | RewriteVerification
+	/** Holds the subset of deterministic rules to apply. Default: `REWRITE_RULES`. */
+	readonly rules?: readonly RewriteRule[]
+	/** Holds the greatest tolerated word-count ratio relative to `reference.line`. Default: `REWRITE_RATIO`. */
+	readonly ratio?: number
+	/** Holds the copied contiguous word-run length failing `copy`. Default: `REWRITE_WINDOW`. */
+	readonly window?: number
+	/** Holds the hedge words and phrases refused by `hedge`. Default: `REWRITE_HEDGES`. */
+	readonly hedges?: readonly string[]
+	/** Cancels asynchronous verification; rejects with `InferError` code `'ABORT'`. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Carries deterministic rule findings for one rewrite candidate.
+ *
+ * @example
+ * ```ts
+ * const result: RewriteRuleResult = { passed: false, failed: ['hedge'], words: 14, ratio: 1.2 }
+ * ```
+ */
+export interface RewriteRuleResult {
+	/** Holds whether the candidate passed every active rule. */
+	readonly passed: boolean
+	/** Holds failed rule names in canonical `REWRITE_RULES` order. */
+	readonly failed: readonly RewriteRule[]
+	/** Holds total tokenized word count of the candidate. */
+	readonly words: number
+	/** Holds the word-count ratio against `reference.line`. */
+	readonly ratio: number
+}
+
+/**
+ * Carries the shortest passing best-of-`k` rewrite choice among candidates.
+ *
+ * @example
+ * ```ts
+ * const selection: RewriteSelection = { index: 0, text: 'Loan approval holds.', passed: 1, results: [] }
+ * ```
+ */
+export interface RewriteSelection {
+	/** Holds the chosen rewrite's zero-based index, omitted when zero candidates passed. */
+	readonly index?: number
+	/** Holds the chosen rewrite text, omitted when zero candidates passed. */
+	readonly text?: string
+	/** Holds the count of candidates passing every active rule. */
+	readonly passed: number
+	/** Holds per-candidate rule evaluations in input order. */
+	readonly results: readonly RewriteRuleResult[]
+}
+
+/**
+ * Carries resolved rewrite rule defaults, reference counts, and verification callbacks.
+ *
+ * @example
+ * ```ts
+ * const settings: RewriteSettings = { words: 3, source: ['score', '700'], rules: ['opener'], ratio: 1.5, window: 6, hedges: ['maybe'] }
+ * ```
+ */
+export interface RewriteSettings {
+	/** Holds normalized word count of the canonical reference line. */
+	readonly words: number
+	/** Holds normalized lowercase words tokenized from `reference.source`. */
+	readonly source: readonly string[]
+	/** Holds active deterministic rules to evaluate. */
+	readonly rules: readonly RewriteRule[]
+	/** Holds maximum candidate-to-reference word ratio. */
+	readonly ratio: number
+	/** Holds verbatim n-gram word window threshold for `copy`. */
+	readonly window: number
+	/** Holds lowercase hedge phrases rejected by `hedge`. */
+	readonly hedges: readonly string[]
+	/** Holds optional external verification callback required by `verify` and `ground`. */
+	readonly verify?: RewriteRuleOptions['verify']
+	/** Holds optional abort signal propagated across verification awaits. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Names which of two shown rewrites a judge chose.
+ *
+ * @example
+ * ```ts
+ * const choice: PreferenceChoice = 'first'
+ * ```
+ */
+export type PreferenceChoice = 'first' | 'second'
+
+/**
+ * Carries one blind preference comparison between two distinct rule-passing texts (`first !== second`).
+ *
+ * @example
+ * ```ts
+ * const row: PreferenceRow = { context: 'Account', first: 'A', second: 'B', choice: 'first', group: 'loan-001', provenance }
+ * ```
+ */
+export interface PreferenceRow {
+	/** Holds the non-empty shared source account or prompt context shown alongside both candidates. */
+	readonly context: string
+	/** Holds the non-empty candidate shown in slot one (`first !== second`). */
+	readonly first: string
+	/** Holds the non-empty candidate shown in slot two (`first !== second`). */
+	readonly second: string
+	/** Holds the chosen preferred candidate (`'first'` or `'second'`). */
+	readonly choice: PreferenceChoice
+	/** Holds the non-empty subject-level group kept intact inside one cross-validation fold across both orders. */
+	readonly group: string
+	/** Holds the verified local provenance record refusing hosted-model markers. */
+	readonly provenance: RowProvenance
+}
+
+/**
+ * Carries a preference judge head's forward and reverse slot probabilities for one pair.
+ *
+ * @example
+ * ```ts
+ * const comparison: PreferenceComparison = { forward: 0.7, reverse: 0.4, choice: 'first', lengths: [12, 19] }
+ * ```
+ */
+export interface PreferenceComparison {
+	/** Holds the predicted first-slot probability when shown in `(first, second)` order. */
+	readonly forward: number
+	/** Holds the predicted first-slot probability when shown in `(second, first)` order. */
+	readonly reverse: number
+	/** Holds the human reference choice (`'first'` or `'second'`). */
+	readonly choice: PreferenceChoice
+	/** Holds the tokenized word counts of `first` and `second`. */
+	readonly lengths: readonly [first: number, second: number]
+}
+
+/**
+ * Carries order-swap consistency, position lean, and length bias metrics over held-out preference pairs.
+ *
+ * @example
+ * ```ts
+ * const summary: PreferenceBiasResult = { pairs: 60, agreement: 0.85, flips: 3, rate: 0.05, lean: 0.02, longer: 0.48, baseline: 0.55 }
+ * ```
+ */
+export interface PreferenceBiasResult {
+	/** Holds total evaluated preference pairs. */
+	readonly pairs: number
+	/** Holds agreement of order-averaged scores against `choice`. */
+	readonly agreement: number
+	/** Holds the count of pairs whose winning side changes when slot order reverses. */
+	readonly flips: number
+	/** Holds order-swap flip rate (`flips / pairs`). */
+	readonly rate: number
+	/** Holds mean first-slot score lean relative to `0.5`. */
+	readonly lean: number
+	/** Holds the share of unequal-length pairs where the judge picks the longer text (`0` when all pairs tie in length). */
+	readonly longer: number
+	/** Holds the stronger agreement achieved by always picking shorter or always picking longer (equal-length ties split evenly). */
+	readonly baseline: number
+}
+
+/**
+ * Names a supported reference-free pairwise preference loss objective.
+ *
+ * @example
+ * ```ts
+ * const loss: PreferenceLoss = 'orpo'
+ * ```
+ */
+export type PreferenceLoss = 'orpo' | 'simpo'
+
+/**
+ * Configures pairwise reference-free preference optimization inside `Finetuner`.
+ *
+ * @example
+ * ```ts
+ * const preference: FinetunerPreferenceOptions = { loss: 'orpo', weight: 0.1 }
+ * ```
+ */
+export type FinetunerPreferenceOptions =
+	| {
+			/** Selects ORPO (odds-ratio preference optimization). */
+			readonly loss: 'orpo'
+			/** Holds ORPO's odds-ratio coefficient (`lambda`). Default: `PREFERENCE_WEIGHT`. */
+			readonly weight?: number
+	  }
+	| {
+			/** Selects SimPO (simple preference optimization). */
+			readonly loss: 'simpo'
+			/** Holds SimPO's reward scaling factor (`beta`). Default: `PREFERENCE_BETA`. */
+			readonly beta?: number
+			/** Holds SimPO's target log-probability reward margin (`gamma`). Default: `PREFERENCE_MARGIN`. */
+			readonly margin?: number
+	  }
+
+/**
+ * Carries resolved reference-free preference optimization hyperparameters with defaults populated.
+ *
+ * @example
+ * ```ts
+ * const settings: FinetunerPreferenceSettings = { loss: 'orpo', weight: 0.1 }
+ * ```
+ */
+export type FinetunerPreferenceSettings =
+	| {
+			/** Holds active ORPO objective. */
+			readonly loss: 'orpo'
+			/** Holds resolved ORPO odds-ratio coefficient (`lambda`). */
+			readonly weight: number
+	  }
+	| {
+			/** Holds active SimPO objective. */
+			readonly loss: 'simpo'
+			/** Holds resolved SimPO reward scaling factor (`beta`). */
+			readonly beta: number
+			/** Holds resolved SimPO target reward margin (`gamma`). */
+			readonly margin: number
+	  }
+
+/**
+ * Carries analytical gradient scales, pairwise loss, and margin computed for one preference pair.
+ *
+ * @remarks
+ * Large positive margins can underflow `sigmoid(-margin)` to `0` (`chosen >= 0`, `rejected <= 0`);
+ * callers skip `BackwardInterface.accumulate` when a scale equals `0` because `@orkestrel/infer`
+ * refuses zero `TokenSpan.scale`.
+ *
+ * @example
+ * ```ts
+ * const scale: PreferenceScale = { chosen: 1.05, rejected: -0.05, loss: 1.4, margin: 0.8 }
+ * ```
+ */
+export interface PreferenceScale {
+	/** Holds the gradient multiplier applied to the chosen completion (`>= 0`). */
+	readonly chosen: number
+	/** Holds the gradient multiplier applied to the rejected completion (`<= 0`). */
+	readonly rejected: number
+	/** Holds combined ORPO loss (`chosenLoss + weight * oddsLoss`) or SimPO loss (`-logSigmoid(margin)`). */
+	readonly loss: number
+	/** Holds log-odds gap `logOdds(p_w) - logOdds(p_l)` for ORPO, or post-target margin `beta * (rejectedLoss - chosenLoss) - gamma` for SimPO. */
+	readonly margin: number
+}
+
+/**
+ * Names a preference adapter candidate's lifecycle state in `tests/fixtures/matrices/preference.md`.
+ *
+ * @example
+ * ```ts
+ * const state: PreferenceState = 'stacked'
+ * ```
+ */
+export type PreferenceState =
+	| 'paired'
+	| 'chosen'
+	| 'judged'
+	| 'fitted'
+	| 'scaled'
+	| 'sealed'
+	| 'stacked'
+	| 'merged'
+	| 'kept'
+	| 'rejected'

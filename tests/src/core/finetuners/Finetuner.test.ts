@@ -18,6 +18,7 @@ import { compileTemplate } from '@orkestrel/template'
 import { captureError, captureProduction, createRecorder, requireValue } from '@orkestrel/test'
 import {
 	buildCheckpointGGUF,
+	computeFinetuneDatasetDigest,
 	Finetuner,
 	readCheckpointGGUF,
 	readSectionGGUF,
@@ -1052,6 +1053,223 @@ describe('Finetuner', () => {
 			expect(runDefault.bytes).not.toStrictEqual(runA.bytes)
 		} finally {
 			for (const entry of handles) await entry.destroy()
+		}
+	})
+
+	it('trains Finetuner with ORPO and SimPO preference losses, tracks dataset digests, and resumes cleanly', async () => {
+		const baseBytes = buildSeededTinyBase(CONVERGENCE_LLAMA)
+		const baseDigest = await digestBytes(baseBytes)
+		const rowA: FinetuneRow = {
+			prompt: 'A:',
+			completion: ' good',
+			rejected: ' bad',
+			group: 'g1',
+			label: 'met',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		}
+		const rowB: FinetuneRow = {
+			prompt: 'B:',
+			completion: ' right',
+			rejected: ' wrong',
+			group: 'g2',
+			label: 'unmet',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		}
+		const rows: readonly FinetuneRow[] = [rowA, rowB]
+
+		const digestBefore = await computeFinetuneDatasetDigest(rows)
+		const digestChanged = await computeFinetuneDatasetDigest([
+			{ ...rowA, rejected: ' worse' },
+			rowB,
+		])
+		expect(digestChanged).not.toBe(digestBefore)
+
+		const hSimpo1 = await createKernelBackwardHandle(baseBytes)
+		try {
+			const simpoEvents: FinetunerStepEvent[] = []
+			const ft = new Finetuner({
+				mode: 'adapter',
+				backward: hSimpo1.backward,
+				tokenizer: hSimpo1.tokenizer,
+				architecture: hSimpo1.architecture,
+				base: baseDigest,
+				rows,
+				adapter: { rank: 4, alpha: 8 },
+				optimizer: { rate: 5e-3, warmup: 0, schedule: 'constant', decay: 0 },
+				loop: { epochs: 4, batch: 1, steps: 6, segment: 8, limit: 32, seed: 7 },
+				preference: { loss: 'simpo', beta: 2, margin: 0.5 },
+				on: { step: (ev) => simpoEvents.push(ev) },
+			})
+			const res = await ft.execute()
+			expect(simpoEvents.length).toBe(6)
+			expect(
+				simpoEvents.every((e) => typeof e.preference === 'number' && typeof e.wins === 'number'),
+			).toBe(true)
+			expect(simpoEvents.some((e) => e.wins === 1)).toBe(true)
+			expect(simpoEvents.at(-1)?.wins).toBe(1)
+			expect(res.bytes.byteLength).toBeGreaterThan(0)
+			expect((simpoEvents[5]?.preference ?? 99) < (simpoEvents[0]?.preference ?? 0)).toBe(true)
+		} finally {
+			await hSimpo1.destroy()
+		}
+
+		const hSimpoScaleLow = await createKernelBackwardHandle(baseBytes)
+		const hSimpoBatched = await createKernelBackwardHandle(baseBytes)
+		try {
+			const eventsHigh: FinetunerStepEvent[] = []
+			const resHigh = await new Finetuner({
+				mode: 'adapter',
+				backward: hSimpoScaleLow.backward,
+				tokenizer: hSimpoScaleLow.tokenizer,
+				architecture: hSimpoScaleLow.architecture,
+				base: baseDigest,
+				rows,
+				adapter: { rank: 4, alpha: 8 },
+				optimizer: { rate: 5e-3, warmup: 0, schedule: 'constant', decay: 0 },
+				loop: { epochs: 2, batch: 1, steps: 1, segment: 8, limit: 32, seed: 7 },
+				preference: { loss: 'simpo', beta: 2, margin: 0 },
+				on: { step: (ev) => eventsHigh.push(ev) },
+			}).execute()
+			const resLow = await new Finetuner({
+				mode: 'adapter',
+				backward: hSimpoBatched.backward,
+				tokenizer: hSimpoBatched.tokenizer,
+				architecture: hSimpoBatched.architecture,
+				base: baseDigest,
+				rows,
+				adapter: { rank: 4, alpha: 8 },
+				optimizer: { rate: 5e-3, warmup: 0, schedule: 'constant', decay: 0 },
+				loop: { epochs: 2, batch: 1, steps: 1, segment: 8, limit: 32, seed: 7 },
+				preference: { loss: 'simpo', beta: 0.25, margin: 0 },
+			}).execute()
+			expect(resHigh.bytes).not.toStrictEqual(resLow.bytes)
+
+			const batchedEvents: FinetunerStepEvent[] = []
+			const resBatched = await new Finetuner({
+				mode: 'adapter',
+				backward: hSimpoBatched.backward,
+				tokenizer: hSimpoBatched.tokenizer,
+				architecture: hSimpoBatched.architecture,
+				base: baseDigest,
+				rows,
+				adapter: { rank: 4, alpha: 8 },
+				optimizer: { rate: 5e-3, warmup: 0, schedule: 'constant', decay: 0 },
+				loop: { epochs: 6, batch: 2, steps: 6, segment: 8, limit: 32, seed: 7 },
+				preference: { loss: 'simpo', beta: 2, margin: 0.5 },
+				on: { step: (ev) => batchedEvents.push(ev) },
+			}).execute()
+			const resBatchedLow = await new Finetuner({
+				mode: 'adapter',
+				backward: hSimpoScaleLow.backward,
+				tokenizer: hSimpoScaleLow.tokenizer,
+				architecture: hSimpoScaleLow.architecture,
+				base: baseDigest,
+				rows,
+				adapter: { rank: 4, alpha: 8 },
+				optimizer: { rate: 5e-3, warmup: 0, schedule: 'constant', decay: 0 },
+				loop: { epochs: 6, batch: 2, steps: 6, segment: 8, limit: 32, seed: 7 },
+				preference: { loss: 'simpo', beta: 0.25, margin: 0.5 },
+			}).execute()
+			expect(batchedEvents.length).toBe(6)
+			expect(
+				batchedEvents.every(
+					(ev) => typeof ev.preference === 'number' && Number.isFinite(ev.preference),
+				),
+			).toBe(true)
+			expect(batchedEvents.some((ev) => ev.wins === 1)).toBe(true)
+			expect(batchedEvents.at(-1)?.wins).toBe(1)
+			expect((batchedEvents.at(-1)?.preference ?? 99) < (batchedEvents[0]?.preference ?? 0)).toBe(
+				true,
+			)
+			expect(resBatched.bytes.byteLength).toBeGreaterThan(0)
+			expect(resBatched.bytes).not.toStrictEqual(resBatchedLow.bytes)
+		} finally {
+			await hSimpoScaleLow.destroy()
+			await hSimpoBatched.destroy()
+		}
+
+		const store = createMemoryCheckpointStore()
+		const hOrpoA = await createKernelBackwardHandle(baseBytes)
+		const hOrpoB = await createKernelBackwardHandle(baseBytes)
+		try {
+			const cont = new Finetuner({
+				mode: 'adapter',
+				backward: hOrpoA.backward,
+				tokenizer: hOrpoA.tokenizer,
+				architecture: hOrpoA.architecture,
+				base: baseDigest,
+				rows,
+				adapter: { rank: 4, alpha: 8 },
+				optimizer: { rate: 5e-3, warmup: 0, schedule: 'constant', decay: 0 },
+				loop: { epochs: 3, batch: 2, steps: 4, segment: 8, limit: 32, seed: 11 },
+				preference: { loss: 'orpo', weight: 0.1 },
+			})
+			const resCont = await cont.execute()
+
+			const firstHalf = new Finetuner({
+				mode: 'adapter',
+				backward: hOrpoB.backward,
+				tokenizer: hOrpoB.tokenizer,
+				architecture: hOrpoB.architecture,
+				base: baseDigest,
+				rows,
+				adapter: { rank: 4, alpha: 8 },
+				optimizer: { rate: 5e-3, warmup: 0, schedule: 'constant', decay: 0 },
+				loop: { epochs: 3, batch: 2, steps: 2, segment: 8, limit: 32, seed: 11 },
+				checkpoint: { store, id: 'orpo-ckpt', every: 2, resume: false },
+				preference: { loss: 'orpo', weight: 0.1 },
+			})
+			await firstHalf.execute()
+			const resumed = new Finetuner({
+				mode: 'adapter',
+				backward: hOrpoB.backward,
+				tokenizer: hOrpoB.tokenizer,
+				architecture: hOrpoB.architecture,
+				base: baseDigest,
+				rows,
+				adapter: { rank: 4, alpha: 8 },
+				optimizer: { rate: 5e-3, warmup: 0, schedule: 'constant', decay: 0 },
+				loop: { epochs: 3, batch: 2, steps: 4, segment: 8, limit: 32, seed: 11 },
+				checkpoint: { store, id: 'orpo-ckpt', every: 2, resume: true },
+				preference: { loss: 'orpo', weight: 0.1 },
+			})
+			const resResumed = await resumed.execute()
+			expect(resResumed.bytes).toStrictEqual(resCont.bytes)
+
+			expect(
+				() =>
+					new Finetuner({
+						mode: 'section',
+						backward: hOrpoA.backward,
+						tokenizer: hOrpoA.tokenizer,
+						architecture: hOrpoA.architecture,
+						base: baseDigest,
+						rows,
+						preference: { loss: 'orpo' },
+					}),
+			).toThrow(/requires mode "adapter"/)
+			expect(
+				() =>
+					new Finetuner({
+						mode: 'adapter',
+						backward: hOrpoA.backward,
+						tokenizer: hOrpoA.tokenizer,
+						architecture: hOrpoA.architecture,
+						base: baseDigest,
+						rows: [
+							{
+								prompt: 'A:',
+								completion: ' same',
+								rejected: ' same',
+								provenance: FINETUNE_LOCAL_PROVENANCE,
+							},
+						],
+						preference: { loss: 'simpo' },
+					}),
+			).toThrow(/distinct non-empty "rejected" completion/)
+		} finally {
+			await hOrpoA.destroy()
+			await hOrpoB.destroy()
 		}
 	})
 })

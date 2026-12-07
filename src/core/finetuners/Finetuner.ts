@@ -9,6 +9,7 @@ import type {
 	ParameterState,
 	SectionOptions,
 	TokenizerInterface,
+	TokenSpan,
 	TrainPlan,
 } from '@orkestrel/infer'
 import type { TemplateDocument, TemplateTreeInterface } from '@orkestrel/template'
@@ -44,6 +45,7 @@ import {
 	checkFolds,
 	computeFinetuneDatasetDigest,
 	computeFinetunerRate,
+	computePreferenceScale,
 	readCheckpointGGUF,
 	resolveFinetunerSettings,
 	stateToTarget,
@@ -139,6 +141,15 @@ export class Finetuner implements FinetunerInterface {
 			settings.loop.limit,
 			this.#template,
 		)
+		const rejectedSpans =
+			settings.preference === undefined
+				? undefined
+				: admitFinetuneRows(
+						this.#rows.map((row) => ({ ...row, completion: row.rejected ?? '' })),
+						this.#tokenizer,
+						settings.loop.limit,
+						this.#template,
+					)
 		const [trainIndices, held] = this.#partitionRows()
 		const dataset = await computeFinetuneDatasetDigest(this.#rows)
 		checkSignal(signal, 'The fine-tuning')
@@ -189,22 +200,22 @@ export class Finetuner implements FinetunerInterface {
 			const metered = this.#emitter.count('metric') > 0
 			const begun = metered ? performance.now() : 0
 			const [batch, epochFinished] = this.#drawBatch(trainIndices, settings.loop.batch)
-			await this.#backward.zero()
-			let batchLossWeighted = 0
-			let batchTokens = 0
-			for (let slot = 0; slot < batch.length; slot += 1) {
-				checkSignal(signal, 'The fine-tuning')
-				const rowIndex = batch[slot]
-				const span = rowIndex === undefined ? undefined : spans[rowIndex]
-				if (span === undefined) continue
-				const accumulateBegun = metered ? performance.now() : 0
-				const reading = await this.#backward.accumulate(span, signal)
-				if (metered) {
-					this.#emitter.emit('metric', 'accumulate', performance.now() - accumulateBegun)
-				}
-				batchLossWeighted += reading.loss * reading.count
-				batchTokens += reading.count
-			}
+			const batchStats =
+				settings.preference !== undefined && rejectedSpans !== undefined
+					? await this.#accumulatePreferenceBatch({
+							batch,
+							spans,
+							rejectedSpans,
+							preference: settings.preference,
+							metered,
+							signal,
+						})
+					: await this.#accumulateSupervisedBatch({
+							batch,
+							spans,
+							metered,
+							signal,
+						})
 			checkSignal(signal, 'The fine-tuning')
 			const nextStep = this.#step + 1
 			const rate = computeFinetunerRate(
@@ -224,7 +235,7 @@ export class Finetuner implements FinetunerInterface {
 					second: settings.optimizer.second,
 					epsilon: settings.optimizer.epsilon,
 					clip: settings.optimizer.clip,
-					scale: 1 / batch.length,
+					scale: batchStats.stepScale,
 				},
 				signal,
 			)
@@ -237,19 +248,23 @@ export class Finetuner implements FinetunerInterface {
 				this.#emitter.emit('metric', 'step', finished - begun)
 			}
 			this.#step = nextStep
-			const stepLoss = batchTokens > 0 ? batchLossWeighted / batchTokens : 0
-			totalLossWeighted += batchLossWeighted
-			totalTokens += batchTokens
-			epochLossWeighted += batchLossWeighted
-			epochTokens += batchTokens
+			const stepLoss = batchStats.tokens > 0 ? batchStats.lossWeighted / batchStats.tokens : 0
+			totalLossWeighted += batchStats.lossWeighted
+			totalTokens += batchStats.tokens
+			epochLossWeighted += batchStats.lossWeighted
+			epochTokens += batchStats.tokens
 			const event: FinetunerStepEvent = {
 				step: this.#step,
 				epoch: this.#epoch,
 				cursor: this.#cursor,
 				loss: stepLoss,
-				tokens: batchTokens,
+				tokens: batchStats.tokens,
 				rate,
 				norm,
+				...pickDefined({
+					preference: batchStats.preference,
+					wins: batchStats.wins,
+				}),
 			}
 			history.push(event)
 			this.#emitter.emit('step', event)
@@ -282,6 +297,172 @@ export class Finetuner implements FinetunerInterface {
 		}
 		this.#emitter.emit('done', result)
 		return result
+	}
+
+	// Accumulates standard teacher-forced supervised cross-entropy gradients for one batch.
+	async #accumulateSupervisedBatch(options: {
+		readonly batch: readonly number[]
+		readonly spans: readonly TokenSpan[]
+		readonly metered: boolean
+		readonly signal: AbortSignal | undefined
+	}): Promise<{
+		readonly lossWeighted: number
+		readonly tokens: number
+		readonly stepScale: number
+		readonly preference?: number
+		readonly wins?: number
+	}> {
+		await this.#backward.zero()
+		let lossWeighted = 0
+		let tokens = 0
+		for (let slot = 0; slot < options.batch.length; slot += 1) {
+			checkSignal(options.signal, 'The fine-tuning')
+			const rowIndex = options.batch[slot]
+			const span = rowIndex === undefined ? undefined : options.spans[rowIndex]
+			if (span === undefined) continue
+			const begun = options.metered ? performance.now() : 0
+			const reading = await this.#backward.accumulate(span, options.signal)
+			if (options.metered) {
+				this.#emitter.emit('metric', 'accumulate', performance.now() - begun)
+			}
+			lossWeighted += reading.loss * reading.count
+			tokens += reading.count
+		}
+		return {
+			lossWeighted,
+			tokens,
+			stepScale: 1 / Math.max(1, options.batch.length),
+		}
+	}
+
+	// Accumulates pairwise ORPO or SimPO preference gradients (1-phase fast path for SimPO batch=1; 2-phase otherwise).
+	async #accumulatePreferenceBatch(options: {
+		readonly batch: readonly number[]
+		readonly spans: readonly TokenSpan[]
+		readonly rejectedSpans: readonly TokenSpan[]
+		readonly preference: NonNullable<FinetunerSettings['preference']>
+		readonly metered: boolean
+		readonly signal: AbortSignal | undefined
+	}): Promise<{
+		readonly lossWeighted: number
+		readonly tokens: number
+		readonly stepScale: number
+		readonly preference: number
+		readonly wins: number
+	}> {
+		if (options.preference.loss === 'simpo' && options.batch.length === 1) {
+			const rowIndex = options.batch[0]
+			const chosenSpan = rowIndex === undefined ? undefined : options.spans[rowIndex]
+			const rejectedSpan = rowIndex === undefined ? undefined : options.rejectedSpans[rowIndex]
+			if (chosenSpan !== undefined && rejectedSpan !== undefined) {
+				await this.#backward.zero()
+				const begunChosen = options.metered ? performance.now() : 0
+				const chosenReading = await this.#backward.accumulate(chosenSpan, options.signal)
+				if (options.metered) {
+					this.#emitter.emit('metric', 'accumulate', performance.now() - begunChosen)
+				}
+				const begunRejected = options.metered ? performance.now() : 0
+				const rejectedReading = await this.#backward.accumulate(
+					{ ...rejectedSpan, scale: -1 },
+					options.signal,
+				)
+				if (options.metered) {
+					this.#emitter.emit('metric', 'accumulate', performance.now() - begunRejected)
+				}
+				const chosenLoss = chosenReading.loss
+				const rejectedLoss = Math.max(0, -rejectedReading.loss)
+				const scaled = computePreferenceScale(chosenLoss, rejectedLoss, options.preference)
+				if (scaled.chosen === 0) {
+					await this.#backward.zero()
+				}
+				return {
+					lossWeighted: chosenLoss * chosenReading.count,
+					tokens: chosenReading.count,
+					stepScale: scaled.chosen === 0 ? 1 : scaled.chosen,
+					preference: scaled.loss,
+					wins: chosenLoss < rejectedLoss ? 1 : 0,
+				}
+			}
+		}
+
+		// Phase 1: measure current losses on both chosen and rejected completions without stepping weights.
+		await this.#backward.zero()
+		const measured: Array<{
+			readonly chosenSpan: { readonly tokens: Uint32Array; readonly prompt: number }
+			readonly rejectedSpan: { readonly tokens: Uint32Array; readonly prompt: number }
+			readonly scale: ReturnType<typeof computePreferenceScale>
+			readonly chosenLoss: number
+			readonly rejectedLoss: number
+			readonly chosenCount: number
+		}> = []
+		for (let slot = 0; slot < options.batch.length; slot += 1) {
+			checkSignal(options.signal, 'The fine-tuning')
+			const rowIndex = options.batch[slot]
+			const chosenSpan = rowIndex === undefined ? undefined : options.spans[rowIndex]
+			const rejectedSpan = rowIndex === undefined ? undefined : options.rejectedSpans[rowIndex]
+			if (chosenSpan === undefined || rejectedSpan === undefined) continue
+			const begunChosen = options.metered ? performance.now() : 0
+			const chosenReading = await this.#backward.accumulate(chosenSpan, options.signal)
+			if (options.metered) {
+				this.#emitter.emit('metric', 'accumulate', performance.now() - begunChosen)
+			}
+			const begunRejected = options.metered ? performance.now() : 0
+			const rejectedReading = await this.#backward.accumulate(rejectedSpan, options.signal)
+			if (options.metered) {
+				this.#emitter.emit('metric', 'accumulate', performance.now() - begunRejected)
+			}
+			const scale = computePreferenceScale(
+				chosenReading.loss,
+				rejectedReading.loss,
+				options.preference,
+			)
+			measured.push({
+				chosenSpan,
+				rejectedSpan,
+				scale,
+				chosenLoss: chosenReading.loss,
+				rejectedLoss: rejectedReading.loss,
+				chosenCount: chosenReading.count,
+			})
+		}
+
+		// Phase 2: apply exact analytical signed preference multipliers at unchanged weights.
+		await this.#backward.zero()
+		for (let slot = 0; slot < measured.length; slot += 1) {
+			const entry = measured[slot]
+			if (entry === undefined) continue
+			if (entry.scale.chosen > 0) {
+				checkSignal(options.signal, 'The fine-tuning')
+				const begun = options.metered ? performance.now() : 0
+				await this.#backward.accumulate(
+					{ ...entry.chosenSpan, scale: entry.scale.chosen },
+					options.signal,
+				)
+				if (options.metered) {
+					this.#emitter.emit('metric', 'accumulate', performance.now() - begun)
+				}
+			}
+			if (entry.scale.rejected < 0) {
+				checkSignal(options.signal, 'The fine-tuning')
+				const begun = options.metered ? performance.now() : 0
+				await this.#backward.accumulate(
+					{ ...entry.rejectedSpan, scale: entry.scale.rejected },
+					options.signal,
+				)
+				if (options.metered) {
+					this.#emitter.emit('metric', 'accumulate', performance.now() - begun)
+				}
+			}
+		}
+
+		const pairCount = Math.max(1, measured.length)
+		return {
+			lossWeighted: measured.reduce((sum, item) => sum + item.chosenLoss * item.chosenCount, 0),
+			tokens: measured.reduce((sum, item) => sum + item.chosenCount, 0),
+			stepScale: 1 / pairCount,
+			preference: measured.reduce((sum, item) => sum + item.scale.loss, 0) / pairCount,
+			wins: measured.filter((item) => item.chosenLoss < item.rejectedLoss).length / pairCount,
+		}
 	}
 
 	// Builds the final adapter or section result and GGUF bytes from the backward engine export.

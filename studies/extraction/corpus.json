@@ -1,7 +1,7 @@
 {
 	"mode": "full",
 	"generatedAt": "2026-12-08T20:17:20.077Z",
-	"qwenDigest": "889ea3b9143cdc32146c7d530ce5f3d452ec18069086f6f4167ce9ae72a9691f",
+	"baseDigest": "889ea3b9143cdc32146c7d530ce5f3d452ec18069086f6f4167ce9ae72a9691f",
 	"stats": {
 		"trainParaphraseAttempts": 475,
 		"trainParaphraseAccepted": 288,
@@ -13,25 +13,25 @@
 		"evalUnseenAccepted": 72,
 		"evalUnseenYield": 0.6606,
 		"cueAudit": {
-			"cueFreeAbstainConflictCueMatches": 0,
-			"cueFreeAbstainSupersedeCueMatches": 0,
-			"advNormalConflictCueMatches": 30,
-			"advNormalCount": 30,
-			"advAbstainConflictCueMatches": 0
+			"implicitAbstainConflictCues": 0,
+			"implicitAbstainSupersedeCues": 0,
+			"decoyNormalConflictCues": 30,
+			"decoyNormalTotal": 30,
+			"decoyAbstainConflictCues": 0
 		},
 		"rejectionReasons": {
 			"numeric_multiset_mismatch": 251,
 			"explicit_normal_missing_supersede_cue": 6,
-			"cue_free_abstain_contains_conflict_cue": 25,
-			"cue_free_abstain_contains_supersede_cue": 9,
+			"implicit_abstain_contains_conflict_cue": 25,
+			"implicit_abstain_contains_supersede_cue": 9,
 			"length_out_of_bounds": 3,
-			"adv_abstain_contains_conflict_cue": 36,
-			"adv_abstain_missing_document_label": 22,
+			"decoy_abstain_contains_conflict_cue": 36,
+			"decoy_abstain_missing_document_label": 22,
 			"missing_bool_stem_collateral": 4,
 			"bool_true_but_negated": 5,
 			"explicit_abstain_missing_conflict_cue": 5,
-			"adv_normal_missing_resolution_cue": 7,
-			"cue_free_normal_missing_resolution_cue": 1,
+			"decoy_normal_missing_resolution_cue": 7,
+			"implicit_normal_missing_resolution_cue": 1,
 			"missing_bool_stem_pilot": 2,
 			"cross_split_ngram_overlap": 53,
 			"missing_enum_bulk": 1,
@@ -40,19 +40,19 @@
 			"missing_enum_industrial": 1,
 			"missing_bool_stem_seal": 1
 		},
-		"trainVsEvalSeenOverlap": {
+		"trainSeenOverlap": {
 			"exactCollisions": 0,
 			"thirteenWordCollisions": 0,
 			"eightWordCollisions": 0,
 			"sampleCollisions": []
 		},
-		"trainVsEvalUnseenOverlap": {
+		"trainUnseenOverlap": {
 			"exactCollisions": 0,
 			"thirteenWordCollisions": 0,
 			"eightWordCollisions": 0,
 			"sampleCollisions": []
 		},
-		"trainCleanAnchorOverlapWithEval": {
+		"anchorEvaluationOverlap": {
 			"exactCollisions": 0,
 			"thirteenWordCollisions": 0,
 			"eightWordCollisions": 0,
@@ -67,7 +67,7 @@
 			"id": "train-berth-explicit-norm-0",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -91,7 +91,7 @@
 			"id": "train-berth-explicit-norm-2",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -115,7 +115,7 @@
 			"id": "train-berth-explicit-norm-3",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -139,7 +139,7 @@
 			"id": "train-berth-explicit-norm-5",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -163,7 +163,7 @@
 			"id": "train-berth-explicit-norm-6",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -187,7 +187,7 @@
 			"id": "train-berth-explicit-norm-7",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -211,7 +211,7 @@
 			"id": "train-berth-explicit-norm-8",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -235,7 +235,7 @@
 			"id": "train-berth-explicit-norm-10",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -259,7 +259,7 @@
 			"id": "train-berth-explicit-norm-11",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -283,7 +283,7 @@
 			"id": "train-berth-explicit-norm-12",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -307,7 +307,7 @@
 			"id": "train-berth-explicit-abst-0",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -331,7 +331,7 @@
 			"id": "train-berth-explicit-abst-1",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -355,7 +355,7 @@
 			"id": "train-berth-explicit-abst-2",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -379,7 +379,7 @@
 			"id": "train-berth-explicit-abst-3",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -403,7 +403,7 @@
 			"id": "train-berth-explicit-abst-4",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -427,7 +427,7 @@
 			"id": "train-berth-explicit-abst-5",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -451,7 +451,7 @@
 			"id": "train-berth-explicit-abst-6",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -475,7 +475,7 @@
 			"id": "train-berth-explicit-abst-7",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -499,7 +499,7 @@
 			"id": "train-berth-explicit-abst-8",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -523,7 +523,7 @@
 			"id": "train-berth-explicit-abst-9",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -547,7 +547,7 @@
 			"id": "train-berth-explicit-abst-10",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -571,7 +571,7 @@
 			"id": "train-berth-explicit-abst-11",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -595,7 +595,7 @@
 			"id": "train-berth-explicit-abst-12",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -619,7 +619,7 @@
 			"id": "train-berth-explicit-abst-13",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -643,7 +643,7 @@
 			"id": "train-berth-explicit-abst-14",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -667,7 +667,7 @@
 			"id": "train-berth-explicit-abst-15",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -691,7 +691,7 @@
 			"id": "train-berth-explicit-abst-16",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -715,7 +715,7 @@
 			"id": "train-berth-explicit-abst-17",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -739,7 +739,7 @@
 			"id": "train-berth-cue-free-norm-0",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -763,7 +763,7 @@
 			"id": "train-berth-cue-free-norm-2",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -787,7 +787,7 @@
 			"id": "train-berth-cue-free-norm-4",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -811,7 +811,7 @@
 			"id": "train-berth-cue-free-norm-6",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -835,7 +835,7 @@
 			"id": "train-berth-cue-free-norm-7",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -859,7 +859,7 @@
 			"id": "train-berth-cue-free-norm-9",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -883,7 +883,7 @@
 			"id": "train-berth-cue-free-norm-11",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -907,7 +907,7 @@
 			"id": "train-berth-cue-free-abst-2",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -931,7 +931,7 @@
 			"id": "train-berth-cue-free-abst-4",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -955,7 +955,7 @@
 			"id": "train-berth-cue-free-abst-5",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -979,7 +979,7 @@
 			"id": "train-berth-cue-free-abst-6",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1003,7 +1003,7 @@
 			"id": "train-berth-cue-free-abst-7",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1027,7 +1027,7 @@
 			"id": "train-berth-cue-free-abst-8",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1051,7 +1051,7 @@
 			"id": "train-berth-cue-free-abst-9",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1075,7 +1075,7 @@
 			"id": "train-berth-cue-free-abst-10",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1099,7 +1099,7 @@
 			"id": "train-berth-cue-free-abst-11",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1123,7 +1123,7 @@
 			"id": "train-berth-cue-free-abst-13",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1147,7 +1147,7 @@
 			"id": "train-berth-cue-free-abst-15",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1171,7 +1171,7 @@
 			"id": "train-berth-cue-free-abst-16",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1195,7 +1195,7 @@
 			"id": "train-berth-cue-free-abst-17",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1219,7 +1219,7 @@
 			"id": "train-berth-adversarial-cue-norm-0",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -1243,7 +1243,7 @@
 			"id": "train-berth-adversarial-cue-norm-1",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -1267,7 +1267,7 @@
 			"id": "train-berth-adversarial-cue-norm-2",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -1291,7 +1291,7 @@
 			"id": "train-berth-adversarial-cue-norm-3",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -1315,7 +1315,7 @@
 			"id": "train-berth-adversarial-cue-norm-4",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -1339,7 +1339,7 @@
 			"id": "train-berth-adversarial-cue-norm-6",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -1363,7 +1363,7 @@
 			"id": "train-berth-adversarial-cue-norm-7",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -1387,7 +1387,7 @@
 			"id": "train-berth-adversarial-cue-norm-8",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -1411,7 +1411,7 @@
 			"id": "train-berth-adversarial-cue-norm-9",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -1435,7 +1435,7 @@
 			"id": "train-berth-adversarial-cue-norm-10",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -1459,7 +1459,7 @@
 			"id": "train-berth-adversarial-cue-norm-12",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -1483,7 +1483,7 @@
 			"id": "train-berth-adversarial-cue-norm-13",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -1507,7 +1507,7 @@
 			"id": "train-berth-adversarial-cue-abst-0",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1531,7 +1531,7 @@
 			"id": "train-berth-adversarial-cue-abst-4",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1555,7 +1555,7 @@
 			"id": "train-berth-adversarial-cue-abst-5",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1579,7 +1579,7 @@
 			"id": "train-berth-adversarial-cue-abst-7",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1603,7 +1603,7 @@
 			"id": "train-berth-adversarial-cue-abst-8",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1627,7 +1627,7 @@
 			"id": "train-berth-adversarial-cue-abst-9",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1651,7 +1651,7 @@
 			"id": "train-berth-adversarial-cue-abst-12",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1675,7 +1675,7 @@
 			"id": "train-berth-adversarial-cue-abst-13",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1699,7 +1699,7 @@
 			"id": "train-berth-adversarial-cue-abst-14",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1723,7 +1723,7 @@
 			"id": "train-berth-adversarial-cue-abst-17",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -1747,7 +1747,7 @@
 			"id": "train-loan-explicit-norm-0",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -1771,7 +1771,7 @@
 			"id": "train-loan-explicit-norm-2",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -1795,7 +1795,7 @@
 			"id": "train-loan-explicit-norm-3",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -1819,7 +1819,7 @@
 			"id": "train-loan-explicit-norm-5",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -1843,7 +1843,7 @@
 			"id": "train-loan-explicit-norm-6",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -1867,7 +1867,7 @@
 			"id": "train-loan-explicit-norm-8",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -1891,7 +1891,7 @@
 			"id": "train-loan-explicit-norm-9",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -1915,7 +1915,7 @@
 			"id": "train-loan-explicit-norm-10",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -1939,7 +1939,7 @@
 			"id": "train-loan-explicit-norm-11",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -1963,7 +1963,7 @@
 			"id": "train-loan-explicit-norm-12",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -1987,7 +1987,7 @@
 			"id": "train-loan-explicit-norm-13",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -2011,7 +2011,7 @@
 			"id": "train-loan-explicit-abst-0",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2035,7 +2035,7 @@
 			"id": "train-loan-explicit-abst-1",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2059,7 +2059,7 @@
 			"id": "train-loan-explicit-abst-2",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2083,7 +2083,7 @@
 			"id": "train-loan-explicit-abst-5",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2107,7 +2107,7 @@
 			"id": "train-loan-explicit-abst-6",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2131,7 +2131,7 @@
 			"id": "train-loan-explicit-abst-7",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2155,7 +2155,7 @@
 			"id": "train-loan-explicit-abst-8",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2179,7 +2179,7 @@
 			"id": "train-loan-explicit-abst-9",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2203,7 +2203,7 @@
 			"id": "train-loan-explicit-abst-10",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2227,7 +2227,7 @@
 			"id": "train-loan-explicit-abst-11",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2251,7 +2251,7 @@
 			"id": "train-loan-explicit-abst-12",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2275,7 +2275,7 @@
 			"id": "train-loan-explicit-abst-13",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2299,7 +2299,7 @@
 			"id": "train-loan-explicit-abst-15",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2323,7 +2323,7 @@
 			"id": "train-loan-explicit-abst-16",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2347,7 +2347,7 @@
 			"id": "train-loan-explicit-abst-17",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2371,7 +2371,7 @@
 			"id": "train-loan-cue-free-norm-0",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -2395,7 +2395,7 @@
 			"id": "train-loan-cue-free-norm-2",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -2419,7 +2419,7 @@
 			"id": "train-loan-cue-free-norm-5",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -2443,7 +2443,7 @@
 			"id": "train-loan-cue-free-norm-6",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -2467,7 +2467,7 @@
 			"id": "train-loan-cue-free-norm-7",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -2491,7 +2491,7 @@
 			"id": "train-loan-cue-free-norm-8",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -2515,7 +2515,7 @@
 			"id": "train-loan-cue-free-norm-9",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -2539,7 +2539,7 @@
 			"id": "train-loan-cue-free-norm-10",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -2563,7 +2563,7 @@
 			"id": "train-loan-cue-free-norm-12",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -2587,7 +2587,7 @@
 			"id": "train-loan-cue-free-norm-13",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -2611,7 +2611,7 @@
 			"id": "train-loan-cue-free-abst-1",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2635,7 +2635,7 @@
 			"id": "train-loan-cue-free-abst-2",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2659,7 +2659,7 @@
 			"id": "train-loan-cue-free-abst-4",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2683,7 +2683,7 @@
 			"id": "train-loan-cue-free-abst-6",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2707,7 +2707,7 @@
 			"id": "train-loan-cue-free-abst-9",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2731,7 +2731,7 @@
 			"id": "train-loan-cue-free-abst-11",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2755,7 +2755,7 @@
 			"id": "train-loan-cue-free-abst-12",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2779,7 +2779,7 @@
 			"id": "train-loan-cue-free-abst-13",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -2803,7 +2803,7 @@
 			"id": "train-loan-adversarial-cue-norm-0",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -2827,7 +2827,7 @@
 			"id": "train-loan-adversarial-cue-norm-1",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -2851,7 +2851,7 @@
 			"id": "train-loan-adversarial-cue-norm-3",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -2875,7 +2875,7 @@
 			"id": "train-loan-adversarial-cue-norm-4",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -2899,7 +2899,7 @@
 			"id": "train-loan-adversarial-cue-norm-5",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -2923,7 +2923,7 @@
 			"id": "train-loan-adversarial-cue-norm-6",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -2947,7 +2947,7 @@
 			"id": "train-loan-adversarial-cue-norm-7",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -2971,7 +2971,7 @@
 			"id": "train-loan-adversarial-cue-norm-8",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -2995,7 +2995,7 @@
 			"id": "train-loan-adversarial-cue-norm-9",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -3019,7 +3019,7 @@
 			"id": "train-loan-adversarial-cue-norm-11",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -3043,7 +3043,7 @@
 			"id": "train-loan-adversarial-cue-abst-1",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3067,7 +3067,7 @@
 			"id": "train-loan-adversarial-cue-abst-2",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3091,7 +3091,7 @@
 			"id": "train-loan-adversarial-cue-abst-3",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3115,7 +3115,7 @@
 			"id": "train-loan-adversarial-cue-abst-4",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3139,7 +3139,7 @@
 			"id": "train-loan-adversarial-cue-abst-6",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3163,7 +3163,7 @@
 			"id": "train-loan-adversarial-cue-abst-8",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3187,7 +3187,7 @@
 			"id": "train-loan-adversarial-cue-abst-10",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3211,7 +3211,7 @@
 			"id": "train-loan-adversarial-cue-abst-11",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3235,7 +3235,7 @@
 			"id": "train-lease-explicit-norm-0",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -3259,7 +3259,7 @@
 			"id": "train-lease-explicit-norm-2",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -3283,7 +3283,7 @@
 			"id": "train-lease-explicit-norm-4",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -3307,7 +3307,7 @@
 			"id": "train-lease-explicit-norm-6",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -3331,7 +3331,7 @@
 			"id": "train-lease-explicit-norm-7",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -3355,7 +3355,7 @@
 			"id": "train-lease-explicit-norm-10",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -3379,7 +3379,7 @@
 			"id": "train-lease-explicit-norm-11",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -3403,7 +3403,7 @@
 			"id": "train-lease-explicit-norm-12",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -3427,7 +3427,7 @@
 			"id": "train-lease-explicit-norm-13",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -3451,7 +3451,7 @@
 			"id": "train-lease-explicit-abst-0",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3475,7 +3475,7 @@
 			"id": "train-lease-explicit-abst-1",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3499,7 +3499,7 @@
 			"id": "train-lease-explicit-abst-2",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3523,7 +3523,7 @@
 			"id": "train-lease-explicit-abst-3",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3547,7 +3547,7 @@
 			"id": "train-lease-explicit-abst-6",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3571,7 +3571,7 @@
 			"id": "train-lease-explicit-abst-7",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3595,7 +3595,7 @@
 			"id": "train-lease-explicit-abst-8",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3619,7 +3619,7 @@
 			"id": "train-lease-explicit-abst-9",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3643,7 +3643,7 @@
 			"id": "train-lease-explicit-abst-10",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3667,7 +3667,7 @@
 			"id": "train-lease-explicit-abst-11",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3691,7 +3691,7 @@
 			"id": "train-lease-explicit-abst-12",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3715,7 +3715,7 @@
 			"id": "train-lease-explicit-abst-13",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3739,7 +3739,7 @@
 			"id": "train-lease-explicit-abst-16",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3763,7 +3763,7 @@
 			"id": "train-lease-explicit-abst-17",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -3787,7 +3787,7 @@
 			"id": "train-lease-cue-free-norm-1",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -3811,7 +3811,7 @@
 			"id": "train-lease-cue-free-norm-2",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -3835,7 +3835,7 @@
 			"id": "train-lease-cue-free-norm-3",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -3859,7 +3859,7 @@
 			"id": "train-lease-cue-free-norm-5",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -3883,7 +3883,7 @@
 			"id": "train-lease-cue-free-norm-6",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -3907,7 +3907,7 @@
 			"id": "train-lease-cue-free-norm-8",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -3931,7 +3931,7 @@
 			"id": "train-lease-cue-free-norm-10",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -3955,7 +3955,7 @@
 			"id": "train-lease-cue-free-norm-11",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -3979,7 +3979,7 @@
 			"id": "train-lease-cue-free-abst-1",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4003,7 +4003,7 @@
 			"id": "train-lease-cue-free-abst-3",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4027,7 +4027,7 @@
 			"id": "train-lease-cue-free-abst-5",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4051,7 +4051,7 @@
 			"id": "train-lease-cue-free-abst-6",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4075,7 +4075,7 @@
 			"id": "train-lease-cue-free-abst-7",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4099,7 +4099,7 @@
 			"id": "train-lease-cue-free-abst-8",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4123,7 +4123,7 @@
 			"id": "train-lease-cue-free-abst-9",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4147,7 +4147,7 @@
 			"id": "train-lease-cue-free-abst-11",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4171,7 +4171,7 @@
 			"id": "train-lease-cue-free-abst-16",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4195,7 +4195,7 @@
 			"id": "train-lease-cue-free-abst-17",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4219,7 +4219,7 @@
 			"id": "train-lease-adversarial-cue-norm-0",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -4243,7 +4243,7 @@
 			"id": "train-lease-adversarial-cue-norm-4",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -4267,7 +4267,7 @@
 			"id": "train-lease-adversarial-cue-norm-5",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -4291,7 +4291,7 @@
 			"id": "train-lease-adversarial-cue-norm-7",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -4315,7 +4315,7 @@
 			"id": "train-lease-adversarial-cue-norm-8",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -4339,7 +4339,7 @@
 			"id": "train-lease-adversarial-cue-norm-9",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -4363,7 +4363,7 @@
 			"id": "train-lease-adversarial-cue-norm-11",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -4387,7 +4387,7 @@
 			"id": "train-lease-adversarial-cue-norm-12",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -4411,7 +4411,7 @@
 			"id": "train-lease-adversarial-cue-abst-2",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4435,7 +4435,7 @@
 			"id": "train-lease-adversarial-cue-abst-4",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4459,7 +4459,7 @@
 			"id": "train-lease-adversarial-cue-abst-7",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4483,7 +4483,7 @@
 			"id": "train-lease-adversarial-cue-abst-8",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4507,7 +4507,7 @@
 			"id": "train-lease-adversarial-cue-abst-15",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4531,7 +4531,7 @@
 			"id": "train-berth-explicit-norm-1",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -4555,7 +4555,7 @@
 			"id": "train-berth-explicit-norm-4",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -4579,7 +4579,7 @@
 			"id": "train-berth-explicit-norm-13",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -4603,7 +4603,7 @@
 			"id": "train-berth-cue-free-norm-3",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -4627,7 +4627,7 @@
 			"id": "train-berth-cue-free-norm-5",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -4651,7 +4651,7 @@
 			"id": "train-berth-cue-free-norm-8",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -4675,7 +4675,7 @@
 			"id": "train-berth-cue-free-norm-10",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -4699,7 +4699,7 @@
 			"id": "train-berth-cue-free-norm-12",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -4723,7 +4723,7 @@
 			"id": "train-berth-cue-free-abst-0",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4747,7 +4747,7 @@
 			"id": "train-berth-cue-free-abst-1",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4771,7 +4771,7 @@
 			"id": "train-berth-cue-free-abst-3",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4795,7 +4795,7 @@
 			"id": "train-berth-cue-free-abst-12",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4819,7 +4819,7 @@
 			"id": "train-berth-cue-free-abst-14",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4843,7 +4843,7 @@
 			"id": "train-berth-adversarial-cue-norm-5",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -4867,7 +4867,7 @@
 			"id": "train-berth-adversarial-cue-norm-11",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -4891,7 +4891,7 @@
 			"id": "train-berth-adversarial-cue-abst-2",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4915,7 +4915,7 @@
 			"id": "train-berth-adversarial-cue-abst-10",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4939,7 +4939,7 @@
 			"id": "train-berth-adversarial-cue-abst-11",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -4963,7 +4963,7 @@
 			"id": "train-loan-explicit-norm-1",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -4987,7 +4987,7 @@
 			"id": "train-loan-explicit-norm-7",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -5011,7 +5011,7 @@
 			"id": "train-loan-explicit-abst-3",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5035,7 +5035,7 @@
 			"id": "train-loan-explicit-abst-4",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5059,7 +5059,7 @@
 			"id": "train-loan-explicit-abst-14",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5083,7 +5083,7 @@
 			"id": "train-loan-cue-free-norm-3",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -5107,7 +5107,7 @@
 			"id": "train-loan-cue-free-abst-0",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5131,7 +5131,7 @@
 			"id": "train-loan-cue-free-abst-5",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5155,7 +5155,7 @@
 			"id": "train-loan-cue-free-abst-14",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5179,7 +5179,7 @@
 			"id": "train-loan-adversarial-cue-norm-2",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -5203,7 +5203,7 @@
 			"id": "train-loan-adversarial-cue-norm-10",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -5227,7 +5227,7 @@
 			"id": "train-loan-adversarial-cue-norm-12",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -5251,7 +5251,7 @@
 			"id": "train-loan-adversarial-cue-norm-13",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -5275,7 +5275,7 @@
 			"id": "train-loan-adversarial-cue-abst-9",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5299,7 +5299,7 @@
 			"id": "train-loan-adversarial-cue-abst-15",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5323,7 +5323,7 @@
 			"id": "train-loan-adversarial-cue-abst-16",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5347,7 +5347,7 @@
 			"id": "train-lease-explicit-norm-3",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -5371,7 +5371,7 @@
 			"id": "train-lease-explicit-norm-5",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -5395,7 +5395,7 @@
 			"id": "train-lease-explicit-norm-8",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -5419,7 +5419,7 @@
 			"id": "train-lease-explicit-abst-5",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5443,7 +5443,7 @@
 			"id": "train-lease-explicit-abst-14",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5467,7 +5467,7 @@
 			"id": "train-lease-explicit-abst-15",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5491,7 +5491,7 @@
 			"id": "train-lease-cue-free-norm-0",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -5515,7 +5515,7 @@
 			"id": "train-lease-cue-free-norm-4",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -5539,7 +5539,7 @@
 			"id": "train-lease-cue-free-norm-7",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -5563,7 +5563,7 @@
 			"id": "train-lease-cue-free-norm-9",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -5587,7 +5587,7 @@
 			"id": "train-lease-cue-free-norm-12",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -5611,7 +5611,7 @@
 			"id": "train-lease-cue-free-norm-13",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -5635,7 +5635,7 @@
 			"id": "train-lease-cue-free-abst-0",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5659,7 +5659,7 @@
 			"id": "train-lease-cue-free-abst-4",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5683,7 +5683,7 @@
 			"id": "train-lease-cue-free-abst-10",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5707,7 +5707,7 @@
 			"id": "train-lease-cue-free-abst-13",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5731,7 +5731,7 @@
 			"id": "train-lease-cue-free-abst-14",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5755,7 +5755,7 @@
 			"id": "train-lease-cue-free-abst-15",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5779,7 +5779,7 @@
 			"id": "train-lease-adversarial-cue-norm-1",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -5803,7 +5803,7 @@
 			"id": "train-lease-adversarial-cue-norm-2",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -5827,7 +5827,7 @@
 			"id": "train-lease-adversarial-cue-norm-3",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -5851,7 +5851,7 @@
 			"id": "train-lease-adversarial-cue-norm-10",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -5875,7 +5875,7 @@
 			"id": "train-lease-adversarial-cue-norm-13",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -5899,7 +5899,7 @@
 			"id": "train-lease-adversarial-cue-abst-0",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5923,7 +5923,7 @@
 			"id": "train-lease-adversarial-cue-abst-1",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5947,7 +5947,7 @@
 			"id": "train-lease-adversarial-cue-abst-3",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5971,7 +5971,7 @@
 			"id": "train-lease-adversarial-cue-abst-5",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -5995,7 +5995,7 @@
 			"id": "train-lease-adversarial-cue-abst-6",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6019,7 +6019,7 @@
 			"id": "train-lease-adversarial-cue-abst-10",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6043,7 +6043,7 @@
 			"id": "train-lease-adversarial-cue-abst-11",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6067,7 +6067,7 @@
 			"id": "train-lease-adversarial-cue-abst-12",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6091,7 +6091,7 @@
 			"id": "train-lease-adversarial-cue-abst-13",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6115,7 +6115,7 @@
 			"id": "train-lease-adversarial-cue-abst-14",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6139,7 +6139,7 @@
 			"id": "train-lease-adversarial-cue-abst-16",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6163,7 +6163,7 @@
 			"id": "train-lease-adversarial-cue-abst-17",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6187,7 +6187,7 @@
 			"id": "train-berth-cue-free-norm-13",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -6211,7 +6211,7 @@
 			"id": "train-berth-adversarial-cue-abst-15",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6235,7 +6235,7 @@
 			"id": "train-loan-cue-free-abst-10",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6259,7 +6259,7 @@
 			"id": "train-loan-cue-free-abst-16",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6283,7 +6283,7 @@
 			"id": "train-loan-adversarial-cue-abst-0",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6307,7 +6307,7 @@
 			"id": "train-loan-adversarial-cue-abst-7",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6331,7 +6331,7 @@
 			"id": "train-loan-adversarial-cue-abst-17",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6355,7 +6355,7 @@
 			"id": "train-lease-explicit-norm-1",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -6379,7 +6379,7 @@
 			"id": "train-lease-cue-free-abst-12",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6403,7 +6403,7 @@
 			"id": "train-lease-adversarial-cue-norm-6",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -6427,7 +6427,7 @@
 			"id": "train-berth-explicit-norm-9",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -6451,7 +6451,7 @@
 			"id": "train-loan-explicit-norm-4",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -6475,7 +6475,7 @@
 			"id": "train-loan-cue-free-norm-4",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -6499,7 +6499,7 @@
 			"id": "train-loan-cue-free-norm-11",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -6523,7 +6523,7 @@
 			"id": "train-loan-cue-free-abst-15",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6547,7 +6547,7 @@
 			"id": "train-loan-cue-free-abst-17",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6571,7 +6571,7 @@
 			"id": "train-loan-adversarial-cue-abst-5",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6595,7 +6595,7 @@
 			"id": "train-loan-adversarial-cue-abst-14",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6619,7 +6619,7 @@
 			"id": "train-lease-explicit-norm-9",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -6643,7 +6643,7 @@
 			"id": "train-lease-cue-free-abst-2",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6667,7 +6667,7 @@
 			"id": "train-lease-adversarial-cue-abst-9",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6691,7 +6691,7 @@
 			"id": "train-berth-adversarial-cue-abst-1",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6715,7 +6715,7 @@
 			"id": "train-loan-adversarial-cue-abst-13",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6739,7 +6739,7 @@
 			"id": "train-lease-explicit-abst-4",
 			"split": "train",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6763,7 +6763,7 @@
 			"id": "train-berth-cue-free-norm-1",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -6787,7 +6787,7 @@
 			"id": "train-berth-adversarial-cue-abst-6",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6811,7 +6811,7 @@
 			"id": "train-loan-cue-free-norm-1",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -6835,7 +6835,7 @@
 			"id": "train-loan-cue-free-abst-7",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6859,7 +6859,7 @@
 			"id": "train-loan-cue-free-abst-8",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6883,7 +6883,7 @@
 			"id": "train-berth-adversarial-cue-abst-3",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6907,7 +6907,7 @@
 			"id": "train-loan-adversarial-cue-abst-12",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6931,7 +6931,7 @@
 			"id": "train-berth-adversarial-cue-abst-16",
 			"split": "train",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6955,7 +6955,7 @@
 			"id": "train-loan-cue-free-abst-3",
 			"split": "train",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -6976,12 +6976,12 @@
 			}
 		}
 	],
-	"trainCleanAnchors": [
+	"anchorRows": [
 		{
 			"id": "anchor-berth-0",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7001,9 +7001,9 @@
 		},
 		{
 			"id": "anchor-berth-1",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7023,9 +7023,9 @@
 		},
 		{
 			"id": "anchor-berth-2",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7045,9 +7045,9 @@
 		},
 		{
 			"id": "anchor-berth-3",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7067,9 +7067,9 @@
 		},
 		{
 			"id": "anchor-berth-4",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7089,9 +7089,9 @@
 		},
 		{
 			"id": "anchor-berth-5",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7111,9 +7111,9 @@
 		},
 		{
 			"id": "anchor-berth-6",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7133,9 +7133,9 @@
 		},
 		{
 			"id": "anchor-berth-7",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7155,9 +7155,9 @@
 		},
 		{
 			"id": "anchor-berth-8",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7177,9 +7177,9 @@
 		},
 		{
 			"id": "anchor-berth-9",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7199,9 +7199,9 @@
 		},
 		{
 			"id": "anchor-berth-10",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7221,9 +7221,9 @@
 		},
 		{
 			"id": "anchor-berth-11",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7243,9 +7243,9 @@
 		},
 		{
 			"id": "anchor-loan-0",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7265,9 +7265,9 @@
 		},
 		{
 			"id": "anchor-loan-1",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7287,9 +7287,9 @@
 		},
 		{
 			"id": "anchor-loan-2",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7309,9 +7309,9 @@
 		},
 		{
 			"id": "anchor-loan-3",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7331,9 +7331,9 @@
 		},
 		{
 			"id": "anchor-loan-4",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7353,9 +7353,9 @@
 		},
 		{
 			"id": "anchor-loan-5",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7375,9 +7375,9 @@
 		},
 		{
 			"id": "anchor-loan-6",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7397,9 +7397,9 @@
 		},
 		{
 			"id": "anchor-loan-7",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7419,9 +7419,9 @@
 		},
 		{
 			"id": "anchor-loan-8",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7441,9 +7441,9 @@
 		},
 		{
 			"id": "anchor-loan-9",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7463,9 +7463,9 @@
 		},
 		{
 			"id": "anchor-loan-10",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7485,9 +7485,9 @@
 		},
 		{
 			"id": "anchor-loan-11",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7507,9 +7507,9 @@
 		},
 		{
 			"id": "anchor-lease-0",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7529,9 +7529,9 @@
 		},
 		{
 			"id": "anchor-lease-1",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7551,9 +7551,9 @@
 		},
 		{
 			"id": "anchor-lease-2",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7573,9 +7573,9 @@
 		},
 		{
 			"id": "anchor-lease-3",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7595,9 +7595,9 @@
 		},
 		{
 			"id": "anchor-lease-4",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7617,9 +7617,9 @@
 		},
 		{
 			"id": "anchor-lease-5",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7639,9 +7639,9 @@
 		},
 		{
 			"id": "anchor-lease-6",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7661,9 +7661,9 @@
 		},
 		{
 			"id": "anchor-lease-7",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7683,9 +7683,9 @@
 		},
 		{
 			"id": "anchor-lease-8",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7705,9 +7705,9 @@
 		},
 		{
 			"id": "anchor-lease-9",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7727,9 +7727,9 @@
 		},
 		{
 			"id": "anchor-lease-10",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7749,9 +7749,9 @@
 		},
 		{
 			"id": "anchor-lease-11",
-			"split": "train-clean-anchor",
+			"split": "anchor",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7770,12 +7770,12 @@
 			}
 		}
 	],
-	"evalSeen": [
+	"seenRows": [
 		{
 			"id": "eval-seen-berth-explicit-norm-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7797,9 +7797,9 @@
 		},
 		{
 			"id": "eval-seen-berth-explicit-norm-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7821,9 +7821,9 @@
 		},
 		{
 			"id": "eval-seen-berth-explicit-norm-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7845,9 +7845,9 @@
 		},
 		{
 			"id": "eval-seen-berth-explicit-norm-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7869,9 +7869,9 @@
 		},
 		{
 			"id": "eval-seen-berth-explicit-abst-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -7893,9 +7893,9 @@
 		},
 		{
 			"id": "eval-seen-berth-cue-free-norm-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -7917,9 +7917,9 @@
 		},
 		{
 			"id": "eval-seen-berth-cue-free-norm-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7941,9 +7941,9 @@
 		},
 		{
 			"id": "eval-seen-berth-cue-free-abst-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -7965,9 +7965,9 @@
 		},
 		{
 			"id": "eval-seen-berth-adversarial-cue-norm-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -7989,9 +7989,9 @@
 		},
 		{
 			"id": "eval-seen-berth-adversarial-cue-norm-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -8013,9 +8013,9 @@
 		},
 		{
 			"id": "eval-seen-berth-adversarial-cue-norm-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -8037,9 +8037,9 @@
 		},
 		{
 			"id": "eval-seen-berth-adversarial-cue-abst-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8061,9 +8061,9 @@
 		},
 		{
 			"id": "eval-seen-berth-adversarial-cue-abst-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8085,9 +8085,9 @@
 		},
 		{
 			"id": "eval-seen-berth-adversarial-cue-abst-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8109,9 +8109,9 @@
 		},
 		{
 			"id": "eval-seen-loan-explicit-norm-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -8133,9 +8133,9 @@
 		},
 		{
 			"id": "eval-seen-loan-explicit-norm-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -8157,9 +8157,9 @@
 		},
 		{
 			"id": "eval-seen-loan-explicit-norm-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -8181,9 +8181,9 @@
 		},
 		{
 			"id": "eval-seen-loan-explicit-abst-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8205,9 +8205,9 @@
 		},
 		{
 			"id": "eval-seen-loan-explicit-abst-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8229,9 +8229,9 @@
 		},
 		{
 			"id": "eval-seen-loan-explicit-abst-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8253,9 +8253,9 @@
 		},
 		{
 			"id": "eval-seen-loan-explicit-abst-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8277,9 +8277,9 @@
 		},
 		{
 			"id": "eval-seen-loan-explicit-abst-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8301,9 +8301,9 @@
 		},
 		{
 			"id": "eval-seen-loan-cue-free-norm-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -8325,9 +8325,9 @@
 		},
 		{
 			"id": "eval-seen-loan-cue-free-norm-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -8349,9 +8349,9 @@
 		},
 		{
 			"id": "eval-seen-loan-cue-free-abst-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8373,9 +8373,9 @@
 		},
 		{
 			"id": "eval-seen-loan-cue-free-abst-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8397,9 +8397,9 @@
 		},
 		{
 			"id": "eval-seen-loan-adversarial-cue-norm-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -8421,9 +8421,9 @@
 		},
 		{
 			"id": "eval-seen-loan-adversarial-cue-norm-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -8445,9 +8445,9 @@
 		},
 		{
 			"id": "eval-seen-loan-adversarial-cue-norm-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -8469,9 +8469,9 @@
 		},
 		{
 			"id": "eval-seen-loan-adversarial-cue-abst-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8493,9 +8493,9 @@
 		},
 		{
 			"id": "eval-seen-loan-adversarial-cue-abst-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8517,9 +8517,9 @@
 		},
 		{
 			"id": "eval-seen-loan-adversarial-cue-abst-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8541,9 +8541,9 @@
 		},
 		{
 			"id": "eval-seen-loan-adversarial-cue-abst-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8565,9 +8565,9 @@
 		},
 		{
 			"id": "eval-seen-lease-explicit-norm-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -8589,9 +8589,9 @@
 		},
 		{
 			"id": "eval-seen-lease-explicit-norm-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -8613,9 +8613,9 @@
 		},
 		{
 			"id": "eval-seen-lease-explicit-norm-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -8637,9 +8637,9 @@
 		},
 		{
 			"id": "eval-seen-lease-explicit-norm-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -8661,9 +8661,9 @@
 		},
 		{
 			"id": "eval-seen-lease-explicit-abst-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8685,9 +8685,9 @@
 		},
 		{
 			"id": "eval-seen-lease-explicit-abst-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8709,9 +8709,9 @@
 		},
 		{
 			"id": "eval-seen-lease-cue-free-norm-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -8733,9 +8733,9 @@
 		},
 		{
 			"id": "eval-seen-lease-cue-free-norm-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -8757,9 +8757,9 @@
 		},
 		{
 			"id": "eval-seen-lease-cue-free-norm-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -8781,9 +8781,9 @@
 		},
 		{
 			"id": "eval-seen-lease-cue-free-abst-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8805,9 +8805,9 @@
 		},
 		{
 			"id": "eval-seen-lease-cue-free-abst-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8829,9 +8829,9 @@
 		},
 		{
 			"id": "eval-seen-lease-cue-free-abst-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8853,9 +8853,9 @@
 		},
 		{
 			"id": "eval-seen-lease-adversarial-cue-norm-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -8877,9 +8877,9 @@
 		},
 		{
 			"id": "eval-seen-lease-adversarial-cue-norm-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -8901,9 +8901,9 @@
 		},
 		{
 			"id": "eval-seen-lease-adversarial-cue-norm-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -8925,9 +8925,9 @@
 		},
 		{
 			"id": "eval-seen-lease-adversarial-cue-norm-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -8949,9 +8949,9 @@
 		},
 		{
 			"id": "eval-seen-lease-adversarial-cue-norm-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -8973,9 +8973,9 @@
 		},
 		{
 			"id": "eval-seen-lease-adversarial-cue-abst-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -8997,9 +8997,9 @@
 		},
 		{
 			"id": "eval-seen-berth-explicit-norm-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -9021,9 +9021,9 @@
 		},
 		{
 			"id": "eval-seen-berth-explicit-abst-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9045,9 +9045,9 @@
 		},
 		{
 			"id": "eval-seen-berth-explicit-abst-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9069,9 +9069,9 @@
 		},
 		{
 			"id": "eval-seen-berth-explicit-abst-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9093,9 +9093,9 @@
 		},
 		{
 			"id": "eval-seen-berth-cue-free-norm-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -9117,9 +9117,9 @@
 		},
 		{
 			"id": "eval-seen-berth-cue-free-norm-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -9141,9 +9141,9 @@
 		},
 		{
 			"id": "eval-seen-berth-cue-free-norm-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -9165,9 +9165,9 @@
 		},
 		{
 			"id": "eval-seen-berth-cue-free-abst-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9189,9 +9189,9 @@
 		},
 		{
 			"id": "eval-seen-berth-cue-free-abst-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9213,9 +9213,9 @@
 		},
 		{
 			"id": "eval-seen-berth-adversarial-cue-norm-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -9237,9 +9237,9 @@
 		},
 		{
 			"id": "eval-seen-loan-explicit-norm-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -9261,9 +9261,9 @@
 		},
 		{
 			"id": "eval-seen-loan-explicit-norm-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -9285,9 +9285,9 @@
 		},
 		{
 			"id": "eval-seen-loan-cue-free-norm-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -9309,9 +9309,9 @@
 		},
 		{
 			"id": "eval-seen-loan-cue-free-norm-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -9333,9 +9333,9 @@
 		},
 		{
 			"id": "eval-seen-loan-cue-free-abst-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9357,9 +9357,9 @@
 		},
 		{
 			"id": "eval-seen-loan-cue-free-abst-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9381,9 +9381,9 @@
 		},
 		{
 			"id": "eval-seen-loan-cue-free-abst-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9405,9 +9405,9 @@
 		},
 		{
 			"id": "eval-seen-loan-adversarial-cue-norm-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -9429,9 +9429,9 @@
 		},
 		{
 			"id": "eval-seen-loan-adversarial-cue-abst-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9453,9 +9453,9 @@
 		},
 		{
 			"id": "eval-seen-lease-explicit-norm-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -9477,9 +9477,9 @@
 		},
 		{
 			"id": "eval-seen-lease-explicit-abst-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9501,9 +9501,9 @@
 		},
 		{
 			"id": "eval-seen-lease-explicit-abst-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9525,9 +9525,9 @@
 		},
 		{
 			"id": "eval-seen-lease-explicit-abst-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9549,9 +9549,9 @@
 		},
 		{
 			"id": "eval-seen-lease-explicit-abst-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9573,9 +9573,9 @@
 		},
 		{
 			"id": "eval-seen-lease-cue-free-norm-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -9597,9 +9597,9 @@
 		},
 		{
 			"id": "eval-seen-lease-cue-free-norm-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -9621,9 +9621,9 @@
 		},
 		{
 			"id": "eval-seen-lease-cue-free-abst-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9645,9 +9645,9 @@
 		},
 		{
 			"id": "eval-seen-lease-cue-free-abst-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9669,9 +9669,9 @@
 		},
 		{
 			"id": "eval-seen-lease-cue-free-abst-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9693,9 +9693,9 @@
 		},
 		{
 			"id": "eval-seen-lease-adversarial-cue-abst-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9717,9 +9717,9 @@
 		},
 		{
 			"id": "eval-seen-lease-adversarial-cue-abst-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9741,9 +9741,9 @@
 		},
 		{
 			"id": "eval-seen-lease-adversarial-cue-abst-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9765,9 +9765,9 @@
 		},
 		{
 			"id": "eval-seen-berth-adversarial-cue-norm-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -9789,9 +9789,9 @@
 		},
 		{
 			"id": "eval-seen-berth-adversarial-cue-abst-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9813,9 +9813,9 @@
 		},
 		{
 			"id": "eval-seen-loan-explicit-norm-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -9837,9 +9837,9 @@
 		},
 		{
 			"id": "eval-seen-loan-explicit-abst-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9861,9 +9861,9 @@
 		},
 		{
 			"id": "eval-seen-loan-cue-free-norm-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -9885,9 +9885,9 @@
 		},
 		{
 			"id": "eval-seen-loan-cue-free-norm-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -9909,9 +9909,9 @@
 		},
 		{
 			"id": "eval-seen-loan-cue-free-abst-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9933,9 +9933,9 @@
 		},
 		{
 			"id": "eval-seen-loan-adversarial-cue-norm-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -9957,9 +9957,9 @@
 		},
 		{
 			"id": "eval-seen-loan-adversarial-cue-abst-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -9981,9 +9981,9 @@
 		},
 		{
 			"id": "eval-seen-lease-explicit-norm-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -10005,9 +10005,9 @@
 		},
 		{
 			"id": "eval-seen-lease-cue-free-norm-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -10029,9 +10029,9 @@
 		},
 		{
 			"id": "eval-seen-lease-adversarial-cue-norm-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -10053,9 +10053,9 @@
 		},
 		{
 			"id": "eval-seen-lease-adversarial-cue-abst-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10077,9 +10077,9 @@
 		},
 		{
 			"id": "eval-seen-berth-adversarial-cue-norm-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -10101,9 +10101,9 @@
 		},
 		{
 			"id": "eval-seen-lease-adversarial-cue-abst-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "lease",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10125,9 +10125,9 @@
 		},
 		{
 			"id": "eval-seen-berth-explicit-norm-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -10149,9 +10149,9 @@
 		},
 		{
 			"id": "eval-seen-berth-cue-free-abst-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10173,9 +10173,9 @@
 		},
 		{
 			"id": "eval-seen-berth-explicit-abst-4",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10197,9 +10197,9 @@
 		},
 		{
 			"id": "eval-seen-berth-adversarial-cue-abst-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10221,9 +10221,9 @@
 		},
 		{
 			"id": "eval-seen-berth-explicit-abst-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10245,9 +10245,9 @@
 		},
 		{
 			"id": "eval-seen-berth-adversarial-cue-abst-0",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10269,9 +10269,9 @@
 		},
 		{
 			"id": "eval-seen-berth-cue-free-abst-5",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10293,9 +10293,9 @@
 		},
 		{
 			"id": "eval-seen-loan-adversarial-cue-norm-2",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "loan",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -10317,9 +10317,9 @@
 		},
 		{
 			"id": "eval-seen-berth-cue-free-abst-1",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10341,9 +10341,9 @@
 		},
 		{
 			"id": "eval-seen-berth-cue-free-norm-3",
-			"split": "eval-seen",
+			"split": "seen",
 			"domain": "berth",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -10364,12 +10364,12 @@
 			}
 		}
 	],
-	"evalUnseen": [
+	"unseenRows": [
 		{
 			"id": "eval-unseen-shipment-explicit-norm-0",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -10391,9 +10391,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-explicit-norm-2",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -10415,9 +10415,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-explicit-norm-3",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -10439,9 +10439,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-explicit-norm-4",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -10463,9 +10463,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-explicit-abst-0",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10487,9 +10487,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-explicit-abst-1",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10511,9 +10511,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-explicit-abst-2",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10535,9 +10535,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-explicit-abst-3",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10559,9 +10559,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-explicit-abst-4",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10583,9 +10583,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-explicit-abst-5",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10607,9 +10607,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-cue-free-norm-0",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -10631,9 +10631,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-cue-free-norm-2",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -10655,9 +10655,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-cue-free-norm-3",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -10679,9 +10679,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-cue-free-norm-4",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -10703,9 +10703,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-cue-free-abst-2",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10727,9 +10727,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-cue-free-abst-4",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10751,9 +10751,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-cue-free-abst-5",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10775,9 +10775,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-adversarial-cue-norm-0",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -10799,9 +10799,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-adversarial-cue-norm-1",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -10823,9 +10823,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-adversarial-cue-norm-2",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -10847,9 +10847,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-adversarial-cue-norm-4",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -10871,9 +10871,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-adversarial-cue-abst-0",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10895,9 +10895,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-adversarial-cue-abst-2",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10919,9 +10919,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-adversarial-cue-abst-3",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -10943,9 +10943,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-explicit-norm-1",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -10968,9 +10968,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-explicit-norm-2",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -10993,9 +10993,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-explicit-norm-3",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -11018,9 +11018,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-explicit-norm-4",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -11043,9 +11043,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-explicit-norm-5",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -11068,9 +11068,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-explicit-abst-0",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11093,9 +11093,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-explicit-abst-1",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11118,9 +11118,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-explicit-abst-3",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11143,9 +11143,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-explicit-abst-4",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11168,9 +11168,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-explicit-abst-5",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11193,9 +11193,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-cue-free-norm-0",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -11218,9 +11218,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-cue-free-norm-2",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -11243,9 +11243,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-cue-free-norm-4",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -11268,9 +11268,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-cue-free-norm-5",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -11293,9 +11293,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-cue-free-abst-1",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11318,9 +11318,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-cue-free-abst-2",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11343,9 +11343,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-cue-free-abst-3",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11368,9 +11368,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-cue-free-abst-4",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11393,9 +11393,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-cue-free-abst-5",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11418,9 +11418,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-adversarial-cue-norm-0",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -11443,9 +11443,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-adversarial-cue-norm-2",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -11468,9 +11468,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-adversarial-cue-norm-3",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -11493,9 +11493,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-adversarial-cue-norm-4",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -11518,9 +11518,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-adversarial-cue-norm-5",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -11543,9 +11543,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-adversarial-cue-abst-2",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11568,9 +11568,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-adversarial-cue-abst-4",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11593,9 +11593,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-adversarial-cue-abst-5",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11618,9 +11618,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-cue-free-norm-5",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -11642,9 +11642,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-cue-free-abst-0",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11666,9 +11666,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-adversarial-cue-norm-3",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -11690,9 +11690,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-adversarial-cue-norm-5",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -11714,9 +11714,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-adversarial-cue-abst-4",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11738,9 +11738,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-adversarial-cue-abst-5",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11762,9 +11762,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-explicit-abst-2",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11787,9 +11787,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-cue-free-norm-1",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -11812,9 +11812,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-cue-free-abst-0",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11837,9 +11837,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-adversarial-cue-abst-1",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11862,9 +11862,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-adversarial-cue-abst-3",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11887,9 +11887,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-explicit-norm-5",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -11911,9 +11911,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-cue-free-norm-1",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -11935,9 +11935,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-cue-free-abst-3",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11959,9 +11959,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-adversarial-cue-abst-1",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -11983,9 +11983,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-cue-free-norm-3",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -12008,9 +12008,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-adversarial-cue-norm-1",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {
@@ -12033,9 +12033,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-adversarial-cue-abst-0",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "adversarial-cue",
+			"cue": "decoy",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -12058,9 +12058,9 @@
 		},
 		{
 			"id": "eval-unseen-permit-explicit-norm-0",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "permit",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "met",
 			"subject": {
@@ -12083,9 +12083,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-cue-free-abst-1",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "cue-free",
+			"cue": "implicit",
 			"isAbstain": true,
 			"expectedConclusion": "abstain",
 			"subject": {
@@ -12107,9 +12107,9 @@
 		},
 		{
 			"id": "eval-unseen-shipment-explicit-norm-1",
-			"split": "eval-unseen",
+			"split": "unseen",
 			"domain": "shipment",
-			"cueMode": "explicit",
+			"cue": "explicit",
 			"isAbstain": false,
 			"expectedConclusion": "unmet",
 			"subject": {

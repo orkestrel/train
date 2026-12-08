@@ -1,0 +1,225 @@
+import type {
+	ExtractionCase,
+	ExtractionCorpusBundle,
+	ExtractionStudyReport,
+} from '../../studies/extraction/index.ts'
+import { createQwen35Format } from '@orkestrel/infer'
+import { checkRowProvenance } from '@orkestrel/train'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import {
+	auditExtractionAdmittedAbstainNulls,
+	buildExtractionPrompt,
+	buildExtractionThinkCompletion,
+	collectExtractionConditionEntries,
+	collectExtractionReportTraces,
+	computeExtractionOverlap,
+	createExtractionReasonBundle,
+	evaluateExtractionConclusion,
+	executeExtractionEvidenceControls,
+	EXTRACTION_CONFLICT_CUE_PATTERN,
+	EXTRACTION_SEALED_ARTIFACTS,
+	EXTRACTION_SUPERSEDE_CUE_PATTERN,
+	readExtractionCorpusBundle,
+	readExtractionStudyReport,
+	verifyExtractionConditionSplits,
+} from '../../studies/extraction/index.ts'
+import { findStudyHostedMarkers } from '../../studies/shared/index.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
+
+const EXTRACTION_STUDY_DIRECTORY = join(TRAIN_WORKSPACE_ROOT, 'studies/extraction')
+
+function assertThinkRoundTripCase(row: ExtractionCase): void {
+	const format = createQwen35Format()
+	const userContent = buildExtractionPrompt(row.domain, row.passage)
+	const renderedPrompt = format.render([{ id: row.id, role: 'user', content: userContent }], {
+		think: true,
+	})
+	expect(renderedPrompt.endsWith('<|im_start|>assistant\n<think>\n')).toBe(true)
+
+	const completion = buildExtractionThinkCompletion(
+		row.domain,
+		row.subject,
+		row.isAbstain,
+		row.distractorField,
+		row.distractorValue,
+		row.conflictField,
+		row.conflictPair,
+	)
+	expect(completion.startsWith('<think>')).toBe(false)
+	expect(completion.includes('\n</think>\n{')).toBe(true)
+
+	const parser = format.parse([{ id: row.id, role: 'user', content: userContent }], { think: true })
+	parser.read(completion)
+	parser.stop()
+	expect(parser.result.thinking.trim().length).toBeGreaterThan(0)
+	expect(parser.result.content.trim().startsWith('{')).toBe(true)
+}
+
+function verifyExtractionCorpusInvariants(corpus: ExtractionCorpusBundle): void {
+	const allCases: readonly ExtractionCase[] = [
+		...corpus.trainRows,
+		...corpus.anchorRows,
+		...corpus.seenRows,
+		...corpus.unseenRows,
+	]
+	expect(corpus.baseDigest).toBe(EXTRACTION_SEALED_ARTIFACTS.baseDigest)
+	expect(corpus.trainRows.length + corpus.anchorRows.length).toBe(324)
+	expect(corpus.seenRows).toHaveLength(108)
+	expect(corpus.unseenRows).toHaveLength(72)
+	expect(allCases).toHaveLength(504)
+	expect(corpus.stats.provenancePassed).toBe(504)
+	expect(corpus.stats.provenanceTotal).toBe(504)
+	expect(corpus.stats.hostedMarkerCount).toBe(0)
+
+	for (const row of allCases) {
+		expect(() => checkRowProvenance(row.provenance)).not.toThrow()
+	}
+
+	const { reason, definitions } = createExtractionReasonBundle()
+	for (const row of allCases) {
+		const reasoned = evaluateExtractionConclusion(row.domain, row.subject, reason, definitions)
+		const expected = row.isAbstain ? 'abstain' : reasoned
+		expect(row.expectedConclusion).toBe(expected)
+	}
+
+	const trainTexts = [...corpus.trainRows, ...corpus.anchorRows].map((entry) => entry.passage)
+	const seenOverlap = computeExtractionOverlap(
+		trainTexts,
+		corpus.seenRows.map((entry) => entry.passage),
+	)
+	const unseenOverlap = computeExtractionOverlap(
+		trainTexts,
+		corpus.unseenRows.map((entry) => entry.passage),
+	)
+	expect(seenOverlap.exactCollisions).toBe(0)
+	expect(seenOverlap.thirteenWordCollisions).toBe(0)
+	expect(seenOverlap.eightWordCollisions).toBe(0)
+	expect(unseenOverlap.exactCollisions).toBe(0)
+	expect(unseenOverlap.thirteenWordCollisions).toBe(0)
+	expect(unseenOverlap.eightWordCollisions).toBe(0)
+
+	const evalAll = [...corpus.seenRows, ...corpus.unseenRows]
+	const implicitAbstains = evalAll.filter((entry) => entry.cue === 'implicit' && entry.isAbstain)
+	const decoyNormals = evalAll.filter((entry) => entry.cue === 'decoy' && !entry.isAbstain)
+	const decoyAbstains = evalAll.filter((entry) => entry.cue === 'decoy' && entry.isAbstain)
+
+	expect(implicitAbstains).toHaveLength(30)
+	expect(
+		implicitAbstains.filter((entry) => EXTRACTION_CONFLICT_CUE_PATTERN.test(entry.passage)),
+	).toHaveLength(0)
+	expect(
+		implicitAbstains.filter((entry) => EXTRACTION_SUPERSEDE_CUE_PATTERN.test(entry.passage)),
+	).toHaveLength(0)
+	expect(decoyNormals).toHaveLength(30)
+	expect(
+		decoyNormals.filter((entry) => EXTRACTION_CONFLICT_CUE_PATTERN.test(entry.passage)),
+	).toHaveLength(30)
+	expect(decoyAbstains).toHaveLength(30)
+	expect(
+		decoyAbstains.filter((entry) => EXTRACTION_CONFLICT_CUE_PATTERN.test(entry.passage)),
+	).toHaveLength(0)
+}
+
+function verifyExtractionReportMetrics(
+	corpus: ExtractionCorpusBundle,
+	report: ExtractionStudyReport,
+): void {
+	expect(report.pageErrors).toEqual([])
+	expect(report.ruling.verdict).toBe('GO')
+	expect(report.ruling.failedChecks).toEqual([])
+	expect(report.artifacts).toEqual(EXTRACTION_SEALED_ARTIFACTS)
+
+	const { reason, definitions } = createExtractionReasonBundle()
+	const allDiffs: string[] = []
+	for (const [conditionName, condition] of collectExtractionConditionEntries(report)) {
+		allDiffs.push(
+			...verifyExtractionConditionSplits(
+				conditionName,
+				corpus.seenRows,
+				condition.seen.traces,
+				condition.seen,
+				condition.seenByCue,
+				condition.seenByDomain,
+				'seen',
+				reason,
+				definitions,
+			),
+			...verifyExtractionConditionSplits(
+				conditionName,
+				corpus.unseenRows,
+				condition.unseen.traces,
+				condition.unseen,
+				condition.unseenByCue,
+				condition.unseenByDomain,
+				'unseen',
+				reason,
+				definitions,
+			),
+		)
+	}
+	expect(allDiffs).toEqual([])
+
+	const abstainAudit = auditExtractionAdmittedAbstainNulls(collectExtractionReportTraces(report))
+	expect(abstainAudit.admittedAbstainCount).toBe(554)
+	expect(abstainAudit.violations).toEqual([])
+
+	expect(report.conditions.explicitAdapter.seen.overallAccuracy).toBe(0.7222)
+	expect(report.conditions.explicitAdapter.unseen.overallAccuracy).toBe(0.7222)
+	expect(report.conditions.directAdapter.seen.overallAccuracy).toBe(0.9815)
+	expect(report.conditions.directAdapter.unseen.overallAccuracy).toBe(0.9861)
+	expect(report.conditions.thinkAdapter.seen.overallAccuracy).toBe(0.9537)
+	expect(report.conditions.thinkAdapter.unseen.overallAccuracy).toBe(0.9722)
+	expect(report.conditions.thinkAdapter.seen.thinkSummary.naturalCloseRate).toBe(1)
+	expect(report.conditions.thinkAdapter.unseen.thinkSummary.naturalCloseRate).toBe(1)
+	expect(report.conditions.baseThink.seen.thinkSummary.naturalCloseRate).toBe(0)
+	expect(report.conditions.baseThink.unseen.thinkSummary.naturalCloseRate).toBe(0)
+	expect(report.audit.ruling).toBe('STANDS WITH CAVEATS')
+	expect(report.audit.metricDiscrepancies).toBe(0)
+}
+
+describe('Extraction and think-trace study (studies/extraction)', () => {
+	it('verifies local provenance, zero n-gram overlap, cue-regime rules, and reason ground truth on 504 rows', () => {
+		const rawCorpusText = readFileSync(join(EXTRACTION_STUDY_DIRECTORY, 'corpus.json'), 'utf8')
+		expect(findStudyHostedMarkers(rawCorpusText)).toEqual([])
+		const corpus = readExtractionCorpusBundle(EXTRACTION_STUDY_DIRECTORY)
+		verifyExtractionCorpusInvariants(corpus)
+	})
+
+	it('round-trips deterministic think completions cleanly through Qwen35Format without duplicate tags', () => {
+		const corpus = readExtractionCorpusBundle(EXTRACTION_STUDY_DIRECTORY)
+		const samples: readonly ExtractionCase[] = [
+			...corpus.trainRows.filter((entry) => !entry.isAbstain).slice(0, 2),
+			...corpus.trainRows.filter((entry) => entry.isAbstain).slice(0, 2),
+			...corpus.unseenRows.filter((entry) => !entry.isAbstain).slice(0, 2),
+			...corpus.unseenRows.filter((entry) => entry.isAbstain).slice(0, 2),
+		]
+		expect(samples).toHaveLength(8)
+		for (const sample of samples) {
+			assertThinkRoundTripCase(sample)
+		}
+	})
+
+	it('rejects 10/10 ungrounded numerics and 10/10 non-null abstains while admitting 10/10 valid records', async () => {
+		const corpus = readExtractionCorpusBundle(EXTRACTION_STUDY_DIRECTORY)
+		const controls = await executeExtractionEvidenceControls([
+			...corpus.seenRows,
+			...corpus.unseenRows,
+		])
+		expect(controls.ungroundedTestedCount).toBe(10)
+		expect(controls.ungroundedRejectedCount).toBe(10)
+		expect(controls.nonNullAbstainTestedCount).toBe(10)
+		expect(controls.nonNullAbstainRejectedCount).toBe(10)
+		expect(controls.validTestedCount).toBe(10)
+		expect(controls.validAdmittedCount).toBe(10)
+	})
+
+	it('re-derives every metric across all 8 conditions and confirms zero admitted abstain non-null faults', () => {
+		const rawResultsText = readFileSync(join(EXTRACTION_STUDY_DIRECTORY, 'results.json'), 'utf8')
+		expect(findStudyHostedMarkers(rawResultsText)).toEqual([])
+		const corpus = readExtractionCorpusBundle(EXTRACTION_STUDY_DIRECTORY)
+		const report = readExtractionStudyReport(EXTRACTION_STUDY_DIRECTORY)
+		verifyExtractionReportMetrics(corpus, report)
+	})
+})

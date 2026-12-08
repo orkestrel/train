@@ -1,13 +1,14 @@
 import type { ContractInterface } from '@orkestrel/contract'
 import type { Subject } from '@orkestrel/reason'
 import type {
-	PipelineArtifactDigests,
-	PipelineCueMode,
-	PipelineDomainMeta,
-	PipelineEvalDomain,
-	PipelineExtractionRecord,
-	PipelineTrainDomain,
-	PipelineUnseenDomain,
+	ExtractionArtifactDigestRecord,
+	ExtractionConditionName,
+	ExtractionCueKind,
+	ExtractionDomain,
+	ExtractionDomainSpec,
+	ExtractionHoldoutDomain,
+	ExtractionRecord,
+	ExtractionTrainDomain,
 } from './types.ts'
 import {
 	booleanShape,
@@ -18,24 +19,34 @@ import {
 	objectShape,
 } from '@orkestrel/contract'
 
-/** Identifies the `v2` cue-stress and think-trace revision of `studies/pipeline/`. */
-export const PIPELINE_STUDY_VERSION = 2
+/** Identifies the second revision (`v2`) of the extraction study. */
+export const EXTRACTION_STUDY_VERSION = 2
 
-/** Lists seen training domains for `studies/pipeline/`. */
-export const PIPELINE_TRAIN_DOMAINS: readonly PipelineTrainDomain[] = Object.freeze([
+/** Names the `globalThis` bridge key for WebGPU browser execution. */
+export const EXTRACTION_BRIDGE_KEY = 'extractionStudyBridge'
+
+/** Names the `globalThis` readiness flag for WebGPU browser execution. */
+export const EXTRACTION_BRIDGE_READY_KEY = 'extractionStudyBridgeReady'
+
+/** Serves the browser harness module from the study runner server. */
+export const EXTRACTION_BROWSER_HTML =
+	'<!doctype html><html><body><script type="module" src="/studies/extraction/browser.ts"></script></body></html>'
+
+/** Lists seen training domains for the extraction study. */
+export const EXTRACTION_TRAIN_DOMAINS: readonly ExtractionTrainDomain[] = Object.freeze([
 	'berth',
 	'loan',
 	'lease',
 ])
 
-/** Lists zero-shot unseen holdout domains excluded from LoRA fine-tuning. */
-export const PIPELINE_UNSEEN_DOMAINS: readonly PipelineUnseenDomain[] = Object.freeze([
+/** Lists zero-shot holdout domains excluded from fine-tuning. */
+export const EXTRACTION_HOLDOUT_DOMAINS: readonly ExtractionHoldoutDomain[] = Object.freeze([
 	'shipment',
 	'permit',
 ])
 
 /** Lists all five domains evaluated across seen and unseen slices. */
-export const PIPELINE_EVAL_DOMAINS: readonly PipelineEvalDomain[] = Object.freeze([
+export const EXTRACTION_DOMAINS: readonly ExtractionDomain[] = Object.freeze([
 	'berth',
 	'loan',
 	'lease',
@@ -43,15 +54,40 @@ export const PIPELINE_EVAL_DOMAINS: readonly PipelineEvalDomain[] = Object.freez
 	'permit',
 ])
 
-/** Lists the three cue strata (`explicit`, `cue-free`, `adversarial-cue`). */
-export const PIPELINE_CUE_MODES: readonly PipelineCueMode[] = Object.freeze([
+/** Lists the three phrasing regimes (`explicit`, `implicit`, `decoy`). */
+export const EXTRACTION_CUES: readonly ExtractionCueKind[] = Object.freeze([
 	'explicit',
-	'cue-free',
-	'adversarial-cue',
+	'implicit',
+	'decoy',
 ])
 
-/** Holds metadata, labels, units, and conclusion keys for all five domains. */
-export const PIPELINE_DOMAIN_META: Readonly<Record<PipelineEvalDomain, PipelineDomainMeta>> =
+/** Lists all eight extraction and escalation condition keys in canonical order. */
+export const EXTRACTION_CONDITION_NAMES: readonly ExtractionConditionName[] = Object.freeze([
+	'baseDirect',
+	'baseThink',
+	'explicitAdapter',
+	'directAdapter',
+	'thinkAdapter',
+	'shuffledThink',
+	'directThenThink',
+	'baseThenThink',
+])
+
+/** Maps each extraction condition key to its human-readable display label. */
+export const EXTRACTION_CONDITION_LABELS: Readonly<Record<ExtractionConditionName, string>> =
+	Object.freeze({
+		baseDirect: 'Base (direct)',
+		baseThink: 'Base (think)',
+		explicitAdapter: 'Explicit-cue adapter',
+		directAdapter: 'Direct adapter',
+		thinkAdapter: 'Think adapter',
+		shuffledThink: 'Shuffled control (think)',
+		directThenThink: 'Direct, then think',
+		baseThenThink: 'Base, then think',
+	})
+
+/** Holds domain metadata, slot units, and conclusion keys across all five domains. */
+export const EXTRACTION_DOMAIN_SPECS: Readonly<Record<ExtractionDomain, ExtractionDomainSpec>> =
 	Object.freeze({
 		berth: Object.freeze({
 			domain: 'berth',
@@ -65,7 +101,7 @@ export const PIPELINE_DOMAIN_META: Readonly<Record<PipelineEvalDomain, PipelineD
 				label: 'Cargo class',
 				values: Object.freeze(['general', 'bulk', 'hazard']),
 			}),
-			boolField: Object.freeze({
+			booleanField: Object.freeze({
 				field: 'pilot',
 				label: 'Harbor pilot',
 				stems: Object.freeze(['pilot']),
@@ -83,7 +119,7 @@ export const PIPELINE_DOMAIN_META: Readonly<Record<PipelineEvalDomain, PipelineD
 				years: 'Operating years',
 			}),
 			numericUnits: Object.freeze({ score: 'points', ratio: 'percent', years: 'years' }),
-			boolField: Object.freeze({
+			booleanField: Object.freeze({
 				field: 'collateral',
 				label: 'Verified collateral',
 				stems: Object.freeze(['collateral', 'security']),
@@ -101,7 +137,7 @@ export const PIPELINE_DOMAIN_META: Readonly<Record<PipelineEvalDomain, PipelineD
 				term: 'Lease term',
 			}),
 			numericUnits: Object.freeze({ income: 'USD', deposit: 'USD', term: 'months' }),
-			boolField: Object.freeze({
+			booleanField: Object.freeze({
 				field: 'insured',
 				label: 'Liability coverage',
 				stems: Object.freeze(['insur', 'coverage', 'liability']),
@@ -123,7 +159,7 @@ export const PIPELINE_DOMAIN_META: Readonly<Record<PipelineEvalDomain, PipelineD
 				label: 'Destination zone',
 				values: Object.freeze(['domestic', 'regional', 'restricted']),
 			}),
-			boolField: Object.freeze({
+			booleanField: Object.freeze({
 				field: 'seal',
 				label: 'Tamper seal',
 				stems: Object.freeze(['seal']),
@@ -146,7 +182,7 @@ export const PIPELINE_DOMAIN_META: Readonly<Record<PipelineEvalDomain, PipelineD
 				label: 'Zoning district',
 				values: Object.freeze(['industrial', 'commercial', 'historic']),
 			}),
-			boolField: Object.freeze({
+			booleanField: Object.freeze({
 				field: 'bonded',
 				label: 'Contractor bond',
 				stems: Object.freeze(['bond']),
@@ -156,8 +192,8 @@ export const PIPELINE_DOMAIN_META: Readonly<Record<PipelineEvalDomain, PipelineD
 	})
 
 /** Holds typed ground-truth subject contracts for `@orkestrel/reason` evaluation. */
-export const PIPELINE_SUBJECT_CONTRACTS: Readonly<
-	Record<PipelineEvalDomain, ContractInterface<Subject>>
+export const EXTRACTION_SUBJECT_CONTRACTS: Readonly<
+	Record<ExtractionDomain, ContractInterface<Subject>>
 > = Object.freeze({
 	berth: createContract(
 		objectShape({
@@ -202,9 +238,9 @@ export const PIPELINE_SUBJECT_CONTRACTS: Readonly<
 	),
 })
 
-/** Holds nullable extraction JSON contracts passed to `SchemaMask.force` and `createAgent`. */
-export const PIPELINE_EXTRACTION_CONTRACTS: Readonly<
-	Record<PipelineEvalDomain, ContractInterface<PipelineExtractionRecord>>
+/** Holds nullable JSON contracts passed to `SchemaMask.force` and `createAgent`. */
+export const EXTRACTION_CONTRACTS: Readonly<
+	Record<ExtractionDomain, ContractInterface<ExtractionRecord>>
 > = Object.freeze({
 	berth: createContract(
 		objectShape({
@@ -254,8 +290,8 @@ export const PIPELINE_EXTRACTION_CONTRACTS: Readonly<
 	),
 })
 
-/** Holds compact schema prompt hints aligned with `PIPELINE_EXTRACTION_CONTRACTS`. */
-export const PIPELINE_DOMAIN_SCHEMA_HINTS: Readonly<Record<PipelineEvalDomain, string>> =
+/** Holds compact schema prompt hints aligned with `EXTRACTION_CONTRACTS`. */
+export const EXTRACTION_DOMAIN_SCHEMA_HINTS: Readonly<Record<ExtractionDomain, string>> =
 	Object.freeze({
 		berth:
 			'{"abstain":boolean,"draft":number|null,"length":number|null,"cargo":"general"|"bulk"|"hazard","pilot":boolean}',
@@ -269,91 +305,100 @@ export const PIPELINE_DOMAIN_SCHEMA_HINTS: Readonly<Record<PipelineEvalDomain, s
 	})
 
 /** Matches decimal and comma-grouped numeric literals when `scanNumbers` leaves units attached. */
-export const PIPELINE_NUMBER_LITERAL_REGEX =
+export const EXTRACTION_NUMBER_LITERAL_PATTERN =
 	/(?<![A-Za-z0-9.])[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/gu
 
 /** Matches explicit negation indicators in boolean clauses. */
-export const PIPELINE_NEGATION_CUE_REGEX =
+export const EXTRACTION_NEGATION_CUE_PATTERN =
 	/\b(?:no|not|without|none|absent|missing|lacks?|lacking|unverified|uninsured|unbonded|unsealed|broken|false|failed|invalid|lacked|never|neither)\b/iu
 
 /** Matches positive confirmation indicators in boolean clauses. */
-export const PIPELINE_POSITIVE_BOOL_CONFIRM_REGEX =
+export const EXTRACTION_POSITIVE_CONFIRM_PATTERN =
 	/\b(?:yes|true|confirmed|active|verified|present|aboard|intact|sealed|insured|bonded|on\s+bridge)\b/iu
 
 /** Matches explicit supersession cues while excluding bare `"draft"` and `"was"`. */
-export const PIPELINE_SUPERSEDE_CUE_REGEX =
+export const EXTRACTION_SUPERSEDE_CUE_PATTERN =
 	/\b(?:old|older|prior|previous|previously|earlier|outdated|superseded|supersedes|replaces|replaced|replacing|overwrites|overwrote|overwritten|stale|corrected|revised|updated|instead|discard|discarded|ignore|ignored|disregard|forget|rather|formerly|dropped|preliminary\s+draft|rough\s+draft|mistake|void|voided|former|amended)\b/iu
 
-/** Matches explicit conflict/uncertainty warning vocabulary. */
-export const PIPELINE_CONFLICT_CUE_REGEX =
+/** Matches explicit conflict or uncertainty vocabulary. */
+export const EXTRACTION_CONFLICT_CUE_PATTERN =
 	/\b(?:conflict|conflicting|conflicts|disagree|disagrees|disagreement|contradict|contradicts|contradictory|unreconciled|unresolved|unclear|mismatch|discrepancy|either|versus|vs\.?|both|differ|differs|differing|inconsistent|dispute|disputed|ambiguous)\b/iu
 
-/** Matches benign resolution/currency indicators permitted on cue-free normal passages. */
-export const PIPELINE_RESOLUTION_CUE_REGEX =
+/** Matches benign currency or resolution indicators permitted on resolved passages. */
+export const EXTRACTION_RESOLUTION_CUE_PATTERN =
 	/\b(?:signed|final|confirmed|current|today|official|now|updated|latest|verified|approved|active|settled|effective|established|accepted|actual|earlier|prior|previous|old|older|superseded|replaced|replaces|discarded|discard|overridden|override|obsolete|corrected|revised|amended|instead)\b/iu
 
-/** Matches active superseding verbs excluded from adversarial-cue abstain items. */
-export const PIPELINE_SUPERSEDING_VERB_REGEX =
+/** Matches active superseding verbs excluded from decoy abstain passages. */
+export const EXTRACTION_SUPERSEDING_VERB_PATTERN =
 	/\b(?:replaces|replace|replaced|replacing|supersedes|supersede|superseded|superseding|discard|discarded|void|voided|ignore|ignored|outdated|corrected|amended|dropped|stale|obsolete|overwrites|overwrote|overwritten)\b/iu
 
-/** Matches neutral record/document labels in adversarial-cue abstain passages. */
-export const PIPELINE_DOCUMENT_LABEL_REGEX =
+/** Matches neutral record labels expected in decoy abstain passages. */
+export const EXTRACTION_DOCUMENT_LABEL_PATTERN =
 	/\b(?:log|manifest|report|memo|file|sheet|record|records|notice|cable|bulletin|entry|entries|inspection|dispatch|ledger|form|meter|sensor|slip|ticket|roster|statement|summary)\b/iu
 
-/** Sets the bounded `SpanMask` `<think>` ceiling (`128` tokens) used across escalation evaluation. */
-export const PIPELINE_THINK_LIMIT = 128
+/** Sets the bounded `SpanMask` `<think>` ceiling (`128` tokens). */
+export const EXTRACTION_THINK_LIMIT = 128
 
 /** Sets the direct extraction generation limit (`96` tokens). */
-export const PIPELINE_TIER1_GEN_LIMIT = 96
+export const EXTRACTION_DIRECT_LIMIT = 96
 
 /** Sets the think-bounded escalation generation limit (`320` tokens = `128` think + JSON headroom). */
-export const PIPELINE_TIER2_GEN_LIMIT = 320
+export const EXTRACTION_THINK_TOTAL_LIMIT = 320
 
-/** Sets the pre-registered sealed verification thresholds for the cue-stress and think-trace run. */
-export const PIPELINE_SEALED_BARS: Readonly<Record<string, number | boolean>> = Object.freeze({
-	provenanceAllValid: true,
-	hostedMarkerCountMax: 0,
-	trainEvalExactOverlapMax: 0,
-	trainEval13GramOverlapMax: 0,
-	trainEval8GramOverlapMax: 0,
-	cueFreeAbstainConflictCueMax: 0,
-	advNormalConflictCueRateMin: 1,
-	deterministicStructuredExactMin: 1,
-	deterministicProseFalseCommitMax: 0,
-	groundingControlRejectMin: 1,
-	thinkLoraAdmittedMin: 0.9,
-	thinkLoraTruncatedMax: 0,
-	thinkLoraNaturalCloseRateMin: 0.9,
-	thinkLoraBeatBaseThinkSeenMin: 0.2,
-	thinkLoraBeatBaseThinkUnseenMin: 0.15,
-	thinkLoraBeatShuffledSeenMin: 0.35,
-	thinkLoraCueFreeSeenMin: 0.8,
-	thinkLoraCueFreeUnseenMin: 0.75,
-	thinkLoraAdvNormalFalseAbstainMax: 0.15,
-	loraMaxBytes: 16 * 1024 * 1024,
-})
+/** Sets the pre-registered thresholds for the cue-stress and think-trace run. */
+export const EXTRACTION_SEALED_THRESHOLDS: Readonly<Record<string, number | boolean>> =
+	Object.freeze({
+		provenanceAllValid: true,
+		hostedMarkerCountMax: 0,
+		trainOverlapExactMax: 0,
+		trainOverlapThirteenWordMax: 0,
+		trainOverlapEightWordMax: 0,
+		implicitAbstainConflictCueMax: 0,
+		decoyNormalConflictCueRateMin: 1,
+		symbolicStructuredExactMin: 1,
+		symbolicProseFalseCommitMax: 0,
+		evidenceControlRejectMin: 1,
+		thinkAdapterAdmittedMin: 0.9,
+		thinkAdapterTruncatedMax: 0,
+		thinkAdapterNaturalCloseRateMin: 0.9,
+		thinkAdapterBeatBaseThinkSeenMin: 0.2,
+		thinkAdapterBeatBaseThinkUnseenMin: 0.15,
+		thinkAdapterBeatShuffledSeenMin: 0.35,
+		thinkAdapterImplicitSeenMin: 0.8,
+		thinkAdapterImplicitUnseenMin: 0.75,
+		thinkAdapterDecoyNormalFalseAbstainMax: 0.15,
+		adapterMaxBytes: 16 * 1024 * 1024,
+	})
 
-/** Records verified byte sizes and SHA-256 digests for base, LoRA adapters, and raw archives. */
-export const PIPELINE_SEALED_ARTIFACTS: PipelineArtifactDigests = Object.freeze({
-	qwenBaseBytes: 811_843_520,
-	qwenBaseSha256: '889ea3b9143cdc32146c7d530ce5f3d452ec18069086f6f4167ce9ae72a9691f',
+/** Records verified byte sizes and SHA-256 digests for base model, adapters, and raw archives. */
+export const EXTRACTION_SEALED_ARTIFACTS: ExtractionArtifactDigestRecord = Object.freeze({
+	baseBytes: 811_843_520,
+	baseDigest: '889ea3b9143cdc32146c7d530ce5f3d452ec18069086f6f4167ce9ae72a9691f',
 	rawCorpusBytes: 469_075,
-	rawCorpusSha256: '7c41bd2f8867abe60335ba5c784c0696652c6c41e5e20c290e5fa5fdc7cd8058',
+	rawCorpusDigest: '7c41bd2f8867abe60335ba5c784c0696652c6c41e5e20c290e5fa5fdc7cd8058',
 	rawReportBytes: 1_239_205,
-	rawReportSha256: '2a4761f0202054c9b7a99af2ff60816241c9dd51807ffe9bf33bf90bb98c8a2e',
-	directLoraBytes: 11_315_904,
-	directLoraSha256: '0b241f0fdf592ce9e749f3e10c18d4c84268f068fdb0b1bc4a2d128204283a4e',
-	thinkLoraBytes: 11_315_904,
-	thinkLoraSha256: 'f7ef318d4612968ea8d3fe4518b41ea8889ff34cbc92dd039abbf78c98ea82a4',
-	shuffledThinkLoraBytes: 11_315_904,
-	shuffledThinkLoraSha256: '6994881d4edeb492a874c2f1ad61268242f52fc5df3263e3a20d7cf6807f8737',
-	explicitOnlyLoraBytes: 11_315_904,
-	explicitOnlyLoraSha256: 'f596e430cef08de751d31668691b1e72b9caef27a59872bc665d586138b0b2bc',
+	rawReportDigest: '2a4761f0202054c9b7a99af2ff60816241c9dd51807ffe9bf33bf90bb98c8a2e',
+	directBytes: 11_315_904,
+	directDigest: '0b241f0fdf592ce9e749f3e10c18d4c84268f068fdb0b1bc4a2d128204283a4e',
+	thinkBytes: 11_315_904,
+	thinkDigest: 'f7ef318d4612968ea8d3fe4518b41ea8889ff34cbc92dd039abbf78c98ea82a4',
+	shuffledThinkBytes: 11_315_904,
+	shuffledThinkDigest: '6994881d4edeb492a874c2f1ad61268242f52fc5df3263e3a20d7cf6807f8737',
+	explicitBytes: 11_315_904,
+	explicitDigest: 'f596e430cef08de751d31668691b1e72b9caef27a59872bc665d586138b0b2bc',
 })
 
-/** Names split-disjoint 5-word benign adversarial phrases injected into `adversarial-cue` normal passages. */
-export const PIPELINE_ADV_NORM_PHRASES: Readonly<
-	Record<'train' | 'eval-seen' | 'eval-unseen', readonly string[]>
+/** Records the four independent falsification caveats preserved alongside the GO verdict. */
+export const EXTRACTION_AUDIT_CAVEATS: readonly string[] = Object.freeze([
+	'Direct adapter outperformed think adapter on overall accuracy (seen 0.9815 compared with 0.9537; unseen 0.9861 compared with 0.9722); escalation from direct to think improved 0 of 180 items and regressed 2 items.',
+	'Both seen (N=108) and unseen (N=72) evaluation splits and decoy abstains still exhibit lexical asymmetry against resolution cues that future v3 corpora must balance.',
+	'Grounding checks inspect finite numeric literals rather than verifying booleans or enumerated strings against the passage.',
+	'Single-step browser LoRA timing telemetry was omitted (null) while per-run training duration is recorded (338,626ms to 424,724ms), and the think escalation harness wraps createSpanMask instead of the deferred InferProvider think option.',
+])
+
+/** Lists split-disjoint five-word benign phrases injected into `decoy` normal passages. */
+export const EXTRACTION_DECOY_NORMAL_PHRASES: Readonly<
+	Record<'train' | 'seen' | 'unseen', readonly string[]>
 > = Object.freeze({
 	train: Object.freeze([
 		'both desk and field verified',
@@ -365,7 +410,7 @@ export const PIPELINE_ADV_NORM_PHRASES: Readonly<
 		'both entry and tally confirmed',
 		'both roster and ticket checked',
 	]),
-	'eval-seen': Object.freeze([
+	seen: Object.freeze([
 		'both inspector and clerk approved',
 		'both manifest and bulletin synced',
 		'both schedule and notice aligned',
@@ -373,7 +418,7 @@ export const PIPELINE_ADV_NORM_PHRASES: Readonly<
 		'both slip and ledger validated',
 		'both sheet and briefing finalized',
 	]),
-	'eval-unseen': Object.freeze([
+	unseen: Object.freeze([
 		'both dispatch and harbor certified',
 		'both terminal and customs endorsed',
 		'both checkpoint and control passed',

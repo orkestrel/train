@@ -47,7 +47,7 @@ escaped `\{{` always emits a literal `{{`, regardless of policy.
 | `TemplateFillValues`       | type      | `Readonly<Record<string, unknown>>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Represents the values a `TemplateInterface#fill` / `#validate` call resolves placeholders against.                                                                                                                                 |
 | `TemplateManagerEventMap`  | type      | `{ readonly register: readonly [template: TemplateInterface]; readonly remove: readonly [template: TemplateInterface]; readonly clear: readonly []; }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Declares the push observation surface of a `TemplateManagerInterface` — an id-keyed registry, so `register` / `remove` are the events (never ordered-list `append`/`prepend`).                                                     |
 | `TemplateErrorCode`        | type      | `'MISSING' \| 'NOTFOUND' \| 'INVALID' \| 'CONFLICT' \| 'FORMAT' \| 'EVALUATION' \| 'RAISE'`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Names the coded misuse and failure conditions thrown as a `TemplateError`.                                                                                                                                                         |
-| `TemplatePlaceholder`      | interface | `{ name, path?, required?, fallback?, description? }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Represents one placeholder a `TemplateDefinition`'s `content` declares — its lookup name, an optional field path into the values record, whether it is required, and a literal fallback.                                           |
+| `TemplatePlaceholder`      | interface | `{ name, path?, required?, fallback?, description? }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Represents one placeholder a `TemplateDefinition`'s `content` declares — its lookup name, an optional field path into the values record, whether it is required, and a pure JSON-serializable literal fallback.                    |
 | `TemplateDefinition`       | interface | `{ id, name, content, placeholders, summary?, description?, category?, tags? }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Represents a named, versionable template record — pure data, no behavior.                                                                                                                                                          |
 | `TemplateFillOptions`      | interface | `{ missing?, locale? }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Carries the per-call options for `TemplateInterface#fill` / `TemplateManagerInterface#fill`.                                                                                                                                       |
 | `TemplateFillContext`      | interface | `{ placeholders? }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Carries the full option bag `fillTemplate` takes — the per-call `TemplateFillOptions` plus the declared placeholders tokens resolve against.                                                                                       |
@@ -177,26 +177,30 @@ try {
 Class-free, cycle-safe, depth-capped type guards over the template AST, spans,
 targets, expressions, namespaces, and error codes.
 
-| Name                   | Kind     | Signature                                                                                      | Summary                                                                                                |
-| ---------------------- | -------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `isTemplateErrorCode`  | function | `(value: unknown) => value is TemplateErrorCode`                                               | Checks whether an unknown value is a declared `TemplateErrorCode`.                                     |
-| `isTemplateSpan`       | function | `(value: unknown) => value is TemplateSpan`                                                    | Checks whether an unknown value is a valid half-open `TemplateSpan`.                                   |
-| `isTemplateComparison` | function | `(value: unknown) => value is TemplateComparison`                                              | Checks whether a string token is one of the single-token `TemplateComparison` operators.               |
-| `isTemplateNamespace`  | function | `(value: unknown) => value is TemplateNamespace`                                               | Checks whether an unknown value is a runtime `TemplateNamespace` container.                            |
-| `isTemplateTarget`     | function | `(value: unknown) => value is TemplateTarget`                                                  | Checks whether an unknown value is a valid `TemplateTarget` (`local` or `attribute`).                  |
-| `isTemplateExpression` | function | `(value: unknown, depth?: number, ancestors?: WeakSet<object>) => value is TemplateExpression` | Checks whether an unknown value is a valid `TemplateExpression` within `MAX_DEPTH` and free of cycles. |
-| `isTemplateNode`       | function | `(value: unknown, depth?: number, ancestors?: WeakSet<object>) => value is TemplateNode`       | Checks whether an unknown value is a valid `TemplateNode` within `MAX_DEPTH` and free of cycles.       |
-| `isTemplateDocument`   | function | `(value: unknown) => value is TemplateDocument`                                                | Checks whether an unknown value is a structurally valid root `TemplateDocument`.                       |
+| Name                    | Kind     | Signature                                                                                      | Summary                                                                                                |
+| ----------------------- | -------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `isTemplateErrorCode`   | function | `(value: unknown) => value is TemplateErrorCode`                                               | Checks whether an unknown value is a declared `TemplateErrorCode`.                                     |
+| `isTemplateSpan`        | function | `(value: unknown) => value is TemplateSpan`                                                    | Checks whether an unknown value is a valid half-open `TemplateSpan`.                                   |
+| `isTemplateComparison`  | function | `(value: unknown) => value is TemplateComparison`                                              | Checks whether a string token is one of the single-token `TemplateComparison` operators.               |
+| `isTemplateNamespace`   | function | `(value: unknown) => value is TemplateNamespace`                                               | Checks whether an unknown value is a runtime `TemplateNamespace` container.                            |
+| `isTemplateTarget`      | function | `(value: unknown) => value is TemplateTarget`                                                  | Checks whether an unknown value is a valid `TemplateTarget` (`local` or `attribute`).                  |
+| `isTemplateExpression`  | function | `(value: unknown, depth?: number, ancestors?: WeakSet<object>) => value is TemplateExpression` | Checks whether an unknown value is a valid `TemplateExpression` within `MAX_DEPTH` and free of cycles. |
+| `isTemplateNode`        | function | `(value: unknown, depth?: number, ancestors?: WeakSet<object>) => value is TemplateNode`       | Checks whether an unknown value is a valid `TemplateNode` within `MAX_DEPTH` and free of cycles.       |
+| `isTemplateDocument`    | function | `(value: unknown) => value is TemplateDocument`                                                | Checks whether an unknown value is a structurally valid root `TemplateDocument`.                       |
+| `isTemplatePlaceholder` | const    | `Guard<TemplatePlaceholder>`                                                                   | Checks whether an unknown value is a valid `TemplatePlaceholder` record.                               |
+| `isTemplateDefinition`  | const    | `Guard<TemplateDefinition>`                                                                    | Checks whether an unknown value is a valid `TemplateDefinition` record.                                |
 
 ```ts
 import {
 	compileTemplate,
 	isTemplateComparison,
+	isTemplateDefinition,
 	isTemplateDocument,
 	isTemplateErrorCode,
 	isTemplateExpression,
 	isTemplateNamespace,
 	isTemplateNode,
+	isTemplatePlaceholder,
 	isTemplateSpan,
 	isTemplateTarget,
 } from '@orkestrel/template'
@@ -210,6 +214,13 @@ isTemplateNamespace({ namespace: true, values: new Map() }) // true
 isTemplateSpan({ start: 0, end: 2 }) // true
 isTemplateComparison('==') // true
 isTemplateErrorCode('FORMAT') // true
+isTemplatePlaceholder({ name: 'name' }) // true
+isTemplateDefinition({
+	id: 'greeting',
+	name: 'greeting',
+	content: 'Hi {{name}}',
+	placeholders: [{ name: 'name' }],
+}) // true
 ```
 
 ### Helpers
@@ -598,25 +609,51 @@ AST node and emits `TextRun` text verbatim in `renderMarkdown`, callers
 targeting a third-party raw-HTML Markdown renderer must use `templateToHTML` or
 sanitize at that HTML boundary.
 
-| Name                   | Kind     | Signature                                                                                                                  | Summary                                                                                                                                                                   |
-| ---------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `placeholderShape`     | function | `(placeholders: readonly TemplatePlaceholder[]) => ContractShape`                                                          | Builds the `@orkestrel/contract` object shape describing a template's declared placeholders.                                                                              |
-| `sanitizeTemplateHTML` | function | `(node: HTMLNode, options?: HTMLSanitizeOptions) => HTMLDocument`                                                          | Normalizes an `@orkestrel/html` node into a document and enforces `@orkestrel/html`'s unlowerable sanitize floor, failing closed to an empty document on off-shape input. |
-| `templateToHTML`       | function | `(source: TemplateDocument \| string, values?: TemplateFillValues, options?: TemplateHTMLOptions) => HTMLDocument`         | Projects a compiled template document or Jinja source into a sanitized `HTMLDocument`.                                                                                    |
-| `templateToMarkdown`   | function | `(source: TemplateDocument \| string, values?: TemplateFillValues, options?: TemplateEvaluateOptions) => MarkdownDocument` | Projects a compiled template document or Jinja source into a canonical `MarkdownDocument`.                                                                                |
+| Name                       | Kind     | Signature                                                                                                                  | Summary                                                                                                                                                                   |
+| -------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `templatePlaceholderShape` | const    | `ContractShape`                                                                                                            | Shapes a `TemplatePlaceholder` record in lockstep with `isTemplatePlaceholder`.                                                                                           |
+| `templateDefinitionShape`  | const    | `ContractShape`                                                                                                            | Shapes a `TemplateDefinition` record in lockstep with `isTemplateDefinition`.                                                                                             |
+| `placeholderShape`         | function | `(placeholders: readonly TemplatePlaceholder[]) => ContractShape`                                                          | Builds the `@orkestrel/contract` object shape describing a template's declared placeholders.                                                                              |
+| `sanitizeTemplateHTML`     | function | `(node: HTMLNode, options?: HTMLSanitizeOptions) => HTMLDocument`                                                          | Normalizes an `@orkestrel/html` node into a document and enforces `@orkestrel/html`'s unlowerable sanitize floor, failing closed to an empty document on off-shape input. |
+| `templateToHTML`           | function | `(source: TemplateDocument \| string, values?: TemplateFillValues, options?: TemplateHTMLOptions) => HTMLDocument`         | Projects a compiled template document or Jinja source into a sanitized `HTMLDocument`.                                                                                    |
+| `templateToMarkdown`       | function | `(source: TemplateDocument \| string, values?: TemplateFillValues, options?: TemplateEvaluateOptions) => MarkdownDocument` | Projects a compiled template document or Jinja source into a canonical `MarkdownDocument`.                                                                                |
 
 ```ts
 import {
 	placeholderShape,
 	sanitizeTemplateHTML,
+	templateDefinitionShape,
+	templatePlaceholderShape,
 	templateToHTML,
 	templateToMarkdown,
 } from '@orkestrel/template'
 
+templatePlaceholderShape // ContractShape for TemplatePlaceholder
+templateDefinitionShape // ContractShape for TemplateDefinition
 placeholderShape([{ name: 'city' }]) // an object ContractShape with a `city` string field
 templateToHTML('Hi {{ name }}', { name: '<b>Ada</b>' }) // HTMLDocument with escaped TextNode
 templateToMarkdown('# {{ title }}', { title: 'Report' }) // MarkdownDocument
 sanitizeTemplateHTML(templateToHTML('Hi', {})) // sanitized HTMLDocument
+```
+
+### Contracts
+
+Compiled `@orkestrel/contract` bundles pairing runtime guards, coercing parsers,
+JSON Schemas, and seeded generators.
+
+| Name                         | Kind  | Signature                    | Summary                                                                                                                      |
+| ---------------------------- | ----- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `templateDefinitionContract` | const | `ContractInterface<unknown>` | Compiles `templateDefinitionShape` into a `ContractInterface` — a guard, coercing parser, JSON Schema, and seeded generator. |
+
+```ts
+import { templateDefinitionContract } from '@orkestrel/template'
+
+templateDefinitionContract.is({
+	id: 'greeting',
+	name: 'greeting',
+	content: 'Hi {{name}}',
+	placeholders: [{ name: 'name' }],
+}) // true
 ```
 
 ### Factories
@@ -809,7 +846,10 @@ tree.render() // 'Hi {{ name }}!'
   working instances backed by real `Template` / `TemplateManager` / `TemplateTree`.
 - [`tests/src/core/validators.test.ts`](../tests/src/core/validators.test.ts) —
   class-free, cycle-safe, depth-capped AST, span, expression, target, namespace,
-  and error-code guards.
+  error-code, `isTemplatePlaceholder`, and `isTemplateDefinition` guards.
+- [`tests/src/core/contracts.test.ts`](../tests/src/core/contracts.test.ts) —
+  `templateDefinitionContract` validation, parsing, 100-seed lockstep parity with
+  `isTemplateDefinition`, and `Template#definition` soundness.
 - [`tests/src/core/compilers.test.ts`](../tests/src/core/compilers.test.ts) —
   Jinja and plain-placeholder compilation, provenance spans, Qwen3.5 syntax
   constructs, and `FORMAT` refusals.

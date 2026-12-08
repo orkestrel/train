@@ -1605,7 +1605,7 @@ contracts, defaults, guards, and helpers, from [`types.ts`](../src/core/types.ts
 | `computePairedBootstrap`   | function  | `(baseline: readonly number[], candidate: readonly number[], options?: BootstrapOptions) => BootstrapResult`                                                  | Computes a cluster-aware paired bootstrap delta, percentile confidence interval, two-sided null probability, and seeded label-shuffle control.                                                                                                                                           |
 | `executeCheckedCorrection` | function  | `<TModel = unknown, TLabel = string, TRecipe = undefined>(options: CorrectionOptions<TModel, TLabel, TRecipe>) => Promise<CorrectionResult<TModel, TRecipe>>` | Executes multi-round checked self-correction, sampling and checking candidates, refitting from the pinned base, enforcing optional per-round label balance and real-anchor shares, sweeping optional ordered fallback recipes, and gating each round on keep-set flips and unseen score. |
 
-### Rewrite rules and preference optimization
+### Rewrite rules, preference optimization, and Wave `B2` closure
 
 The Phase `6` Wave 3A/3B contracts verify rewrite candidates deterministically (`scanRewriteRules` and
 `selectRewrite`), balance blind pairwise comparisons for judge head calibration (`buildPreferenceRows`
@@ -1622,7 +1622,13 @@ agreement, `0` flips, `vsShuffled` and `vsLengthBaseline` `p = 0.000999`) and st
 base and `14 / 16` base prompt matches, and `exact-stack` (`F* + simpo@1`) scored `0 / 240` negative
 flips against `F*`, `15 / 240` negative flips against `base`, `113 / 160` `permit`, `25 / 40`
 `shipmentVerdict`, `40 / 40` `shipmentReword`, `0 / 40` stack pair agreement, `item11Triggered: false`,
-and `state: "kept"`. From [`types.ts`](../src/core/types.ts),
+and `state: "kept"`. In Wave `B2` (`b8bf13b`), `TB-18b` settled item `11` on **two separate adapters**
+(`f-star.gguf` + `p-star.gguf`) and retired `preference-15/16/18/20` to `out` in `preference.md`,
+`studies/correction/results.json` reached `promotions = 1` (`sFinal` verdict `0.50 -> 1.0`, `permit`
+`+59 / -0`, `0 / 360` sealed `studies/holdout/` negative flips with `audit` `+190 / -0` and `freight`
+`+12 / -0`), and `studies/decisions/results.json` verified frozen-weight `calibrateHead`
+(`weightsPreserved = true`, `qwen35.permit` `0.6875 -> 0.8359` / ECE `0.3092 -> 0.0143`, `qwen35.audit`
+`0.50 -> 0.8071` / ECE `0.50 -> 0.1478`). From [`types.ts`](../src/core/types.ts),
 [`constants.ts`](../src/core/constants.ts), [`validators.ts`](../src/core/validators.ts), and
 [`helpers.ts`](../src/core/helpers.ts):
 

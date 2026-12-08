@@ -136,6 +136,7 @@ unit-testable in isolation.
 | `scanRecords`           | function | `(input: string, options?: ParseOptions) => RecordsResult`                                                                                              | Splits `input` into raw, un-mapped `RawRecord`s — the tokenizer phase beneath `parseCSV`.                                                                                                                                                     |
 | `deriveHeader`          | function | `(records: readonly RawRecord[], options: ResolvedParseOptions) => HeaderResult`                                                                        | Resolves a table's header from its raw records — disambiguates the first record's names when `options.header` is `true`, or generates positional names sized to the widest record otherwise.                                                  |
 | `buildRow`              | function | `(record: RawRecord, columns: readonly string[], options: ResolvedParseOptions) => RowResult`                                                           | Builds one `RawRecord` into one null-prototype `CSVRow`, padding or truncating to `columns.length` per `options.ragged`.                                                                                                                      |
+| `matchesCSV`            | function | `(text: string) => boolean`                                                                                                                             | Checks whether `text` looks like a valid, headered CSV document rather than prose, JSON, HTML, Markdown, or malformed delimited text.                                                                                                         |
 
 ### Inferers
 
@@ -515,7 +516,7 @@ isRowList({ columns: ['a'], rows: [{ a: 1 }] }) // false
   throws), column disambiguation, sanitization, cell serialization, the
   quoting policies, `isRowList` narrowing, `renderCSV` including its
   tab-delimiter dialect, and the tokenizer and table-builder leaves
-  (`advancePosition` through `buildRow`).
+  (`advancePosition` through `buildRow`) and `matchesCSV` heuristics.
 - [`tests/src/core/inferers.test.ts`](../tests/src/core/inferers.test.ts) —
   `inferColumnType` against the classic inference traps, `coerceInferred`
   dispatch per `ColumnType`, and `inferRows` copy-on-write.

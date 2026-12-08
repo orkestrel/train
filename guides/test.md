@@ -2131,11 +2131,14 @@ These hold across `src/core`, `src/browser`, `src/server`, and this guide.
     off the page. `isReachable` reads geometry, and adds connectedness, a visibility check that
     honours opacity, a non-zero box, the sequential focus order, `:disabled` and `aria-disabled`, and
     the `[inert]` ancestor. It adds one reading the element's own facts cannot carry: an open modal
-    dialog. A shown `[aria-modal="true"]` element that does not contain the subject refuses it,
-    because a pointer, a Tab, and a reader honouring that attribute all stop at the dialog while the
-    covered control stays connected, laid out, and focusable. The dialog is put through `isRendered`,
-    so a drawer parked at `visibility: hidden` excludes nothing, and containment follows the flat
-    tree, so the innermost dialog rules and a host it holds carries its shadow content with it.
+    dialog. An `[aria-modal="true"]` element blocks controls outside it only while it is both
+    `isRendered` and visible with non-zero opacity
+    (`checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })`), because a pointer, a Tab,
+    and a reader honouring that attribute all stop at an active dialog while the covered control
+    stays connected, laid out, and focusable. Checking both keeps a drawer parked at
+    `visibility: hidden` and a fading dialog at `opacity: 0` from excluding the page behind them,
+    and containment follows the flat tree, so the innermost dialog rules and a host it holds carries
+    its shadow content with it.
     Applying that inside the predicate is what keeps the resolver, the ambiguity count, the Tab
     trail, and every acting verb agreeing with the person in front of the dialog, and it is what
     takes away the name splitting a consumer writes to keep a covered control out of the count. A

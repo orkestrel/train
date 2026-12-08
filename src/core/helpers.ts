@@ -4752,7 +4752,10 @@ export function buildAdapterPEFT(
 		conversion.architecture,
 	)
 	if (conversion.architecture !== undefined) {
-		checkAdapterBinding(new Adapter(options), conversion.architecture)
+		checkAdapterBinding(
+			options instanceof Adapter ? options : new Adapter(options),
+			conversion.architecture,
+		)
 	}
 	const [firstPair] = options.pairs
 	if (firstPair === undefined) {

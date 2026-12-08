@@ -30,7 +30,11 @@ Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step
   excluded on anisotropic inputs per `math-physics-frontiers.md` `P7`), offering both standard `SwiGLU`
   GGUF export and a 6-scalar layerwise `Safe [3/2]` Padé rational activation (`>= 3`-seed equality bar on
   sharp numerical inequality strata) runnable on Node and Chromium WebGPU — keeping general 135M–1B+ LLM
-  pretraining from scratch out of scope.
+  pretraining from scratch out of scope. _(2026-12-08 Probe B killed `<10M` scratch models for the M3
+  zero-shot domain-free neuro-symbolic binder role — see `@orkestrel/infer`
+  `.orkestrel/infer/research/neurosymbolic.md` § 12 — while explicitly preserving `#15` for a future
+  revisit testing whether more training / matched compute or narrower task-scoped domains bring `<10M`
+  scratch models to practical utility under `P1`–`P7` guards.)_
 - **17.** **Large-base `4B–9B+` LISA disk/OPFS overlay spill & triggered full-FT/recipe-selector work** (post-v1):
   spill inactive layer weights to disk or Chromium OPFS during `4B–9B+` LISA fine-tuning (`@orkestrel/infer`'s
   `.orkestrel/infer/research/ssd-paging.md`, paired with closed item `13` / `@orkestrel/infer` item `21`; keep exact

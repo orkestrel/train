@@ -1486,8 +1486,7 @@ condition that brings its piece in, and where a `ROADMAP.md` item plans it, the 
 - **Qwen3.5 from a Hugging Face checkpoint (`ROADMAP.md` item 26, closed in `B3`).**
   `importBase`, `importShards`, and bounded-memory `streamBase` import Hugging Face Llama and
   Qwen3.5 (`qwen3_5` nested and `qwen3_5_text` flat) safetensors checkpoints directly into GGUF,
-  matching the live `Qwen/Qwen3.5-0.8B` reference geometry and forward logits; image generation waits
-  for item 19 (`Wave B4`).
+  matching the live `Qwen/Qwen3.5-0.8B` reference geometry and forward logits.
 - **Post-publish evaluations (`ROADMAP.md` item 25, closed in `0.0.6` / `0.0.7`).** `Wave 2A` (`eval-a`,
   `eval-b`, and `eval-c` in `@orkestrel/train@0.0.6`) and `Wave 3A`/`3B` (`train #7` in
   `@orkestrel/train@0.0.7`) scored Qwen3.5's decision head against SmolLM2's, formal-record

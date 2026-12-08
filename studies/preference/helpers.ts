@@ -394,10 +394,11 @@ export async function buildPreferenceStudyDataset(
 		}
 		const chosenText = renderRewriteCell(ctx.account, ctx.narrator, 'account:line')
 		const rejectedText = ctx.plainText
+		const canonicalPlainReasons = renderRewriteCell(ctx.account, ctx.narrator, 'account:reasons')
 
 		const values = buildAccountMultiplicityValues(
 			collectRewriteDecisiveChecks(ctx.account, ctx.narrator).map((check) => check.formatted),
-			ctx.reasonsText,
+			canonicalPlainReasons,
 		)
 		const cues = entry.conclusion === 'met' ? PREFERENCE_RULE_CUES_MET : PREFERENCE_RULE_CUES_UNMET
 		// `line` is the independent canonical expected summary; `source` stays the prompt instruction to block instruction parroting without blocking source facts.

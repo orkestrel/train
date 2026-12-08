@@ -82,9 +82,9 @@
 			"sha256": "d3bcf4ae43cea2237cff8099753ccd43eb31434ef51e26a26022dec777168f7e"
 		},
 		"permit.jsonl": {
-			"bytes": 476511,
+			"bytes": 477871,
 			"lines": 320,
-			"sha256": "d71e0196397d511a818f39be1d9118eae2ff22e7ea44ceb1595f0d3ccee7f4d3"
+			"sha256": "8ddb682facc8e286f13b1957347f0b01e6fa0fd2ed49725ddd5f798410952f6c"
 		},
 		"prompts.jsonl": {
 			"bytes": 5153,
@@ -92,5 +92,5 @@
 			"sha256": "2872efe21113b009b3481f0289d0c12243b1ea9ca456e8cbe10b21774aa9c9a4"
 		}
 	},
-	"digest": "a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3"
+	"digest": "12abf9d8b2f5325edfe22a5d25566143bb844750267ea94e7a0cc9d706563ccd"
 }

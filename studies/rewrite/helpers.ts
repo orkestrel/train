@@ -344,16 +344,15 @@ export function collectRewriteComparisonPool(
 }
 
 /**
- * Checks two clause-level properties missing from `@orkestrel/interpret@0.0.33`: (1) no field
- * label appears immediately linked to another field's rendered value, and (2) no decisive
- * comparison phrase states the opposite polarity of its checked outcome.
+ * Checks decisive membership comparison polarity (`any` and `none`) in clauses that
+ * `@orkestrel/interpret@0.0.37` `Narrator.verify` leaves outside its directional comparator check.
  *
  * @param text - Candidate or narrated text to inspect
  * @param account - Logical account carrying the decisive checks
  * @param narrator - Narrator supplying field labels and value renderings
  * @param subject - Subject record under evaluation
  * @param lexicon - Resolved narrator lexicon
- * @returns One fault identifier per violated clause binding or comparison phrase
+ * @returns One fault identifier per inverted membership comparison phrase
  *
  * @example
  * ```ts
@@ -368,39 +367,11 @@ export function checkRewriteClauses(
 	lexicon: Lexicon,
 ): readonly string[] {
 	const faults: string[] = []
-	const renderedEntries = Object.entries(subject).map(([field, raw]) => ({
-		field,
-		raw,
-		label: narrator.label(field),
-		rendered: narrator.value(field, raw),
-	}))
-	for (const entry of renderedEntries) {
-		const boolInverse =
-			typeof entry.raw === 'boolean' ? [narrator.value(entry.field, !entry.raw)] : []
-		const foreignValues = [
-			...new Set([
-				...renderedEntries
-					.filter((other) => other.field !== entry.field && other.rendered !== entry.rendered)
-					.map((other) => other.rendered),
-				...boolInverse.filter((val) => val !== entry.rendered),
-			]),
-		]
-		if (foreignValues.length === 0) continue
-		const pattern = new RegExp(
-			`(?<![\\w$])${escapeRegExp(entry.label)}(?::\\s*|\\s+(?:is recorded as|stands at|equals|is)\\s+)(${joinRewriteAlternation(foreignValues)})(?![\\w]|[.,]\\d)`,
-			'u',
-		)
-		const match = pattern.exec(text)
-		if (match?.[1] !== undefined) {
-			faults.push(`binding:${entry.field}=${match[1]}`)
-		}
-	}
-
 	const anchors = locateRewriteAnchors(text, subject, narrator)
 	const pool = collectRewriteComparisonPool(lexicon)
 	const checks = collectRewriteDecisiveChecks(account, narrator)
 	for (const check of checks) {
-		if (check.operator === 'equals' || check.operator === 'not') continue
+		if (check.operator !== 'any' && check.operator !== 'none') continue
 		if (check.state !== 'met' && check.state !== 'unmet') continue
 		const phrases = pool[check.operator]
 		const wrong = check.state === 'met' ? phrases.fails : phrases.holds
@@ -426,8 +397,7 @@ export function checkRewriteClauses(
 }
 
 /**
- * Verifies one text using raw `Narrator.verify` plus deterministic clause binding and comparison
- * polarity checks.
+ * Verifies one text using native `Narrator.verify` plus membership comparison polarity checks.
  *
  * @param text - Text to verify
  * @param definition - Logical definition
@@ -1579,7 +1549,8 @@ export function runRewriteCleanCalibration(corpus: readonly RewriteCorpusEntry[]
 
 /**
  * Runs 3 planted negative-control checks against `verifyRewriteCandidate`: root polarity flip,
- * comparator inversion (caught by `checkRewriteClauses` where `0.0.33` leaked), and `<think>` tag.
+ * directional comparator inversion (refused natively by `@orkestrel/interpret@0.0.37`
+ * `Narrator.verify`), and `<think>` tag.
  *
  * @param corpus - Rebuilt corpus supplying `shipment-001`
  * @returns Outcomes for each of the 3 planted controls (`passed === true` means rejected cleanly)
@@ -1610,8 +1581,16 @@ export function runRewritePlantedVerifierControls(
 		'which is in the range 2 to 8',
 		'which is outside the range 2 to 8',
 	)
+	const comparatorNativeRejected = !verifyRewriteText(
+		comparatorMutated,
+		ctx.entry.definition,
+		ctx.entry.result,
+		ctx.narrator,
+		ctx.entry.subject,
+	).passed
 	const comparatorRejected =
 		comparatorMutated !== ctx.plainText &&
+		comparatorNativeRejected &&
 		!verifyRewriteCandidate(
 			comparatorMutated,
 			ctx.entry,
@@ -1639,7 +1618,7 @@ export function runRewritePlantedVerifierControls(
 			name: 'planted-comparator-inversion',
 			passed: comparatorRejected,
 			detail: comparatorRejected
-				? 'Comparator inversion refused by composite clause checker.'
+				? 'Comparator inversion refused natively by Narrator.verify.'
 				: 'Comparator inversion passed.',
 		},
 		{

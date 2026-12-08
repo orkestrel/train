@@ -215,8 +215,8 @@ export const REWRITE_LEXICONS: Readonly<Record<RewriteRegister, LexiconInput>> =
  *
  * @remarks
  * `plain` keeps its shipped pools less `rule.because[2]`, `result.decided[1]`, and
- * `result.outcome[1]`. `clause` keeps its shipped `fact.equal` and `fact.listed` pools less their
- * `stands at` variants, a diagnostic override.
+ * `result.outcome[1]`. `clause` keeps its shipped `fact.equal` pool less its `stands at` variant,
+ * a diagnostic override.
  */
 export const REWRITE_VARIANTS: Readonly<Record<RewriteRegister, FramePool>> = Object.freeze({
 	standard: Object.freeze({}),
@@ -235,11 +235,6 @@ export const REWRITE_VARIANTS: Readonly<Record<RewriteRegister, FramePool>> = Ob
 	clause: Object.freeze({
 		'fact.equal': Object.freeze(
 			(REGISTER_VARIANTS.clause['fact.equal'] ?? []).filter(
-				(template) => !template.includes('stands at'),
-			),
-		),
-		'fact.listed': Object.freeze(
-			(REGISTER_VARIANTS.clause['fact.listed'] ?? []).filter(
 				(template) => !template.includes('stands at'),
 			),
 		),

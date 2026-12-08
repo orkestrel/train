@@ -2,7 +2,7 @@
 	"version": 1,
 	"date": "2026-12-07",
 	"evalA": {
-		"sealRecordsDigest": "a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3",
+		"sealRecordsDigest": "12abf9d8b2f5325edfe22a5d25566143bb844750267ea94e7a0cc9d706563ccd",
 		"sealedRowCount": 200,
 		"smollm2": {
 			"model": "smollm2:135m-instruct-q8_0",
@@ -2362,8 +2362,8 @@
 	},
 	"recalibration": {
 		"date": "2026-12-07",
-		"sealRecordsDigest": "a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3",
-		"sealHoldoutDigest": "3dc258d9bc9f74ff73975d3aa17911990190c5dba5748a5e08992566815f4e7e",
+		"sealRecordsDigest": "12abf9d8b2f5325edfe22a5d25566143bb844750267ea94e7a0cc9d706563ccd",
+		"sealHoldoutDigest": "8cefb3b35ad101ab1b885315d6324ed22119b9ce23fbeae0d81fa44cdafba0a2",
 		"smollm2": {
 			"model": "smollm2:135m-instruct-q8_0",
 			"depth": 18,

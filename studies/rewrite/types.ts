@@ -150,15 +150,15 @@ export interface RewriteDecisiveCheck {
 	readonly formatted: string
 }
 
-/** Carries one composite verification outcome layering deterministic clause checks on `Narrator.verify`. */
+/** Carries one composite verification outcome layering membership comparator checks on `Narrator.verify`. */
 export interface RewriteCompositeVerifyOutcome {
 	/** Holds the raw read-back reading. */
 	readonly reading: ReadbackResult
 	/** Holds whether raw `Narrator.verify` passed with zero ungrounded numbers. */
 	readonly rawPassed: boolean
-	/** Holds foreign field-value binding and comparison-polarity faults found by deterministic clause checks. */
+	/** Holds membership comparison polarity faults found by `checkRewriteClauses`. */
 	readonly clauseFaults: readonly string[]
-	/** Holds whether both raw `Narrator.verify` and deterministic clause checks passed. */
+	/** Holds whether both raw `Narrator.verify` and `checkRewriteClauses` passed. */
 	readonly passed: boolean
 }
 
@@ -168,7 +168,7 @@ export interface RewriteControlOutcome {
 	readonly control: RewriteControlClass
 	/** Holds whether the composite verifier skipped, caught, or passed the fault. */
 	readonly status: 'skipped' | 'caught' | 'passed'
-	/** Holds whether raw `Narrator.verify` (`0.0.33`) skipped, caught, or passed the fault. */
+	/** Holds whether native `Narrator.verify` skipped, caught, or passed the fault. */
 	readonly rawStatus: 'skipped' | 'caught' | 'passed'
 	/** Holds the group-prefixed mutated text, empty when skipped. */
 	readonly sample: string
@@ -212,7 +212,7 @@ export interface RewriteControlReading {
 	readonly skipped: number
 	/** Holds the number of mutated texts that passed the composite verifier. */
 	readonly falsePasses: number
-	/** Holds the number of mutated texts that passed raw `Narrator.verify` (`0.0.33`). */
+	/** Holds the number of mutated texts that passed native `Narrator.verify`. */
 	readonly rawFalsePasses: number
 	/** Holds `falsePasses / tested`, rounded to six decimals (`0` when nothing was tested). */
 	readonly rate: number
@@ -435,9 +435,9 @@ export interface RewriteStage1Summary {
 	readonly admittedCells: readonly string[]
 	/** Holds the labels of held cells (`11`). */
 	readonly heldCells: readonly string[]
-	/** Holds raw `0.0.33` `comparator` false passes observed on `plain/prose:reasons:sentence`. */
+	/** Holds native `Narrator.verify` `comparator` false passes observed on `plain/prose:reasons:sentence`. */
 	readonly rawComparatorLeaksPlainSentence: number
-	/** Holds raw `0.0.33` `label` false passes observed on `plain/prose:reasons:sentence`. */
+	/** Holds native `Narrator.verify` `label` false passes observed on `plain/prose:reasons:sentence`. */
 	readonly rawLabelLeaksPlainSentence: number
 	/** Holds maximum composite pooled false-pass rate across all admitted cells. */
 	readonly compositeFalsePassRateAdmittedMax: number

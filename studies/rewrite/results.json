@@ -3,7 +3,7 @@
 	"date": "2026-12-06",
 	"seed": 20261206,
 	"generator": "orkestrel-train-rewrite-v1",
-	"recordsDigest": "a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3",
+	"recordsDigest": "12abf9d8b2f5325edfe22a5d25566143bb844750267ea94e7a0cc9d706563ccd",
 	"baseDigest": "889ea3b9143cdc32146c7d530ce5f3d452ec18069086f6f4167ce9ae72a9691f",
 	"lora": {
 		"rank": 8,
@@ -28,18 +28,18 @@
 	"stage1Probe": {
 		"totalCells": 16,
 		"admittedCells": [
+			"standard/account:line",
 			"standard/account:reasons",
+			"plain/account:line",
 			"plain/account:reasons",
 			"plain/prose:reasons:sentence",
 			"plain/prose:reasons:paragraph",
+			"concise/account:line",
 			"concise/account:reasons"
 		],
 		"heldCells": [
-			"standard/account:line",
 			"standard/account:full",
-			"plain/account:line",
 			"plain/account:full",
-			"concise/account:line",
 			"concise/account:full",
 			"plain/prose:line:sentence",
 			"clause/account:line",
@@ -47,8 +47,8 @@
 			"clause/prose:line:sentence",
 			"clause/prose:reasons:sentence"
 		],
-		"rawComparatorLeaksPlainSentence": 291,
-		"rawLabelLeaksPlainSentence": 9,
+		"rawComparatorLeaksPlainSentence": 21,
+		"rawLabelLeaksPlainSentence": 0,
 		"compositeFalsePassRateAdmittedMax": 0
 	},
 	"cleanCalibration": {
@@ -64,7 +64,7 @@
 		{
 			"name": "planted-comparator-inversion",
 			"passed": true,
-			"detail": "Comparator inversion refused by composite clause checker."
+			"detail": "Comparator inversion refused natively by Narrator.verify."
 		},
 		{
 			"name": "planted-think-wrapper",

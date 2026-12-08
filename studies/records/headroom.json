@@ -1,6 +1,6 @@
 {
 	"version": 1,
-	"seal": "a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3",
+	"seal": "12abf9d8b2f5325edfe22a5d25566143bb844750267ea94e7a0cc9d706563ccd",
 	"date": "2026-11-30",
 	"strict": true,
 	"slice": {
@@ -252,7 +252,7 @@
 				"maxTokens": 32,
 				"exactMatch": 0,
 				"accuracy": 0,
-				"meanTokenOverlap": 0.270386,
+				"meanTokenOverlap": 0.272914,
 				"verdictPreserved": 2,
 				"verdictPreservedRate": 0.2,
 				"samples": [
@@ -349,10 +349,10 @@
 						"domain": "permit",
 						"split": "keep",
 						"label": "met",
-						"expected": "Work permit issuance holds, because Area limit applies (Worksite area is 889, which is at most 5,000); Noise ceiling applies (Peak noise is 75, which is at most 75); Shift window applies (Shift hours is 3, which is in the range 1 to 10); District eligibility applies (Zoning district is commercial, which is one of industrial or commercial); and 1 more",
+						"expected": "Work permit issuance holds, because Area limit applies (Worksite area is 889, which is at most 5,000); Noise ceiling applies (Peak noise is 75, which is at most 75); Shift window applies (Shift hours is 3, which is in the range 1 to 10); District eligibility applies (Zoning district is commercial, which is one of industrial or commercial); and Contractor bond is true",
 						"output": "\nThe court granted the petition for a work permit to a contractor who was required to work on a project in a commercial area.",
 						"exact": false,
-						"overlap": 0.241379,
+						"overlap": 0.266667,
 						"verdictPreserved": false
 					},
 					{
@@ -781,7 +781,7 @@
 				"maxTokens": 32,
 				"exactMatch": 0,
 				"accuracy": 0,
-				"meanTokenOverlap": 0.700485,
+				"meanTokenOverlap": 0.708989,
 				"verdictPreserved": 7,
 				"verdictPreservedRate": 0.7,
 				"samples": [
@@ -878,10 +878,10 @@
 						"domain": "permit",
 						"split": "keep",
 						"label": "met",
-						"expected": "Work permit issuance holds, because Area limit applies (Worksite area is 889, which is at most 5,000); Noise ceiling applies (Peak noise is 75, which is at most 75); Shift window applies (Shift hours is 3, which is in the range 1 to 10); District eligibility applies (Zoning district is commercial, which is one of industrial or commercial); and 1 more",
+						"expected": "Work permit issuance holds, because Area limit applies (Worksite area is 889, which is at most 5,000); Noise ceiling applies (Peak noise is 75, which is at most 75); Shift window applies (Shift hours is 3, which is in the range 1 to 10); District eligibility applies (Zoning district is commercial, which is one of industrial or commercial); and Contractor bond is true",
 						"output": "\n  Work permit issuance holds\n  Area limit applies\n  Noise ceiling applies\n  Shift window applies\n  District eligibility applies\n  Contractor bond is true",
 						"exact": false,
-						"overlap": 0.491228,
+						"overlap": 0.576271,
 						"verdictPreserved": true
 					},
 					{

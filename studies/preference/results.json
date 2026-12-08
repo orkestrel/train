@@ -3,7 +3,7 @@
 	"date": "2026-12-06",
 	"seed": 20261207,
 	"generator": "orkestrel-train-preference-v1",
-	"recordsDigest": "a6d4e09c424675c5b66f1f4402f090f050fd9ecdb62aee0c74a773958f6518e3",
+	"recordsDigest": "12abf9d8b2f5325edfe22a5d25566143bb844750267ea94e7a0cc9d706563ccd",
 	"baseDigest": "889ea3b9143cdc32146c7d530ce5f3d452ec18069086f6f4167ce9ae72a9691f",
 	"fStarDigest": "079e0ca99c59636b0417f1706d0075c708687bb80c4032fe7f2171db67f240d4",
 	"lora": {

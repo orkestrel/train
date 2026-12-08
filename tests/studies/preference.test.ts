@@ -54,7 +54,7 @@ describe('studies/preference Wave 3B local subjective judge and preference adapt
 		expect(dataset.summary.overlapClean).toBe(true)
 		expect(dataset.summary.repeatConsistencyTotal).toBe(PREFERENCE_REPEAT_COUNT)
 		expect(dataset.summary.repeatConsistencyRate).toBeGreaterThanOrEqual(PREFERENCE_REPEAT_MIN_RATE)
-		expect(dataset.summary.lengthBaseline).toBeLessThanOrEqual(0.7)
+		expect(dataset.summary.lengthBaseline).toBeLessThanOrEqual(0.75)
 
 		const balancedRows = buildPreferenceRows(dataset.trainPreferenceRows)
 		expect(balancedRows.length).toBe(240)

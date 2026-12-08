@@ -390,10 +390,10 @@ export const EXTRACTION_SEALED_ARTIFACTS: ExtractionArtifactDigestRecord = Objec
 
 /** Records the four independent falsification caveats preserved alongside the GO verdict. */
 export const EXTRACTION_AUDIT_CAVEATS: readonly string[] = Object.freeze([
-	'Direct adapter outperformed think adapter on overall accuracy (seen 0.9815 compared with 0.9537; unseen 0.9861 compared with 0.9722); escalation from direct to think improved 0 of 180 items and regressed 2 items.',
-	'Both seen (N=108) and unseen (N=72) evaluation splits and decoy abstains still exhibit lexical asymmetry against resolution cues that future v3 corpora must balance.',
-	'Grounding checks inspect finite numeric literals rather than verifying booleans or enumerated strings against the passage.',
-	'Single-step browser LoRA timing telemetry was omitted (null) while per-run training duration is recorded (338,626ms to 424,724ms), and the think escalation harness wraps createSpanMask instead of the deferred InferProvider think option.',
+	'Residual lexical and template asymmetry in implicit and decoy passages (prompt-injected time/source tags, inverted benign-cue placement, and absent distractor-free normal rows) allows a bag-of-words classifier to separate isAbstain at 97.22% seen / 100.00% unseen; queued for symmetric-template study v3.',
+	'Direct adapter outperformed think adapter on single-passage extraction (seen 0.9815 vs 0.9537; unseen 0.9861 vs 0.9722), and direct-then-think escalation improved 0 of 180 items while regressing 2; base-then-think improved 37 items.',
+	'Paraphrase generation introduced 1 polarity inversion on eval-seen-loan-adversarial-cue-norm-5 and 1 dropped source label on eval-unseen-shipment-cue-free-abst-1; queued for stricter paraphrase rules in v3.',
+	'Scoring counts schema rejections toward conflict catch (0 impact on directAdapter 89/89 or thinkAdapter 88/88, but 54/63 on baseDirect and 20/20 on baseThink); shuffledThink omitted per-step timing (null, 417,393 ms total) while directAdapter (338,626 ms, 2085.227 ms/step) and thinkAdapter (411,582 ms, 2534.601 ms/step) recorded full timings; raw archive metadata cited reason@0.0.27 vs installed 0.0.26.',
 ])
 
 /** Lists split-disjoint five-word benign phrases injected into `decoy` normal passages. */

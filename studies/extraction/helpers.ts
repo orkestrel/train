@@ -888,7 +888,7 @@ export function collectExtractionReportTraces(
 	])
 }
 
-/** Maps a raw cue regime string (`explicit` | `cue-free` | `adversarial-cue`) to `ExtractionCueKind`. */
+/** Maps a raw archived cue regime string to `ExtractionCueKind`. */
 export function mapRawExtractionCue(raw: unknown): ExtractionCueKind {
 	if (raw === 'explicit') return 'explicit'
 	if (raw === 'cue-free' || raw === 'implicit') return 'implicit'

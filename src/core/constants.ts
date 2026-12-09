@@ -1426,3 +1426,107 @@ export const PREFERENCE_MARGIN = 0.5
  * ```
  */
 export const PREFERENCE_FLOOR = 1e-6
+
+/**
+ * Holds default gradient-descent steps run by `computeShortcutAudit`.
+ *
+ * @example
+ * ```ts
+ * SHORTCUT_STEPS // 300
+ * ```
+ */
+export const SHORTCUT_STEPS = 300
+
+/**
+ * Holds default gradient-descent learning rate used by `computeShortcutAudit`.
+ *
+ * @example
+ * ```ts
+ * SHORTCUT_RATE // 0.25
+ * ```
+ */
+export const SHORTCUT_RATE = 0.25
+
+/**
+ * Holds default L2 penalty weight used by `computeShortcutAudit`.
+ *
+ * @example
+ * ```ts
+ * SHORTCUT_PENALTY // 0.01
+ * ```
+ */
+export const SHORTCUT_PENALTY = 0.01
+
+/**
+ * Holds default maximum allowed accuracy on evaluation splits in `computeShortcutAudit`.
+ *
+ * @example
+ * ```ts
+ * SHORTCUT_CEILING // 0.65
+ * ```
+ */
+export const SHORTCUT_CEILING = 0.65
+
+/**
+ * Holds default top positive/negative lexical feature count kept by `computeShortcutAudit`.
+ *
+ * @example
+ * ```ts
+ * SHORTCUT_TOP // 8
+ * ```
+ */
+export const SHORTCUT_TOP = 8
+
+/**
+ * Holds placeholder token substituted for numeric literals by `extractShortcutFeatures`.
+ *
+ * @example
+ * ```ts
+ * SHORTCUT_NUMBER_TOKEN // '<NUM>'
+ * ```
+ */
+export const SHORTCUT_NUMBER_TOKEN = '<NUM>'
+
+/**
+ * Holds default numeric comparison tolerance used by `matchesNumberMultiset` and `scanGroundedRecord`.
+ *
+ * @example
+ * ```ts
+ * GROUNDED_TOLERANCE // 1e-6
+ * ```
+ */
+export const GROUNDED_TOLERANCE = 1e-6
+
+/**
+ * Holds default boolean abstain field key inspected by `scanGroundedRecord`.
+ *
+ * @example
+ * ```ts
+ * GROUNDED_RECORD_FLAG // 'abstain'
+ * ```
+ */
+export const GROUNDED_RECORD_FLAG = 'abstain'
+
+/**
+ * Lists closed fault reasons emitted by `scanGroundedRecord`.
+ *
+ * @example
+ * ```ts
+ * GROUNDED_RECORD_REASONS // ['ungrounded', 'nonnull', 'nonfinite']
+ * ```
+ */
+export const GROUNDED_RECORD_REASONS = Object.freeze([
+	'ungrounded',
+	'nonnull',
+	'nonfinite',
+] as const)
+
+/**
+ * Lists default token n-gram shingle windows scanned by `admitCorpus`.
+ *
+ * @example
+ * ```ts
+ * CORPUS_WINDOWS // [8, 13]
+ * ```
+ */
+export const CORPUS_WINDOWS: readonly number[] = Object.freeze([8, 13])

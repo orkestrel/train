@@ -819,6 +819,93 @@ const corrected = await executeCheckedCorrection({
 corrected.promotions // 1
 ```
 
+### Verify grounding, think traces, and corpus admission
+
+Validate grounding consistency, format bounded think completions, audit number-blind lexical
+shortcuts, and admit leak-free local corpora:
+
+```ts
+import {
+	admitCorpus,
+	computeShortcutAudit,
+	CORPUS_WINDOWS,
+	extractShortcutFeatures,
+	GROUNDED_RECORD_FLAG,
+	GROUNDED_TOLERANCE,
+	isCorpusSplit,
+	isGroundedRecordInput,
+	isGroundedRecordReason,
+	isShortcutOptions,
+	isShortcutRow,
+	isThinkCompletionInput,
+	matchesNumberMultiset,
+	renderThinkCompletion,
+	resolveShortcutOptions,
+	scanGroundedRecord,
+	SHORTCUT_CEILING,
+} from '@orkestrel/train'
+
+const shortcutRow = { text: 'Morning log holds 11.2 m.', positive: false, group: 'clean' }
+const shortcutConfig = { ceiling: SHORTCUT_CEILING }
+const thinkInput = { trace: ['conflict: none'], answer: '{"abstain":false,"draft":11.2}' }
+const groundInput = {
+	candidate: { [GROUNDED_RECORD_FLAG]: false, draft: 11.2 },
+	source: [11.2],
+	fields: ['draft'],
+}
+const holdoutSplit = { name: 'seen', texts: ['Berth memo states 9.4 m.'], examples: [shortcutRow] }
+
+isShortcutRow(shortcutRow) // true
+isShortcutOptions(shortcutConfig) // true
+isThinkCompletionInput(thinkInput) // true
+isGroundedRecordReason('ungrounded') // true
+isGroundedRecordInput(groundInput) // true
+isCorpusSplit(holdoutSplit) // true
+
+extractShortcutFeatures('Draft 11.2 m.').includes('draft') // true
+resolveShortcutOptions(shortcutConfig).ceiling // 0.65
+const completion = renderThinkCompletion(thinkInput)
+completion.includes('\n</think>\n') // true
+matchesNumberMultiset([138, 11.2], [11.2, 138], GROUNDED_TOLERANCE) // true
+scanGroundedRecord(groundInput).valid // true
+
+const shortcutGate = computeShortcutAudit(
+	[
+		{ text: 'alpha signal', positive: true, group: 'clean' },
+		{ text: 'beta signal', positive: false, group: 'clean' },
+	],
+	{
+		eval: [
+			{ text: 'alpha signal', positive: false, group: 'clean' },
+			{ text: 'beta signal', positive: true, group: 'clean' },
+		],
+	},
+	shortcutConfig,
+)
+shortcutGate.passed // true
+
+const corpus = admitCorpus({
+	rows: [
+		{
+			prompt: 'user: extract\nassistant: ',
+			completion: '{"abstain":false}',
+			provenance: localProvenance,
+		},
+	],
+	texts: ['Harbor log reads eleven point two meters safely.'],
+	splits: [
+		{ name: 'seen', texts: ['Quay memo records nine point four meters.'], examples: [shortcutRow] },
+	],
+	examples: [
+		{ text: 'alpha signal', positive: true, group: 'clean' },
+		{ text: 'beta signal', positive: false, group: 'clean' },
+	],
+	windows: CORPUS_WINDOWS,
+	shortcut: shortcutConfig,
+})
+corpus.clean // true
+```
+
 ### Train on Node
 
 The following fence trains across Node worker threads, reads the rows from a file, and writes the
@@ -1676,6 +1763,54 @@ and `state: "kept"`. In Wave `B2` (`b8bf13b`), `TB-18b` settled item `11` on **t
 | `buildPreferenceRows`         | function  | `(rows: readonly PreferenceRow[]) => readonly TrainerRow[]`                                                                             | Converts blind pairwise `PreferenceRow` judgments into order-balanced `TrainerRow` records keeping both `(first, second)` and `(second, first)` inside one shared `group` fold. |
 | `computePreferenceBias`       | function  | `(comparisons: readonly PreferenceComparison[]) => PreferenceBiasResult`                                                                | Summarizes order-averaged preference agreement, slot-swap flips, slot-1 lean, length affinity, and best fixed-length baseline across paired forward and reverse judge readings. |
 | `computePreferenceScale`      | function  | `(chosenLoss: number, rejectedLoss: number, options?: FinetunerOptions['preference']) => PreferenceScale`                               | Computes exact ORPO or SimPO pairwise loss, margin, and analytical backward multipliers `(chosen, rejected)` from current per-token mean negative log-likelihoods.              |
+
+### Lexical shortcut auditing, bounded think traces, numeric grounding, and corpus admission
+
+The `@orkestrel/interpret`-free lexical shortcut audit, bounded `<think>` trace formatter, unlabeled
+numeric grounding verifier, and combined corpus admission helpers, from [`types.ts`](../src/core/types.ts),
+[`constants.ts`](../src/core/constants.ts), [`validators.ts`](../src/core/validators.ts), and
+[`helpers.ts`](../src/core/helpers.ts):
+
+| Name                      | Kind      | Signature                                                                                                                                   | Summary                                                                                                                                                                                 |
+| ------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ShortcutRow`             | interface | `{ text, positive, group? }`                                                                                                                | Carries one text example and binary class flag for `computeShortcutAudit`.                                                                                                              |
+| `ShortcutOptions`         | interface | `{ steps?, rate?, penalty?, ceiling?, top? }`                                                                                               | Configures number-blind lexical shortcut classification inside `computeShortcutAudit`.                                                                                                  |
+| `ShortcutSettings`        | interface | `{ steps, rate, penalty, ceiling, top }`                                                                                                    | Carries resolved shortcut classifier hyperparameters with defaults populated.                                                                                                           |
+| `ShortcutFeature`         | interface | `{ token, weight }`                                                                                                                         | Carries one lexical n-gram token and its fitted classifier weight.                                                                                                                      |
+| `ShortcutSplit`           | interface | `{ count, positive, negative, accuracy, groups }`                                                                                           | Carries evaluation accuracy and per-group rates for one split scored by `computeShortcutAudit`.                                                                                         |
+| `ShortcutResult`          | interface | `{ count, vocabulary, settings, splits, passed, positive, negative }`                                                                       | Carries complete training, split, and ranked feature metrics from `computeShortcutAudit`.                                                                                               |
+| `ThinkCompletionInput`    | interface | `{ trace, answer, open?, separator? }`                                                                                                      | Configures a bounded think-trace completion assembled by `renderThinkCompletion`.                                                                                                       |
+| `GroundedRecordReason`    | type      | `(typeof GROUNDED_RECORD_REASONS)[number]`                                                                                                  | Names a deterministic fault reason reported by `scanGroundedRecord`.                                                                                                                    |
+| `GroundedRecordFault`     | interface | `{ field, reason, value? }`                                                                                                                 | Carries one numeric grounding or abstain-null violation flagged by `scanGroundedRecord`.                                                                                                |
+| `GroundedRecordInput`     | interface | `{ candidate, source, fields, flag?, tolerance? }`                                                                                          | Configures unlabeled numeric grounding and abstain-null validation in `scanGroundedRecord`.                                                                                             |
+| `GroundedRecordResult`    | interface | `{ valid, abstained, faults }`                                                                                                              | Carries grounding and abstain-null verification status from `scanGroundedRecord`.                                                                                                       |
+| `CorpusSplit`             | interface | `{ name, texts, examples? }`                                                                                                                | Declares one held-out evaluation split checked for text overlap and optional lexical shortcuts.                                                                                         |
+| `CorpusInput`             | interface | `{ rows, texts, splits, examples?, windows?, shortcut?, ledger? }`                                                                          | Configures combined provenance, cross-split overlap, and optional shortcut admission in `admitCorpus`.                                                                                  |
+| `CorpusOverlap`           | interface | `{ split, exact, windows }`                                                                                                                 | Carries exact and windowed n-gram overlap counts between training texts and one evaluation split.                                                                                       |
+| `CorpusResult`            | interface | `{ rows, provenance, overlaps, shortcut?, clean }`                                                                                          | Carries admitted fine-tuning rows, provenance summary, overlap counts, and optional shortcut verdict.                                                                                   |
+| `SHORTCUT_STEPS`          | const     | `300`                                                                                                                                       | Holds default gradient-descent steps run by `computeShortcutAudit`.                                                                                                                     |
+| `SHORTCUT_RATE`           | const     | `0.25`                                                                                                                                      | Holds default gradient-descent learning rate used by `computeShortcutAudit`.                                                                                                            |
+| `SHORTCUT_PENALTY`        | const     | `0.01`                                                                                                                                      | Holds default L2 penalty weight used by `computeShortcutAudit`.                                                                                                                         |
+| `SHORTCUT_CEILING`        | const     | `0.65`                                                                                                                                      | Holds default maximum allowed accuracy on evaluation splits in `computeShortcutAudit`.                                                                                                  |
+| `SHORTCUT_TOP`            | const     | `8`                                                                                                                                         | Holds default top positive/negative lexical feature count kept by `computeShortcutAudit`.                                                                                               |
+| `SHORTCUT_NUMBER_TOKEN`   | const     | `"<NUM>"`                                                                                                                                   | Holds placeholder token substituted for numeric literals by `extractShortcutFeatures`.                                                                                                  |
+| `GROUNDED_TOLERANCE`      | const     | `0.000001`                                                                                                                                  | Holds default numeric comparison tolerance used by `matchesNumberMultiset` and `scanGroundedRecord`.                                                                                    |
+| `GROUNDED_RECORD_FLAG`    | const     | `"abstain"`                                                                                                                                 | Holds default boolean abstain field key inspected by `scanGroundedRecord`.                                                                                                              |
+| `GROUNDED_RECORD_REASONS` | const     | `readonly ["ungrounded", "nonnull", "nonfinite"]`                                                                                           | Lists closed fault reasons emitted by `scanGroundedRecord`.                                                                                                                             |
+| `CORPUS_WINDOWS`          | const     | `readonly number[]`                                                                                                                         | Lists default token n-gram shingle windows scanned by `admitCorpus`.                                                                                                                    |
+| `isShortcutRow`           | function  | `(value: unknown) => value is ShortcutRow`                                                                                                  | Checks whether a value is a valid lexical shortcut example row for `computeShortcutAudit`.                                                                                              |
+| `isShortcutOptions`       | function  | `(value: unknown) => value is ShortcutOptions`                                                                                              | Checks whether a value is a valid `ShortcutOptions` configuration record.                                                                                                               |
+| `isThinkCompletionInput`  | function  | `(value: unknown) => value is ThinkCompletionInput`                                                                                         | Checks whether a value is a valid bounded think-trace completion input (`ThinkCompletionInput`).                                                                                        |
+| `isGroundedRecordReason`  | function  | `(value: unknown) => value is GroundedRecordReason`                                                                                         | Checks whether a value names a valid deterministic grounding fault reason.                                                                                                              |
+| `isGroundedRecordInput`   | function  | `(value: unknown) => value is GroundedRecordInput`                                                                                          | Checks whether a value is a valid `GroundedRecordInput` record for `scanGroundedRecord`.                                                                                                |
+| `isCorpusSplit`           | function  | `(value: unknown) => value is CorpusSplit`                                                                                                  | Checks whether a value is a valid held-out `CorpusSplit` descriptor.                                                                                                                    |
+| `extractShortcutFeatures` | function  | `(text: string) => readonly string[]`                                                                                                       | Extracts distinct lowercased unigram and bigram tokens with numeric literals replaced by `SHORTCUT_NUMBER_TOKEN`.                                                                       |
+| `resolveShortcutOptions`  | function  | `(options?: ShortcutOptions) => ShortcutSettings`                                                                                           | Resolves lexical shortcut classifier hyperparameters into complete defaults.                                                                                                            |
+| `computeShortcutAudit`    | function  | `(training: readonly ShortcutRow[], splits: Readonly<Record<string, readonly ShortcutRow[]>>, options?: ShortcutOptions) => ShortcutResult` | Fits a deterministic L2-regularized number-blind logistic classifier on `training`, scores every split in `splits`, and checks whether split accuracies stay within `settings.ceiling`. |
+| `renderThinkCompletion`   | function  | `(input: ThinkCompletionInput) => string`                                                                                                   | Formats a think-trace fine-tuning completion closing the think trace with `THINK_CLOSE` ahead of `answer` without emitting duplicate or nested think delimiters.                        |
+| `matchesNumberMultiset`   | function  | `(actual: readonly number[], expected: readonly number[], tolerance?: number) => boolean`                                                   | Compares two finite numeric arrays as unordered multisets within `tolerance`.                                                                                                           |
+| `scanGroundedRecord`      | function  | `(input: GroundedRecordInput) => GroundedRecordResult`                                                                                      | Verifies unlabeled numeric grounding and `flag: true => null` consistency across `fields` of a candidate record against numeric literals present in `source`.                           |
+| `admitCorpus`             | function  | `(input: CorpusInput) => CorpusResult`                                                                                                      | Admits local-provenance fine-tuning rows while verifying zero cross-split exact or n-gram leakage and running the optional number-blind lexical shortcut gate.                          |
 
 ### Node face
 

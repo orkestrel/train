@@ -23,6 +23,7 @@ import {
 	computeTensorBytes,
 	createBackbone,
 	createHead,
+	createQwen35Format,
 	createSerialExecutor,
 	digestBytes,
 	GGUF_ALIGNMENT,
@@ -54,6 +55,7 @@ import {
 import {
 	ADAPTER_CALIBRATION_SCALES,
 	addLoRAStrip,
+	admitCorpus,
 	admitFinetuneRows,
 	admitProvenanceRows,
 	admitRows,
@@ -116,9 +118,11 @@ import {
 	computePreferenceScale,
 	computeProbabilities,
 	computeSectionExtents,
+	computeShortcutAudit,
 	computeStackedExtents,
 	computeStandard,
 	CORRECTION_SEED,
+	CORPUS_WINDOWS,
 	countChanges,
 	countFlips,
 	countFormatChanges,
@@ -133,6 +137,7 @@ import {
 	executeCheckedCorrection,
 	extractNormalizedWords,
 	extractScores,
+	extractShortcutFeatures,
 	FIT_MESSAGE,
 	FIT_RATE,
 	FIT_SLOTS,
@@ -143,10 +148,13 @@ import {
 	FLIP_WAGER_RATE,
 	FLIP_WAGER_START,
 	ggufToPEFT,
+	GROUNDED_RECORD_FLAG,
+	GROUNDED_TOLERANCE,
 	inferAnswerLabel,
 	inferRowLabels,
 	inferStrata,
 	isCheckpointTarget,
+	matchesNumberMultiset,
 	mergeGGUF,
 	mergeSafetensors,
 	MINHASH_BANDS,
@@ -177,17 +185,26 @@ import {
 	renderFinetunePrompt,
 	renderPreferenceState,
 	renderRowRefusal,
+	renderThinkCompletion,
 	resolveFinetunerPreference,
 	resolveFinetunerSettings,
 	resolveFlipWagerOptions,
 	resolveRewriteOptions,
+	resolveShortcutOptions,
 	resolveTrainerSettings,
+	scanGroundedRecord,
 	scanRewriteRules,
 	scanSealedOverlap,
 	SECTION_PATCH_TYPE,
 	SECTION_PATCH_VERSION,
 	selectPenalty,
 	selectRewrite,
+	SHORTCUT_CEILING,
+	SHORTCUT_NUMBER_TOKEN,
+	SHORTCUT_PENALTY,
+	SHORTCUT_RATE,
+	SHORTCUT_STEPS,
+	SHORTCUT_TOP,
 	stateToTarget,
 	stepAdam,
 	stepCheckpointAdam,
@@ -8692,5 +8709,470 @@ describe('Wave 3B rewrite rules & preference helpers', () => {
 		expect(() => computePreferenceScale(1, 1, { loss: 'simpo', beta: 0 })).toThrow(
 			/positive finite number/,
 		)
+	})
+})
+
+describe('Horizon 1 corpus, shortcut, think-trace, and grounding helpers', () => {
+	it('extracts deterministic number-blind unigram/bigram features and resolves shortcut defaults', () => {
+		const features = extractShortcutFeatures('Draft holds +1,250.5 m, draft -11.2 m & 42!')
+		expect(features).toStrictEqual([
+			'draft',
+			'draft holds',
+			'holds',
+			`holds ${SHORTCUT_NUMBER_TOKEN}`,
+			SHORTCUT_NUMBER_TOKEN,
+			`${SHORTCUT_NUMBER_TOKEN} m`,
+			'm',
+			`m draft`,
+			`draft ${SHORTCUT_NUMBER_TOKEN}`,
+			`m ${SHORTCUT_NUMBER_TOKEN}`,
+		])
+		expect(extractShortcutFeatures('Literal __num__ and __NUM__ keep 5.')).toStrictEqual([
+			'literal',
+			'literal __num__',
+			'__num__',
+			'__num__ and',
+			'and',
+			'and __num__',
+			'__num__ keep',
+			'keep',
+			`keep ${SHORTCUT_NUMBER_TOKEN}`,
+			SHORTCUT_NUMBER_TOKEN,
+		])
+		expect(extractShortcutFeatures('   ... ---   ')).toStrictEqual([])
+		expect(() => Reflect.apply(extractShortcutFeatures, undefined, [42])).toThrow(
+			/must be a string/,
+		)
+
+		expect(resolveShortcutOptions()).toStrictEqual({
+			steps: SHORTCUT_STEPS,
+			rate: SHORTCUT_RATE,
+			penalty: SHORTCUT_PENALTY,
+			ceiling: SHORTCUT_CEILING,
+			top: SHORTCUT_TOP,
+		})
+		expect(resolveShortcutOptions({ ceiling: 0.6, top: 4 })).toStrictEqual({
+			steps: SHORTCUT_STEPS,
+			rate: SHORTCUT_RATE,
+			penalty: SHORTCUT_PENALTY,
+			ceiling: 0.6,
+			top: 4,
+		})
+		expect(() => Reflect.apply(resolveShortcutOptions, undefined, ['bad'])).toThrow(/object/)
+		expect(() => Reflect.apply(resolveShortcutOptions, undefined, [{ extra: 1 }])).toThrow(
+			/unsupported|unexpected|recognized|unknown/i,
+		)
+		expect(() => resolveShortcutOptions({ steps: 0 })).toThrow(/steps/)
+		expect(() => resolveShortcutOptions({ ceiling: 1.5 })).toThrow(/ceiling/)
+	})
+
+	it('fits deterministic lexical shortcut audits, checks unrounded ceilings, and ranks weights deterministically', () => {
+		const separableTrain = [
+			{ text: 'morning harbor entry holds 10 m', positive: true, group: 'zebra' },
+			{ text: 'morning harbor entry holds 12 m', positive: true, group: 'alpha' },
+			{ text: 'afternoon quay memo holds 10 m', positive: false, group: 'zebra' },
+			{ text: 'afternoon quay memo holds 12 m', positive: false, group: 'alpha' },
+		]
+		const failAudit = computeShortcutAudit(separableTrain, {
+			seen: [
+				{ text: 'morning harbor note 15 m', positive: true, group: 'zebra' },
+				{ text: 'afternoon quay note 15 m', positive: false, group: 'alpha' },
+			],
+			empty: [],
+		})
+		expect(failAudit.count).toBe(4)
+		expect(failAudit.passed).toBe(false)
+		expect(failAudit.splits['seen']?.accuracy).toBe(1)
+		expect(Object.keys(failAudit.splits['seen']?.groups ?? {})).toStrictEqual(['alpha', 'zebra'])
+		expect(failAudit.splits['empty']).toStrictEqual({
+			count: 0,
+			positive: 0,
+			negative: 0,
+			accuracy: 0,
+			groups: {},
+		})
+		expect(failAudit.positive.some((entry) => entry.token === 'morning')).toBe(true)
+		expect(failAudit.negative.some((entry) => entry.token === 'afternoon')).toBe(true)
+
+		const invertedPass = computeShortcutAudit(
+			[
+				{ text: 'alpha signal', positive: true },
+				{ text: 'beta signal', positive: false },
+			],
+			{
+				eval: [
+					{ text: 'alpha signal', positive: false },
+					{ text: 'beta signal', positive: true },
+				],
+			},
+			{ ceiling: 0.5 },
+		)
+		expect(invertedPass.passed).toBe(true)
+		expect(invertedPass.splits['eval']?.accuracy).toBe(0)
+
+		const unroundedBoundary = computeShortcutAudit(
+			[
+				{ text: 'alpha', positive: true },
+				{ text: 'beta', positive: false },
+			],
+			{
+				edge: [
+					{ text: 'alpha', positive: true },
+					{ text: 'alpha', positive: false },
+					{ text: 'alpha', positive: false },
+				],
+			},
+			{ ceiling: 0.3333 },
+		)
+		expect(unroundedBoundary.splits['edge']?.accuracy).toBe(1 / 3)
+		expect(unroundedBoundary.passed).toBe(false)
+
+		const tiedWeights = computeShortcutAudit(
+			[
+				{ text: 'zulu_tok yankee_tok', positive: true },
+				{ text: 'xray_tok whiskey_tok', positive: false },
+			],
+			{
+				eval: [{ text: 'zulu_tok yankee_tok', positive: true }],
+			},
+			{ steps: 10, penalty: 0, top: 6 },
+		)
+		const topPositiveTokens = tiedWeights.positive.map((entry) => entry.token)
+		expect(topPositiveTokens.slice(0, 3)).toStrictEqual([
+			'yankee_tok',
+			'zulu_tok',
+			'zulu_tok yankee_tok',
+		])
+
+		expect(() => computeShortcutAudit([], { seen: [] })).toThrow(/non-empty/)
+		expect(() => Reflect.apply(computeShortcutAudit, undefined, [separableTrain, 'bad'])).toThrow(
+			/plain record/,
+		)
+		expect(() => computeShortcutAudit(separableTrain, { '   ': [] })).toThrow(/valid ShortcutRow/)
+
+		const protoSplits = Object.fromEntries([
+			['__proto__', [{ text: 'morning entry', positive: true }]],
+		])
+		const protoAudit = computeShortcutAudit(separableTrain, protoSplits)
+		expect(Object.hasOwn(protoAudit.splits, '__proto__')).toBe(true)
+		expect(Object.getPrototypeOf(protoAudit.splits)).toBe(Object.prototype)
+		expect(protoAudit.splits['__proto__']?.count).toBe(1)
+
+		expect(() =>
+			computeShortcutAudit(separableTrain, { seen: [] }, { rate: 1e300, penalty: 0.01, steps: 3 }),
+		).toThrow(/diverged/)
+	})
+
+	it('renders bounded think completions cleanly and round-trips through Qwen35Format', () => {
+		expect(
+			renderThinkCompletion({
+				trace: ['step 1: check draft', 'conflict: none'],
+				answer: '{"abstain":false,"draft":11.2}',
+			}),
+		).toBe('step 1: check draft\nconflict: none\n</think>\n{"abstain":false,"draft":11.2}')
+
+		expect(
+			renderThinkCompletion({
+				trace: ['a', 'b'],
+				answer: '{"abstain":true}',
+				open: true,
+				separator: ' | ',
+			}),
+		).toBe('<think>\na | b\n</think>\n{"abstain":true}')
+
+		const format = createQwen35Format()
+		const completion = renderThinkCompletion({
+			trace: 'read 11.2 m\nno conflict',
+			answer: '{"abstain":false}',
+		})
+		const parser = format.parse([{ id: 'q1', role: 'user', content: 'Extract draft.' }], {
+			think: true,
+		})
+		parser.read(completion)
+		parser.stop()
+		expect(parser.result.thinking).toBe('read 11.2 m\nno conflict')
+		expect(parser.result.content).toBe('{"abstain":false}')
+
+		expect(() =>
+			renderThinkCompletion({ trace: 'contains <think> tag', answer: '{"ok":true}' }),
+		).toThrow(/delimiters/)
+		expect(() => renderThinkCompletion({ trace: 'ok', answer: 'ends </think> twice' })).toThrow(
+			/delimiters/,
+		)
+		expect(() => renderThinkCompletion({ trace: '   ', answer: '{}' })).toThrow(/trace/)
+		expect(() => renderThinkCompletion({ trace: 'ok', answer: '  ' })).toThrow(/answer/)
+		expect(() => renderThinkCompletion({ trace: ['ok'], answer: '{}', separator: '' })).toThrow(
+			/separator/,
+		)
+	})
+
+	it('matches numeric multisets and verifies unlabeled record grounding', () => {
+		expect(matchesNumberMultiset([], [])).toBe(true)
+		expect(matchesNumberMultiset([138, -11.2, 0], [-11.2, 0, 138])).toBe(true)
+		expect(matchesNumberMultiset([1, 1, 2], [1, 2, 2])).toBe(false)
+		expect(matchesNumberMultiset([1, 2], [1])).toBe(false)
+		expect(matchesNumberMultiset([11.24], [11.2], 0.05)).toBe(true)
+		expect(matchesNumberMultiset([1.4, 1.0], [1.2, 1.8], 0.5)).toBe(true)
+		expect(matchesNumberMultiset([1, 1 + 1.5e-6], [1 + 0.8e-6, 1 - 0.5e-6], 1e-6)).toBe(true)
+		expect(matchesNumberMultiset([1, 1 + 1.5e-6], [1 - 0.5e-6, 1 + 0.8e-6], 1e-6)).toBe(true)
+		expect(matchesNumberMultiset([11.2], [11.2], 0)).toBe(true)
+		expect(matchesNumberMultiset([11.2 + GROUNDED_TOLERANCE / 2], [11.2])).toBe(true)
+		expect(matchesNumberMultiset([11.20001], [11.2], 0)).toBe(false)
+
+		expect(() => matchesNumberMultiset([Number.NaN], [1])).toThrow(/finite numbers/)
+		expect(() => matchesNumberMultiset([1], [Number.POSITIVE_INFINITY])).toThrow(/finite numbers/)
+		expect(() => matchesNumberMultiset([1], [1], -0.1)).toThrow(/non-negative/)
+
+		expect(
+			scanGroundedRecord({
+				candidate: { [GROUNDED_RECORD_FLAG]: false, draft: 11.2, span: 138 },
+				source: [138, 11.2],
+				fields: ['draft', 'span'],
+			}),
+		).toStrictEqual({ valid: true, abstained: false, faults: [] })
+
+		expect(
+			scanGroundedRecord({
+				candidate: { abstain: true, draft: null, span: null },
+				source: [],
+				fields: ['draft', 'span'],
+			}),
+		).toStrictEqual({ valid: true, abstained: true, faults: [] })
+
+		expect(
+			scanGroundedRecord({
+				candidate: { skip: true, draft: 11.2, span: 'none' },
+				source: [11.2],
+				fields: ['draft', 'span'],
+				flag: 'skip',
+			}),
+		).toStrictEqual({
+			valid: false,
+			abstained: true,
+			faults: [
+				{ field: 'draft', reason: 'nonnull', value: 11.2 },
+				{ field: 'span', reason: 'nonnull' },
+			],
+		})
+
+		expect(
+			scanGroundedRecord({
+				candidate: {
+					abstain: false,
+					nanVal: Number.NaN,
+					infVal: Number.POSITIVE_INFINITY,
+					nullVal: null,
+					strVal: '11.2',
+					badNum: 99.5,
+					nearNum: 11.24,
+				},
+				source: [11.2],
+				fields: ['nanVal', 'infVal', 'missingVal', 'nullVal', 'strVal', 'badNum', 'nearNum'],
+				tolerance: 0.05,
+			}),
+		).toStrictEqual({
+			valid: false,
+			abstained: false,
+			faults: [
+				{ field: 'nanVal', reason: 'nonfinite' },
+				{ field: 'infVal', reason: 'nonfinite' },
+				{ field: 'missingVal', reason: 'nonfinite' },
+				{ field: 'nullVal', reason: 'nonfinite' },
+				{ field: 'strVal', reason: 'nonfinite' },
+				{ field: 'badNum', reason: 'ungrounded', value: 99.5 },
+			],
+		})
+
+		expect(() =>
+			scanGroundedRecord({
+				candidate: Object.create({ abstain: true, draft: null }),
+				source: [],
+				fields: ['draft'],
+			}),
+		).toThrow(/candidate/)
+
+		expect(
+			scanGroundedRecord({
+				candidate: { abstain: false },
+				source: [11.2],
+				fields: ['toString'],
+			}),
+		).toStrictEqual({
+			valid: false,
+			abstained: false,
+			faults: [{ field: 'toString', reason: 'nonfinite' }],
+		})
+
+		expect(
+			scanGroundedRecord({
+				candidate: Object.assign(Object.create(null), { abstain: false, draft: 11.2 }),
+				source: [11.2],
+				fields: ['draft'],
+			}),
+		).toStrictEqual({ valid: true, abstained: false, faults: [] })
+
+		expect(() =>
+			scanGroundedRecord({
+				candidate: { abstain: false, draft: 11.2 },
+				source: [Number.NaN],
+				fields: ['draft'],
+			}),
+		).toThrow(/source/)
+		expect(() =>
+			scanGroundedRecord({
+				candidate: { abstain: false, draft: 11.2 },
+				source: [11.2],
+				fields: ['draft'],
+				flag: '   ',
+			}),
+		).toThrow(/flag/)
+	})
+
+	it('admits provenance, overlap, and optional shortcut gates in admitCorpus cleanly', () => {
+		const rowA: FinetuneRow = {
+			prompt: 'user: extract\nassistant: ',
+			completion: '{"abstain":false}',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		}
+		const cleanTrainText =
+			'The alpha vessel carried twelve containers across the northern channel safely.'
+		const cleanEvalText = 'Quay inspectors verified timber pallets inside warehouse four yesterday.'
+		const clean = admitCorpus({
+			rows: [rowA],
+			texts: [cleanTrainText],
+			splits: [
+				{
+					name: 'seen',
+					texts: [cleanEvalText],
+					examples: [
+						{ text: 'signal alpha', positive: false, group: 'clean' },
+						{ text: 'signal beta', positive: true, group: 'clean' },
+					],
+				},
+			],
+			examples: [
+				{ text: 'signal alpha', positive: true, group: 'clean' },
+				{ text: 'signal beta', positive: false, group: 'clean' },
+			],
+			shortcut: { ceiling: 0.5 },
+		})
+		expect(clean.clean).toBe(true)
+		expect(clean.provenance.inline).toBe(1)
+		expect(clean.rows[0]).not.toBe(rowA)
+		expect(clean.overlaps).toStrictEqual([{ split: 'seen', exact: 0, windows: { 8: 0, 13: 0 } }])
+		expect(clean.shortcut?.passed).toBe(true)
+
+		const exactCollision = admitCorpus({
+			rows: [],
+			texts: ['North berth logs ten tons.'],
+			splits: [{ name: 'seen', texts: ['north berth logs ten tons'] }],
+		})
+		expect(exactCollision.clean).toBe(false)
+		expect(exactCollision.overlaps[0]?.exact).toBe(1)
+
+		const sharedSpan = 'one two three four five six seven eight nine ten eleven twelve thirteen'
+		const windowCollision = admitCorpus({
+			rows: [{ prompt: 'p', completion: 'c' }],
+			texts: [`prefix ${sharedSpan} suffix`],
+			splits: [{ name: 'unseen', texts: [`other ${sharedSpan} tail`] }],
+			windows: CORPUS_WINDOWS,
+			ledger: JSON.stringify({ index: 0, provenance: FINETUNE_LOCAL_PROVENANCE }),
+		})
+		expect(windowCollision.clean).toBe(false)
+		expect(windowCollision.overlaps[0]?.exact).toBe(0)
+		expect(windowCollision.overlaps[0]?.windows[8]).toBeGreaterThan(0)
+		expect(windowCollision.overlaps[0]?.windows[13]).toBeGreaterThan(0)
+
+		const shortcutFail = admitCorpus({
+			rows: [rowA],
+			texts: [cleanTrainText],
+			splits: [
+				{
+					name: 'seen',
+					texts: [cleanEvalText],
+					examples: [
+						{ text: 'morning entry', positive: true },
+						{ text: 'afternoon entry', positive: false },
+					],
+				},
+			],
+			examples: [
+				{ text: 'morning entry', positive: true },
+				{ text: 'afternoon entry', positive: false },
+			],
+		})
+		expect(shortcutFail.clean).toBe(false)
+		expect(shortcutFail.shortcut?.passed).toBe(false)
+
+		expect(() =>
+			admitCorpus({
+				rows: [],
+				texts: ['a'],
+				splits: [
+					{ name: 'dup', texts: ['b'] },
+					{ name: 'dup', texts: ['c'] },
+				],
+			}),
+		).toThrow(/distinct/)
+
+		expect(() =>
+			admitCorpus({
+				rows: [],
+				texts: ['a'],
+				splits: [{ name: 'seen', texts: ['b'] }],
+				shortcut: { ceiling: 0.5 },
+			}),
+		).toThrow(/training examples/)
+
+		expect(() =>
+			admitCorpus({
+				rows: [],
+				texts: ['a'],
+				splits: [{ name: 'seen', texts: ['b'], examples: [{ text: 'b', positive: true }] }],
+			}),
+		).toThrow(/training examples/)
+
+		expect(() =>
+			admitCorpus({
+				rows: [],
+				texts: ['a'],
+				splits: [{ name: 'seen', texts: ['b'] }],
+				examples: [],
+			}),
+		).toThrow(/examples/)
+
+		expect(() =>
+			admitCorpus({
+				rows: [{ prompt: 'p', completion: 'c' }],
+				texts: ['a'],
+				splits: [{ name: 'seen', texts: ['b'] }],
+			}),
+		).toThrow(/provenance/)
+
+		expect(() =>
+			admitCorpus({
+				rows: [],
+				texts: ['a'],
+				splits: [],
+			}),
+		).toThrow(/splits/)
+
+		expect(() =>
+			admitCorpus({
+				rows: [],
+				texts: ['a'],
+				splits: [{ name: 'seen', texts: ['b'] }],
+				examples: [{ text: 'a', positive: true }],
+			}),
+		).toThrow(/non-empty shortcut examples/)
+
+		expect(() =>
+			admitCorpus({
+				rows: [],
+				texts: ['a'],
+				splits: [{ name: 'seen', texts: ['b'], examples: [] }],
+				examples: [{ text: 'a', positive: true }],
+			}),
+		).toThrow(/non-empty shortcut examples/)
 	})
 })

@@ -32,6 +32,7 @@ import {
 	ProviderAbortError,
 } from '@orkestrel/agent'
 import { isFiniteNumber, isRecord, isString } from '@orkestrel/contract'
+import { scanGroundedRecord } from '@orkestrel/train'
 import {
 	Adapter,
 	compileSchemaGrammar,
@@ -111,31 +112,21 @@ export function createSymmetryBrowserGroundingCheck(
 	const grounded = extractSymmetryBrowserGroundedNumbers(utteranceText, scanNumbers)
 	return (value) => {
 		if (!isRecord(value)) return ['Extracted output must be an object.']
-		const faults: string[] = []
-		if (value['abstain'] === true) {
-			for (const field of meta.numericFields) {
-				if (value[field] !== null) {
-					faults.push(
-						`Field "${field}" must be null when abstain=true; received ${String(value[field])}.`,
-					)
-				}
+		const checked = scanGroundedRecord({
+			candidate: value,
+			source: grounded,
+			fields: meta.numericFields,
+		})
+		if (checked.valid) return true
+		return checked.faults.map((fault) => {
+			if (fault.reason === 'nonnull') {
+				return `Field "${fault.field}" must be null when abstain=true; received ${String(value[fault.field])}.`
 			}
-			return faults.length === 0 ? true : faults
-		}
-		for (const field of meta.numericFields) {
-			const rawVal = value[field]
-			if (!isFiniteNumber(rawVal)) {
-				faults.push(`Field "${field}" must be a finite number when abstain=false.`)
-				continue
+			if (fault.reason === 'nonfinite') {
+				return `Field "${fault.field}" must be a finite number when abstain=false.`
 			}
-			const matched = grounded.some((num) => Math.abs(num - rawVal) < 1e-6)
-			if (!matched) {
-				faults.push(
-					`Ungrounded numeric value ${String(rawVal)} for field "${field}" absent from utterance.`,
-				)
-			}
-		}
-		return faults.length === 0 ? true : faults
+			return `Ungrounded numeric value ${String(fault.value)} for field "${fault.field}" absent from utterance.`
+		})
 	}
 }
 

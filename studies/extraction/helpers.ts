@@ -1,5 +1,5 @@
 import type { LogicalDefinition, ReasonInterface, Subject } from '@orkestrel/reason'
-import type { RowProvenance } from '@orkestrel/train'
+import { matchesNumberMultiset, renderThinkCompletion, type RowProvenance } from '@orkestrel/train'
 import type {
 	ExtractionCase,
 	ExtractionConclusion,
@@ -135,7 +135,7 @@ export function buildExtractionThinkCompletion(
 		lines.push('conflict: none')
 	}
 	const json = buildExtractionCanonicalJSON(domain, subject, isAbstain)
-	return `${lines.join('\n')}\n</think>\n${json}`
+	return renderThinkCompletion({ trace: lines, answer: json })
 }
 
 /** Extracts grounded numbers from text using `@orkestrel/interpret` `scanNumbers` plus literal fallback. */
@@ -162,29 +162,6 @@ export function extractExtractionGroundedNumbers(
 		}
 	}
 	return values
-}
-
-/** Compares two numeric multisets up to `1e-6` tolerance regardless of ordering. */
-export function matchExtractionNumericMultiset(
-	actual: readonly number[],
-	expected: readonly number[],
-): boolean {
-	if (actual.length !== expected.length) return false
-	const used = new Array<boolean>(actual.length).fill(false)
-	for (const exp of expected) {
-		const matchState = { foundIdx: -1 }
-		for (let i = 0; i < actual.length; i += 1) {
-			if (used[i] === true) continue
-			const act = actual[i]
-			if (act !== undefined && Math.abs(act - exp) < 1e-6) {
-				matchState.foundIdx = i
-				break
-			}
-		}
-		if (matchState.foundIdx < 0) return false
-		used[matchState.foundIdx] = true
-	}
-	return true
 }
 
 /** Extracts the shortest clause containing any stem from `stems`. */
@@ -248,7 +225,7 @@ export function verifyExtractionParaphraseCandidate(
 		expectedNumbers.push(input.distractorValue)
 	}
 
-	if (!matchExtractionNumericMultiset(extractedNumbers, expectedNumbers)) {
+	if (!matchesNumberMultiset(extractedNumbers, expectedNumbers)) {
 		reasons.push(
 			`numeric_multiset_mismatch:got=${JSON.stringify(extractedNumbers)}:want=${JSON.stringify(expectedNumbers)}`,
 		)

@@ -80,6 +80,19 @@ const FENCE_LINES: readonly string[] = Object.freeze([
 	'overlap.clean // true',
 	'bootstrap.delta // 0.75',
 	'corrected.promotions // 1',
+	'isShortcutRow(shortcutRow) // true',
+	'isShortcutOptions(shortcutConfig) // true',
+	'isThinkCompletionInput(thinkInput) // true',
+	"isGroundedRecordReason('ungrounded') // true",
+	'isGroundedRecordInput(groundInput) // true',
+	'isCorpusSplit(holdoutSplit) // true',
+	"extractShortcutFeatures('Draft 11.2 m.').includes('draft') // true",
+	'resolveShortcutOptions(shortcutConfig).ceiling // 0.65',
+	"completion.includes('\\n</think>\\n') // true",
+	'matchesNumberMultiset([138, 11.2], [11.2, 138], GROUNDED_TOLERANCE) // true',
+	'scanGroundedRecord(groundInput).valid // true',
+	'shortcutGate.passed // true',
+	'corpus.clean // true',
 ])
 
 await new GuideCommand({
@@ -108,6 +121,7 @@ await new GuideCommand({
 	const { createFileSource, createNodeThreadHost } = await import('@orkestrel/infer/server')
 	const { createConversation } = await import('@orkestrel/agent')
 	const {
+		admitCorpus,
 		admitProvenanceRows,
 		advanceFlipWager,
 		BOOTSTRAP_CONFIDENCE,
@@ -119,22 +133,34 @@ await new GuideCommand({
 		collectJudgmentRows,
 		computeMinHashSignature,
 		computePairedBootstrap,
+		computeShortcutAudit,
 		CORRECTION_SEED,
+		CORPUS_WINDOWS,
 		deduplicateFinetuneRows,
 		executeCheckedCorrection,
 		extractNormalizedWords,
+		extractShortcutFeatures,
 		FLIP_WAGER_ALPHA,
 		FLIP_WAGER_BATCH,
 		FLIP_WAGER_RATE,
 		FLIP_WAGER_START,
+		GROUNDED_RECORD_FLAG,
+		GROUNDED_TOLERANCE,
 		isBootstrapOptions,
+		isCorpusSplit,
 		isCorrectionCandidate,
 		isCorrectionPrompt,
 		isFlipWager,
 		isFlipWagerOptions,
+		isGroundedRecordInput,
+		isGroundedRecordReason,
 		isMinHashOptions,
 		isProvenanceEntry,
 		isRowProvenance,
+		isShortcutOptions,
+		isShortcutRow,
+		isThinkCompletionInput,
+		matchesNumberMultiset,
 		MINHASH_BANDS,
 		MINHASH_PERMUTATIONS,
 		MINHASH_SEED,
@@ -142,10 +168,14 @@ await new GuideCommand({
 		MINHASH_THRESHOLD,
 		OVERLAP_WINDOW,
 		readTrainerRows,
+		renderThinkCompletion,
 		resolveFlipWagerOptions,
+		resolveShortcutOptions,
+		scanGroundedRecord,
 		scanSealedOverlap,
 		selectPenalty,
 		SerialFitter,
+		SHORTCUT_CEILING,
 		ThreadFitter,
 		Trainer,
 	} = await import('@src/core')
@@ -366,6 +396,83 @@ await new GuideCommand({
 				unseen: { baseline: 0.5, score: () => 0.8 },
 			})
 			expect(corrected.promotions).toBe(1)
+		})
+
+		it('runs the shortcut audit, think-trace, numeric grounding, and corpus admission fence', () => {
+			const localProvenance = {
+				source: 'finqa-local',
+				licence: 'CC-BY-4.0',
+				generator: 'orkestrel-reason-local',
+				date: '2026-12-03',
+				digest: 'a'.repeat(64),
+			}
+			const shortcutRow = { text: 'Morning log holds 11.2 m.', positive: false, group: 'clean' }
+			const shortcutConfig = { ceiling: SHORTCUT_CEILING }
+			const thinkInput = { trace: ['conflict: none'], answer: '{"abstain":false,"draft":11.2}' }
+			const groundInput = {
+				candidate: { [GROUNDED_RECORD_FLAG]: false, draft: 11.2 },
+				source: [11.2],
+				fields: ['draft'],
+			}
+			const holdoutSplit = {
+				name: 'seen',
+				texts: ['Berth memo states 9.4 m.'],
+				examples: [shortcutRow],
+			}
+
+			expect(isShortcutRow(shortcutRow)).toBe(true)
+			expect(isShortcutOptions(shortcutConfig)).toBe(true)
+			expect(isThinkCompletionInput(thinkInput)).toBe(true)
+			expect(isGroundedRecordReason('ungrounded')).toBe(true)
+			expect(isGroundedRecordInput(groundInput)).toBe(true)
+			expect(isCorpusSplit(holdoutSplit)).toBe(true)
+
+			expect(extractShortcutFeatures('Draft 11.2 m.').includes('draft')).toBe(true)
+			expect(resolveShortcutOptions(shortcutConfig).ceiling).toBe(0.65)
+			const completion = renderThinkCompletion(thinkInput)
+			expect(completion.includes('\n</think>\n')).toBe(true)
+			expect(matchesNumberMultiset([138, 11.2], [11.2, 138], GROUNDED_TOLERANCE)).toBe(true)
+			expect(scanGroundedRecord(groundInput).valid).toBe(true)
+
+			const shortcutGate = computeShortcutAudit(
+				[
+					{ text: 'alpha signal', positive: true, group: 'clean' },
+					{ text: 'beta signal', positive: false, group: 'clean' },
+				],
+				{
+					eval: [
+						{ text: 'alpha signal', positive: false, group: 'clean' },
+						{ text: 'beta signal', positive: true, group: 'clean' },
+					],
+				},
+				shortcutConfig,
+			)
+			expect(shortcutGate.passed).toBe(true)
+
+			const corpus = admitCorpus({
+				rows: [
+					{
+						prompt: 'user: extract\nassistant: ',
+						completion: '{"abstain":false}',
+						provenance: localProvenance,
+					},
+				],
+				texts: ['Harbor log reads eleven point two meters safely.'],
+				splits: [
+					{
+						name: 'seen',
+						texts: ['Quay memo records nine point four meters.'],
+						examples: [shortcutRow],
+					},
+				],
+				examples: [
+					{ text: 'alpha signal', positive: true, group: 'clean' },
+					{ text: 'beta signal', positive: false, group: 'clean' },
+				],
+				windows: CORPUS_WINDOWS,
+				shortcut: shortcutConfig,
+			})
+			expect(corpus.clean).toBe(true)
 		})
 
 		it('runs the flagship fence and the fences that continue it', async () => {

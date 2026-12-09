@@ -28,6 +28,7 @@ import {
 	executeSymmetryEvidenceControls,
 	readSymmetryCorpusBundle,
 	readSymmetryStudyReport,
+	selectSymmetryShortcutRows,
 	SYMMETRY_AFTERNOON_PATTERN,
 	SYMMETRY_AUDIT_LOG_PATTERN,
 	SYMMETRY_DISPUTE_CUE_PATTERN,
@@ -161,6 +162,9 @@ function verifySymmetryCorpusInvariants(corpus: SymmetryCorpusBundle): void {
 	).toHaveLength(0)
 
 	const lexical = evaluateSymmetryLexicalAudit(corpus.trainRows, corpus.seenRows, corpus.unseenRows)
+	expect(selectSymmetryShortcutRows(corpus.seenRows)).toHaveLength(
+		corpus.seenRows.filter((entry) => entry.cue === 'matched' || entry.cue === 'dual').length,
+	)
 	expect(lexical.seen.accuracy).toBeLessThanOrEqual(SYMMETRY_MAX_BOW_ACCURACY)
 	expect(lexical.unseen.accuracy).toBeLessThanOrEqual(SYMMETRY_MAX_BOW_ACCURACY)
 	expect(lexical.gatePassed).toBe(true)

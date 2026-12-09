@@ -6,10 +6,13 @@ import type {
 	CheckpointTarget,
 	CorrectionCandidate,
 	CorrectionPrompt,
+	CorpusSplit,
 	FinetuneRow,
 	FinetunerSchedule,
 	FlipWager,
 	FlipWagerOptions,
+	GroundedRecordInput,
+	GroundedRecordReason,
 	MergeGGUFFormat,
 	MinHashOptions,
 	PEFTBundle,
@@ -24,6 +27,9 @@ import type {
 	RewriteRule,
 	RewriteVerification,
 	RowProvenance,
+	ShortcutOptions,
+	ShortcutRow,
+	ThinkCompletionInput,
 	TrainerRow,
 } from './types.js'
 import {
@@ -43,6 +49,7 @@ import {
 import { isSeed, SHA256_PATTERN } from '@orkestrel/infer'
 import {
 	CHECKPOINT_ID_PATTERN,
+	GROUNDED_RECORD_REASONS,
 	PREFERENCE_CHOICES,
 	PREFERENCE_LOSSES,
 	PREFERENCE_STATES,
@@ -878,4 +885,212 @@ export function isPreferenceLoss(value: unknown): value is PreferenceLoss {
  */
 export function isPreferenceState(value: unknown): value is PreferenceState {
 	return holds(() => PREFERENCE_STATES.some((state) => state === value))
+}
+
+/**
+ * Checks whether a value is a valid lexical shortcut example row for `computeShortcutAudit`.
+ *
+ * @param value - The value to inspect
+ * @returns True if `value` matches `ShortcutRow`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isShortcutRow({ text: 'Morning log holds 11.2 m.', positive: false, group: 'matched' }) // true
+ * ```
+ */
+export function isShortcutRow(value: unknown): value is ShortcutRow {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['text', 'positive', 'group']
+		if (!Object.keys(value).every((key) => allowed.includes(key))) return false
+		if (
+			!Object.hasOwn(value, 'text') ||
+			!isString(value['text']) ||
+			!Object.hasOwn(value, 'positive') ||
+			!isBoolean(value['positive'])
+		) {
+			return false
+		}
+		if (Object.hasOwn(value, 'group')) {
+			return isString(value['group']) && value['group'].trim().length > 0
+		}
+		return true
+	})
+}
+
+/**
+ * Checks whether a value is a valid `ShortcutOptions` configuration record.
+ *
+ * @param value - The value to inspect
+ * @returns True if `value` matches `ShortcutOptions`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isShortcutOptions({ steps: 300, ceiling: 0.65 }) // true
+ * ```
+ */
+export function isShortcutOptions(value: unknown): value is ShortcutOptions {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['steps', 'rate', 'penalty', 'ceiling', 'top']
+		if (!Object.keys(value).every((key) => allowed.includes(key))) return false
+		if (Object.hasOwn(value, 'steps') && (!isSafeInteger(value['steps']) || value['steps'] < 1)) {
+			return false
+		}
+		if (Object.hasOwn(value, 'rate') && (!isFiniteNumber(value['rate']) || value['rate'] <= 0)) {
+			return false
+		}
+		if (
+			Object.hasOwn(value, 'penalty') &&
+			(!isFiniteNumber(value['penalty']) || value['penalty'] < 0)
+		) {
+			return false
+		}
+		if (
+			Object.hasOwn(value, 'ceiling') &&
+			(!isFiniteNumber(value['ceiling']) || value['ceiling'] < 0 || value['ceiling'] > 1)
+		) {
+			return false
+		}
+		if (Object.hasOwn(value, 'top') && (!isSafeInteger(value['top']) || value['top'] < 0)) {
+			return false
+		}
+		return true
+	})
+}
+
+/**
+ * Checks whether a value is a valid bounded think-trace completion input (`ThinkCompletionInput`).
+ *
+ * @param value - The value to inspect
+ * @returns True if `value` matches `ThinkCompletionInput`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isThinkCompletionInput({ trace: ['conflict: none'], answer: '{"abstain":false}' }) // true
+ * ```
+ */
+export function isThinkCompletionInput(value: unknown): value is ThinkCompletionInput {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['trace', 'answer', 'open', 'separator']
+		if (!Object.keys(value).every((key) => allowed.includes(key))) return false
+		if (!Object.hasOwn(value, 'trace') || !Object.hasOwn(value, 'answer')) return false
+		const { trace, answer } = value
+		const validTrace =
+			(isString(trace) && trace.trim().length > 0) ||
+			(isArray(trace) &&
+				trace.length > 0 &&
+				trace.every((line) => isString(line) && line.trim().length > 0))
+		if (!validTrace || !isString(answer) || answer.trim().length === 0) return false
+		if (Object.hasOwn(value, 'open') && !isBoolean(value['open'])) return false
+		if (
+			Object.hasOwn(value, 'separator') &&
+			(!isString(value['separator']) || value['separator'].length === 0)
+		) {
+			return false
+		}
+		return true
+	})
+}
+
+/**
+ * Checks whether a value names a valid deterministic grounding fault reason.
+ *
+ * @param value - The value to inspect
+ * @returns True if `value` belongs to `GROUNDED_RECORD_REASONS`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isGroundedRecordReason('ungrounded') // true
+ * isGroundedRecordReason('other') // false
+ * ```
+ */
+export function isGroundedRecordReason(value: unknown): value is GroundedRecordReason {
+	return holds(() => GROUNDED_RECORD_REASONS.some((reason) => reason === value))
+}
+
+/**
+ * Checks whether a value is a valid `GroundedRecordInput` record for `scanGroundedRecord`.
+ *
+ * @param value - The value to inspect
+ * @returns True if `value` matches `GroundedRecordInput`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isGroundedRecordInput({ candidate: { abstain: false, draft: 11.2 }, source: [11.2], fields: ['draft'] }) // true
+ * ```
+ */
+export function isGroundedRecordInput(value: unknown): value is GroundedRecordInput {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['candidate', 'source', 'fields', 'flag', 'tolerance']
+		if (!Object.keys(value).every((key) => allowed.includes(key))) return false
+		if (
+			!Object.hasOwn(value, 'candidate') ||
+			!Object.hasOwn(value, 'source') ||
+			!Object.hasOwn(value, 'fields')
+		) {
+			return false
+		}
+		const { candidate, source, fields } = value
+		if (!isRecord(candidate)) return false
+		if (!isArray(source) || !source.every(isFiniteNumber)) return false
+		if (!isArray(fields) || !fields.every((field) => isString(field) && field.trim().length > 0)) {
+			return false
+		}
+		if (
+			Object.hasOwn(value, 'flag') &&
+			(!isString(value['flag']) || value['flag'].trim().length === 0)
+		) {
+			return false
+		}
+		if (
+			Object.hasOwn(value, 'tolerance') &&
+			(!isFiniteNumber(value['tolerance']) || value['tolerance'] < 0)
+		) {
+			return false
+		}
+		return true
+	})
+}
+
+/**
+ * Checks whether a value is a valid held-out `CorpusSplit` descriptor.
+ *
+ * @param value - The value to inspect
+ * @returns True if `value` matches `CorpusSplit`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isCorpusSplit({ name: 'seen', texts: ['Vessel passage.'] }) // true
+ * ```
+ */
+export function isCorpusSplit(value: unknown): value is CorpusSplit {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed: readonly string[] = ['name', 'texts', 'examples']
+		if (!Object.keys(value).every((key) => allowed.includes(key))) return false
+		if (
+			!Object.hasOwn(value, 'name') ||
+			!isString(value['name']) ||
+			value['name'].trim().length === 0
+		) {
+			return false
+		}
+		if (
+			!Object.hasOwn(value, 'texts') ||
+			!isArray(value['texts']) ||
+			!value['texts'].every(isString)
+		) {
+			return false
+		}
+		if (
+			Object.hasOwn(value, 'examples') &&
+			(!isArray(value['examples']) || !value['examples'].every(isShortcutRow))
+		) {
+			return false
+		}
+		return true
+	})
 }

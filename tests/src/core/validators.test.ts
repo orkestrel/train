@@ -5,12 +5,15 @@ import {
 	isCheckpointId,
 	isCheckpointMode,
 	isCheckpointTarget,
+	isCorpusSplit,
 	isCorrectionCandidate,
 	isCorrectionPrompt,
 	isFinetuneRow,
 	isFinetunerSchedule,
 	isFlipWager,
 	isFlipWagerOptions,
+	isGroundedRecordInput,
+	isGroundedRecordReason,
 	isMergeGGUFFormat,
 	isMinHashOptions,
 	isPEFTBundle,
@@ -25,7 +28,11 @@ import {
 	isRewriteRule,
 	isRewriteVerification,
 	isRowProvenance,
+	isShortcutOptions,
+	isShortcutRow,
+	isThinkCompletionInput,
 	isTrainerRow,
+	GROUNDED_RECORD_REASONS,
 	PREFERENCE_CHOICES,
 	PREFERENCE_LOSSES,
 	PREFERENCE_STATES,
@@ -844,5 +851,200 @@ describe('Wave 3B preference & rewrite validators', () => {
 				provenance: FINETUNE_LOCAL_PROVENANCE,
 			}),
 		).toBe(false)
+	})
+})
+
+describe('Horizon 1 corpus, shortcut, think-trace, and grounding validators', () => {
+	it('validates ShortcutRow records and refuses inherited or malformed inputs without throwing', () => {
+		expect(isShortcutRow({ text: 'Morning log holds 11.2 m.', positive: false })).toBe(true)
+		expect(
+			isShortcutRow({ text: 'Audit log reads 9.4 m.', positive: true, group: 'matched' }),
+		).toBe(true)
+		expect(isShortcutRow({ text: '', positive: false })).toBe(true)
+
+		expect(isShortcutRow(null)).toBe(false)
+		expect(isShortcutRow(['text'])).toBe(false)
+		expect(isShortcutRow({ text: 'ok' })).toBe(false)
+		expect(isShortcutRow({ positive: true })).toBe(false)
+		expect(isShortcutRow({ text: 12, positive: false })).toBe(false)
+		expect(isShortcutRow({ text: 'ok', positive: 'true' })).toBe(false)
+		expect(isShortcutRow({ text: 'ok', positive: true, group: '' })).toBe(false)
+		expect(isShortcutRow({ text: 'ok', positive: true, group: '   ' })).toBe(false)
+		expect(isShortcutRow({ text: 'ok', positive: true, group: undefined })).toBe(false)
+		expect(isShortcutRow({ text: 'ok', positive: true, extra: 1 })).toBe(false)
+		expect(isShortcutRow(Object.create({ text: 'a', positive: true }))).toBe(false)
+		expect(
+			isShortcutRow(Object.assign(Object.create({ group: 'x' }), { text: 'a', positive: true })),
+		).toBe(false)
+		expect(isShortcutRow(Object.assign(Object.create(null), { text: 'a', positive: true }))).toBe(
+			true,
+		)
+		const throwingGetter = Object.defineProperty({ text: 'a', positive: true }, 'group', {
+			enumerable: true,
+			get(): string {
+				throw new Error('boom')
+			},
+		})
+		expect(isShortcutRow(throwingGetter)).toBe(false)
+		const throwingProxy = new Proxy(
+			{ text: 'a', positive: true },
+			{
+				getOwnPropertyDescriptor(): never {
+					throw new Error('proxy-boom')
+				},
+			},
+		)
+		expect(isShortcutRow(throwingProxy)).toBe(false)
+	})
+
+	it('validates ShortcutOptions records across valid bounds and refusals', () => {
+		expect(isShortcutOptions({})).toBe(true)
+		expect(isShortcutOptions({ steps: 300, rate: 0.25, penalty: 0, ceiling: 0.65, top: 0 })).toBe(
+			true,
+		)
+		expect(isShortcutOptions({ steps: 1, rate: 0.1, penalty: 0.01, ceiling: 1, top: 8 })).toBe(true)
+
+		for (const candidate of [
+			null,
+			'options',
+			{ steps: 0 },
+			{ steps: 1.5 },
+			{ steps: undefined },
+			{ rate: 0 },
+			{ rate: -0.1 },
+			{ rate: Number.POSITIVE_INFINITY },
+			{ penalty: -0.01 },
+			{ penalty: Number.NaN },
+			{ ceiling: -0.01 },
+			{ ceiling: 1.01 },
+			{ ceiling: Number.NaN },
+			{ top: -1 },
+			{ top: 1.2 },
+			{ extra: true },
+		]) {
+			expect(isShortcutOptions(candidate)).toBe(false)
+		}
+		const throwing = Object.defineProperty({}, 'steps', {
+			enumerable: true,
+			get(): number {
+				throw new Error('steps-boom')
+			},
+		})
+		expect(isShortcutOptions(throwing)).toBe(false)
+	})
+
+	it('validates ThinkCompletionInput records and refuses malformed traces or options', () => {
+		expect(isThinkCompletionInput({ trace: 'conflict: none', answer: '{"abstain":false}' })).toBe(
+			true,
+		)
+		expect(
+			isThinkCompletionInput({
+				trace: ['step: check', 'conflict: none'],
+				answer: '{"abstain":false}',
+				open: true,
+				separator: '\n',
+			}),
+		).toBe(true)
+
+		for (const candidate of [
+			null,
+			{ trace: 'a' },
+			{ answer: '{}' },
+			{ trace: '   ', answer: '{}' },
+			{ trace: [], answer: '{}' },
+			{ trace: ['ok', '  '], answer: '{}' },
+			{ trace: 'ok', answer: '   ' },
+			{ trace: 'ok', answer: '{}', open: undefined },
+			{ trace: 'ok', answer: '{}', open: 'true' },
+			{ trace: 'ok', answer: '{}', separator: '' },
+			{ trace: 'ok', answer: '{}', extra: 1 },
+		]) {
+			expect(isThinkCompletionInput(candidate)).toBe(false)
+		}
+		const throwing = Object.defineProperty({ answer: '{}' }, 'trace', {
+			enumerable: true,
+			get(): string {
+				throw new Error('trace-boom')
+			},
+		})
+		expect(isThinkCompletionInput(throwing)).toBe(false)
+	})
+
+	it('validates GroundedRecordReason and GroundedRecordInput without throwing', () => {
+		for (const reason of GROUNDED_RECORD_REASONS) {
+			expect(isGroundedRecordReason(reason)).toBe(true)
+		}
+		expect(isGroundedRecordReason('other')).toBe(false)
+		expect(isGroundedRecordReason(null)).toBe(false)
+
+		expect(
+			isGroundedRecordInput({
+				candidate: { abstain: false, draft: 11.2 },
+				source: [11.2],
+				fields: ['draft'],
+			}),
+		).toBe(true)
+		expect(
+			isGroundedRecordInput({
+				candidate: { skip: true, draft: null },
+				source: [],
+				fields: ['draft'],
+				flag: 'skip',
+				tolerance: 0,
+			}),
+		).toBe(true)
+
+		for (const candidate of [
+			null,
+			{ candidate: {}, source: [1] },
+			{ candidate: 'bad', source: [1], fields: ['a'] },
+			{ candidate: {}, source: [Number.NaN], fields: ['a'] },
+			{ candidate: {}, source: [1], fields: [''] },
+			{ candidate: {}, source: [1], fields: ['a'], flag: '   ' },
+			{ candidate: {}, source: [1], fields: ['a'], flag: undefined },
+			{ candidate: {}, source: [1], fields: ['a'], tolerance: -1 },
+			{ candidate: {}, source: [1], fields: ['a'], tolerance: Number.POSITIVE_INFINITY },
+			{ candidate: {}, source: [1], fields: ['a'], extra: 1 },
+		]) {
+			expect(isGroundedRecordInput(candidate)).toBe(false)
+		}
+		const throwing = Object.defineProperty({ source: [1], fields: ['a'] }, 'candidate', {
+			enumerable: true,
+			get(): Record<string, unknown> {
+				throw new Error('candidate-boom')
+			},
+		})
+		expect(isGroundedRecordInput(throwing)).toBe(false)
+	})
+
+	it('validates CorpusSplit records including optional examples and throwing accessors', () => {
+		expect(isCorpusSplit({ name: 'seen', texts: ['Vessel passage.'] })).toBe(true)
+		expect(
+			isCorpusSplit({
+				name: 'unseen',
+				texts: [],
+				examples: [{ text: 'Harbor note.', positive: false, group: 'clean' }],
+			}),
+		).toBe(true)
+
+		for (const candidate of [
+			null,
+			{ texts: [] },
+			{ name: 'seen' },
+			{ name: '   ', texts: ['a'] },
+			{ name: 'seen', texts: [12] },
+			{ name: 'seen', texts: ['a'], examples: undefined },
+			{ name: 'seen', texts: ['a'], examples: [{ text: 'a', positive: 'yes' }] },
+			{ name: 'seen', texts: ['a'], extra: true },
+		]) {
+			expect(isCorpusSplit(candidate)).toBe(false)
+		}
+		const throwing = Object.defineProperty({ name: 'seen' }, 'texts', {
+			enumerable: true,
+			get(): string[] {
+				throw new Error('texts-boom')
+			},
+		})
+		expect(isCorpusSplit(throwing)).toBe(false)
 	})
 })

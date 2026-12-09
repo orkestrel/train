@@ -24,7 +24,7 @@ import type {
 	TokenizerInterface,
 	TokenSpan,
 } from '@orkestrel/infer'
-import type { TRAIN_METRICS } from './constants.js'
+import type { GROUNDED_RECORD_REASONS, TRAIN_METRICS } from './constants.js'
 import type { PoolOptions } from '@orkestrel/pool'
 import type { QueueEventMap, QueueStoreInterface } from '@orkestrel/queue'
 import type {
@@ -3603,3 +3603,288 @@ export type PreferenceState =
 	| 'merged'
 	| 'kept'
 	| 'rejected'
+
+/**
+ * Carries one text example and binary class flag for `computeShortcutAudit`.
+ *
+ * @example
+ * ```ts
+ * const row: ShortcutRow = { text: 'Morning log holds 11.2 m.', positive: false, group: 'matched' }
+ * ```
+ */
+export interface ShortcutRow {
+	/** Holds the raw text evaluated by number-blind n-gram features. */
+	readonly text: string
+	/** Marks whether the example belongs to the positive class (such as abstain). */
+	readonly positive: boolean
+	/** Holds an optional regime or subgroup label summarized per split. */
+	readonly group?: string
+}
+
+/**
+ * Configures number-blind lexical shortcut classification inside `computeShortcutAudit`.
+ *
+ * @example
+ * ```ts
+ * const options: ShortcutOptions = { steps: 300, rate: 0.25, penalty: 0.01, ceiling: 0.65, top: 8 }
+ * ```
+ */
+export interface ShortcutOptions {
+	/** Holds gradient-descent iteration count (`>= 1`). Default: `SHORTCUT_STEPS`. */
+	readonly steps?: number
+	/** Holds gradient-descent learning rate (`> 0`). Default: `SHORTCUT_RATE`. */
+	readonly rate?: number
+	/** Holds L2 regularization strength (`>= 0`). Default: `SHORTCUT_PENALTY`. */
+	readonly penalty?: number
+	/** Holds maximum admitted evaluation accuracy (`[0, 1]`). Default: `SHORTCUT_CEILING`. */
+	readonly ceiling?: number
+	/** Holds maximum ranked positive/negative weights retained (`>= 0`). Default: `SHORTCUT_TOP`. */
+	readonly top?: number
+}
+
+/**
+ * Carries resolved shortcut classifier hyperparameters with defaults populated.
+ *
+ * @example
+ * ```ts
+ * const settings: ShortcutSettings = { steps: 300, rate: 0.25, penalty: 0.01, ceiling: 0.65, top: 8 }
+ * ```
+ */
+export interface ShortcutSettings {
+	/** Holds resolved gradient-descent iteration count (`>= 1`). */
+	readonly steps: number
+	/** Holds resolved gradient-descent learning rate (`> 0`). */
+	readonly rate: number
+	/** Holds resolved L2 regularization strength (`>= 0`). */
+	readonly penalty: number
+	/** Holds resolved maximum admitted evaluation accuracy (`[0, 1]`). */
+	readonly ceiling: number
+	/** Holds resolved top positive/negative feature count (`>= 0`). */
+	readonly top: number
+}
+
+/**
+ * Carries one lexical n-gram token and its fitted classifier weight.
+ *
+ * @example
+ * ```ts
+ * const entry: ShortcutFeature = { token: '<NUM>', weight: 0.12 }
+ * ```
+ */
+export interface ShortcutFeature {
+	/** Holds the normalized unigram or bigram token. */
+	readonly token: string
+	/** Holds the fitted logistic weight. */
+	readonly weight: number
+}
+
+/**
+ * Carries evaluation accuracy and per-group rates for one split scored by `computeShortcutAudit`.
+ *
+ * @example
+ * ```ts
+ * const split: ShortcutSplit = { count: 2, positive: 1, negative: 1, accuracy: 0.5, groups: { clean: 0.5 } }
+ * ```
+ */
+export interface ShortcutSplit {
+	/** Holds evaluated example count in the split. */
+	readonly count: number
+	/** Holds count of positive examples in the split. */
+	readonly positive: number
+	/** Holds count of negative examples in the split. */
+	readonly negative: number
+	/** Holds overall classification accuracy on the split. */
+	readonly accuracy: number
+	/** Holds accuracy keyed by each `ShortcutRow.group` present in the split. */
+	readonly groups: Readonly<Record<string, number>>
+}
+
+/**
+ * Carries complete training, split, and ranked feature metrics from `computeShortcutAudit`.
+ *
+ * @example
+ * ```ts
+ * const settings: ShortcutSettings = { steps: 300, rate: 0.25, penalty: 0.01, ceiling: 0.65, top: 8 }
+ * const result: ShortcutResult = { count: 4, vocabulary: 6, settings, splits: {}, passed: true, positive: [], negative: [] }
+ * ```
+ */
+export interface ShortcutResult {
+	/** Holds number of training examples fitted. */
+	readonly count: number
+	/** Holds vocabulary size of extracted unigram and bigram tokens. */
+	readonly vocabulary: number
+	/** Holds resolved classifier hyperparameters and gate ceiling. */
+	readonly settings: ShortcutSettings
+	/** Holds scored evaluation metrics keyed by split name. */
+	readonly splits: Readonly<Record<string, ShortcutSplit>>
+	/** Reports whether every non-empty split holds `accuracy <= settings.ceiling`. */
+	readonly passed: boolean
+	/** Holds strongest tokens predicting `positive === true`. */
+	readonly positive: readonly ShortcutFeature[]
+	/** Holds strongest tokens predicting `positive === false`. */
+	readonly negative: readonly ShortcutFeature[]
+}
+
+/**
+ * Configures a bounded think-trace completion assembled by `renderThinkCompletion`.
+ *
+ * @example
+ * ```ts
+ * const input: ThinkCompletionInput = { trace: ['step: check', 'conflict: none'], answer: '{"abstain":false}' }
+ * ```
+ */
+export interface ThinkCompletionInput {
+	/** Holds trace text or non-empty lines placed ahead of `</think>`. */
+	readonly trace: string | readonly string[]
+	/** Holds final completion text placed after `</think>`. */
+	readonly answer: string
+	/** Emits a leading `<think>` open tag when true (default false when the prompt opens `<think>`). */
+	readonly open?: boolean
+	/** Holds separator used when `trace` is passed as an array. Default: `'\n'`. */
+	readonly separator?: string
+}
+
+/**
+ * Names a deterministic fault reason reported by `scanGroundedRecord`.
+ *
+ * @example
+ * ```ts
+ * const reason: GroundedRecordReason = 'ungrounded'
+ * ```
+ */
+export type GroundedRecordReason = (typeof GROUNDED_RECORD_REASONS)[number]
+
+/**
+ * Carries one numeric grounding or abstain-null violation flagged by `scanGroundedRecord`.
+ *
+ * @example
+ * ```ts
+ * const fault: GroundedRecordFault = { field: 'draft', reason: 'ungrounded', value: 99.5 }
+ * ```
+ */
+export interface GroundedRecordFault {
+	/** Holds the offending field key in `candidate`. */
+	readonly field: string
+	/** Names the deterministic violation (`'ungrounded'`, `'nonnull'`, or `'nonfinite'`). */
+	readonly reason: GroundedRecordReason
+	/** Holds the violating numeric value when numeric. */
+	readonly value?: number
+}
+
+/**
+ * Configures unlabeled numeric grounding and abstain-null validation in `scanGroundedRecord`.
+ *
+ * @example
+ * ```ts
+ * const input: GroundedRecordInput = { candidate: { abstain: false, draft: 11.2 }, source: [11.2], fields: ['draft'] }
+ * ```
+ */
+export interface GroundedRecordInput {
+	/** Holds candidate extracted record to verify. */
+	readonly candidate: Readonly<Record<string, unknown>>
+	/** Holds numeric literals grounded in the source passage. */
+	readonly source: readonly number[]
+	/** Lists numeric field keys checked on `candidate`. */
+	readonly fields: readonly string[]
+	/** Names the boolean abstain flag key on `candidate`. Default: `GROUNDED_RECORD_FLAG`. */
+	readonly flag?: string
+	/** Holds numeric match tolerance (`>= 0`). Default: `GROUNDED_TOLERANCE`. */
+	readonly tolerance?: number
+}
+
+/**
+ * Carries grounding and abstain-null verification status from `scanGroundedRecord`.
+ *
+ * @example
+ * ```ts
+ * const result: GroundedRecordResult = { valid: true, abstained: false, faults: [] }
+ * ```
+ */
+export interface GroundedRecordResult {
+	/** Reports zero faults across all checked numeric fields. */
+	readonly valid: boolean
+	/** Reports whether `candidate[flag]` evaluated to `true`. */
+	readonly abstained: boolean
+	/** Lists every detected grounding or abstain-null fault in field order. */
+	readonly faults: readonly GroundedRecordFault[]
+}
+
+/**
+ * Declares one held-out evaluation split checked for text overlap and optional lexical shortcuts.
+ *
+ * @example
+ * ```ts
+ * const split: CorpusSplit = { name: 'seen', texts: ['Vessel entry text.'] }
+ * ```
+ */
+export interface CorpusSplit {
+	/** Holds split identifier reported in overlap and shortcut summaries. */
+	readonly name: string
+	/** Holds split passage texts audited against training texts. */
+	readonly texts: readonly string[]
+	/** Holds optional number-blind shortcut classification examples for the split. */
+	readonly examples?: readonly ShortcutRow[]
+}
+
+/**
+ * Configures combined provenance, cross-split overlap, and optional shortcut admission in `admitCorpus`.
+ *
+ * @example
+ * ```ts
+ * const input: CorpusInput = { rows: [], texts: [], splits: [{ name: 'seen', texts: [] }] }
+ * ```
+ */
+export interface CorpusInput {
+	/** Holds fine-tuning rows paired with local provenance. */
+	readonly rows: readonly ProvenanceRow[]
+	/** Holds training passage texts checked for cross-split leakage against `splits`. */
+	readonly texts: readonly string[]
+	/** Lists held-out splits audited against `texts`. */
+	readonly splits: readonly CorpusSplit[]
+	/** Holds optional training examples for the number-blind shortcut gate (`computeShortcutAudit`). */
+	readonly examples?: readonly ShortcutRow[]
+	/** Lists token n-gram shingle windows scanned per split. Default: `CORPUS_WINDOWS`. */
+	readonly windows?: readonly number[]
+	/** Holds options forwarded to `computeShortcutAudit` when `examples` is supplied. */
+	readonly shortcut?: ShortcutOptions
+	/** Holds optional external NDJSON ledger or provenance entries passed to `admitProvenanceRows`. */
+	readonly ledger?: readonly ProvenanceEntry[] | string
+}
+
+/**
+ * Carries exact and windowed n-gram overlap counts between training texts and one evaluation split.
+ *
+ * @example
+ * ```ts
+ * const overlap: CorpusOverlap = { split: 'seen', exact: 0, windows: { 8: 0, 13: 0 } }
+ * ```
+ */
+export interface CorpusOverlap {
+	/** Holds audited split name. */
+	readonly split: string
+	/** Holds count of evaluation texts matching normalized training texts verbatim. */
+	readonly exact: number
+	/** Holds colliding n-gram counts keyed by shingle window length. */
+	readonly windows: Readonly<Record<number, number>>
+}
+
+/**
+ * Carries admitted fine-tuning rows, provenance summary, overlap counts, and optional shortcut verdict.
+ *
+ * @example
+ * ```ts
+ * const admitted: CorpusResult = { rows: [], provenance: { paired: 0, passed: 0 }, overlaps: [], clean: true }
+ * ```
+ */
+export interface CorpusResult {
+	/** Holds admitted owned `FinetuneRow` records in input order. */
+	readonly rows: readonly FinetuneRow[]
+	/** Holds provenance verification counts from `admitProvenanceRows`. */
+	readonly provenance: ProvenanceResult
+	/** Lists per-split overlap counts across `exact` and every scanned shingle window. */
+	readonly overlaps: readonly CorpusOverlap[]
+	/** Holds lexical shortcut audit output when `examples` were supplied. */
+	readonly shortcut?: ShortcutResult
+	/** Reports zero cross-split overlaps across all windows and a passing shortcut gate when run. */
+	readonly clean: boolean
+}

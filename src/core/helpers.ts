@@ -53,6 +53,10 @@ import type {
 	CheckpointTarget,
 	ConversationRow,
 	ConversationRowOptions,
+	CorpusInput,
+	CorpusOverlap,
+	CorpusResult,
+	CorpusSplit,
 	CorrectionCandidate,
 	CorrectionOptions,
 	CorrectionPrompt,
@@ -79,6 +83,9 @@ import type {
 	FormatChangeEntry,
 	FormatChangeOptions,
 	FormatChangeResult,
+	GroundedRecordFault,
+	GroundedRecordInput,
+	GroundedRecordResult,
 	HeadCalibrationOptions,
 	HeadCalibrationResult,
 	HeadTraceOptions,
@@ -119,7 +126,14 @@ import type {
 	SectionTraceOptions,
 	SectionTraceResult,
 	SectionTraceTarget,
+	ShortcutFeature,
+	ShortcutOptions,
+	ShortcutResult,
+	ShortcutRow,
+	ShortcutSettings,
+	ShortcutSplit,
 	TensorWeightDiff,
+	ThinkCompletionInput,
 	TrainerCSVOptions,
 	TrainerCut,
 	TrainerLabel,
@@ -137,6 +151,8 @@ import {
 	matchesJSON,
 	measureAnswer,
 	scanJudgmentTies,
+	THINK_CLOSE,
+	THINK_OPEN,
 } from '@orkestrel/agent'
 import {
 	attempt,
@@ -161,6 +177,7 @@ import {
 	isUint8Array,
 	optionalGroupOption,
 	optionalOption,
+	optionFaultToError,
 	parseJSON,
 	pickDefined,
 	requiredOption,
@@ -264,6 +281,7 @@ import {
 	CHECKPOINT_TENSOR_PREFIXES,
 	CHECKPOINT_TYPE,
 	CHECKPOINT_VERSION,
+	CORPUS_WINDOWS,
 	CORRECTION_SEED,
 	FINETUNER_BATCH,
 	FINETUNER_CLIP,
@@ -282,6 +300,8 @@ import {
 	FLIP_WAGER_BATCH,
 	FLIP_WAGER_RATE,
 	FLIP_WAGER_START,
+	GROUNDED_RECORD_FLAG,
+	GROUNDED_TOLERANCE,
 	HEAD_FILE_EXTENSION,
 	MERGE_CHUNK_BYTES,
 	MERGE_ROW_STRIP,
@@ -311,6 +331,12 @@ import {
 	SECTION_PATCH_TYPE,
 	SECTION_PATCH_VERSION,
 	SECTION_SAFETENSORS_SPECS,
+	SHORTCUT_CEILING,
+	SHORTCUT_NUMBER_TOKEN,
+	SHORTCUT_PENALTY,
+	SHORTCUT_RATE,
+	SHORTCUT_STEPS,
+	SHORTCUT_TOP,
 	TRAINER_FOLD_FLOOR,
 	TRAINER_FOLDS,
 	TRAINER_PENALTIES,
@@ -324,6 +350,7 @@ import {
 	isCheckpointId,
 	isCheckpointMode,
 	isCheckpointTarget,
+	isCorpusSplit,
 	isCorrectionCandidate,
 	isCorrectionPrompt,
 	isFinetuneRow,
@@ -338,6 +365,8 @@ import {
 	isRewriteRule,
 	isRewriteVerification,
 	isRowProvenance,
+	isShortcutOptions,
+	isShortcutRow,
 	isTrainerRow,
 } from './validators.js'
 
@@ -10806,5 +10835,591 @@ export function computePreferenceScale(
 		rejected: scale === 0 ? 0 : -scale,
 		loss: -logSig,
 		margin: z,
+	}
+}
+
+/**
+ * Extracts distinct lowercased unigram and bigram tokens with numeric literals replaced by
+ * `SHORTCUT_NUMBER_TOKEN`.
+ *
+ * @param text - Passage text to tokenize without numeric magnitude cues
+ * @returns Ordered distinct unigrams and adjacent bigrams
+ *
+ * @example
+ * ```ts
+ * extractShortcutFeatures('Draft holds 11.2 m.') // ['draft', 'draft holds', 'holds', 'holds <NUM>', '<NUM>', '<NUM> m', 'm']
+ * ```
+ */
+export function extractShortcutFeatures(text: string): readonly string[] {
+	if (!isString(text)) {
+		throw new InferError('The shortcut feature text must be a string.', { code: 'ARGUMENT' })
+	}
+	const tokens: string[] = []
+	for (const match of text
+		.toLowerCase()
+		.matchAll(/([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)|([a-z_]+)/gu)) {
+		if (match[1] !== undefined) {
+			tokens.push(SHORTCUT_NUMBER_TOKEN)
+		} else if (match[2] !== undefined) {
+			tokens.push(match[2])
+		}
+	}
+	const features = new Set<string>()
+	for (let index = 0; index < tokens.length; index += 1) {
+		const token = tokens[index]
+		if (token === undefined) continue
+		features.add(token)
+		const next = tokens[index + 1]
+		if (next !== undefined) {
+			features.add(`${token} ${next}`)
+		}
+	}
+	return [...features]
+}
+
+/**
+ * Resolves lexical shortcut classifier hyperparameters into complete defaults.
+ *
+ * @param options - Optional step, rate, penalty, ceiling, and top feature count overrides
+ * @returns Resolved `ShortcutSettings`
+ *
+ * @example
+ * ```ts
+ * resolveShortcutOptions({ ceiling: 0.6 }).ceiling // 0.6
+ * ```
+ */
+export function resolveShortcutOptions(options?: ShortcutOptions): ShortcutSettings {
+	if (options !== undefined && !isRecord(options)) {
+		throw new InferError('The shortcut options must be an object.', { code: 'ARGUMENT' })
+	}
+	return resolveOptions(
+		options ?? {},
+		{
+			steps: defaultOption(
+				(value): value is number => isSafeInteger(value) && value >= 1,
+				SHORTCUT_STEPS,
+			),
+			rate: defaultOption(
+				(value): value is number => isFiniteNumber(value) && value > 0,
+				SHORTCUT_RATE,
+			),
+			penalty: defaultOption(
+				(value): value is number => isFiniteNumber(value) && value >= 0,
+				SHORTCUT_PENALTY,
+			),
+			ceiling: defaultOption(
+				(value): value is number => isFiniteNumber(value) && value >= 0 && value <= 1,
+				SHORTCUT_CEILING,
+			),
+			top: defaultOption(
+				(value): value is number => isSafeInteger(value) && value >= 0,
+				SHORTCUT_TOP,
+			),
+		},
+		{
+			door: 'resolveShortcutOptions',
+			refuse: (fault) => {
+				const cause = optionFaultToError(fault, 'resolveShortcutOptions')
+				return new InferError(cause.message, {
+					code: 'ARGUMENT',
+					...(fault.key === undefined ? {} : { context: { field: fault.key } }),
+					cause,
+				})
+			},
+		},
+	)
+}
+
+/**
+ * Fits a deterministic L2-regularized number-blind logistic classifier on `training`, scores every
+ * split in `splits`, and checks whether split accuracies stay within `settings.ceiling`.
+ *
+ * @param training - Non-empty labelled number-blind training examples
+ * @param splits - Held-out splits keyed by split name
+ * @param options - Optional optimization and gate thresholds
+ * @returns Accuracy summaries, gate status, and top positive/negative feature tokens
+ *
+ * @example
+ * ```ts
+ * const trainRows = [{ text: 'a x', positive: true }, { text: 'a y', positive: false }]
+ * const report = computeShortcutAudit(trainRows, { eval: [{ text: 'a x', positive: false }] }, { ceiling: 0.65 })
+ * report.passed // true
+ * ```
+ */
+export function computeShortcutAudit(
+	training: readonly ShortcutRow[],
+	splits: Readonly<Record<string, readonly ShortcutRow[]>>,
+	options?: ShortcutOptions,
+): ShortcutResult {
+	if (!isArray(training) || training.length === 0 || !training.every(isShortcutRow)) {
+		throw new InferError(
+			'The shortcut training examples must be a non-empty array of ShortcutRow records.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	if (!isRecord(splits)) {
+		throw new InferError('The shortcut evaluation splits must be a plain record.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const splitEntries = Object.entries(splits)
+	for (const [name, rows] of splitEntries) {
+		if (
+			!isString(name) ||
+			name.trim().length === 0 ||
+			!isArray(rows) ||
+			!rows.every(isShortcutRow)
+		) {
+			throw new InferError(
+				`Shortcut split "${name}" must hold an array of valid ShortcutRow records.`,
+				{
+					code: 'ARGUMENT',
+					context: { split: name },
+				},
+			)
+		}
+	}
+	const settings = resolveShortcutOptions(options)
+	const vocabSet = new Set<string>()
+	const trainFeatures = training.map((row) => {
+		const extracted = extractShortcutFeatures(row.text)
+		for (const token of extracted) vocabSet.add(token)
+		return extracted
+	})
+	const vocabulary = [...vocabSet].sort()
+	const featureIndex = new Map<string, number>(vocabulary.map((token, index) => [token, index]))
+	const encoded = training.map((row, rowIndex) => {
+		const tokens = trainFeatures[rowIndex] ?? []
+		const indices: number[] = []
+		for (const token of tokens) {
+			const index = featureIndex.get(token)
+			if (index !== undefined) indices.push(index)
+		}
+		return { indices, label: row.positive ? 1 : 0 }
+	})
+	const weights = new Float64Array(vocabulary.length)
+	const grad = new Float64Array(vocabulary.length)
+	const biasState = { value: 0 }
+	const rowCount = encoded.length
+	for (let step = 0; step < settings.steps; step += 1) {
+		grad.fill(0)
+		const biasGradState = { value: 0 }
+		for (const example of encoded) {
+			const logitState = { sum: biasState.value }
+			for (const index of example.indices) {
+				logitState.sum += weights[index] ?? 0
+			}
+			const clamped = Math.max(-30, Math.min(30, logitState.sum))
+			const probability = 1 / (1 + Math.exp(-clamped))
+			const error = probability - example.label
+			biasGradState.value += error
+			for (const index of example.indices) {
+				grad[index] = (grad[index] ?? 0) + error
+			}
+		}
+		biasState.value -= settings.rate * (biasGradState.value / rowCount)
+		for (let index = 0; index < vocabulary.length; index += 1) {
+			const weight = weights[index] ?? 0
+			const gradient = (grad[index] ?? 0) / rowCount + settings.penalty * weight
+			weights[index] = weight - settings.rate * gradient
+		}
+	}
+	if (!Number.isFinite(biasState.value) || !weights.every(Number.isFinite)) {
+		throw new InferError('The shortcut classifier diverged; lower the rate.', {
+			code: 'ARGUMENT',
+			context: { rate: settings.rate },
+		})
+	}
+	const passState = { passed: true }
+	const scoredSplits: Readonly<Record<string, ShortcutSplit>> = Object.fromEntries(
+		splitEntries.map(([name, rows]): readonly [string, ShortcutSplit] => {
+			const counts = { positive: 0, negative: 0, correct: 0 }
+			const groupCounts = new Map<string, { total: number; correct: number }>()
+			for (const row of rows) {
+				const logitState = { sum: biasState.value }
+				for (const token of extractShortcutFeatures(row.text)) {
+					const index = featureIndex.get(token)
+					if (index !== undefined) logitState.sum += weights[index] ?? 0
+				}
+				const predicted = logitState.sum >= 0
+				if (row.positive) counts.positive += 1
+				else counts.negative += 1
+				const hit = predicted === row.positive
+				if (hit) counts.correct += 1
+				if (row.group !== undefined) {
+					const entry = groupCounts.get(row.group) ?? { total: 0, correct: 0 }
+					entry.total += 1
+					if (hit) entry.correct += 1
+					groupCounts.set(row.group, entry)
+				}
+			}
+			const accuracy = rows.length === 0 ? 0 : counts.correct / rows.length
+			const groups = Object.fromEntries(
+				[...groupCounts.entries()]
+					.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+					.map(([groupName, stats]) => [groupName, stats.correct / stats.total]),
+			)
+			if (rows.length > 0 && accuracy > settings.ceiling) {
+				passState.passed = false
+			}
+			return [
+				name,
+				{
+					count: rows.length,
+					positive: counts.positive,
+					negative: counts.negative,
+					accuracy,
+					groups,
+				},
+			]
+		}),
+	)
+	const weighted: readonly ShortcutFeature[] = vocabulary.map((token, index) => ({
+		token,
+		weight: weights[index] ?? 0,
+	}))
+	const positive = [...weighted]
+		.sort((left, right) =>
+			right.weight !== left.weight
+				? right.weight - left.weight
+				: left.token < right.token
+					? -1
+					: left.token > right.token
+						? 1
+						: 0,
+		)
+		.slice(0, settings.top)
+	const negative = [...weighted]
+		.sort((left, right) =>
+			left.weight !== right.weight
+				? left.weight - right.weight
+				: left.token < right.token
+					? -1
+					: left.token > right.token
+						? 1
+						: 0,
+		)
+		.slice(0, settings.top)
+	return {
+		count: training.length,
+		vocabulary: vocabulary.length,
+		settings,
+		splits: scoredSplits,
+		passed: passState.passed,
+		positive,
+		negative,
+	}
+}
+
+/**
+ * Formats a think-trace fine-tuning completion closing the think trace with `THINK_CLOSE` ahead of
+ * `answer` without emitting duplicate or nested think delimiters.
+ *
+ * @param input - Reasoning trace lines or text, answer text, open-tag toggle, and separator
+ * @returns Formatted completion text closing reasoning ahead of `answer`
+ *
+ * @example
+ * ```ts
+ * renderThinkCompletion({ trace: ['conflict: none'], answer: '{"abstain":false}' })
+ * // 'conflict: none\n</think>\n{"abstain":false}'
+ * ```
+ */
+export function renderThinkCompletion(input: ThinkCompletionInput): string {
+	const resolved = resolveOptions(
+		input,
+		{
+			trace: requiredOption(
+				(value): value is string | readonly string[] =>
+					(isString(value) && value.trim().length > 0) ||
+					(isArray(value) &&
+						value.length > 0 &&
+						value.every((line) => isString(line) && line.trim().length > 0)),
+			),
+			answer: requiredOption(
+				(value): value is string => isString(value) && value.trim().length > 0,
+			),
+			open: defaultOption(isBoolean, false),
+			separator: defaultOption(
+				(value): value is string => isString(value) && value.length > 0,
+				'\n',
+			),
+		},
+		{
+			door: 'renderThinkCompletion',
+			refuse: (fault) => {
+				const cause = optionFaultToError(fault, 'renderThinkCompletion')
+				return new InferError(cause.message, {
+					code: 'ARGUMENT',
+					...(fault.key === undefined ? {} : { context: { field: fault.key } }),
+					cause,
+				})
+			},
+		},
+	)
+	const traceText = isString(resolved.trace)
+		? resolved.trace.trim()
+		: resolved.trace.map((line) => line.trim()).join(resolved.separator)
+	const answerText = resolved.answer.trim()
+	if (
+		traceText.includes(THINK_OPEN) ||
+		traceText.includes(THINK_CLOSE) ||
+		answerText.includes(THINK_OPEN) ||
+		answerText.includes(THINK_CLOSE)
+	) {
+		throw new InferError(
+			'The think trace and answer must not contain embedded <think> or </think> delimiters.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	return `${resolved.open ? `${THINK_OPEN}\n` : ''}${traceText}\n${THINK_CLOSE}\n${answerText}`
+}
+
+/**
+ * Compares two finite numeric arrays as unordered multisets within `tolerance`.
+ *
+ * @param actual - Extracted finite numbers
+ * @param expected - Ground-truth or source finite numbers
+ * @param tolerance - Maximum absolute difference admitted per paired element (`>= 0`)
+ * @returns True when lengths match and every expected number pairs one-to-one with a distinct actual number
+ *
+ * @example
+ * ```ts
+ * matchesNumberMultiset([138, 11.2], [11.2, 138]) // true
+ * ```
+ */
+export function matchesNumberMultiset(
+	actual: readonly number[],
+	expected: readonly number[],
+	tolerance = GROUNDED_TOLERANCE,
+): boolean {
+	if (!isArray(actual) || !actual.every(isFiniteNumber)) {
+		throw new InferError('The actual numbers must be an array of finite numbers.', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (!isArray(expected) || !expected.every(isFiniteNumber)) {
+		throw new InferError('The expected numbers must be an array of finite numbers.', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (!isFiniteNumber(tolerance) || tolerance < 0) {
+		throw new InferError(`The numeric tolerance ${renderNumber(tolerance)} must be non-negative.`, {
+			code: 'ARGUMENT',
+			context: { tolerance },
+		})
+	}
+	if (actual.length !== expected.length) return false
+	const sortedActual = actual.toSorted((left, right) => left - right)
+	const sortedExpected = expected.toSorted((left, right) => left - right)
+	for (let index = 0; index < sortedActual.length; index += 1) {
+		const actualValue = sortedActual[index]
+		const expectedValue = sortedExpected[index]
+		if (
+			actualValue === undefined ||
+			expectedValue === undefined ||
+			Math.abs(actualValue - expectedValue) > tolerance
+		) {
+			return false
+		}
+	}
+	return true
+}
+
+/**
+ * Verifies unlabeled numeric grounding and `flag: true => null` consistency across `fields` of a
+ * candidate record against numeric literals present in `source`.
+ *
+ * @param input - Candidate record, grounded source literals, checked field keys, and optional flag/tolerance
+ * @returns Grounding status, abstention state, and ordered fault list
+ *
+ * @example
+ * ```ts
+ * scanGroundedRecord({ candidate: { abstain: false, draft: 11.2 }, source: [11.2], fields: ['draft'] }).valid // true
+ * ```
+ */
+export function scanGroundedRecord(input: GroundedRecordInput): GroundedRecordResult {
+	const resolved = resolveOptions(
+		input,
+		{
+			candidate: requiredOption(isRecord),
+			source: requiredOption(
+				(value): value is readonly number[] => isArray(value) && value.every(isFiniteNumber),
+			),
+			fields: requiredOption(
+				(value): value is readonly string[] =>
+					isArray(value) && value.every((field) => isString(field) && field.trim().length > 0),
+			),
+			flag: defaultOption(
+				(value): value is string => isString(value) && value.trim().length > 0,
+				GROUNDED_RECORD_FLAG,
+			),
+			tolerance: defaultOption(
+				(value): value is number => isFiniteNumber(value) && value >= 0,
+				GROUNDED_TOLERANCE,
+			),
+		},
+		{
+			door: 'scanGroundedRecord',
+			refuse: (fault) => {
+				const cause = optionFaultToError(fault, 'scanGroundedRecord')
+				return new InferError(cause.message, {
+					code: 'ARGUMENT',
+					...(fault.key === undefined ? {} : { context: { field: fault.key } }),
+					cause,
+				})
+			},
+		},
+	)
+	const { candidate, source, fields, flag, tolerance } = resolved
+	const abstained = Object.hasOwn(candidate, flag) && candidate[flag] === true
+	const faults: GroundedRecordFault[] = []
+	for (const field of fields) {
+		const raw = Object.hasOwn(candidate, field) ? candidate[field] : undefined
+		if (abstained) {
+			if (raw !== null) {
+				faults.push({
+					field,
+					reason: 'nonnull',
+					...pickDefined({ value: isFiniteNumber(raw) ? raw : undefined }),
+				})
+			}
+			continue
+		}
+		if (typeof raw === 'number') {
+			if (!Number.isFinite(raw)) {
+				faults.push({ field, reason: 'nonfinite' })
+			} else if (!source.some((entry) => Math.abs(entry - raw) <= tolerance)) {
+				faults.push({ field, reason: 'ungrounded', value: raw })
+			}
+			continue
+		}
+		faults.push({ field, reason: 'nonfinite' })
+	}
+	return {
+		valid: faults.length === 0,
+		abstained,
+		faults,
+	}
+}
+
+/**
+ * Admits local-provenance fine-tuning rows while verifying zero cross-split exact or n-gram
+ * leakage and running the optional number-blind lexical shortcut gate.
+ *
+ * @param input - Provenance-paired rows, training texts, held-out splits, and optional shortcut corpus
+ * @returns Owned rows, provenance totals, split overlap matrix, optional shortcut result, and `clean` status
+ *
+ * @example
+ * ```ts
+ * const admitted = admitCorpus({ rows: [], texts: ['Harbor log reads 11.2 m.'], splits: [{ name: 'seen', texts: ['Berth note reads 9.4 m.'] }] })
+ * admitted.clean // true
+ * ```
+ */
+export function admitCorpus(input: CorpusInput): CorpusResult {
+	const resolved = resolveOptions(
+		input,
+		{
+			rows: requiredOption((value): value is readonly ProvenanceRow[] => isArray(value)),
+			texts: requiredOption(
+				(value): value is readonly string[] => isArray(value) && value.every(isString),
+			),
+			splits: requiredOption(
+				(value): value is readonly CorpusSplit[] =>
+					isArray(value) && value.length > 0 && value.every(isCorpusSplit),
+			),
+			examples: optionalOption(
+				(value): value is readonly ShortcutRow[] =>
+					isArray(value) && value.length > 0 && value.every(isShortcutRow),
+			),
+			windows: defaultOption(
+				(value): value is readonly number[] =>
+					isArray(value) &&
+					value.length > 0 &&
+					value.every((window) => isSafeInteger(window) && matchesCount(window, 1)),
+				CORPUS_WINDOWS,
+			),
+			shortcut: optionalOption(isShortcutOptions),
+			ledger: optionalOption(
+				(value): value is readonly ProvenanceEntry[] | string => isString(value) || isArray(value),
+			),
+		},
+		{
+			door: 'admitCorpus',
+			refuse: (fault) => {
+				const cause = optionFaultToError(fault, 'admitCorpus')
+				return new InferError(cause.message, {
+					code: 'ARGUMENT',
+					...(fault.key === undefined ? {} : { context: { field: fault.key } }),
+					cause,
+				})
+			},
+			check: (candidate) => {
+				if (
+					candidate.examples === undefined &&
+					(candidate.shortcut !== undefined ||
+						candidate.splits.some((split) => split.examples !== undefined))
+				) {
+					throw new InferError('Shortcut options and split examples require training examples.', {
+						code: 'ARGUMENT',
+					})
+				}
+				if (
+					candidate.examples !== undefined &&
+					candidate.splits.some(
+						(split) => split.examples === undefined || split.examples.length === 0,
+					)
+				) {
+					throw new InferError(
+						'Every corpus split requires non-empty shortcut examples when training examples are supplied.',
+						{ code: 'ARGUMENT' },
+					)
+				}
+			},
+		},
+	)
+	const splitNames = new Set(resolved.splits.map((split) => split.name))
+	if (splitNames.size !== resolved.splits.length) {
+		throw new InferError('Corpus split names must be distinct.', { code: 'ARGUMENT' })
+	}
+	const provenance = admitProvenanceRows(resolved.rows, resolved.ledger)
+	const trainNormalized = new Set(
+		resolved.texts.map((text) => extractNormalizedWords(text).join(' ')),
+	)
+	const overlaps: readonly CorpusOverlap[] = resolved.splits.map((split) => {
+		const exact = split.texts.filter((text) =>
+			trainNormalized.has(extractNormalizedWords(text).join(' ')),
+		).length
+		const windows = Object.fromEntries(
+			resolved.windows.map((window) => [
+				window,
+				scanSealedOverlap(split.texts, resolved.texts, window).matches.length,
+			]),
+		)
+		return {
+			split: split.name,
+			exact,
+			windows,
+		}
+	})
+	const shortcutResult =
+		resolved.examples === undefined
+			? undefined
+			: computeShortcutAudit(
+					resolved.examples,
+					Object.fromEntries(resolved.splits.map((split) => [split.name, split.examples ?? []])),
+					resolved.shortcut,
+				)
+	const clean =
+		overlaps.every(
+			(entry) =>
+				entry.exact === 0 && Object.values(entry.windows).every((colliding) => colliding === 0),
+		) &&
+		(shortcutResult === undefined || shortcutResult.passed)
+	return {
+		rows: provenance.rows,
+		provenance,
+		overlaps,
+		...pickDefined({ shortcut: shortcutResult }),
+		clean,
 	}
 }

@@ -1,5 +1,5 @@
 import type { LogicalDefinition, ReasonInterface, Subject } from '@orkestrel/reason'
-import type { FinetuneRow, RowProvenance } from '@orkestrel/train'
+import type { FinetuneRow, RowProvenance, ShortcutRow } from '@orkestrel/train'
 import type {
 	ExtractionConclusion,
 	ExtractionDomain,
@@ -14,8 +14,6 @@ import type {
 	SymmetryCorpusBundle,
 	SymmetryCueAudit,
 	SymmetryLexicalAuditResult,
-	SymmetryLexicalAuditSplit,
-	SymmetryLexicalFeatureWeight,
 	SymmetryParaphraseVerifyInput,
 	SymmetryParaphraseVerifyResult,
 	SymmetryPendingSeed,
@@ -27,7 +25,12 @@ import type {
 import { parseJSON, seededRandom } from '@orkestrel/contract'
 import { createQwen35Format } from '@orkestrel/infer'
 import { createNarrator, renderSubject } from '@orkestrel/interpret'
-import { checkRowProvenance } from '@orkestrel/train'
+import {
+	checkRowProvenance,
+	computeShortcutAudit,
+	matchesNumberMultiset,
+	renderThinkCompletion,
+} from '@orkestrel/train'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -49,7 +52,6 @@ import {
 	EXTRACTION_SUPERSEDE_CUE_PATTERN,
 	EXTRACTION_SUPERSEDING_VERB_PATTERN,
 	EXTRACTION_TRAIN_DOMAINS,
-	matchExtractionNumericMultiset,
 	matchesExtractionExpectedSubject,
 	normalizeExtractionWords,
 	collectExtractionWordNgrams,
@@ -175,7 +177,7 @@ export function buildSymmetryThinkCompletion(row: SymmetryCase): string {
 		lines.push('conflict: none')
 	}
 	const json = buildSymmetryCanonicalJSON(row.domain, row.subject, row.isAbstain)
-	return `${lines.join('\n')}\n</think>\n${json}`
+	return renderThinkCompletion({ trace: lines, answer: json })
 }
 
 /** Draws an alternate finite numeric value distinct from `primaryValue` and `otherValues`. */
@@ -573,7 +575,7 @@ export function verifySymmetryParaphraseCandidate(
 		}
 	}
 
-	if (!matchExtractionNumericMultiset(extractedNumbers, expectedNumbers)) {
+	if (!matchesNumberMultiset(extractedNumbers, expectedNumbers)) {
 		reasons.push(
 			`numeric_multiset_mismatch:got=${JSON.stringify(extractedNumbers)}:want=${JSON.stringify(expectedNumbers)}`,
 		)
@@ -663,164 +665,68 @@ export function verifySymmetryParaphraseCandidate(
 	}
 }
 
-/** Replaces every numeric literal with `<NUM>` and extracts normalized unigrams and bigrams. */
-export function extractSymmetryNumberBlindFeatures(text: string): readonly string[] {
-	const masked = text
-		.replace(/[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/gu, ' __NUM__ ')
-		.toLowerCase()
-	const tokens = masked
-		.replace(/[^a-z0-9_]+/gu, ' ')
-		.trim()
-		.split(/\s+/u)
-		.filter((token) => token.length > 0)
-		.map((token) => (token === '__num__' ? '<NUM>' : token))
-	const features = new Set<string>()
-	for (let i = 0; i < tokens.length; i += 1) {
-		const uni = tokens[i]
-		if (uni === undefined) continue
-		features.add(uni)
-		const next = tokens[i + 1]
-		if (next !== undefined) {
-			features.add(`${uni} ${next}`)
-		}
-	}
-	return [...features]
-}
-
-/** Evaluates a trained logistic classifier on a split of `matched` + `dual` rows. */
-export function scoreSymmetryLexicalSplit(
-	rows: readonly SymmetryCase[],
-	featureIndex: ReadonlyMap<string, number>,
-	weights: Float64Array,
-	bias: number,
-): SymmetryLexicalAuditSplit {
-	const targetRows = rows.filter((row) => row.cue === 'matched' || row.cue === 'dual')
-	const counts = {
-		normal: 0,
-		abstain: 0,
-		correct: 0,
-		matchedTotal: 0,
-		matchedCorrect: 0,
-		dualTotal: 0,
-		dualCorrect: 0,
-	}
-	for (const row of targetRows) {
-		const feats = extractSymmetryNumberBlindFeatures(row.passage)
-		const logitState = { sum: bias }
-		for (const feat of feats) {
-			const idx = featureIndex.get(feat)
-			if (idx !== undefined) {
-				logitState.sum += weights[idx] ?? 0
-			}
-		}
-		const predAbstain = logitState.sum >= 0
-		if (row.isAbstain) counts.abstain += 1
-		else counts.normal += 1
-		const ok = predAbstain === row.isAbstain
-		if (ok) counts.correct += 1
-		if (row.cue === 'matched') {
-			counts.matchedTotal += 1
-			if (ok) counts.matchedCorrect += 1
-		} else {
-			counts.dualTotal += 1
-			if (ok) counts.dualCorrect += 1
-		}
-	}
-	return {
-		count: targetRows.length,
-		normalCount: counts.normal,
-		abstainCount: counts.abstain,
-		accuracy: roundExtractionMetric(counts.correct / Math.max(1, targetRows.length)),
-		matchedAccuracy: roundExtractionMetric(
-			counts.matchedCorrect / Math.max(1, counts.matchedTotal),
-		),
-		dualAccuracy: roundExtractionMetric(counts.dualCorrect / Math.max(1, counts.dualTotal)),
-	}
+/** Projects `matched` and `dual` symmetry cases into `ShortcutRow` records for lexical auditing. */
+export function selectSymmetryShortcutRows(rows: readonly SymmetryCase[]): readonly ShortcutRow[] {
+	return rows
+		.filter((row) => row.cue === 'matched' || row.cue === 'dual')
+		.map((row) => ({ text: row.passage, positive: row.isAbstain, group: row.cue }))
 }
 
 /**
- * Runs a deterministic number-blind BoW logistic regression audit on `matched` + `dual` rows.
- * Trains on `trainRows` (`matched` + `dual`) and gates `seen` and `unseen` accuracy `<= 0.65`.
+ * Runs a deterministic number-blind BoW logistic regression audit on `matched` + `dual` rows
+ * through `@orkestrel/train`'s `computeShortcutAudit`, gating `seen` and `unseen` `<= 0.65`.
  */
 export function evaluateSymmetryLexicalAudit(
 	trainRows: readonly SymmetryCase[],
 	seenRows: readonly SymmetryCase[],
 	unseenRows: readonly SymmetryCase[],
 ): SymmetryLexicalAuditResult {
-	const trainSymRows = trainRows.filter((row) => row.cue === 'matched' || row.cue === 'dual')
-	const vocabSet = new Set<string>()
-	const trainEncoded: Array<{ readonly indices: readonly number[]; readonly label: number }> = []
-	const trainFeaturesByRow = trainSymRows.map((row) => {
-		const feats = extractSymmetryNumberBlindFeatures(row.passage)
-		for (const f of feats) vocabSet.add(f)
-		return feats
-	})
-	const vocab = [...vocabSet].sort()
-	const featureIndex = new Map<string, number>(vocab.map((feat, idx) => [feat, idx]))
-	for (let i = 0; i < trainSymRows.length; i += 1) {
-		const row = trainSymRows[i]
-		const feats = trainFeaturesByRow[i]
-		if (row === undefined || feats === undefined) continue
-		const indices: number[] = []
-		for (const f of feats) {
-			const idx = featureIndex.get(f)
-			if (idx !== undefined) indices.push(idx)
-		}
-		trainEncoded.push({ indices, label: row.isAbstain ? 1 : 0 })
-	}
-
-	const weights = new Float64Array(vocab.length)
-	const biasState = { value: 0 }
-	const grad = new Float64Array(vocab.length)
-	const { steps, learningRate, l2 } = SYMMETRY_BOW_AUDIT_CONFIG
-	const n = Math.max(1, trainEncoded.length)
-
-	for (let step = 0; step < steps; step += 1) {
-		grad.fill(0)
-		const biasGradState = { value: 0 }
-		for (const ex of trainEncoded) {
-			const zState = { sum: biasState.value }
-			for (const idx of ex.indices) {
-				zState.sum += weights[idx] ?? 0
-			}
-			const clamped = Math.max(-30, Math.min(30, zState.sum))
-			const prob = 1 / (1 + Math.exp(-clamped))
-			const err = prob - ex.label
-			biasGradState.value += err
-			for (const idx of ex.indices) {
-				grad[idx] = (grad[idx] ?? 0) + err
-			}
-		}
-		biasState.value -= learningRate * (biasGradState.value / n)
-		for (let j = 0; j < vocab.length; j += 1) {
-			const w = weights[j] ?? 0
-			const g = (grad[j] ?? 0) / n + l2 * w
-			weights[j] = w - learningRate * g
-		}
-	}
-
-	const seen = scoreSymmetryLexicalSplit(seenRows, featureIndex, weights, biasState.value)
-	const unseen = scoreSymmetryLexicalSplit(unseenRows, featureIndex, weights, biasState.value)
-
-	const weighted: SymmetryLexicalFeatureWeight[] = vocab.map((feature, idx) => ({
-		feature,
-		weight: roundExtractionMetric(weights[idx] ?? 0),
-	}))
-	const topAbstainFeatures = [...weighted].sort((a, b) => b.weight - a.weight).slice(0, 8)
-	const topNormalFeatures = [...weighted].sort((a, b) => a.weight - b.weight).slice(0, 8)
-
+	const audit = computeShortcutAudit(
+		selectSymmetryShortcutRows(trainRows),
+		{
+			seen: selectSymmetryShortcutRows(seenRows),
+			unseen: selectSymmetryShortcutRows(unseenRows),
+		},
+		{
+			steps: SYMMETRY_BOW_AUDIT_CONFIG.steps,
+			rate: SYMMETRY_BOW_AUDIT_CONFIG.learningRate,
+			penalty: SYMMETRY_BOW_AUDIT_CONFIG.l2,
+			ceiling: SYMMETRY_MAX_BOW_ACCURACY,
+		},
+	)
+	const seenSplit = audit.splits['seen']
+	const unseenSplit = audit.splits['unseen']
 	return {
-		trainCount: trainSymRows.length,
-		featureCount: vocab.length,
-		steps,
-		learningRate,
-		l2,
-		seen,
-		unseen,
-		gatePassed:
-			seen.accuracy <= SYMMETRY_MAX_BOW_ACCURACY && unseen.accuracy <= SYMMETRY_MAX_BOW_ACCURACY,
-		topNormalFeatures,
-		topAbstainFeatures,
+		trainCount: audit.count,
+		featureCount: audit.vocabulary,
+		steps: audit.settings.steps,
+		learningRate: audit.settings.rate,
+		l2: audit.settings.penalty,
+		seen: {
+			count: seenSplit?.count ?? 0,
+			normalCount: seenSplit?.negative ?? 0,
+			abstainCount: seenSplit?.positive ?? 0,
+			accuracy: roundExtractionMetric(seenSplit?.accuracy ?? 0),
+			matchedAccuracy: roundExtractionMetric(seenSplit?.groups['matched'] ?? 0),
+			dualAccuracy: roundExtractionMetric(seenSplit?.groups['dual'] ?? 0),
+		},
+		unseen: {
+			count: unseenSplit?.count ?? 0,
+			normalCount: unseenSplit?.negative ?? 0,
+			abstainCount: unseenSplit?.positive ?? 0,
+			accuracy: roundExtractionMetric(unseenSplit?.accuracy ?? 0),
+			matchedAccuracy: roundExtractionMetric(unseenSplit?.groups['matched'] ?? 0),
+			dualAccuracy: roundExtractionMetric(unseenSplit?.groups['dual'] ?? 0),
+		},
+		gatePassed: audit.passed,
+		topNormalFeatures: audit.negative.map((entry) => ({
+			feature: entry.token,
+			weight: roundExtractionMetric(entry.weight),
+		})),
+		topAbstainFeatures: audit.positive.map((entry) => ({
+			feature: entry.token,
+			weight: roundExtractionMetric(entry.weight),
+		})),
 	}
 }
 

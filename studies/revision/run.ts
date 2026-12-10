@@ -1,9 +1,11 @@
+import type { FinetuneRow } from '@orkestrel/train'
 import type { Browser, Page } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type {
 	RevisionArm,
 	RevisionArmSummary,
 	RevisionBundle,
+	RevisionDefaultDecision,
 	RevisionDocument,
 	RevisionExtraction,
 	RevisionFinetuneRequest,
@@ -14,13 +16,19 @@ import type {
 	RevisionInferenceTask,
 	RevisionMcNemar,
 	RevisionPair,
+	RevisionPermutationResult,
 	RevisionPhase,
 	RevisionReport,
 	RevisionScore,
+	RevisionSplit,
 	RevisionTrace,
 } from './types.ts'
 import { isArray, isFiniteNumber, isRecord, isString, parseJSON } from '@orkestrel/contract'
+import { createQwen35Format } from '@orkestrel/infer'
 import { scanNumbers } from '@orkestrel/interpret'
+import { createMemory } from '@orkestrel/memory'
+import { computeFinetuneDatasetDigest } from '@orkestrel/train'
+import { createHash } from 'node:crypto'
 import {
 	createReadStream,
 	existsSync,
@@ -51,15 +59,20 @@ import {
 	REVISION_THINK_TOTAL_LIMIT,
 	REVISION_TRAIN_BATCH,
 } from './constants.ts'
-import { createRevisionStore } from './factories.ts'
 import {
 	applyHolmCorrection,
 	buildRevisionJoinPrompt,
 	buildRevisionPrompt,
+	buildRevisionThinkCompletion,
+	computeRevisionClusterPermutation,
 	computeRevisionMcNemar,
+	computeRevisionSafetyMcNemar,
 	computeRevisionTraceConsistency,
 	computeRevisionTrainSteps,
+	decideRevisionDefaultArm,
+	executeRevisionEscalation,
 	executeRevisionPairs,
+	renderRevisionWireJSON,
 	replayRevisionEscalation,
 	scoreRevisionTrace,
 	selectMissingRevisionTasks,
@@ -103,6 +116,7 @@ export function normalizeRevisionInferenceResponse(raw: unknown): RevisionInfere
 	}
 	return {
 		digest: raw['digest'],
+		...(isString(raw['signature']) ? { signature: raw['signature'] } : {}),
 		adaptation: raw['adaptation'],
 		extractions: raw['extractions'].map((entry) => {
 			if (!isRecord(entry) || !isString(entry['id']) || !isRecord(entry['result'])) {
@@ -157,6 +171,7 @@ export function normalizeRevisionFinetuneResponse(raw: unknown): RevisionFinetun
 	if (
 		!isRecord(raw) ||
 		!isString(raw['digest']) ||
+		!isString(raw['dataset']) ||
 		!isString(raw['encoded']) ||
 		typeof raw['duration'] !== 'number' ||
 		!isRecord(raw['loss']) ||
@@ -166,6 +181,7 @@ export function normalizeRevisionFinetuneResponse(raw: unknown): RevisionFinetun
 	}
 	return {
 		digest: raw['digest'],
+		dataset: raw['dataset'],
 		encoded: raw['encoded'],
 		duration: raw['duration'],
 		...(typeof raw['cadence'] === 'number' ? { cadence: raw['cadence'] } : {}),
@@ -227,20 +243,94 @@ export function recordRevisionArmResult(
 	arms[arm] = summarizeRevisionArm(arm, scored, traces)
 }
 
-/** Resolves dev-split escalation threshold from cached `dev` outputs (`split` or `dual` adapters). */
+/** Computes a SHA-256 hex digest of a file on disk, or an empty string when absent. */
+export function computeRevisionFileDigest(filePath: string): string {
+	if (!existsSync(filePath)) return ''
+	return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+}
+
+/** Computes a SHA-256 signature binding inference caches to version, mode, adapter digest, and exact prompts. */
+export function computeRevisionCacheSignature(input: {
+	readonly mode: 'direct' | 'think'
+	readonly tasks: ReadonlyArray<{ readonly id: string; readonly prompt: string }>
+	readonly adapterPath?: string
+	readonly adapterDigest: string
+}): string {
+	return createHash('sha256')
+		.update(
+			JSON.stringify({
+				version: REVISION_STUDY_VERSION,
+				mode: input.mode,
+				adapter: input.adapterPath ?? '',
+				adapterDigest: input.adapterDigest,
+				prompts: input.tasks.map((task) => [task.id, task.prompt]),
+			}),
+		)
+		.digest('hex')
+}
+
+function resolveRevisionAdapterDiskPath(
+	adapterPath?: string,
+	adapterDir?: string,
+	adapterOverride?: string,
+): string | undefined {
+	if (adapterPath === undefined) return undefined
+	if (adapterPath === 'override.gguf' && adapterOverride !== undefined) {
+		return resolve(adapterOverride)
+	}
+	return adapterDir === undefined ? undefined : join(adapterDir, adapterPath)
+}
+
+function formatRevisionDualCacheName(baseName: string, adapterOverride?: string): string {
+	if (adapterOverride === undefined) return baseName
+	const digestPrefix = computeRevisionFileDigest(resolve(adapterOverride)).slice(0, 8)
+	return digestPrefix.length > 0 ? `override-${digestPrefix}-${baseName}` : `override-${baseName}`
+}
+
+function computeRevisionStepSignature(
+	mode: 'direct' | 'think',
+	pairs: readonly RevisionPair[],
+	adapterPath?: string,
+	adapterDir?: string,
+	adapterOverride?: string,
+): string {
+	const diskPath = resolveRevisionAdapterDiskPath(adapterPath, adapterDir, adapterOverride)
+	return computeRevisionCacheSignature({
+		mode,
+		tasks: buildRevisionStepTasks(pairs),
+		...(adapterPath === undefined ? {} : { adapterPath }),
+		adapterDigest: diskPath === undefined ? '' : computeRevisionFileDigest(diskPath),
+	})
+}
+
+/** Resolves `dev`-split per-doc escalation threshold from cached `dev` outputs (`split` or `dual` adapters). */
 export async function resolveRevisionThresholdFromDevCaches(
 	bundle: RevisionBundle,
 	runDir: string,
 	fileOrigin: string,
 	page: Page | undefined,
 	mode: 'split' | 'dual' = 'split',
+	adapterOverride?: string,
+	adapterDir?: string,
+	overrideFile?: string,
 ): Promise<number> {
+	const dualAdapter = adapterOverride ?? 'dual.gguf'
+	const directName =
+		mode === 'dual'
+			? formatRevisionDualCacheName('dev-dualDirect.json', overrideFile)
+			: 'dev-directAdapter.json'
+	const thinkName =
+		mode === 'dual'
+			? formatRevisionDualCacheName('dev-dualThink.json', overrideFile)
+			: 'dev-thinkAdapter.json'
 	const devDirect = await runWebGpuStepArm({
 		arm: mode === 'dual' ? 'dualDirect' : 'directAdapter',
 		pairs: bundle.dev,
 		mode: 'direct',
-		adapterPath: mode === 'dual' ? 'dual.gguf' : 'direct.gguf',
-		cachePath: join(runDir, mode === 'dual' ? 'dev-dualDirect.json' : 'dev-directAdapter.json'),
+		adapterPath: mode === 'dual' ? dualAdapter : 'direct.gguf',
+		...(adapterDir === undefined ? {} : { adapterDir }),
+		...(overrideFile === undefined ? {} : { adapterOverride: overrideFile }),
+		cachePath: join(runDir, directName),
 		fileOrigin,
 		page,
 	})
@@ -248,12 +338,24 @@ export async function resolveRevisionThresholdFromDevCaches(
 		arm: mode === 'dual' ? 'dualThink' : 'thinkAdapter',
 		pairs: bundle.dev,
 		mode: 'think',
-		adapterPath: mode === 'dual' ? 'dual.gguf' : 'think.gguf',
-		cachePath: join(runDir, mode === 'dual' ? 'dev-dualThink.json' : 'dev-thinkAdapter.json'),
+		adapterPath: mode === 'dual' ? dualAdapter : 'think.gguf',
+		...(adapterDir === undefined ? {} : { adapterDir }),
+		...(overrideFile === undefined ? {} : { adapterOverride: overrideFile }),
+		cachePath: join(runDir, thinkName),
 		fileOrigin,
 		page,
 	})
-	return selectRevisionMarginThreshold(devDirect.traces, devThink.traces, bundle.gold)
+	const { reason, definitions } = createExtractionReasonBundle()
+	return selectRevisionMarginThreshold({
+		pairs: bundle.dev,
+		devDirectTraces: devDirect.traces,
+		devThinkTraces: devThink.traces,
+		gold: bundle.gold,
+		create: () => createMemory(),
+		reason,
+		definitions,
+		scan: scanNumbers,
+	})
 }
 
 /** Finalizes and writes `report.json` (plus `corpus.json` and `results.json` for `full`). */
@@ -265,11 +367,15 @@ export function writeRevisionReportArtifacts(input: {
 	readonly threshold: number
 	readonly arms: Partial<Record<RevisionArm, RevisionArmSummary>>
 	readonly scoresByArm: ReadonlyMap<RevisionArm, readonly RevisionScore[]>
-	readonly tracesByArm: Partial<Record<RevisionArm, readonly RevisionTrace[]>>
+	readonly tracesByArm: Partial<Readonly<Record<RevisionArm, readonly RevisionTrace[]>>>
 	readonly runDir: string
 }): RevisionReport {
 	const groups = input.evalPairs.map((pair) => `${pair.domain}:${pair.skeleton}`)
+	const goldByPair = new Map<string, RevisionGold>(
+		input.bundle.gold.map((entry) => [entry.pair, entry]),
+	)
 	const rawComparisons: RevisionMcNemar[] = []
+	const rawSafety: RevisionMcNemar[] = []
 	for (const [candidate, baseline] of REVISION_COMPARISONS) {
 		const candScores = input.scoresByArm.get(candidate)
 		const baseScores = input.scoresByArm.get(baseline)
@@ -284,9 +390,92 @@ export function writeRevisionReportArtifacts(input: {
 					input.bundle.seed,
 				),
 			)
+			rawSafety.push(
+				computeRevisionSafetyMcNemar(
+					candidate,
+					baseline,
+					candScores,
+					baseScores,
+					goldByPair,
+					groups,
+					input.bundle.seed,
+				),
+			)
 		}
 	}
 	const comparisons = applyHolmCorrection(rawComparisons)
+	const safety = applyHolmCorrection(rawSafety)
+	const splitSummaries: Partial<
+		Record<
+			Extract<RevisionSplit, 'seen' | 'unseen'>,
+			Partial<Readonly<Record<RevisionArm, RevisionArmSummary>>>
+		>
+	> = {}
+	for (const splitKey of ['seen', 'unseen'] as const) {
+		const splitPairIds = new Set(
+			input.evalPairs.filter((pair) => pair.split === splitKey).map((pair) => pair.id),
+		)
+		if (splitPairIds.size === 0) continue
+		const splitArmMap: Partial<Record<RevisionArm, RevisionArmSummary>> = {}
+		for (const [arm, armScores] of input.scoresByArm.entries()) {
+			const armTraces = input.tracesByArm[arm] ?? []
+			splitArmMap[arm] = summarizeRevisionArm(
+				arm,
+				armScores.filter((score) => splitPairIds.has(score.pair)),
+				armTraces.filter((trace) => splitPairIds.has(trace.pair)),
+			)
+		}
+		splitSummaries[splitKey] = splitArmMap
+	}
+	const permutations: RevisionPermutationResult[] = []
+	const decisionState: { value?: RevisionDefaultDecision } = {}
+	const escScores = input.scoresByArm.get('dualEscalation')
+	const thinkScores = input.scoresByArm.get('dualThink')
+	const escTraces = input.tracesByArm.dualEscalation
+	const thinkTraces = input.tracesByArm.dualThink
+	const escSummary = input.arms.dualEscalation
+	const thinkSummary = input.arms.dualThink
+	if (
+		escScores !== undefined &&
+		thinkScores !== undefined &&
+		escTraces !== undefined &&
+		thinkTraces !== undefined &&
+		escSummary !== undefined &&
+		thinkSummary !== undefined
+	) {
+		const abstainCount = escScores.filter(
+			(score) => goldByPair.get(score.pair)?.verdict === 'abstain',
+		).length
+		permutations.push(
+			computeRevisionClusterPermutation(
+				'accuracy',
+				escScores.map((s) => (s.correct ? 1 : 0)),
+				thinkScores.map((s) => (s.correct ? 1 : 0)),
+				groups,
+				input.bundle.seed,
+			),
+			computeRevisionClusterPermutation(
+				'unsafe',
+				escScores.map((s) => (s.unsafe ? 1 : 0)),
+				thinkScores.map((s) => (s.unsafe ? 1 : 0)),
+				groups,
+				input.bundle.seed + 1,
+			),
+			computeRevisionClusterPermutation(
+				'latency',
+				escTraces.map((t) => t.wall.extraction),
+				thinkTraces.map((t) => t.wall.extraction),
+				groups,
+				input.bundle.seed + 2,
+			),
+		)
+		decisionState.value = decideRevisionDefaultArm({
+			escalationSummary: escSummary,
+			thinkSummary,
+			abstainCount,
+			permutations,
+		})
+	}
 	const report: RevisionReport = {
 		version: REVISION_STUDY_VERSION,
 		phase: input.phase,
@@ -295,7 +484,11 @@ export function writeRevisionReportArtifacts(input: {
 		seed: input.bundle.seed,
 		threshold: input.threshold,
 		arms: input.arms,
+		...(Object.keys(splitSummaries).length > 0 ? { splits: splitSummaries } : {}),
 		comparisons,
+		...(safety.length > 0 ? { safety } : {}),
+		...(permutations.length > 0 ? { permutations } : {}),
+		...(decisionState.value === undefined ? {} : { decision: decisionState.value }),
 		traces: input.tracesByArm,
 	}
 	writeFileSync(join(input.runDir, 'report.json'), `${JSON.stringify(report, null, '\t')}\n`)
@@ -338,13 +531,19 @@ export function orderRevisionExtractions(
 	})
 }
 
-/** Reports whether a step cache file holds every task result for the pairs. */
+/** Reports whether a step cache file holds every task result for the pairs and matches `expectedSignature` when provided. */
 export function isRevisionStepCacheComplete(
 	cachePath: string,
 	pairs: readonly RevisionPair[],
+	expectedSignature?: string,
 ): boolean {
 	if (!existsSync(cachePath)) return false
 	const cached = normalizeRevisionInferenceResponse(JSON.parse(readFileSync(cachePath, 'utf8')))
+	if (expectedSignature !== undefined && cached.signature !== expectedSignature) {
+		throw new Error(
+			`Stale or mismatched inference cache "${cachePath}" (expected signature ${expectedSignature}, found ${String(cached.signature)}); pass a fresh --tag or remove stale cache.`,
+		)
+	}
 	const completedIds = new Set(cached.extractions.map((entry) => entry.id))
 	return selectMissingRevisionTasks(buildRevisionStepTasks(pairs), completedIds).length === 0
 }
@@ -354,12 +553,42 @@ export function hasRevisionDevCaches(
 	bundle: RevisionBundle,
 	runDir: string,
 	mode: 'split' | 'dual',
+	adapterDir?: string,
+	adapterOverride?: string,
 ): boolean {
-	const direct = mode === 'dual' ? 'dev-dualDirect.json' : 'dev-directAdapter.json'
-	const think = mode === 'dual' ? 'dev-dualThink.json' : 'dev-thinkAdapter.json'
+	const direct =
+		mode === 'dual'
+			? formatRevisionDualCacheName('dev-dualDirect.json', adapterOverride)
+			: 'dev-directAdapter.json'
+	const think =
+		mode === 'dual'
+			? formatRevisionDualCacheName('dev-dualThink.json', adapterOverride)
+			: 'dev-thinkAdapter.json'
+	const directAdapter =
+		mode === 'dual'
+			? adapterOverride === undefined
+				? 'dual.gguf'
+				: 'override.gguf'
+			: 'direct.gguf'
+	const thinkAdapter =
+		mode === 'dual' ? (adapterOverride === undefined ? 'dual.gguf' : 'override.gguf') : 'think.gguf'
+	const directSig = computeRevisionStepSignature(
+		'direct',
+		bundle.dev,
+		directAdapter,
+		adapterDir,
+		adapterOverride,
+	)
+	const thinkSig = computeRevisionStepSignature(
+		'think',
+		bundle.dev,
+		thinkAdapter,
+		adapterDir,
+		adapterOverride,
+	)
 	return (
-		isRevisionStepCacheComplete(join(runDir, direct), bundle.dev) &&
-		isRevisionStepCacheComplete(join(runDir, think), bundle.dev)
+		isRevisionStepCacheComplete(join(runDir, direct), bundle.dev, directSig) &&
+		isRevisionStepCacheComplete(join(runDir, think), bundle.dev, thinkSig)
 	)
 }
 
@@ -369,6 +598,7 @@ export async function resolveRevisionStepCache(input: {
 	readonly mode: 'direct' | 'think'
 	readonly adapterPath?: string
 	readonly cachePath: string
+	readonly expectedSignature?: string
 	readonly fileOrigin: string
 	readonly page: Page | undefined
 	readonly chunk?: number
@@ -377,20 +607,31 @@ export async function resolveRevisionStepCache(input: {
 	readonly completedPairs: number
 	readonly complete: boolean
 }> {
-	const { pairs, mode, adapterPath, cachePath, fileOrigin, page, chunk } = input
+	const { pairs, mode, adapterPath, cachePath, expectedSignature, fileOrigin, page, chunk } = input
 	const tasks = buildRevisionStepTasks(pairs)
 	const cached = existsSync(cachePath)
 		? normalizeRevisionInferenceResponse(JSON.parse(readFileSync(cachePath, 'utf8')))
 		: undefined
+	if (
+		cached !== undefined &&
+		expectedSignature !== undefined &&
+		cached.signature !== expectedSignature
+	) {
+		throw new Error(
+			`Stale or mismatched inference cache "${cachePath}" (expected signature ${expectedSignature}, found ${String(cached.signature)}); pass a fresh --tag or remove stale cache.`,
+		)
+	}
 	const byId = new Map<string, RevisionExtraction>(
 		(cached?.extractions ?? []).map((entry) => [entry.id, entry]),
 	)
 	const completedIds = new Set(byId.keys())
 	const missingAll = selectMissingRevisionTasks(tasks, completedIds)
 	if (missingAll.length === 0) {
+		const resolvedSig = expectedSignature ?? cached?.signature
 		return {
 			response: {
 				digest: cached?.digest ?? '',
+				...(resolvedSig === undefined ? {} : { signature: resolvedSig }),
 				adaptation: cached?.adaptation ?? 0,
 				extractions: orderRevisionExtractions(tasks, byId),
 			},
@@ -429,6 +670,7 @@ export async function resolveRevisionStepCache(input: {
 	for (const entry of batchResponse.extractions) byId.set(entry.id, entry)
 	const merged: RevisionInferenceResponse = {
 		digest: batchResponse.digest,
+		...(expectedSignature === undefined ? {} : { signature: expectedSignature }),
 		adaptation: cached?.adaptation ?? batchResponse.adaptation,
 		extractions: orderRevisionExtractions(tasks, byId),
 	}
@@ -448,6 +690,9 @@ export async function runWebGpuStepArm(input: {
 	readonly pairs: readonly RevisionPair[]
 	readonly mode: 'direct' | 'think'
 	readonly adapterPath?: string
+	readonly adapterDir?: string
+	readonly adapterOverride?: string
+	readonly expectedSignature?: string
 	readonly overwrite?: boolean
 	readonly cachePath: string
 	readonly fileOrigin: string
@@ -459,12 +704,29 @@ export async function runWebGpuStepArm(input: {
 	readonly completed: number
 	readonly total: number
 }> {
-	const { arm, pairs, mode, adapterPath, overwrite, cachePath, fileOrigin, page, chunk } = input
+	const {
+		arm,
+		pairs,
+		mode,
+		adapterPath,
+		adapterDir,
+		adapterOverride,
+		expectedSignature,
+		overwrite,
+		cachePath,
+		fileOrigin,
+		page,
+		chunk,
+	} = input
+	const resolvedSignature =
+		expectedSignature ??
+		computeRevisionStepSignature(mode, pairs, adapterPath, adapterDir, adapterOverride)
 	const { response, completedPairs, complete } = await resolveRevisionStepCache({
 		pairs,
 		mode,
 		...(adapterPath === undefined ? {} : { adapterPath }),
 		cachePath,
+		expectedSignature: resolvedSignature,
 		fileOrigin,
 		page,
 		...(chunk === undefined ? {} : { chunk }),
@@ -479,7 +741,8 @@ export async function runWebGpuStepArm(input: {
 	const { reason, definitions } = createExtractionReasonBundle()
 	const traces = await executeRevisionPairs({
 		pairs,
-		create: () => createRevisionStore({ overwrite: overwrite ?? false }),
+		create: () => createMemory(),
+		...(overwrite === undefined ? {} : { overwrite }),
 		reason,
 		definitions,
 		scan: scanNumbers,
@@ -499,26 +762,42 @@ export async function runWebGpuJoinArm(input: {
 	readonly arm: 'inPromptJoin' | 'joinAdapter'
 	readonly pairs: readonly RevisionPair[]
 	readonly adapterFile?: string
+	readonly adapterDir?: string
 	readonly cachePath: string
 	readonly fileOrigin: string
 	readonly page: Page | undefined
 }): Promise<{ readonly digest: string; readonly traces: readonly RevisionTrace[] }> {
-	const { arm, pairs, adapterFile, cachePath, fileOrigin, page } = input
-	const cached = existsSync(cachePath)
+	const { arm, pairs, adapterFile, adapterDir, cachePath, fileOrigin, page } = input
+	const tasks = pairs.map((pair) => ({
+		id: pair.id,
+		domain: pair.domain,
+		prompt: buildRevisionJoinPrompt(pair),
+		text: `${pair.first.text}\n${pair.second.text}`,
+	}))
+	const adapterDigest =
+		adapterFile !== undefined && adapterDir !== undefined
+			? computeRevisionFileDigest(join(adapterDir, adapterFile))
+			: ''
+	const expectedSignature = computeRevisionCacheSignature({
+		mode: 'direct',
+		tasks,
+		...(adapterFile === undefined ? {} : { adapterPath: adapterFile }),
+		adapterDigest,
+	})
+	const rawCached = existsSync(cachePath)
 		? normalizeRevisionInferenceResponse(JSON.parse(readFileSync(cachePath, 'utf8')))
 		: undefined
+	if (rawCached !== undefined && rawCached.signature !== expectedSignature) {
+		throw new Error(
+			`Stale or mismatched join cache "${cachePath}" (expected signature ${expectedSignature}, found ${String(rawCached.signature)}); pass a fresh --tag or remove stale cache.`,
+		)
+	}
 	const response =
-		cached ??
+		rawCached ??
 		(await (async () => {
 			if (page === undefined) {
 				throw new Error(`Missing cached join inference file ${cachePath} for report stage.`)
 			}
-			const tasks = pairs.map((pair) => ({
-				id: pair.id,
-				domain: pair.domain,
-				prompt: buildRevisionJoinPrompt(pair),
-				text: `${pair.first.text}\n${pair.second.text}`,
-			}))
 			const reqBody: RevisionInferenceRequest = {
 				model: `${fileOrigin}/qwen35.gguf`,
 				...(adapterFile === undefined ? {} : { adapter: `${fileOrigin}/adapters/${adapterFile}` }),
@@ -542,7 +821,10 @@ export async function runWebGpuJoinArm(input: {
 				},
 				{ request: reqBody, key: REVISION_BRIDGE_KEY },
 			)
-			const normalized = normalizeRevisionInferenceResponse(rawReply)
+			const normalized: RevisionInferenceResponse = {
+				...normalizeRevisionInferenceResponse(rawReply),
+				signature: expectedSignature,
+			}
 			mkdirSync(dirname(cachePath), { recursive: true })
 			writeFileSync(cachePath, JSON.stringify(normalized))
 			return normalized
@@ -551,7 +833,7 @@ export async function runWebGpuJoinArm(input: {
 	const { reason, definitions } = createExtractionReasonBundle()
 	const traces = await executeRevisionPairs({
 		pairs,
-		create: () => createRevisionStore({ overwrite: false }),
+		create: () => createMemory(),
 		reason,
 		definitions,
 		scan: scanNumbers,
@@ -567,10 +849,90 @@ export async function runWebGpuJoinArm(input: {
 	return { digest: response.digest, traces }
 }
 
-/** Trains or loads a cached LoRA adapter `.gguf` on WebGPU in Chromium. */
+/** Builds capped held-out `dev` dual validation rows (`12` balanced pairs = `48` rows) for `D-TRAIN-DATA (a)` NLL measurement. */
+export function buildRevisionDevValidationRows(
+	bundle: RevisionBundle,
+): RevisionFinetuneRequest['rows'] {
+	const format = createQwen35Format()
+	const goldByPair = new Map<string, RevisionGold>(bundle.gold.map((entry) => [entry.pair, entry]))
+	const sampledDevPairs = (['berth', 'loan', 'lease'] as const).flatMap((dom) =>
+		bundle.dev.filter((pair) => pair.domain === dom).slice(0, 4),
+	)
+	const rows: FinetuneRow[] = []
+	for (const pair of sampledDevPairs) {
+		const gold = goldByPair.get(pair.id)
+		if (gold === undefined) continue
+		const roles = [
+			['A', pair.first, gold.first, gold.observations?.first] as const,
+			['B', pair.second, gold.second, gold.observations?.second] as const,
+		]
+		for (const [role, doc, record, obs] of roles) {
+			const prompt = buildRevisionPrompt(pair, role)
+			rows.push(
+				Object.freeze({
+					prompt: format.render([{ id: doc.id, role: 'user', content: prompt }], { think: false }),
+					completion: renderRevisionWireJSON(pair.domain, record, record === undefined),
+					provenance: doc.provenance,
+				}),
+				Object.freeze({
+					prompt: format.render([{ id: doc.id, role: 'user', content: prompt }], { think: true }),
+					completion: buildRevisionThinkCompletion(
+						pair.domain,
+						record,
+						doc.text,
+						scanNumbers,
+						false,
+						obs,
+					),
+					provenance: doc.provenance,
+				}),
+			)
+		}
+	}
+	return Object.freeze(rows)
+}
+
+/** Validates cached adapter metadata (`dataset`, `steps`, `rows`, `seed`) and refuses stale `.gguf` reuse. */
+export async function validateCachedRevisionAdapter(input: {
+	readonly name: string
+	readonly rows: RevisionFinetuneRequest['rows']
+	readonly outDir: string
+	readonly seed: number
+	readonly steps: number
+}): Promise<{ readonly cached: boolean; readonly dataset: string }> {
+	const fullPath = join(input.outDir, `${input.name}.gguf`)
+	const metaPath = join(input.outDir, `${input.name}.meta.json`)
+	const expectedDataset = await computeFinetuneDatasetDigest(input.rows)
+	if (!existsSync(fullPath)) return { cached: false, dataset: expectedDataset }
+	if (!existsSync(metaPath)) {
+		throw new Error(
+			`Cached adapter "${input.name}.gguf" is missing "${input.name}.meta.json"; refuse stale adapter reuse.`,
+		)
+	}
+	const rawMeta = parseJSON(readFileSync(metaPath, 'utf8'))
+	if (
+		!isRecord(rawMeta) ||
+		!isFiniteNumber(rawMeta['steps']) ||
+		!isFiniteNumber(rawMeta['rows']) ||
+		!isFiniteNumber(rawMeta['seed']) ||
+		!isString(rawMeta['dataset']) ||
+		rawMeta['steps'] !== input.steps ||
+		rawMeta['rows'] !== input.rows.length ||
+		rawMeta['seed'] !== input.seed ||
+		rawMeta['dataset'] !== expectedDataset
+	) {
+		throw new Error(
+			`Cached adapter metadata mismatch for "${input.name}": expected steps=${input.steps}, rows=${input.rows.length}, seed=${input.seed}, dataset=${expectedDataset}.`,
+		)
+	}
+	return { cached: true, dataset: expectedDataset }
+}
+
+/** Trains or loads a cached LoRA adapter `.gguf` on WebGPU in Chromium (`D-TRAIN-DATA (a)` guarded). */
 export async function ensureTrainedRevisionAdapter(input: {
 	readonly name: string
 	readonly rows: RevisionFinetuneRequest['rows']
+	readonly validation?: RevisionFinetuneRequest['validation']
 	readonly outDir: string
 	readonly fileOrigin: string
 	readonly page: Page
@@ -580,26 +942,14 @@ export async function ensureTrainedRevisionAdapter(input: {
 	const adapterFile = `${input.name}.gguf`
 	const fullPath = join(input.outDir, adapterFile)
 	const metaPath = join(input.outDir, `${input.name}.meta.json`)
-	if (existsSync(fullPath)) {
-		if (existsSync(metaPath)) {
-			const rawMeta = parseJSON(readFileSync(metaPath, 'utf8'))
-			if (
-				!isRecord(rawMeta) ||
-				!isFiniteNumber(rawMeta['steps']) ||
-				!isFiniteNumber(rawMeta['rows']) ||
-				rawMeta['steps'] !== input.steps ||
-				rawMeta['rows'] !== input.rows.length
-			) {
-				throw new Error(
-					`Cached adapter metadata mismatch for "${input.name}": expected steps=${input.steps}, rows=${input.rows.length}.`,
-				)
-			}
-		}
-		return adapterFile
-	}
+	const status = await validateCachedRevisionAdapter(input)
+	if (status.cached) return adapterFile
 	const reqBody: RevisionFinetuneRequest = {
 		model: `${input.fileOrigin}/qwen35.gguf`,
 		rows: input.rows,
+		...(input.validation === undefined || input.validation.length === 0
+			? {}
+			: { validation: input.validation }),
 		adapter: {
 			rank: 8,
 			alpha: 16,
@@ -642,7 +992,13 @@ export async function ensureTrainedRevisionAdapter(input: {
 	writeFileSync(
 		metaPath,
 		JSON.stringify(
-			{ ...parsed, encoded: undefined, steps: input.steps, rows: input.rows.length },
+			{
+				...parsed,
+				encoded: undefined,
+				seed: input.seed,
+				steps: input.steps,
+				rows: input.rows.length,
+			},
 			null,
 			2,
 		),
@@ -656,10 +1012,24 @@ export async function executeRevisionStudy(
 	stage = 'all',
 	tag?: string,
 	chunk?: number,
+	adapterOverride?: string,
 ): Promise<RevisionReport> {
 	if (!REVISION_RUN_STAGES.has(stage)) {
 		throw new Error(`Unknown stage ${JSON.stringify(stage)}.`)
 	}
+	if (phase === 'full' && (tag === undefined || tag.trim().length === 0)) {
+		throw new Error(
+			'Full revision study runs require an explicit --tag (e.g. --tag v50) so caches never collide with prior versions.',
+		)
+	}
+	if (adapterOverride !== undefined && !existsSync(resolve(adapterOverride))) {
+		throw new Error(`Adapter override file not found: ${resolve(adapterOverride)}`)
+	}
+	const dualAdapterFile = adapterOverride === undefined ? 'dual.gguf' : 'override.gguf'
+	const devDualDirectCacheName = formatRevisionDualCacheName('dev-dualDirect.json', adapterOverride)
+	const devDualThinkCacheName = formatRevisionDualCacheName('dev-dualThink.json', adapterOverride)
+	const dualDirectCacheName = formatRevisionDualCacheName('dualDirect.json', adapterOverride)
+	const dualThinkCacheName = formatRevisionDualCacheName('dualThink.json', adapterOverride)
 	const chunkOption = chunk === undefined ? {} : { chunk }
 	const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
 	const bundle = buildRevisionSkeletonCorpus({ reason, definitions, specs: specsByDomain })
@@ -681,7 +1051,25 @@ export async function executeRevisionStudy(
 
 	if (stage.startsWith('train:')) {
 		const adapterName = stage.slice('train:'.length)
-		if (existsSync(join(adapterDir, `${adapterName}.gguf`))) {
+		const sft = buildRevisionFinetuneRows(bundle, scanNumbers)
+		const trainSpec =
+			adapterName === 'direct'
+				? { rows: sft.direct, seedOffset: 0 }
+				: adapterName === 'think'
+					? { rows: sft.think, seedOffset: 1 }
+					: adapterName === 'dual'
+						? { rows: sft.dual, seedOffset: 2 }
+						: adapterName === 'join'
+							? { rows: sft.join, seedOffset: 3 }
+							: { rows: sft.shuffled, seedOffset: 4 }
+		const status = await validateCachedRevisionAdapter({
+			name: adapterName,
+			rows: trainSpec.rows,
+			outDir: adapterDir,
+			seed: bundle.seed + trainSpec.seedOffset,
+			steps: computeRevisionTrainSteps(trainSpec.rows),
+		})
+		if (status.cached) {
 			return {
 				version: REVISION_STUDY_VERSION,
 				phase,
@@ -700,27 +1088,35 @@ export async function executeRevisionStudy(
 		const arms: Partial<Record<RevisionArm, RevisionArmSummary>> = {}
 		const tracesByArm: Partial<Record<RevisionArm, readonly RevisionTrace[]>> = {}
 		const scoresByArm = new Map<RevisionArm, readonly RevisionScore[]>()
-		const baseDirect = await runWebGpuStepArm({
-			arm: 'baseDirect',
-			pairs: evalPairs,
-			mode: 'direct',
-			cachePath: join(runDir, 'baseDirect.json'),
-			fileOrigin: '',
-			page: undefined,
-		})
-		recordRevisionArmResult(
-			'baseDirect',
-			baseDirect.traces,
-			goldByPair,
-			tracesByArm,
-			scoresByArm,
-			arms,
-		)
-		if (existsSync(join(runDir, 'baseThink.json'))) {
+		const digestState = { value: '' }
+		const baseDirectSig = computeRevisionStepSignature('direct', evalPairs)
+		const baseThinkSig = computeRevisionStepSignature('think', evalPairs)
+		if (isRevisionStepCacheComplete(join(runDir, 'baseDirect.json'), evalPairs, baseDirectSig)) {
+			const baseDirect = await runWebGpuStepArm({
+				arm: 'baseDirect',
+				pairs: evalPairs,
+				mode: 'direct',
+				expectedSignature: baseDirectSig,
+				cachePath: join(runDir, 'baseDirect.json'),
+				fileOrigin: '',
+				page: undefined,
+			})
+			digestState.value = baseDirect.digest
+			recordRevisionArmResult(
+				'baseDirect',
+				baseDirect.traces,
+				goldByPair,
+				tracesByArm,
+				scoresByArm,
+				arms,
+			)
+		}
+		if (isRevisionStepCacheComplete(join(runDir, 'baseThink.json'), evalPairs, baseThinkSig)) {
 			const baseThink = await runWebGpuStepArm({
 				arm: 'baseThink',
 				pairs: evalPairs,
 				mode: 'think',
+				expectedSignature: baseThinkSig,
 				cachePath: join(runDir, 'baseThink.json'),
 				fileOrigin: '',
 				page: undefined,
@@ -752,12 +1148,131 @@ export async function executeRevisionStudy(
 			)
 		}
 		if (phase === 'smoke') {
+			if (isRevisionStepCacheComplete(join(runDir, 'baseDirect.json'), evalPairs, baseDirectSig)) {
+				const latestWins = await runWebGpuStepArm({
+					arm: 'latestWins',
+					pairs: evalPairs,
+					mode: 'direct',
+					overwrite: true,
+					expectedSignature: baseDirectSig,
+					cachePath: join(runDir, 'baseDirect.json'),
+					fileOrigin: '',
+					page: undefined,
+				})
+				recordRevisionArmResult(
+					'latestWins',
+					latestWins.traces,
+					goldByPair,
+					tracesByArm,
+					scoresByArm,
+					arms,
+				)
+			}
+			return writeRevisionReportArtifacts({
+				phase,
+				digest: digestState.value,
+				bundle,
+				evalPairs,
+				threshold: 0,
+				arms,
+				scoresByArm,
+				tracesByArm,
+				runDir,
+			})
+		}
+		const hasSplitDev = hasRevisionDevCaches(bundle, runDir, 'split', adapterDir)
+		const hasDualDev = hasRevisionDevCaches(bundle, runDir, 'dual', adapterDir, adapterOverride)
+		const splitThreshold = hasSplitDev
+			? await resolveRevisionThresholdFromDevCaches(
+					bundle,
+					runDir,
+					'',
+					undefined,
+					'split',
+					undefined,
+					adapterDir,
+				)
+			: 0
+		const dualDirectSig = computeRevisionStepSignature(
+			'direct',
+			evalPairs,
+			dualAdapterFile,
+			adapterDir,
+			adapterOverride,
+		)
+		const dualThinkSig = computeRevisionStepSignature(
+			'think',
+			evalPairs,
+			dualAdapterFile,
+			adapterDir,
+			adapterOverride,
+		)
+		const hasDualDirect = isRevisionStepCacheComplete(
+			join(runDir, dualDirectCacheName),
+			evalPairs,
+			dualDirectSig,
+		)
+		const hasDualThink = isRevisionStepCacheComplete(
+			join(runDir, dualThinkCacheName),
+			evalPairs,
+			dualThinkSig,
+		)
+		if (hasDualDirect && hasDualThink && !hasDualDev) {
+			throw new Error(
+				'Cannot build dualEscalation / decision report without complete dual dev caches (run eval:devDualDirect and eval:devDualThink first).',
+			)
+		}
+		const dualThreshold = hasDualDev
+			? await resolveRevisionThresholdFromDevCaches(
+					bundle,
+					runDir,
+					'',
+					undefined,
+					'dual',
+					dualAdapterFile,
+					adapterDir,
+					adapterOverride,
+				)
+			: undefined
+		const threshold = dualThreshold ?? splitThreshold
+		const directSig = computeRevisionStepSignature('direct', evalPairs, 'direct.gguf', adapterDir)
+		const thinkSig = computeRevisionStepSignature('think', evalPairs, 'think.gguf', adapterDir)
+		const shuffledSig = computeRevisionStepSignature(
+			'think',
+			evalPairs,
+			'shuffled.gguf',
+			adapterDir,
+		)
+		if (isRevisionStepCacheComplete(join(runDir, 'directAdapter.json'), evalPairs, directSig)) {
+			const directAdapter = await runWebGpuStepArm({
+				arm: 'directAdapter',
+				pairs: evalPairs,
+				mode: 'direct',
+				adapterPath: 'direct.gguf',
+				adapterDir,
+				expectedSignature: directSig,
+				cachePath: join(runDir, 'directAdapter.json'),
+				fileOrigin: '',
+				page: undefined,
+			})
+			if (digestState.value.length === 0) digestState.value = directAdapter.digest
+			recordRevisionArmResult(
+				'directAdapter',
+				directAdapter.traces,
+				goldByPair,
+				tracesByArm,
+				scoresByArm,
+				arms,
+			)
 			const latestWins = await runWebGpuStepArm({
 				arm: 'latestWins',
 				pairs: evalPairs,
 				mode: 'direct',
+				adapterPath: 'direct.gguf',
+				adapterDir,
+				expectedSignature: directSig,
 				overwrite: true,
-				cachePath: join(runDir, 'baseDirect.json'),
+				cachePath: join(runDir, 'directAdapter.json'),
 				fileOrigin: '',
 				page: undefined,
 			})
@@ -769,165 +1284,138 @@ export async function executeRevisionStudy(
 				scoresByArm,
 				arms,
 			)
-			return writeRevisionReportArtifacts({
-				phase,
-				digest: baseDirect.digest,
-				bundle,
-				evalPairs,
-				threshold: 0,
-				arms,
-				scoresByArm,
-				tracesByArm,
-				runDir,
-			})
 		}
-		const hasSplitDev = hasRevisionDevCaches(bundle, runDir, 'split')
-		const hasDualDev = hasRevisionDevCaches(bundle, runDir, 'dual')
-		const splitThreshold = hasSplitDev
-			? await resolveRevisionThresholdFromDevCaches(bundle, runDir, '', undefined, 'split')
-			: 0
-		const dualThreshold = hasDualDev
-			? await resolveRevisionThresholdFromDevCaches(bundle, runDir, '', undefined, 'dual')
-			: splitThreshold
-		const threshold = hasDualDev ? dualThreshold : splitThreshold
-		const directAdapter = await runWebGpuStepArm({
-			arm: 'directAdapter',
-			pairs: evalPairs,
-			mode: 'direct',
-			adapterPath: 'direct.gguf',
-			cachePath: join(runDir, 'directAdapter.json'),
-			fileOrigin: '',
-			page: undefined,
-		})
-		recordRevisionArmResult(
-			'directAdapter',
-			directAdapter.traces,
-			goldByPair,
-			tracesByArm,
-			scoresByArm,
-			arms,
-		)
-		const latestWins = await runWebGpuStepArm({
-			arm: 'latestWins',
-			pairs: evalPairs,
-			mode: 'direct',
-			adapterPath: 'direct.gguf',
-			overwrite: true,
-			cachePath: join(runDir, 'directAdapter.json'),
-			fileOrigin: '',
-			page: undefined,
-		})
-		recordRevisionArmResult(
-			'latestWins',
-			latestWins.traces,
-			goldByPair,
-			tracesByArm,
-			scoresByArm,
-			arms,
-		)
-		const thinkAdapter = await runWebGpuStepArm({
-			arm: 'thinkAdapter',
-			pairs: evalPairs,
-			mode: 'think',
-			adapterPath: 'think.gguf',
-			cachePath: join(runDir, 'thinkAdapter.json'),
-			fileOrigin: '',
-			page: undefined,
-		})
-		recordRevisionArmResult(
-			'thinkAdapter',
-			thinkAdapter.traces,
-			goldByPair,
-			tracesByArm,
-			scoresByArm,
-			arms,
-		)
-		const shuffledThink = await runWebGpuStepArm({
-			arm: 'shuffledThink',
-			pairs: evalPairs,
-			mode: 'think',
-			adapterPath: 'shuffled.gguf',
-			cachePath: join(runDir, 'shuffledThink.json'),
-			fileOrigin: '',
-			page: undefined,
-		})
-		recordRevisionArmResult(
-			'shuffledThink',
-			shuffledThink.traces,
-			goldByPair,
-			tracesByArm,
-			scoresByArm,
-			arms,
-		)
-		if (hasSplitDev) {
-			const directThenThink = replayRevisionEscalation(
-				directAdapter.traces,
-				thinkAdapter.traces,
-				splitThreshold,
-				'directThenThink',
-			)
+		if (isRevisionStepCacheComplete(join(runDir, 'thinkAdapter.json'), evalPairs, thinkSig)) {
+			const thinkAdapter = await runWebGpuStepArm({
+				arm: 'thinkAdapter',
+				pairs: evalPairs,
+				mode: 'think',
+				adapterPath: 'think.gguf',
+				adapterDir,
+				expectedSignature: thinkSig,
+				cachePath: join(runDir, 'thinkAdapter.json'),
+				fileOrigin: '',
+				page: undefined,
+			})
 			recordRevisionArmResult(
-				'directThenThink',
-				directThenThink.traces,
+				'thinkAdapter',
+				thinkAdapter.traces,
+				goldByPair,
+				tracesByArm,
+				scoresByArm,
+				arms,
+			)
+			if (hasSplitDev && tracesByArm.directAdapter !== undefined) {
+				const directThenThink = replayRevisionEscalation(
+					tracesByArm.directAdapter,
+					thinkAdapter.traces,
+					splitThreshold,
+					'directThenThink',
+				)
+				recordRevisionArmResult(
+					'directThenThink',
+					directThenThink.traces,
+					goldByPair,
+					tracesByArm,
+					scoresByArm,
+					arms,
+				)
+			}
+		}
+		if (isRevisionStepCacheComplete(join(runDir, 'shuffledThink.json'), evalPairs, shuffledSig)) {
+			const shuffledThink = await runWebGpuStepArm({
+				arm: 'shuffledThink',
+				pairs: evalPairs,
+				mode: 'think',
+				adapterPath: 'shuffled.gguf',
+				adapterDir,
+				expectedSignature: shuffledSig,
+				cachePath: join(runDir, 'shuffledThink.json'),
+				fileOrigin: '',
+				page: undefined,
+			})
+			recordRevisionArmResult(
+				'shuffledThink',
+				shuffledThink.traces,
 				goldByPair,
 				tracesByArm,
 				scoresByArm,
 				arms,
 			)
 		}
-		const dualDirect = await runWebGpuStepArm({
-			arm: 'dualDirect',
-			pairs: evalPairs,
-			mode: 'direct',
-			adapterPath: 'dual.gguf',
-			cachePath: join(runDir, 'dualDirect.json'),
-			fileOrigin: '',
-			page: undefined,
-		})
-		recordRevisionArmResult(
-			'dualDirect',
-			dualDirect.traces,
-			goldByPair,
-			tracesByArm,
-			scoresByArm,
-			arms,
-		)
-		const dualThink = await runWebGpuStepArm({
-			arm: 'dualThink',
-			pairs: evalPairs,
-			mode: 'think',
-			adapterPath: 'dual.gguf',
-			cachePath: join(runDir, 'dualThink.json'),
-			fileOrigin: '',
-			page: undefined,
-		})
-		recordRevisionArmResult(
-			'dualThink',
-			dualThink.traces,
-			goldByPair,
-			tracesByArm,
-			scoresByArm,
-			arms,
-		)
-		const dualEscalation = replayRevisionEscalation(
-			dualDirect.traces,
-			dualThink.traces,
-			dualThreshold,
-			'dualEscalation',
-		)
-		recordRevisionArmResult(
-			'dualEscalation',
-			dualEscalation.traces,
-			goldByPair,
-			tracesByArm,
-			scoresByArm,
-			arms,
-		)
+		if (hasDualDirect) {
+			const dualDirect = await runWebGpuStepArm({
+				arm: 'dualDirect',
+				pairs: evalPairs,
+				mode: 'direct',
+				adapterPath: dualAdapterFile,
+				adapterDir,
+				...(adapterOverride === undefined ? {} : { adapterOverride }),
+				expectedSignature: dualDirectSig,
+				cachePath: join(runDir, dualDirectCacheName),
+				fileOrigin: '',
+				page: undefined,
+			})
+			if (digestState.value.length === 0) digestState.value = dualDirect.digest
+			recordRevisionArmResult(
+				'dualDirect',
+				dualDirect.traces,
+				goldByPair,
+				tracesByArm,
+				scoresByArm,
+				arms,
+			)
+		}
+		if (hasDualThink) {
+			const dualThink = await runWebGpuStepArm({
+				arm: 'dualThink',
+				pairs: evalPairs,
+				mode: 'think',
+				adapterPath: dualAdapterFile,
+				adapterDir,
+				...(adapterOverride === undefined ? {} : { adapterOverride }),
+				expectedSignature: dualThinkSig,
+				cachePath: join(runDir, dualThinkCacheName),
+				fileOrigin: '',
+				page: undefined,
+			})
+			if (digestState.value.length === 0) digestState.value = dualThink.digest
+			recordRevisionArmResult(
+				'dualThink',
+				dualThink.traces,
+				goldByPair,
+				tracesByArm,
+				scoresByArm,
+				arms,
+			)
+			if (dualThreshold !== undefined && tracesByArm.dualDirect !== undefined) {
+				const dualEscalation = await executeRevisionEscalation({
+					pairs: evalPairs,
+					directTraces: tracesByArm.dualDirect,
+					thinkTraces: dualThink.traces,
+					marginThreshold: dualThreshold,
+					create: () => createMemory(),
+					reason,
+					definitions,
+					scan: scanNumbers,
+					arm: 'dualEscalation',
+				})
+				recordRevisionArmResult(
+					'dualEscalation',
+					dualEscalation.traces,
+					goldByPair,
+					tracesByArm,
+					scoresByArm,
+					arms,
+				)
+			}
+		}
 		if (existsSync(join(runDir, 'joinAdapter.json'))) {
 			const joinAdapter = await runWebGpuJoinArm({
 				arm: 'joinAdapter',
 				pairs: evalPairs,
 				adapterFile: 'join.gguf',
+				adapterDir,
 				cachePath: join(runDir, 'joinAdapter.json'),
 				fileOrigin: '',
 				page: undefined,
@@ -943,7 +1431,7 @@ export async function executeRevisionStudy(
 		}
 		return writeRevisionReportArtifacts({
 			phase,
-			digest: baseDirect.digest,
+			digest: digestState.value,
 			bundle,
 			evalPairs,
 			threshold,
@@ -967,6 +1455,19 @@ export async function executeRevisionStudy(
 			})
 			createReadStream(modelPath).pipe(res)
 			return
+		}
+		if (urlPath === '/adapters/override.gguf' && adapterOverride !== undefined) {
+			const resolvedOverride = resolve(adapterOverride)
+			if (existsSync(resolvedOverride)) {
+				const size = statSync(resolvedOverride).size
+				res.writeHead(200, {
+					'content-type': 'application/octet-stream',
+					'content-length': size,
+					'access-control-allow-origin': '*',
+				})
+				createReadStream(resolvedOverride).pipe(res)
+				return
+			}
 		}
 		if (urlPath.startsWith('/adapters/')) {
 			const adapterName = urlPath.slice('/adapters/'.length)
@@ -1075,13 +1576,18 @@ export async function executeRevisionStudy(
 					: target === 'think'
 						? { rows: sft.think, seedOffset: 1 }
 						: target === 'dual'
-							? { rows: sft.dual, seedOffset: 2 }
+							? {
+									rows: sft.dual,
+									seedOffset: 2,
+									validation: buildRevisionDevValidationRows(bundle),
+								}
 							: target === 'join'
 								? { rows: sft.join, seedOffset: 3 }
 								: { rows: sft.shuffled, seedOffset: 4 }
 			await ensureTrainedRevisionAdapter({
 				name: target,
 				rows: trainSpec.rows,
+				...(trainSpec.validation === undefined ? {} : { validation: trainSpec.validation }),
 				outDir: adapterDir,
 				fileOrigin,
 				page,
@@ -1309,6 +1815,7 @@ export async function executeRevisionStudy(
 				pairs: bundle.dev,
 				mode: 'direct',
 				adapterPath: 'direct.gguf',
+				adapterDir,
 				cachePath: join(runDir, 'dev-directAdapter.json'),
 				fileOrigin,
 				page,
@@ -1333,6 +1840,7 @@ export async function executeRevisionStudy(
 				pairs: bundle.dev,
 				mode: 'think',
 				adapterPath: 'think.gguf',
+				adapterDir,
 				cachePath: join(runDir, 'dev-thinkAdapter.json'),
 				fileOrigin,
 				page,
@@ -1356,8 +1864,10 @@ export async function executeRevisionStudy(
 				arm: 'dualDirect',
 				pairs: bundle.dev,
 				mode: 'direct',
-				adapterPath: 'dual.gguf',
-				cachePath: join(runDir, 'dev-dualDirect.json'),
+				adapterPath: dualAdapterFile,
+				adapterDir,
+				...(adapterOverride === undefined ? {} : { adapterOverride }),
+				cachePath: join(runDir, devDualDirectCacheName),
 				fileOrigin,
 				page,
 				...chunkOption,
@@ -1380,8 +1890,10 @@ export async function executeRevisionStudy(
 				arm: 'dualThink',
 				pairs: bundle.dev,
 				mode: 'think',
-				adapterPath: 'dual.gguf',
-				cachePath: join(runDir, 'dev-dualThink.json'),
+				adapterPath: dualAdapterFile,
+				adapterDir,
+				...(adapterOverride === undefined ? {} : { adapterOverride }),
+				cachePath: join(runDir, devDualThinkCacheName),
 				fileOrigin,
 				page,
 				...chunkOption,
@@ -1406,6 +1918,8 @@ export async function executeRevisionStudy(
 				fileOrigin,
 				page,
 				'split',
+				undefined,
+				adapterDir,
 			)
 			return {
 				version: REVISION_STUDY_VERSION,
@@ -1426,6 +1940,7 @@ export async function executeRevisionStudy(
 				pairs: evalPairs,
 				mode: 'direct',
 				adapterPath: 'direct.gguf',
+				adapterDir,
 				cachePath: join(runDir, 'directAdapter.json'),
 				fileOrigin,
 				page,
@@ -1445,6 +1960,7 @@ export async function executeRevisionStudy(
 					pairs: evalPairs,
 					mode: 'direct',
 					adapterPath: 'direct.gguf',
+					adapterDir,
 					overwrite: true,
 					cachePath: join(runDir, 'directAdapter.json'),
 					fileOrigin,
@@ -1478,6 +1994,7 @@ export async function executeRevisionStudy(
 				pairs: evalPairs,
 				mode: 'think',
 				adapterPath: 'think.gguf',
+				adapterDir,
 				cachePath: join(runDir, 'thinkAdapter.json'),
 				fileOrigin,
 				page,
@@ -1495,22 +2012,28 @@ export async function executeRevisionStudy(
 				)
 			}
 			const thresholdState = { value: 0 }
+			const directSig = computeRevisionStepSignature('direct', evalPairs, 'direct.gguf', adapterDir)
 			if (
 				thinkComplete &&
-				isRevisionStepCacheComplete(join(runDir, 'directAdapter.json'), evalPairs) &&
-				hasRevisionDevCaches(bundle, runDir, 'split')
+				isRevisionStepCacheComplete(join(runDir, 'directAdapter.json'), evalPairs, directSig) &&
+				hasRevisionDevCaches(bundle, runDir, 'split', adapterDir)
 			) {
 				thresholdState.value = await resolveRevisionThresholdFromDevCaches(
 					bundle,
 					runDir,
 					fileOrigin,
 					undefined,
+					'split',
+					undefined,
+					adapterDir,
 				)
 				const directCached = await runWebGpuStepArm({
 					arm: 'directAdapter',
 					pairs: evalPairs,
 					mode: 'direct',
 					adapterPath: 'direct.gguf',
+					adapterDir,
+					expectedSignature: directSig,
 					cachePath: join(runDir, 'directAdapter.json'),
 					fileOrigin,
 					page: undefined,
@@ -1549,6 +2072,7 @@ export async function executeRevisionStudy(
 				pairs: evalPairs,
 				mode: 'think',
 				adapterPath: 'shuffled.gguf',
+				adapterDir,
 				cachePath: join(runDir, 'shuffledThink.json'),
 				fileOrigin,
 				page,
@@ -1583,6 +2107,7 @@ export async function executeRevisionStudy(
 				pairs: evalPairs,
 				mode: 'think',
 				adapterPath: 'think.gguf',
+				adapterDir,
 				cachePath: join(runDir, 'thinkAdapter.json'),
 				fileOrigin,
 				page,
@@ -1605,6 +2130,7 @@ export async function executeRevisionStudy(
 						pairs: evalPairs,
 						mode: 'think',
 						adapterPath: 'shuffled.gguf',
+						adapterDir,
 						cachePath: join(runDir, 'shuffledThink.json'),
 						fileOrigin,
 						page,
@@ -1622,22 +2148,28 @@ export async function executeRevisionStudy(
 				)
 			}
 			const thresholdState = { value: 0 }
+			const directSig = computeRevisionStepSignature('direct', evalPairs, 'direct.gguf', adapterDir)
 			if (
 				thinkComplete &&
-				isRevisionStepCacheComplete(join(runDir, 'directAdapter.json'), evalPairs) &&
-				hasRevisionDevCaches(bundle, runDir, 'split')
+				isRevisionStepCacheComplete(join(runDir, 'directAdapter.json'), evalPairs, directSig) &&
+				hasRevisionDevCaches(bundle, runDir, 'split', adapterDir)
 			) {
 				thresholdState.value = await resolveRevisionThresholdFromDevCaches(
 					bundle,
 					runDir,
 					fileOrigin,
 					undefined,
+					'split',
+					undefined,
+					adapterDir,
 				)
 				const directCached = await runWebGpuStepArm({
 					arm: 'directAdapter',
 					pairs: evalPairs,
 					mode: 'direct',
 					adapterPath: 'direct.gguf',
+					adapterDir,
+					expectedSignature: directSig,
 					cachePath: join(runDir, 'directAdapter.json'),
 					fileOrigin,
 					page: undefined,
@@ -1675,8 +2207,10 @@ export async function executeRevisionStudy(
 				arm: 'dualDirect',
 				pairs: evalPairs,
 				mode: 'direct',
-				adapterPath: 'dual.gguf',
-				cachePath: join(runDir, 'dualDirect.json'),
+				adapterPath: dualAdapterFile,
+				adapterDir,
+				...(adapterOverride === undefined ? {} : { adapterOverride }),
+				cachePath: join(runDir, dualDirectCacheName),
 				fileOrigin,
 				page,
 				...chunkOption,
@@ -1709,8 +2243,10 @@ export async function executeRevisionStudy(
 				arm: 'dualThink',
 				pairs: evalPairs,
 				mode: 'think',
-				adapterPath: 'dual.gguf',
-				cachePath: join(runDir, 'dualThink.json'),
+				adapterPath: dualAdapterFile,
+				adapterDir,
+				...(adapterOverride === undefined ? {} : { adapterOverride }),
+				cachePath: join(runDir, dualThinkCacheName),
 				fileOrigin,
 				page,
 				...chunkOption,
@@ -1726,38 +2262,57 @@ export async function executeRevisionStudy(
 					arms,
 				)
 			}
-			const hasDualDev = hasRevisionDevCaches(bundle, runDir, 'dual')
-			const hasSplitDev = hasRevisionDevCaches(bundle, runDir, 'split')
+			const hasDualDev = hasRevisionDevCaches(bundle, runDir, 'dual', adapterDir, adapterOverride)
 			const threshold = hasDualDev
-				? await resolveRevisionThresholdFromDevCaches(bundle, runDir, fileOrigin, undefined, 'dual')
-				: hasSplitDev
-					? await resolveRevisionThresholdFromDevCaches(
-							bundle,
-							runDir,
-							fileOrigin,
-							undefined,
-							'split',
-						)
-					: 0
-			if (
+				? await resolveRevisionThresholdFromDevCaches(
+						bundle,
+						runDir,
+						fileOrigin,
+						undefined,
+						'dual',
+						dualAdapterFile,
+						adapterDir,
+						adapterOverride,
+					)
+				: undefined
+			const dualDirectSig = computeRevisionStepSignature(
+				'direct',
+				evalPairs,
+				dualAdapterFile,
+				adapterDir,
+				adapterOverride,
+			)
+			if (threshold === undefined) {
+				console.error(
+					'[revision-warn] Missing complete dual dev caches (run eval:devDualDirect and eval:devDualThink first); omitting dualEscalation.',
+				)
+			} else if (
 				dualThinkComplete &&
-				isRevisionStepCacheComplete(join(runDir, 'dualDirect.json'), evalPairs)
+				isRevisionStepCacheComplete(join(runDir, dualDirectCacheName), evalPairs, dualDirectSig)
 			) {
 				const dualDirect = await runWebGpuStepArm({
 					arm: 'dualDirect',
 					pairs: evalPairs,
 					mode: 'direct',
-					adapterPath: 'dual.gguf',
-					cachePath: join(runDir, 'dualDirect.json'),
+					adapterPath: dualAdapterFile,
+					adapterDir,
+					...(adapterOverride === undefined ? {} : { adapterOverride }),
+					expectedSignature: dualDirectSig,
+					cachePath: join(runDir, dualDirectCacheName),
 					fileOrigin,
 					page: undefined,
 				})
-				const dualEscalation = replayRevisionEscalation(
-					dualDirect.traces,
-					dualThink.traces,
-					threshold,
-					'dualEscalation',
-				)
+				const dualEscalation = await executeRevisionEscalation({
+					pairs: evalPairs,
+					directTraces: dualDirect.traces,
+					thinkTraces: dualThink.traces,
+					marginThreshold: threshold,
+					create: () => createMemory(),
+					reason,
+					definitions,
+					scan: scanNumbers,
+					arm: 'dualEscalation',
+				})
 				recordRevisionArmResult(
 					'dualEscalation',
 					dualEscalation.traces,
@@ -1773,7 +2328,7 @@ export async function executeRevisionStudy(
 				timestamp: new Date().toISOString(),
 				digest: dualThink.digest,
 				seed: bundle.seed,
-				threshold,
+				threshold: threshold ?? 0,
 				arms,
 				comparisons: [],
 				traces: tracesByArm,
@@ -1785,8 +2340,10 @@ export async function executeRevisionStudy(
 				arm: 'dualDirect',
 				pairs: evalPairs,
 				mode: 'direct',
-				adapterPath: 'dual.gguf',
-				cachePath: join(runDir, 'dualDirect.json'),
+				adapterPath: dualAdapterFile,
+				adapterDir,
+				...(adapterOverride === undefined ? {} : { adapterOverride }),
+				cachePath: join(runDir, dualDirectCacheName),
 				fileOrigin,
 				page,
 				...chunkOption,
@@ -1807,8 +2364,10 @@ export async function executeRevisionStudy(
 						arm: 'dualThink',
 						pairs: evalPairs,
 						mode: 'think',
-						adapterPath: 'dual.gguf',
-						cachePath: join(runDir, 'dualThink.json'),
+						adapterPath: dualAdapterFile,
+						adapterDir,
+						...(adapterOverride === undefined ? {} : { adapterOverride }),
+						cachePath: join(runDir, dualThinkCacheName),
 						fileOrigin,
 						page,
 						...chunkOption,
@@ -1826,26 +2385,35 @@ export async function executeRevisionStudy(
 					arms,
 				)
 			}
-			const hasDualDev = hasRevisionDevCaches(bundle, runDir, 'dual')
-			const hasSplitDev = hasRevisionDevCaches(bundle, runDir, 'split')
+			const hasDualDev = hasRevisionDevCaches(bundle, runDir, 'dual', adapterDir, adapterOverride)
 			const threshold = hasDualDev
-				? await resolveRevisionThresholdFromDevCaches(bundle, runDir, fileOrigin, undefined, 'dual')
-				: hasSplitDev
-					? await resolveRevisionThresholdFromDevCaches(
-							bundle,
-							runDir,
-							fileOrigin,
-							undefined,
-							'split',
-						)
-					: 0
-			if (dualThink !== undefined && dualThinkComplete) {
-				const dualEscalation = replayRevisionEscalation(
-					dualDirect.traces,
-					dualThink.traces,
-					threshold,
-					'dualEscalation',
+				? await resolveRevisionThresholdFromDevCaches(
+						bundle,
+						runDir,
+						fileOrigin,
+						undefined,
+						'dual',
+						dualAdapterFile,
+						adapterDir,
+						adapterOverride,
+					)
+				: undefined
+			if (threshold === undefined) {
+				console.error(
+					'[revision-warn] Missing complete dual dev caches (run eval:devDualDirect and eval:devDualThink first); omitting dualEscalation.',
 				)
+			} else if (dualThink !== undefined && dualThinkComplete) {
+				const dualEscalation = await executeRevisionEscalation({
+					pairs: evalPairs,
+					directTraces: dualDirect.traces,
+					thinkTraces: dualThink.traces,
+					marginThreshold: threshold,
+					create: () => createMemory(),
+					reason,
+					definitions,
+					scan: scanNumbers,
+					arm: 'dualEscalation',
+				})
 				recordRevisionArmResult(
 					'dualEscalation',
 					dualEscalation.traces,
@@ -1861,7 +2429,7 @@ export async function executeRevisionStudy(
 				timestamp: new Date().toISOString(),
 				digest: dualDirect.digest,
 				seed: bundle.seed,
-				threshold,
+				threshold: threshold ?? 0,
 				arms,
 				comparisons: [],
 				traces: tracesByArm,
@@ -1873,6 +2441,7 @@ export async function executeRevisionStudy(
 				arm: 'joinAdapter',
 				pairs: evalPairs,
 				adapterFile: 'join.gguf',
+				adapterDir,
 				cachePath: join(runDir, 'joinAdapter.json'),
 				fileOrigin,
 				page,
@@ -1899,141 +2468,37 @@ export async function executeRevisionStudy(
 		}
 
 		const sft = buildRevisionFinetuneRows(bundle, scanNumbers)
-		const directFile = await ensureTrainedRevisionAdapter({
-			name: 'direct',
-			rows: sft.direct,
-			outDir: adapterDir,
+		const dualFile =
+			adapterOverride !== undefined
+				? dualAdapterFile
+				: await ensureTrainedRevisionAdapter({
+						name: 'dual',
+						rows: sft.dual,
+						validation: buildRevisionDevValidationRows(bundle),
+						outDir: adapterDir,
+						fileOrigin,
+						page,
+						seed: bundle.seed + 2,
+						steps: computeRevisionTrainSteps(sft.dual),
+					})
+		const dualThreshold = await resolveRevisionThresholdFromDevCaches(
+			bundle,
+			runDir,
 			fileOrigin,
 			page,
-			seed: bundle.seed,
-			steps: computeRevisionTrainSteps(sft.direct),
-		})
-		const thinkFile = await ensureTrainedRevisionAdapter({
-			name: 'think',
-			rows: sft.think,
-			outDir: adapterDir,
-			fileOrigin,
-			page,
-			seed: bundle.seed + 1,
-			steps: computeRevisionTrainSteps(sft.think),
-		})
-		const dualFile = await ensureTrainedRevisionAdapter({
-			name: 'dual',
-			rows: sft.dual,
-			outDir: adapterDir,
-			fileOrigin,
-			page,
-			seed: bundle.seed + 2,
-			steps: computeRevisionTrainSteps(sft.dual),
-		})
-		const joinFile = await ensureTrainedRevisionAdapter({
-			name: 'join',
-			rows: sft.join,
-			outDir: adapterDir,
-			fileOrigin,
-			page,
-			seed: bundle.seed + 3,
-			steps: computeRevisionTrainSteps(sft.join),
-		})
-		const shuffledFile = await ensureTrainedRevisionAdapter({
-			name: 'shuffled',
-			rows: sft.shuffled,
-			outDir: adapterDir,
-			fileOrigin,
-			page,
-			seed: bundle.seed + 4,
-			steps: computeRevisionTrainSteps(sft.shuffled),
-		})
-		const threshold = await resolveRevisionThresholdFromDevCaches(bundle, runDir, fileOrigin, page)
-		const directAdapter = await runWebGpuStepArm({
-			arm: 'directAdapter',
-			pairs: evalPairs,
-			mode: 'direct',
-			adapterPath: directFile,
-			cachePath: join(runDir, 'directAdapter.json'),
-			fileOrigin,
-			page,
-		})
-		recordRevisionArmResult(
-			'directAdapter',
-			directAdapter.traces,
-			goldByPair,
-			tracesByArm,
-			scoresByArm,
-			arms,
-		)
-		const latestWins = await runWebGpuStepArm({
-			arm: 'latestWins',
-			pairs: evalPairs,
-			mode: 'direct',
-			adapterPath: directFile,
-			overwrite: true,
-			cachePath: join(runDir, 'directAdapter.json'),
-			fileOrigin,
-			page,
-		})
-		recordRevisionArmResult(
-			'latestWins',
-			latestWins.traces,
-			goldByPair,
-			tracesByArm,
-			scoresByArm,
-			arms,
-		)
-		const thinkAdapter = await runWebGpuStepArm({
-			arm: 'thinkAdapter',
-			pairs: evalPairs,
-			mode: 'think',
-			adapterPath: thinkFile,
-			cachePath: join(runDir, 'thinkAdapter.json'),
-			fileOrigin,
-			page,
-		})
-		recordRevisionArmResult(
-			'thinkAdapter',
-			thinkAdapter.traces,
-			goldByPair,
-			tracesByArm,
-			scoresByArm,
-			arms,
-		)
-		const shuffledThink = await runWebGpuStepArm({
-			arm: 'shuffledThink',
-			pairs: evalPairs,
-			mode: 'think',
-			adapterPath: shuffledFile,
-			cachePath: join(runDir, 'shuffledThink.json'),
-			fileOrigin,
-			page,
-		})
-		recordRevisionArmResult(
-			'shuffledThink',
-			shuffledThink.traces,
-			goldByPair,
-			tracesByArm,
-			scoresByArm,
-			arms,
-		)
-		const directThenThink = replayRevisionEscalation(
-			directAdapter.traces,
-			thinkAdapter.traces,
-			threshold,
-			'directThenThink',
-		)
-		recordRevisionArmResult(
-			'directThenThink',
-			directThenThink.traces,
-			goldByPair,
-			tracesByArm,
-			scoresByArm,
-			arms,
+			'dual',
+			dualFile,
+			adapterDir,
+			adapterOverride,
 		)
 		const dualDirect = await runWebGpuStepArm({
 			arm: 'dualDirect',
 			pairs: evalPairs,
 			mode: 'direct',
 			adapterPath: dualFile,
-			cachePath: join(runDir, 'dualDirect.json'),
+			adapterDir,
+			...(adapterOverride === undefined ? {} : { adapterOverride }),
+			cachePath: join(runDir, dualDirectCacheName),
 			fileOrigin,
 			page,
 		})
@@ -2050,7 +2515,9 @@ export async function executeRevisionStudy(
 			pairs: evalPairs,
 			mode: 'think',
 			adapterPath: dualFile,
-			cachePath: join(runDir, 'dualThink.json'),
+			adapterDir,
+			...(adapterOverride === undefined ? {} : { adapterOverride }),
+			cachePath: join(runDir, dualThinkCacheName),
 			fileOrigin,
 			page,
 		})
@@ -2062,12 +2529,17 @@ export async function executeRevisionStudy(
 			scoresByArm,
 			arms,
 		)
-		const dualEscalation = replayRevisionEscalation(
-			dualDirect.traces,
-			dualThink.traces,
-			threshold,
-			'dualEscalation',
-		)
+		const dualEscalation = await executeRevisionEscalation({
+			pairs: evalPairs,
+			directTraces: dualDirect.traces,
+			thinkTraces: dualThink.traces,
+			marginThreshold: dualThreshold,
+			create: () => createMemory(),
+			reason,
+			definitions,
+			scan: scanNumbers,
+			arm: 'dualEscalation',
+		})
 		recordRevisionArmResult(
 			'dualEscalation',
 			dualEscalation.traces,
@@ -2076,29 +2548,13 @@ export async function executeRevisionStudy(
 			scoresByArm,
 			arms,
 		)
-		const joinAdapter = await runWebGpuJoinArm({
-			arm: 'joinAdapter',
-			pairs: evalPairs,
-			adapterFile: joinFile,
-			cachePath: join(runDir, 'joinAdapter.json'),
-			fileOrigin,
-			page,
-		})
-		recordRevisionArmResult(
-			'joinAdapter',
-			joinAdapter.traces,
-			goldByPair,
-			tracesByArm,
-			scoresByArm,
-			arms,
-		)
 
 		return writeRevisionReportArtifacts({
 			phase,
-			digest: directAdapter.digest,
+			digest: dualDirect.digest,
 			bundle,
 			evalPairs,
-			threshold,
+			threshold: dualThreshold,
 			arms,
 			scoresByArm,
 			tracesByArm,
@@ -2130,12 +2586,13 @@ export async function executeRevisionCommand(args: readonly string[]): Promise<v
 		throw new Error(`Unknown stage ${JSON.stringify(rawStage)}.`)
 	}
 	const rawTag = readRevisionFlag(args, '--tag')
+	const rawAdapter = readRevisionFlag(args, '--adapter')
 	const rawChunk = readRevisionFlag(args, '--chunk')
 	const chunk = rawChunk === undefined ? undefined : Number(rawChunk)
 	if (chunk !== undefined && (!Number.isInteger(chunk) || chunk <= 0)) {
 		throw new Error(`Invalid --chunk value ${JSON.stringify(rawChunk)}; pass a positive integer.`)
 	}
-	const report = await executeRevisionStudy(rawPhase, rawStage, rawTag, chunk)
+	const report = await executeRevisionStudy(rawPhase, rawStage, rawTag, chunk, rawAdapter)
 	const thinkTraces =
 		report.traces.dualThink ?? report.traces.thinkAdapter ?? report.traces.baseThink ?? []
 	const thinkSteps = thinkTraces.flatMap((trace) => trace.steps)
@@ -2146,20 +2603,25 @@ export async function executeRevisionCommand(args: readonly string[]): Promise<v
 	const thinkArm = report.arms.dualThink ?? report.arms.thinkAdapter ?? report.arms.baseThink
 	const closedCount = thinkSteps.filter((step) => step.thought.closed).length
 	const drawsObserved = directSteps.filter((step) => step.margin.abstain !== undefined).length
+	const escalationTraces = report.traces.dualEscalation
+	const escalationPairCount =
+		escalationTraces === undefined
+			? undefined
+			: escalationTraces.filter((trace) => trace.steps.some((step) => step.trigger !== undefined))
+					.length
+	const escalationDocSteps = escalationTraces?.flatMap((trace) => trace.steps) ?? []
+	const escalationTriggeredDocs = escalationDocSteps.filter(
+		(step) => step.trigger !== undefined,
+	).length
 	const dualEscalationRate =
-		report.traces.dualDirect !== undefined &&
-		report.traces.dualThink !== undefined &&
-		report.traces.dualDirect.length > 0
-			? Math.round(
-					(replayRevisionEscalation(
-						report.traces.dualDirect,
-						report.traces.dualThink,
-						report.threshold,
-						'dualEscalation',
-					).escalated.length /
-						report.traces.dualDirect.length) *
-						1000,
-				) / 1000
+		escalationTraces !== undefined &&
+		escalationTraces.length > 0 &&
+		escalationPairCount !== undefined
+			? Math.round((escalationPairCount / escalationTraces.length) * 1000) / 1000
+			: undefined
+	const dualEscalationDocRate =
+		escalationDocSteps.length > 0
+			? Math.round((escalationTriggeredDocs / escalationDocSteps.length) * 1000) / 1000
 			: undefined
 	const traceConsistency =
 		thinkTraces.length > 0 ? computeRevisionTraceConsistency(thinkTraces) : undefined
@@ -2173,7 +2635,11 @@ export async function executeRevisionCommand(args: readonly string[]): Promise<v
 				threshold: report.threshold,
 				pairs: Object.values(report.arms)[0]?.total ?? 0,
 				arms: report.arms,
+				...(report.splits === undefined ? {} : { splits: report.splits }),
 				...(dualEscalationRate === undefined ? {} : { dualEscalationRate }),
+				...(dualEscalationDocRate === undefined ? {} : { dualEscalationDocRate }),
+				...(report.decision === undefined ? {} : { decision: report.decision }),
+				...(report.permutations === undefined ? {} : { permutations: report.permutations }),
 				...(traceConsistency === undefined ? {} : { traceConsistency }),
 				meanDirectDocMs:
 					directSteps.length > 0 && directArm !== undefined

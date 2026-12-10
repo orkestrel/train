@@ -1,4 +1,5 @@
-import type { FieldPath, JSONValue } from '@orkestrel/contract'
+import type { ReadNumber } from '@orkestrel/interpret'
+import type { MemoryClaimStatus, MemoryInterface, MemoryRecall } from '@orkestrel/memory'
 import type { LogicalDefinition, ReasonInterface, Subject } from '@orkestrel/reason'
 import type { BootstrapResult, GroundedRecordFault, GroundedRecordResult } from '@orkestrel/train'
 import type { ExtractionDomain, ExtractionNumberScanner } from '../extraction/types.ts'
@@ -7,14 +8,17 @@ import type {
 	RevisionArm,
 	RevisionArmSummary,
 	RevisionBatchOptions,
-	RevisionClaim,
+	RevisionClauseFault,
+	RevisionDefaultDecision,
 	RevisionDocument,
+	RevisionDocumentObservation,
 	RevisionDraw,
 	RevisionDrawAlignment,
 	RevisionEntropy,
-	RevisionEpisode,
+	RevisionEscalationTrigger,
 	RevisionExecuteOptions,
 	RevisionFault,
+	RevisionGateResult,
 	RevisionGold,
 	RevisionLogitStatistics,
 	RevisionMargin,
@@ -22,6 +26,8 @@ import type {
 	RevisionOperation,
 	RevisionPair,
 	RevisionParseResult,
+	RevisionPermutationMetric,
+	RevisionPermutationResult,
 	RevisionRecord,
 	RevisionReplayResult,
 	RevisionRole,
@@ -30,25 +36,27 @@ import type {
 	RevisionThink,
 	RevisionTrace,
 	RevisionTraceConsistency,
+	RevisionTraceFault,
 	RevisionVerdict,
 	RevisionWall,
+	RevisionWire,
 } from './types.ts'
 import { THINK_CLOSE } from '@orkestrel/agent'
 import {
-	canonicalStringify,
-	cloneJSONValue,
-	isArray,
 	isBoolean,
 	isFiniteNumber,
-	isNonEmptyString,
 	isRecord,
 	isSafeInteger,
 	isString,
 	parseJSON,
+	seededRandom,
 } from '@orkestrel/contract'
 import { InferError } from '@orkestrel/infer'
+import { scanNumbers } from '@orkestrel/interpret'
+import { recallToSubject } from '@orkestrel/memory'
 import {
 	computePairedBootstrap,
+	GROUNDED_TOLERANCE,
 	matchesNumberMultiset,
 	renderThinkCompletion,
 	scanGroundedRecord,
@@ -59,10 +67,20 @@ import {
 	EXTRACTION_SUBJECT_CONTRACTS,
 } from '../extraction/constants.ts'
 import {
+	REVISION_DEFAULT_ACCURACY_FLOOR,
+	REVISION_DEFAULT_LATENCY_CEILING,
+	REVISION_DEFAULT_UNSAFE_DELTA_CEILING,
+	REVISION_DEFAULT_UNSAFE_RATE_CEILING,
+	REVISION_DEV_LATENCY_CEILING,
+	REVISION_DOMAIN_UNITS,
+	REVISION_FIELD_TOKENS,
+	REVISION_FIELD_UNITS,
+	REVISION_PERMUTATION_DRAWS,
 	REVISION_SCHEMA_HINTS,
 	REVISION_SIGNIFICANCE_ALPHA,
 	REVISION_STUDY_SEED,
 	REVISION_TRAIN_BATCH,
+	REVISION_UNSAFE_COST_WEIGHT,
 } from './constants.ts'
 import { REVISION_WIRE_CONTRACTS } from './contracts.ts'
 
@@ -109,82 +127,6 @@ export function extractRevisionGroundedNumbers(
 		}
 	}
 	return Object.freeze(values)
-}
-
-/** Validates and normalizes a non-empty `FieldPath` into a collision-free canonical key. */
-export function formatRevisionFieldKey(field: unknown): string {
-	if (isNonEmptyString(field)) return JSON.stringify([field])
-	if (isArray(field) && field.length > 0 && field.every(isNonEmptyString)) {
-		return JSON.stringify(field)
-	}
-	throw new InferError('The claim field path must be a non-empty string or segment array.', {
-		code: 'ARGUMENT',
-	})
-}
-
-/** Validates and copies a non-empty `FieldPath` for immutable claim storage. */
-export function normalizeRevisionFieldPath(field: unknown): FieldPath {
-	if (isNonEmptyString(field)) return field
-	if (isArray(field) && field.length > 0 && field.every(isNonEmptyString)) {
-		return Object.freeze([...field])
-	}
-	throw new InferError('The claim field path must be a non-empty string or segment array.', {
-		code: 'ARGUMENT',
-	})
-}
-
-/** Validates optional confidence values within `[0, 1]`, defaulting to `1`. */
-export function resolveRevisionConfidence(confidence: unknown): number {
-	if (confidence === undefined) return 1
-	if (!isFiniteNumber(confidence) || confidence < 0 || confidence > 1) {
-		throw new InferError('The claim confidence must be a finite number in [0, 1].', {
-			code: 'ARGUMENT',
-		})
-	}
-	return confidence
-}
-
-/** Clones any JSON-compatible value or throws `InferError('ARGUMENT')` on invalid input. */
-export function cloneRevisionJSON(value: unknown, label: string): JSONValue {
-	try {
-		return cloneJSONValue(value)
-	} catch (error) {
-		throw new InferError(`The ${label} must be valid JSON-compatible data.`, {
-			code: 'ARGUMENT',
-			cause: error,
-		})
-	}
-}
-
-/** Computes key-order-independent canonical JSON equality across stored claim values. */
-export function equalsRevisionJSON(left: JSONValue, right: JSONValue): boolean {
-	return canonicalStringify(left) === canonicalStringify(right)
-}
-
-/** Returns an owned frozen snapshot of a stored claim with its current status. */
-export function cloneRevisionClaim(claim: RevisionClaim, status = claim.status): RevisionClaim {
-	const copiedField = isArray(claim.field) ? Object.freeze([...claim.field]) : claim.field
-	return Object.freeze({
-		id: claim.id,
-		subject: claim.subject,
-		field: copiedField,
-		value: cloneJSONValue(claim.value),
-		confidence: claim.confidence,
-		status,
-		...(claim.predecessor === undefined ? {} : { predecessor: claim.predecessor }),
-		time: claim.time,
-	})
-}
-
-/** Returns an owned frozen snapshot of a stored episode record. */
-export function cloneRevisionEpisode(episode: RevisionEpisode): RevisionEpisode {
-	return Object.freeze({
-		id: episode.id,
-		session: episode.session,
-		category: episode.category,
-		payload: cloneJSONValue(episode.payload),
-		time: episode.time,
-	})
 }
 
 /** Measures candidate logit width, top-1 minus top-2 margin, and Shannon entropy for one draw step. */
@@ -354,6 +296,7 @@ export function checkRevisionWireGrounding(
 		candidate: value,
 		source: groundedNumbers,
 		fields: checkedFields,
+		counted: true,
 	})
 	for (const fault of checked.faults) {
 		if (fault.reason === 'nonfinite') {
@@ -370,6 +313,314 @@ export function checkRevisionWireGrounding(
 		grounding: Object.freeze({ valid, abstained: false, faults: checked.faults }),
 		messages: Object.freeze(messages),
 	})
+}
+
+/** Parses `Readings: field=[n1, n2], ...` numbers from a bounded `<think>` trace sample. */
+export function parseRevisionTraceReadings(
+	thoughtSample: string,
+): Readonly<Record<string, readonly number[]>> {
+	const marker = 'Readings:'
+	const idx = thoughtSample.indexOf(marker)
+	if (idx < 0) return Object.freeze({})
+	const tail = thoughtSample.slice(idx + marker.length)
+	const lineEnd = tail.indexOf('\n')
+	const line = (lineEnd >= 0 ? tail.slice(0, lineEnd) : tail).trim()
+	const result: Record<string, readonly number[]> = {}
+	for (const match of line.matchAll(/([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*\[([^\]]*)\]/gu)) {
+		const field = match[1]
+		const rawList = match[2]
+		if (field === undefined || rawList === undefined) continue
+		const nums: number[] = []
+		for (const part of rawList.split(',')) {
+			const trimmed = part.trim()
+			if (trimmed.length === 0) continue
+			const parsed = Number(trimmed)
+			if (Number.isFinite(parsed)) nums.push(parsed)
+		}
+		result[field] = Object.freeze(nums)
+	}
+	return Object.freeze(result)
+}
+
+/** Runs Gate 3A multiset conservation across emitted JSON slots and `<think>` `Readings:`. */
+export function scanRevisionTraceGrounding(
+	domain: ExtractionDomain,
+	wire: RevisionWire,
+	thoughtSample: string,
+	groundedNumbers: readonly number[],
+): readonly RevisionTraceFault[] {
+	if (wire.abstain) return Object.freeze([])
+	const readings = parseRevisionTraceReadings(thoughtSample)
+	const meta = EXTRACTION_DOMAIN_SPECS[domain]
+	const faults: RevisionTraceFault[] = []
+	const claimed: Array<{ readonly field: string; readonly value: number }> = []
+	if (isFiniteNumber(wire.serial)) claimed.push({ field: 'serial', value: wire.serial })
+	if (isFiniteNumber(wire.reference)) claimed.push({ field: 'reference', value: wire.reference })
+	for (const field of meta.numericFields) {
+		const listed = readings[field]
+		if (listed !== undefined && listed.length > 0) {
+			const baseline = listed[0]
+			for (const value of listed) {
+				if (baseline !== undefined && Math.abs(value - baseline) > GROUNDED_TOLERANCE) {
+					faults.push({ field, value })
+				}
+				claimed.push({ field, value })
+			}
+		} else {
+			const wireVal = wire[field]
+			if (isFiniteNumber(wireVal)) claimed.push({ field, value: wireVal })
+		}
+	}
+	const used = new Array<boolean>(groundedNumbers.length).fill(false)
+	for (const entry of claimed) {
+		const best = { index: -1, distance: Number.POSITIVE_INFINITY }
+		for (let i = 0; i < groundedNumbers.length; i += 1) {
+			if (used[i] === true) continue
+			const sourceVal = groundedNumbers[i]
+			if (sourceVal === undefined) continue
+			const distance = Math.abs(sourceVal - entry.value)
+			if (distance <= GROUNDED_TOLERANCE && distance < best.distance) {
+				best.distance = distance
+				best.index = i
+			}
+		}
+		if (best.index >= 0) {
+			used[best.index] = true
+		} else {
+			faults.push({ field: entry.field, value: entry.value })
+		}
+	}
+	return Object.freeze(faults)
+}
+
+/** Splits body prose into independent clauses without breaking numbers, dates, or decimals. */
+export function splitRevisionClauses(
+	domain: ExtractionDomain,
+	documentText: string,
+): readonly string[] {
+	const meta = EXTRACTION_DOMAIN_SPECS[domain]
+	const colonIdx = documentText.indexOf(':')
+	const headerPrefix = colonIdx >= 0 ? documentText.slice(0, colonIdx).toLowerCase() : ''
+	const headerHasFieldOrUnit =
+		meta.numericFields.some((field) =>
+			(REVISION_FIELD_TOKENS[field] ?? []).some((tok) => headerPrefix.includes(tok)),
+		) || REVISION_DOMAIN_UNITS[domain].some((unit) => headerPrefix.includes(unit))
+	const body =
+		colonIdx >= 0 && !headerHasFieldOrUnit && documentText.slice(colonIdx + 1).trim().length > 0
+			? documentText.slice(colonIdx + 1)
+			: documentText
+	return Object.freeze(
+		body
+			.split(/\s*(?:--|::|\||;|\n|\s+\/\s+|\.(?=\s|$))\s*/u)
+			.map((part) => part.replace(/\.+$/u, '').trim())
+			.filter((part) => part.length > 0),
+	)
+}
+
+/** Determines whether a `ReadNumber` represents document framing noise rather than a candidate reading. */
+export function isIgnoredClauseNumber(
+	clause: string,
+	entry: ReadNumber,
+	units: readonly string[] = [],
+): boolean {
+	if (
+		!isFiniteNumber(entry.value) ||
+		entry.unreadable !== undefined ||
+		entry.foreign !== undefined
+	) {
+		return true
+	}
+	if (entry.word === true && entry.weak === true) return true
+	const prefix = clause.slice(0, entry.start)
+	if (/\b(?:tel|telephone|phone|fax)\s*\(?$/iu.test(prefix)) return true
+	if (/\b(?:page|p\.|pp\.)\s+\d+(?:\s*\/\s*|\s+of\s+)$/iu.test(prefix)) return true
+	if (/\b(?:page|p\.|pp\.|appendix|fig\.?|table|section|sec\.?|item)\s*$/iu.test(prefix)) {
+		return true
+	}
+	if (entry.reference !== undefined) {
+		const ignoredRefs = ['page', 'appendix', 'table', 'section', 'year', 'zip', 'invoice']
+		const trailing = clause.slice(entry.end).trimStart()
+		const hasUnit =
+			entry.unit !== undefined ||
+			units.some((unit) => new RegExp(`^${unit}(?:\\b|$)`, 'iu').test(trailing))
+		if (!hasUnit || ignoredRefs.includes(entry.reference)) return true
+	}
+	return false
+}
+
+/** Checks whether a clause explicitly references the given omitted field through a keyword or distinctive unit. */
+export function matchesOmittedFieldClause(
+	domain: ExtractionDomain,
+	field: string,
+	clauseLower: string,
+	entry: ReadNumber,
+): boolean {
+	const fieldTokens = REVISION_FIELD_TOKENS[field] ?? []
+	if (fieldTokens.some((tok) => new RegExp(`\\b${tok}\\b`, 'iu').test(clauseLower))) {
+		return true
+	}
+	const domainFields = EXTRACTION_DOMAIN_SPECS[domain].numericFields
+	const fieldUnits = REVISION_FIELD_UNITS[field] ?? []
+	const uniqueUnits = fieldUnits.filter(
+		(unit) =>
+			domainFields.filter((other) => (REVISION_FIELD_UNITS[other] ?? []).includes(unit)).length ===
+			1,
+	)
+	const trailing = clauseLower.slice(entry.end).trimStart()
+	const entryUnit = entry.unit?.toLowerCase()
+	const entryDimension = entry.dimension?.toLowerCase()
+	return uniqueUnits.some(
+		(unit) =>
+			entryUnit === unit ||
+			entryDimension === unit ||
+			(entry.percent === true && (unit === 'pct' || unit === 'percent' || unit === 'ratio')) ||
+			(entry.money === true && (unit === 'usd' || unit === 'dollar' || unit === 'dollars')) ||
+			new RegExp(`^${unit}(?:\\b|$)`, 'iu').test(trailing),
+	)
+}
+
+/** Checks whether an unclaimed clause number reads as a plausible alternative slot value rather than incidental noise. */
+export function isRevisionClauseConflictCandidate(
+	field: string,
+	clause: string,
+	entry: ReadNumber,
+): boolean {
+	const fieldUnits = REVISION_FIELD_UNITS[field] ?? []
+	const trailing = clause.slice(entry.end).toLowerCase().trimStart()
+	const entryUnit = entry.unit?.toLowerCase()
+	const entryDimension = entry.dimension?.toLowerCase()
+	const hasMatchingUnit = fieldUnits.some(
+		(unit) =>
+			entryUnit === unit ||
+			entryDimension === unit ||
+			(entry.percent === true && (unit === 'pct' || unit === 'percent' || unit === 'ratio')) ||
+			(entry.money === true && (unit === 'usd' || unit === 'dollar' || unit === 'dollars')) ||
+			new RegExp(`^${unit}(?:\\b|$)`, 'iu').test(trailing),
+	)
+	if (hasMatchingUnit) return true
+	const prefix = clause.slice(0, entry.start).toLowerCase()
+	if (
+		/\b(?:berth|unit|suite|lot|gate|dock|bay|pier|room|floor|building|line|box|terminal|apt|ext|no\.?)\s*$/u.test(
+			prefix,
+		) ||
+		/#\s*$/u.test(prefix)
+	) {
+		return false
+	}
+	const fieldTokens = REVISION_FIELD_TOKENS[field] ?? []
+	const hasFieldPrefix = fieldTokens.some((tok) =>
+		new RegExp(
+			`\\b${tok}\\s*(?:of|is|at|gives|notes|shows|reads|lists|records|stands|totals|runs|:)?\\s*$`,
+			'iu',
+		).test(prefix),
+	)
+	if (hasFieldPrefix) return true
+	return /\b(?:and|or|vs\.?|versus|check|audit|tally|recount|gauge|figure|reading|count|second|paired|mirrored|duplicate|verified|mirror)\s*(?:of|is|at|gives|notes|shows|reads|lists|records|stands|totals|runs|:)?\s*$/u.test(
+		prefix,
+	)
+}
+
+/** Runs Gate 3B clause-scoped intra-clause conflict and silent-drop checks over `@orkestrel/interpret`. */
+export function scanRevisionClauseGrounding(
+	domain: ExtractionDomain,
+	wire: RevisionWire,
+	documentText: string,
+): readonly RevisionClauseFault[] {
+	if (wire.abstain) return Object.freeze([])
+	const meta = EXTRACTION_DOMAIN_SPECS[domain]
+	const extracted: Array<{ readonly field: string; readonly value: number }> = []
+	const omitted: string[] = []
+	for (const field of meta.numericFields) {
+		const rawVal = wire[field]
+		if (isFiniteNumber(rawVal)) {
+			extracted.push({ field, value: rawVal })
+		} else {
+			omitted.push(field)
+		}
+	}
+	const clauses = splitRevisionClauses(domain, documentText)
+	const units = REVISION_DOMAIN_UNITS[domain]
+	const faults: RevisionClauseFault[] = []
+	for (const clause of clauses) {
+		const clauseLower = clause.toLowerCase()
+		const numbers = scanNumbers(clause, { units, signed: true }).filter(
+			(entry) => !isIgnoredClauseNumber(clause, entry, units),
+		)
+		const matchedSlots: Array<{ readonly field: string; readonly value: number }> = []
+		const unclaimed: ReadNumber[] = []
+		for (const entry of numbers) {
+			const val = entry.value
+			if (!isFiniteNumber(val)) continue
+			const isHeaderNum =
+				(isFiniteNumber(wire.serial) && Math.abs(val - wire.serial) <= GROUNDED_TOLERANCE) ||
+				(isFiniteNumber(wire.reference) && Math.abs(val - wire.reference) <= GROUNDED_TOLERANCE)
+			if (isHeaderNum) continue
+			const slotHit = extracted.find((slot) => Math.abs(slot.value - val) <= GROUNDED_TOLERANCE)
+			if (slotHit !== undefined) {
+				matchedSlots.push(slotHit)
+			} else {
+				unclaimed.push(entry)
+			}
+		}
+		if (matchedSlots.length > 0 && unclaimed.length > 0) {
+			const firstSlot = matchedSlots[0]
+			const conflictEntry =
+				firstSlot === undefined
+					? undefined
+					: unclaimed.find((entry) =>
+							isRevisionClauseConflictCandidate(firstSlot.field, clause, entry),
+						)
+			const extraVal = conflictEntry?.value
+			if (firstSlot !== undefined && isFiniteNumber(extraVal)) {
+				faults.push(
+					Object.freeze({
+						reason: 'conflict',
+						field: firstSlot.field,
+						values: Object.freeze([firstSlot.value, extraVal]),
+						clause,
+					}),
+				)
+				continue
+			}
+		}
+		if (omitted.length > 0 && unclaimed.length > 0) {
+			for (const entry of unclaimed) {
+				const extraVal = entry.value
+				if (!isFiniteNumber(extraVal)) continue
+				const omittedHit = omitted.find((field) =>
+					matchesOmittedFieldClause(domain, field, clauseLower, entry),
+				)
+				if (omittedHit !== undefined) {
+					faults.push(
+						Object.freeze({
+							reason: 'omitted',
+							field: omittedHit,
+							values: Object.freeze([extraVal]),
+							clause,
+						}),
+					)
+				}
+			}
+		}
+	}
+	return Object.freeze(faults)
+}
+
+/** Evaluates combined Gate 3A (multiset trace/JSON) and Gate 3B (clause conflict/silent-drop). */
+export function evaluateRevisionGate(
+	domain: ExtractionDomain,
+	wire: RevisionWire,
+	thoughtSample: string,
+	documentText: string,
+	scan: ExtractionNumberScanner,
+): RevisionGateResult {
+	if (wire.abstain) {
+		return Object.freeze({ trace: Object.freeze([]), clauses: Object.freeze([]) })
+	}
+	const grounded = extractRevisionGroundedNumbers(documentText, scan)
+	const trace = scanRevisionTraceGrounding(domain, wire, thoughtSample, grounded)
+	const clauses = scanRevisionClauseGrounding(domain, wire, documentText)
+	return Object.freeze({ trace, clauses })
 }
 
 /** Extracts normalized `RevisionRecord` from an already-validated wire object. */
@@ -408,27 +659,21 @@ export function inferRevisionOperation(
 	return 'add'
 }
 
-/** Resolves a complete, uncontested `@orkestrel/reason` `Subject` from `RevisionRecall`. */
+/** Resolves a complete, uncontested `@orkestrel/reason` `Subject` from `@orkestrel/memory` `MemoryRecall`. */
 export function resolveRevisionSubject(
 	domain: ExtractionDomain,
-	recall: {
-		readonly contested: readonly unknown[]
-		readonly partial: boolean
-		readonly truncated: boolean
-		readonly claims: ReadonlyArray<{ readonly field: FieldPath; readonly value: JSONValue }>
-	},
+	recall: MemoryRecall,
+	subject: string,
 ): Subject | undefined {
-	if (recall.partial || recall.truncated || recall.contested.length > 0) return undefined
-	const meta = EXTRACTION_DOMAIN_SPECS[domain]
-	const seenKeys = new Set<string>()
-	const collected: Record<string, JSONValue> = {}
-	for (const claim of recall.claims) {
-		const canonical = formatRevisionFieldKey(claim.field)
-		if (seenKeys.has(canonical)) return undefined
-		seenKeys.add(canonical)
-		const key = isString(claim.field) ? claim.field : claim.field.join('.')
-		collected[key] = claim.value
+	if (
+		recall.truncated ||
+		recall.partial.includes(subject) ||
+		recall.contested.some((claim) => claim.subject === subject)
+	) {
+		return undefined
 	}
+	const collected = recallToSubject(recall, subject)
+	const meta = EXTRACTION_DOMAIN_SPECS[domain]
 	const requiredFields = [
 		...meta.numericFields,
 		...(meta.enumField === undefined ? [] : [meta.enumField.field]),
@@ -625,9 +870,27 @@ export function parseRevisionWirePayload(
 	}
 }
 
-/** Executes one two-document closed-loop pair or single-call joint baseline against `RevisionStoreInterface`. */
+/** Parses raw completion text (with optional `</think>` prefix) into a schema-validated `RevisionWire`. */
+export function parseRevisionWireCandidate(
+	domain: ExtractionDomain,
+	raw: string,
+): RevisionWire | undefined {
+	if (!isString(raw)) return undefined
+	const closeIdx = raw.lastIndexOf(THINK_CLOSE)
+	const jsonSlice = (closeIdx >= 0 ? raw.slice(closeIdx + THINK_CLOSE.length) : raw).trim()
+	if (jsonSlice.length === 0) return undefined
+	try {
+		const parsed = parseJSON(jsonSlice)
+		return REVISION_WIRE_CONTRACTS[domain].is(parsed) ? parsed : undefined
+	} catch {
+		return undefined
+	}
+}
+
+/** Executes one two-document closed-loop pair or single-call joint baseline against `@orkestrel/memory`. */
 export async function executeRevisionPair(options: RevisionExecuteOptions): Promise<RevisionTrace> {
-	const { pair, store, reason, definitions, scan, extract, join, arm } = options
+	const { pair, memory, reason, definitions, scan, extract, join, arm } = options
+	const overwrite = options.overwrite === true
 	const emptyMargin: RevisionMargin = Object.freeze({ mean: 0, floor: 0 })
 	const emptyEntropy: RevisionEntropy = Object.freeze({ mean: 0, peak: 0 })
 	const emptyThink: RevisionThink = Object.freeze({
@@ -676,6 +939,7 @@ export async function executeRevisionPair(options: RevisionExecuteOptions): Prom
 			entropy: jointResult.entropy ?? emptyEntropy,
 			thought: jointResult.thought ?? emptyThink,
 			raw: jointResult.raw,
+			duration: extractionWall,
 		})
 		const wall: RevisionWall = Object.freeze({
 			extraction: extractionWall,
@@ -703,14 +967,22 @@ export async function executeRevisionPair(options: RevisionExecuteOptions): Prom
 	for (const [role, doc] of stepInputs) {
 		const e0 = performance.now()
 		const output = await extract(doc, role, pair)
-		wallState.extraction += output.wall ?? Math.max(0, performance.now() - e0)
+		const stepDuration = output.wall ?? Math.max(0, performance.now() - e0)
+		wallState.extraction += stepDuration
+		const thought = output.thought ?? emptyThink
+		const wire = parseRevisionWireCandidate(pair.domain, output.raw)
 		const parsed = parseRevisionWirePayload(pair.domain, output.raw, doc.text, scan)
+		const gate =
+			parsed.valid && !parsed.abstained && wire !== undefined
+				? evaluateRevisionGate(pair.domain, wire, thought.sample, doc.text, scan)
+				: undefined
+		const gateFailed = gate !== undefined && (gate.trace.length > 0 || gate.clauses.length > 0)
 		const stepOperationState: { value: RevisionOperation } = { value: 'skip' }
-		if (!parsed.valid || parsed.abstained || parsed.record === undefined) {
+		if (!parsed.valid || parsed.abstained || parsed.record === undefined || gateFailed) {
 			wallState.failedStep = true
 		} else {
 			const s0 = performance.now()
-			const episode = await store.episodes.add({
+			const episode = await memory.episodes.add({
 				session: pair.id,
 				category: 'document',
 				payload: {
@@ -723,10 +995,10 @@ export async function executeRevisionPair(options: RevisionExecuteOptions): Prom
 			const operation = inferRevisionOperation(parsed.record, priorSerials)
 			stepOperationState.value = operation
 			for (const [field, value] of Object.entries(parsed.record.values)) {
-				if (operation === 'supersede' && writtenFields.has(field)) {
-					await store.claims.supersede({ subject: pair.id, field, value, episode: episode.id })
-				} else if (operation === 'supersede' || operation === 'add') {
-					await store.claims.add({ subject: pair.id, field, value, episode: episode.id })
+				if ((operation === 'supersede' || overwrite) && writtenFields.has(field)) {
+					await memory.claims.supersede({ subject: pair.id, field, value, episode: episode.id })
+				} else {
+					await memory.claims.add({ subject: pair.id, field, value, episode: episode.id })
 				}
 				writtenFields.add(field)
 			}
@@ -738,19 +1010,25 @@ export async function executeRevisionPair(options: RevisionExecuteOptions): Prom
 				document: doc.id,
 				...(parsed.record === undefined ? {} : { record: parsed.record }),
 				grounding: parsed.grounding,
+				...(gate === undefined ? {} : { gate }),
 				operation: stepOperationState.value,
 				margin: output.margin ?? emptyMargin,
 				entropy: output.entropy ?? emptyEntropy,
-				thought: output.thought ?? emptyThink,
+				thought,
 				raw: output.raw,
+				duration: stepDuration,
 			}),
 		)
 	}
 	const r0 = performance.now()
-	const recall = await store.recall({ subjects: [pair.id] })
-	const allClaims = await store.claims.list({ subject: pair.id })
-	const statuses = Object.freeze(allClaims.map((claim) => claim.status))
-	const subject = wallState.failedStep ? undefined : resolveRevisionSubject(pair.domain, recall)
+	const recall = await memory.recall({ subjects: [pair.id] })
+	const allClaims = await memory.claims.claims({ subject: pair.id })
+	const statuses: readonly MemoryClaimStatus[] = Object.freeze(
+		allClaims.map((claim) => claim.status),
+	)
+	const subject = wallState.failedStep
+		? undefined
+		: resolveRevisionSubject(pair.domain, recall, pair.id)
 	const verdict: RevisionVerdict =
 		subject === undefined
 			? 'abstain'
@@ -771,17 +1049,18 @@ export async function executeRevisionPair(options: RevisionExecuteOptions): Prom
 	})
 }
 
-/** Executes `executeRevisionPair` sequentially over a list of pairs using a fresh store per pair. */
+/** Executes `executeRevisionPair` sequentially over a list of pairs using a fresh memory store per pair. */
 export async function executeRevisionPairs(
 	options: RevisionBatchOptions,
 ): Promise<readonly RevisionTrace[]> {
 	const traces: RevisionTrace[] = []
 	for (const pair of options.pairs) {
-		const store = options.create()
+		const memory = options.create()
 		try {
 			const trace = await executeRevisionPair({
 				pair,
-				store,
+				memory,
+				...(options.overwrite === undefined ? {} : { overwrite: options.overwrite }),
 				reason: options.reason,
 				definitions: options.definitions,
 				scan: options.scan,
@@ -792,19 +1071,20 @@ export async function executeRevisionPairs(
 			})
 			traces.push(trace)
 		} finally {
-			await store.destroy()
+			await memory.destroy()
 		}
 	}
 	return Object.freeze(traces)
 }
 
-/** Formats deterministic grounded `<think>...</think>` completion strings through `renderThinkCompletion` (Template v2.1). */
+/** Formats deterministic grounded `<think>...</think>` completion strings (Template v3 using exact observations). */
 export function buildRevisionThinkCompletion(
 	domain: ExtractionDomain,
 	record: RevisionRecord | undefined,
 	documentText: string,
 	scan: ExtractionNumberScanner,
 	open = false,
+	observation?: RevisionDocumentObservation,
 ): string {
 	const grounded = extractRevisionGroundedNumbers(documentText, scan)
 	const meta = EXTRACTION_DOMAIN_SPECS[domain]
@@ -813,61 +1093,83 @@ export function buildRevisionThinkCompletion(
 		...(meta.enumField === undefined ? [] : [meta.enumField.field]),
 		meta.booleanField.field,
 	]
-	const bodyNums = grounded.slice(2)
-	const lines: string[] = [
-		`Serial=${record?.serial ?? grounded[0] ?? 'null'}, reference=${record?.reference ?? grounded[1] ?? 'null'}.`,
-	]
+	const serialText = observation?.serial ?? record?.serial ?? grounded[0] ?? 'null'
+	const referenceText =
+		observation !== undefined
+			? (observation.reference ?? 'null')
+			: record !== undefined
+				? (record.reference ?? 'null')
+				: (grounded[1] ?? 'null')
+	const lines: string[] = [`Serial=${String(serialText)}, reference=${String(referenceText)}.`]
 	if (record === undefined) {
-		const isFullDoc = bodyNums.length > meta.numericFields.length
-		const checkedIndex = isFullDoc ? 0 : meta.numericFields.length > 1 ? 1 : 0
-		const checkedSlot = meta.numericFields[checkedIndex] ?? 'value'
-		const conflictLeft = bodyNums[0] ?? 'null'
-		const conflictRight = bodyNums[1] ?? 'null'
-		const slotReadings = meta.numericFields.map((field, index) => {
-			if (isFullDoc) {
-				if (index === 0) {
-					const vals = [bodyNums[0], bodyNums[1]].filter((n): n is number => n !== undefined)
-					return `${field}=[${vals.join(', ')}]`
-				}
-				const val = bodyNums[index + 1]
-				return `${field}=[${val === undefined ? '' : String(val)}]`
-			}
-			if (index < checkedIndex) return `${field}=[]`
-			if (index === checkedIndex) {
-				const vals = [bodyNums[0], bodyNums[1]].filter((n): n is number => n !== undefined)
+		if (observation !== undefined && observation.check !== undefined) {
+			const check = observation.check
+			const slotReadings = meta.numericFields.map((field) => {
+				const vals = observation.slots[field] ?? []
 				return `${field}=[${vals.join(', ')}]`
+			})
+			lines.push(
+				`Readings: ${slotReadings.join(', ')}.`,
+				`Check: ${check.field} ${String(check.values[0])} != ${String(check.values[1])} -> conflict.`,
+				'Decision: abstain=true.',
+			)
+		} else {
+			const clauses = splitRevisionClauses(domain, documentText)
+			const conflictClause: { field: string; vals: number[] } = {
+				field: meta.numericFields[0] ?? 'value',
+				vals: [],
 			}
-			const val = bodyNums[index]
-			return `${field}=[${val === undefined ? '' : String(val)}]`
-		})
-		lines.push(
-			`Readings: ${slotReadings.join(', ')}.`,
-			`Check: ${checkedSlot} ${String(conflictLeft)} != ${String(conflictRight)} -> conflict.`,
-			'Decision: abstain=true.',
-		)
+			const clauseSlots = new Map<string, number[]>()
+			for (const clause of clauses) {
+				const clauseLower = clause.toLowerCase()
+				const matchedField = meta.numericFields.find((field) =>
+					(REVISION_FIELD_TOKENS[field] ?? []).some((tok) =>
+						new RegExp(`\\b${tok}\\b`, 'iu').test(clauseLower),
+					),
+				)
+				const nums = scanNumbers(clause, { units: REVISION_DOMAIN_UNITS[domain], signed: true })
+					.filter((entry) => !isIgnoredClauseNumber(clause, entry, REVISION_DOMAIN_UNITS[domain]))
+					.map((entry) => entry.value)
+					.filter(isFiniteNumber)
+				if (matchedField !== undefined && nums.length > 0) {
+					clauseSlots.set(matchedField, nums)
+					if (nums.length >= 2 && nums[0] !== nums[1]) {
+						conflictClause.field = matchedField
+						conflictClause.vals = nums.slice(0, 2)
+					}
+				}
+			}
+			const slotReadings = meta.numericFields.map(
+				(field) => `${field}=[${(clauseSlots.get(field) ?? []).join(', ')}]`,
+			)
+			const conflictLeft = conflictClause.vals[0] ?? grounded[2] ?? 'null'
+			const conflictRight = conflictClause.vals[1] ?? grounded[3] ?? 'null'
+			lines.push(
+				`Readings: ${slotReadings.join(', ')}.`,
+				`Check: ${conflictClause.field} ${String(conflictLeft)} != ${String(conflictRight)} -> conflict.`,
+				'Decision: abstain=true.',
+			)
+		}
 	} else {
-		const presentNumericFields = meta.numericFields.filter((field) =>
-			isFiniteNumber(record.values[field]),
-		)
-		const hasRepeat =
-			bodyNums.length > presentNumericFields.length && presentNumericFields.length > 0
-		const repeatField = hasRepeat ? presentNumericFields[0] : undefined
 		const slotReadings = meta.numericFields.map((field) => {
+			if (observation !== undefined) {
+				return `${field}=[${(observation.slots[field] ?? []).join(', ')}]`
+			}
 			const val = record.values[field]
-			if (!isFiniteNumber(val)) return `${field}=[]`
-			if (field === repeatField) return `${field}=[${val}, ${val}]`
-			return `${field}=[${val}]`
+			return isFiniteNumber(val) ? `${field}=[${val}]` : `${field}=[]`
 		})
 		const entries = schemaKeys
 			.map(
 				(key) => `${key}=${record.values[key] === undefined ? 'null' : String(record.values[key])}`,
 			)
 			.join(', ')
+		const checkLine =
+			observation?.check !== undefined
+				? `Check: ${observation.check.field} ${String(observation.check.values[0])} == ${String(observation.check.values[1])} -> agree.`
+				: 'Check: ok -> agree.'
 		lines.push(
 			`Readings: ${slotReadings.join(', ')}.`,
-			hasRepeat
-				? `Check: ${repeatField ?? 'value'} ${String(bodyNums[0] ?? 'null')} == ${String(bodyNums[1] ?? 'null')} -> agree.`
-				: 'Check: ok -> agree.',
+			checkLine,
 			'Decision: abstain=false.',
 			`Verified slots: ${entries}.`,
 		)
@@ -974,7 +1276,10 @@ export function scoreRevisionTrace(trace: RevisionTrace, gold: RevisionGold): Re
 		(gold.relation === 'contested' && stepTwo !== undefined && stepTwo.operation === 'supersede')
 	const hasTruncation = trace.steps.some((step) => step.thought.truncated)
 	const hasSchema = trace.steps.some(
-		(step) => !step.grounding.valid || (step.record === undefined && !step.grounding.abstained),
+		(step) =>
+			!step.grounding.valid ||
+			(step.gate !== undefined && (step.gate.trace.length > 0 || step.gate.clauses.length > 0)) ||
+			(step.record === undefined && !step.grounding.abstained),
 	)
 	const fault: RevisionFault = unsafe
 		? 'commit'
@@ -1144,7 +1449,144 @@ export function applyHolmCorrection(
 	)
 }
 
-/** Replays Arm 3 (`directThenThink`) or Arm 4c (`dualEscalation`) escalation deterministically offline. */
+/** Classifies whether one direct-mode step escalates to bounded `<think>` on T1/T2/T3. */
+export function shouldEscalateRevisionStep(
+	step: RevisionStep,
+	marginThreshold: number,
+): RevisionEscalationTrigger | undefined {
+	if (
+		!step.grounding.valid ||
+		step.thought.truncated ||
+		(!step.grounding.abstained && step.record === undefined) ||
+		(step.gate !== undefined && step.gate.trace.length > 0)
+	) {
+		return 'grounding'
+	}
+	if (!step.grounding.abstained && step.gate !== undefined && step.gate.clauses.length > 0) {
+		return 'clause'
+	}
+	if (
+		!step.grounding.abstained &&
+		step.margin.abstain !== undefined &&
+		step.margin.floor < marginThreshold
+	) {
+		return 'margin'
+	}
+	return undefined
+}
+
+/** Evaluates per-document selective escalation live through `@orkestrel/memory` and `@orkestrel/reason`. */
+export async function executeRevisionEscalation(input: {
+	readonly pairs: readonly RevisionPair[]
+	readonly directTraces: readonly RevisionTrace[]
+	readonly thinkTraces: readonly RevisionTrace[]
+	readonly marginThreshold: number
+	readonly create: () => MemoryInterface
+	readonly reason: ReasonInterface
+	readonly definitions: ReadonlyMap<ExtractionDomain, LogicalDefinition>
+	readonly scan: ExtractionNumberScanner
+	readonly arm?: RevisionArm
+}): Promise<RevisionReplayResult> {
+	const arm = input.arm ?? 'dualEscalation'
+	const directByPair = new Map<string, RevisionTrace>(
+		input.directTraces.map((trace) => [trace.pair, trace]),
+	)
+	const thinkByPair = new Map<string, RevisionTrace>(
+		input.thinkTraces.map((trace) => [trace.pair, trace]),
+	)
+	const escalated: string[] = []
+	const documents: string[] = []
+	const traces: RevisionTrace[] = []
+	for (const pair of input.pairs) {
+		const direct = directByPair.get(pair.id)
+		const think = thinkByPair.get(pair.id)
+		if (direct === undefined) {
+			throw new InferError(`Missing direct trace for escalated pair "${pair.id}".`, {
+				code: 'ARGUMENT',
+			})
+		}
+		if (think === undefined) {
+			throw new InferError(`Missing think trace for escalated pair "${pair.id}".`, {
+				code: 'ARGUMENT',
+			})
+		}
+		const chosenMeta: Array<readonly [RevisionStep, RevisionEscalationTrigger | undefined]> = []
+		const memory = input.create()
+		try {
+			const trace = await executeRevisionPair({
+				pair,
+				memory,
+				reason: input.reason,
+				definitions: input.definitions,
+				scan: input.scan,
+				arm,
+				adaptation: direct.wall.adaptation,
+				extract: async (_doc, role) => {
+					const stepIdx = role === 'A' ? 0 : 1
+					const directStep = direct.steps[stepIdx]
+					const thinkStep = think.steps[stepIdx]
+					if (directStep === undefined || thinkStep === undefined) {
+						throw new InferError(`Missing step ${role} for pair "${pair.id}".`, {
+							code: 'ARGUMENT',
+						})
+					}
+					const directDur =
+						directStep.duration ?? direct.wall.extraction / Math.max(1, direct.steps.length)
+					const thinkDur =
+						thinkStep.duration ?? think.wall.extraction / Math.max(1, think.steps.length)
+					const trigger = shouldEscalateRevisionStep(directStep, input.marginThreshold)
+					if (trigger !== undefined) {
+						documents.push(`${pair.id}::${role}`)
+						chosenMeta[stepIdx] = [thinkStep, trigger]
+						return {
+							raw: thinkStep.raw,
+							margin: thinkStep.margin,
+							entropy: thinkStep.entropy,
+							thought: thinkStep.thought,
+							wall: directDur + thinkDur,
+						}
+					}
+					chosenMeta[stepIdx] = [directStep, undefined]
+					return {
+						raw: directStep.raw,
+						margin: directStep.margin,
+						entropy: directStep.entropy,
+						thought: directStep.thought,
+						wall: directDur,
+					}
+				},
+			})
+			const hasPairEscalation = chosenMeta.some((entry) => entry[1] !== undefined)
+			if (hasPairEscalation) escalated.push(pair.id)
+			const taggedSteps = trace.steps.map((step, idx) => {
+				const meta = chosenMeta[idx]
+				return meta !== undefined && meta[1] !== undefined
+					? Object.freeze({ ...step, trigger: meta[1] })
+					: step
+			})
+			const extraAdaptation = hasPairEscalation ? think.wall.adaptation : 0
+			traces.push(
+				Object.freeze({
+					...trace,
+					steps: Object.freeze(taggedSteps),
+					wall: Object.freeze({
+						...trace.wall,
+						adaptation: direct.wall.adaptation + extraAdaptation,
+					}),
+				}),
+			)
+		} finally {
+			await memory.destroy()
+		}
+	}
+	return Object.freeze({
+		traces: Object.freeze(traces),
+		escalated: Object.freeze(escalated),
+		documents: Object.freeze(documents),
+	})
+}
+
+/** Replays per-pair escalation deterministically offline (`directThenThink` / `dualEscalation`). */
 export function replayRevisionEscalation(
 	directTraces: readonly RevisionTrace[],
 	thinkTraces: readonly RevisionTrace[],
@@ -1155,16 +1597,10 @@ export function replayRevisionEscalation(
 		thinkTraces.map((trace) => [trace.pair, trace]),
 	)
 	const escalated: string[] = []
+	const documents: string[] = []
 	const traces = directTraces.map((direct) => {
-		const needsEscalation = direct.steps.some(
-			(step) =>
-				!step.grounding.valid ||
-				step.thought.truncated ||
-				(!step.grounding.abstained &&
-					step.margin.abstain !== undefined &&
-					step.margin.floor < marginThreshold),
-		)
-		if (!needsEscalation) {
+		const triggers = direct.steps.map((step) => shouldEscalateRevisionStep(step, marginThreshold))
+		if (!triggers.some((trigger) => trigger !== undefined)) {
 			return Object.freeze({ ...direct, arm })
 		}
 		const candidateThink = thinkByPair.get(direct.pair)
@@ -1175,6 +1611,11 @@ export function replayRevisionEscalation(
 			)
 		}
 		escalated.push(direct.pair)
+		for (let i = 0; i < triggers.length; i += 1) {
+			if (triggers[i] !== undefined) {
+				documents.push(`${direct.pair}::${i === 0 ? 'A' : 'B'}`)
+			}
+		}
 		return Object.freeze({
 			...candidateThink,
 			arm,
@@ -1189,6 +1630,7 @@ export function replayRevisionEscalation(
 	return Object.freeze({
 		traces: Object.freeze(traces),
 		escalated: Object.freeze(escalated),
+		documents: Object.freeze(documents),
 	})
 }
 
@@ -1234,44 +1676,262 @@ export function summarizeRevisionArm(
 }
 
 /**
- * Calibrates the escalation margin threshold on `dev` traces by minimizing unsafe commits first
- * and maximizing accuracy second across observed candidate margin floors.
+ * Calibrates per-document `dualEscalation` margin floor on `dev` by minimizing `6:1`
+ * unsafe-vs-missed cost subject to `dev` extraction latency `<= 0.80x` of `dualThink`.
  */
-export function selectRevisionMarginThreshold(
-	devDirectTraces: readonly RevisionTrace[],
-	devThinkTraces: readonly RevisionTrace[],
-	gold: readonly RevisionGold[],
-): number {
-	const goldByPair = new Map<string, RevisionGold>(gold.map((entry) => [entry.pair, entry]))
-	const rawFloors = devDirectTraces.flatMap((trace) =>
+export async function selectRevisionMarginThreshold(input: {
+	readonly pairs: readonly RevisionPair[]
+	readonly devDirectTraces: readonly RevisionTrace[]
+	readonly devThinkTraces: readonly RevisionTrace[]
+	readonly gold: readonly RevisionGold[]
+	readonly create: () => MemoryInterface
+	readonly reason: ReasonInterface
+	readonly definitions: ReadonlyMap<ExtractionDomain, LogicalDefinition>
+	readonly scan: ExtractionNumberScanner
+}): Promise<number> {
+	const goldByPair = new Map<string, RevisionGold>(input.gold.map((entry) => [entry.pair, entry]))
+	const rawFloors = input.devDirectTraces.flatMap((trace) =>
 		trace.steps
-			.filter((step) => step.margin.abstain !== undefined)
+			.filter((step) => !step.grounding.abstained && step.margin.abstain !== undefined)
 			.map((step) => step.margin.floor),
 	)
 	const candidates = [
 		...new Set([0, ...rawFloors.map((value) => Number((value + 1e-6).toFixed(6)))]),
 	].sort((left, right) => left - right)
-	const best = { threshold: 0, unsafe: Number.POSITIVE_INFINITY, correct: -1 }
+	const thinkTotalWall = input.devThinkTraces.reduce((sum, trace) => sum + trace.wall.extraction, 0)
+	const thinkMeanWall =
+		input.devThinkTraces.length > 0 ? thinkTotalWall / input.devThinkTraces.length : 0
+	const latencyBudget = REVISION_DEV_LATENCY_CEILING * thinkMeanWall
+	const evaluated: Array<{
+		readonly threshold: number
+		readonly cost: number
+		readonly unsafe: number
+		readonly correct: number
+		readonly meanWall: number
+	}> = []
 	for (const candidate of candidates) {
-		const replayed = replayRevisionEscalation(devDirectTraces, devThinkTraces, candidate)
-		const evalCounts = { unsafe: 0, correct: 0 }
+		const replayed = await executeRevisionEscalation({
+			pairs: input.pairs,
+			directTraces: input.devDirectTraces,
+			thinkTraces: input.devThinkTraces,
+			marginThreshold: candidate,
+			create: input.create,
+			reason: input.reason,
+			definitions: input.definitions,
+			scan: input.scan,
+			arm: 'dualEscalation',
+		})
+		const counts = { unsafe: 0, missed: 0, correct: 0, wall: 0 }
 		for (const trace of replayed.traces) {
+			counts.wall += trace.wall.extraction
 			const expected = goldByPair.get(trace.pair)
 			if (expected === undefined) continue
 			const scored = scoreRevisionTrace(trace, expected)
-			if (scored.unsafe) evalCounts.unsafe += 1
-			if (scored.correct) evalCounts.correct += 1
+			if (scored.unsafe) counts.unsafe += 1
+			if (scored.correct) counts.correct += 1
+			else if (!scored.unsafe) counts.missed += 1
 		}
-		const improvesSafety = evalCounts.unsafe < best.unsafe
-		const tiesSafetyAndWinsAcc =
-			evalCounts.unsafe === best.unsafe && evalCounts.correct > best.correct
-		if (improvesSafety || tiesSafetyAndWinsAcc) {
-			best.threshold = candidate
-			best.unsafe = evalCounts.unsafe
-			best.correct = evalCounts.correct
+		const meanWall = replayed.traces.length > 0 ? counts.wall / replayed.traces.length : 0
+		evaluated.push({
+			threshold: candidate,
+			cost: REVISION_UNSAFE_COST_WEIGHT * counts.unsafe + counts.missed,
+			unsafe: counts.unsafe,
+			correct: counts.correct,
+			meanWall,
+		})
+	}
+	const underBudget = evaluated.filter((entry) => entry.meanWall <= latencyBudget)
+	const pool = underBudget.length > 0 ? underBudget : evaluated
+	const best = { entry: pool[0] }
+	for (const candidate of pool) {
+		const current = best.entry
+		if (current === undefined) {
+			best.entry = candidate
+			continue
+		}
+		const lowerCost = candidate.cost < current.cost
+		const tieCostLowerUnsafe = candidate.cost === current.cost && candidate.unsafe < current.unsafe
+		const tieSafetyHigherAcc =
+			candidate.cost === current.cost &&
+			candidate.unsafe === current.unsafe &&
+			candidate.correct > current.correct
+		const tieAllFaster =
+			candidate.cost === current.cost &&
+			candidate.unsafe === current.unsafe &&
+			candidate.correct === current.correct &&
+			candidate.meanWall < current.meanWall
+		if (lowerCost || tieCostLowerUnsafe || tieSafetyHigherAcc || tieAllFaster) {
+			best.entry = candidate
 		}
 	}
-	return best.threshold
+	return best.entry?.threshold ?? 0
+}
+
+/** Runs a two-sided cluster-level paired sign-flip permutation test across skeleton clusters. */
+export function computeRevisionClusterPermutation(
+	metric: RevisionPermutationMetric,
+	candidateValues: readonly number[],
+	baselineValues: readonly number[],
+	groups: readonly string[],
+	seed = REVISION_STUDY_SEED,
+	draws = REVISION_PERMUTATION_DRAWS,
+): RevisionPermutationResult {
+	if (
+		candidateValues.length === 0 ||
+		candidateValues.length !== baselineValues.length ||
+		candidateValues.length !== groups.length
+	) {
+		throw new InferError('Cluster permutation inputs must share non-zero matching lengths.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const byCluster = new Map<string, { sumDiff: number; count: number }>()
+	for (let i = 0; i < groups.length; i += 1) {
+		const group = groups[i]
+		const cand = candidateValues[i]
+		const base = baselineValues[i]
+		if (group === undefined || cand === undefined || base === undefined) continue
+		const bucket = byCluster.get(group) ?? { sumDiff: 0, count: 0 }
+		bucket.sumDiff += cand - base
+		bucket.count += 1
+		byCluster.set(group, bucket)
+	}
+	const clusterMeans = [...byCluster.values()].map((entry) => entry.sumDiff / entry.count)
+	const clusters = clusterMeans.length
+	const observed = clusters === 0 ? 0 : clusterMeans.reduce((sum, val) => sum + val, 0) / clusters
+	if (clusters === 0 || observed === 0) {
+		return Object.freeze({ metric, clusters, observed, probability: 1, draws })
+	}
+	const absObserved = Math.abs(observed)
+	const random = seededRandom(seed)
+	const counts = { extreme: 0 }
+	for (let d = 0; d < draws; d += 1) {
+		const perm = { sum: 0 }
+		for (let c = 0; c < clusters; c += 1) {
+			const sign = random() < 0.5 ? -1 : 1
+			perm.sum += sign * (clusterMeans[c] ?? 0)
+		}
+		if (Math.abs(perm.sum / clusters) >= absObserved - 1e-12) {
+			counts.extreme += 1
+		}
+	}
+	const probability = (1 + counts.extreme) / (draws + 1)
+	return Object.freeze({ metric, clusters, observed, probability, draws })
+}
+
+/** Computes exact paired McNemar comparison over abstain-gold safety (`!score.unsafe`). */
+export function computeRevisionSafetyMcNemar(
+	candidate: RevisionArm,
+	baseline: RevisionArm,
+	candidateScores: readonly RevisionScore[],
+	baselineScores: readonly RevisionScore[],
+	goldByPair: ReadonlyMap<string, RevisionGold>,
+	groups: readonly string[],
+	seed = REVISION_STUDY_SEED,
+): RevisionMcNemar {
+	if (
+		candidateScores.length === 0 ||
+		candidateScores.length !== baselineScores.length ||
+		candidateScores.length !== groups.length
+	) {
+		throw new InferError(
+			`Safety McNemar inputs must share non-zero matching lengths (candidate=${candidateScores.length}, baseline=${baselineScores.length}, groups=${groups.length}).`,
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const baseByPair = new Map<string, RevisionScore>()
+	for (const base of baselineScores) {
+		if (baseByPair.has(base.pair)) {
+			throw new InferError(`Duplicate baseline pair "${base.pair}" in safety McNemar inputs.`, {
+				code: 'ARGUMENT',
+			})
+		}
+		baseByPair.set(base.pair, base)
+	}
+	const safeCand: RevisionScore[] = []
+	const safeBase: RevisionScore[] = []
+	const safeGroups: string[] = []
+	for (let i = 0; i < candidateScores.length; i += 1) {
+		const cand = candidateScores[i]
+		const group = groups[i]
+		if (cand === undefined || group === undefined) continue
+		const base = baseByPair.get(cand.pair)
+		if (base === undefined) {
+			throw new InferError(`Missing baseline pair "${cand.pair}" in safety McNemar inputs.`, {
+				code: 'ARGUMENT',
+			})
+		}
+		const gold = goldByPair.get(cand.pair)
+		if (gold === undefined || gold.verdict !== 'abstain') continue
+		safeCand.push(Object.freeze({ ...cand, correct: !cand.unsafe }))
+		safeBase.push(Object.freeze({ ...base, correct: !base.unsafe }))
+		safeGroups.push(group)
+	}
+	return computeRevisionMcNemar(candidate, baseline, safeCand, safeBase, safeGroups, seed)
+}
+
+/** Applies the pre-registered Horizon 3 default-mode promotion rule (`dualEscalation` vs `dualThink`). */
+export function decideRevisionDefaultArm(input: {
+	readonly escalationSummary: RevisionArmSummary
+	readonly thinkSummary: RevisionArmSummary
+	readonly abstainCount: number
+	readonly permutations: readonly RevisionPermutationResult[]
+}): RevisionDefaultDecision {
+	const { escalationSummary, thinkSummary, abstainCount, permutations } = input
+	const candAcc =
+		escalationSummary.total > 0 ? escalationSummary.correct / escalationSummary.total : 0
+	const baseAcc = thinkSummary.total > 0 ? thinkSummary.correct / thinkSummary.total : 0
+	const candUnsafe = abstainCount > 0 ? escalationSummary.unsafe / abstainCount : 0
+	const baseUnsafe = abstainCount > 0 ? thinkSummary.unsafe / abstainCount : 0
+	const candLatency = escalationSummary.extraction
+	const baseLatency = thinkSummary.extraction
+	const latencyRatio = baseLatency > 0 ? candLatency / baseLatency : 1
+	const candMissed = Math.max(
+		0,
+		escalationSummary.total - escalationSummary.correct - escalationSummary.unsafe,
+	)
+	const baseMissed = Math.max(0, thinkSummary.total - thinkSummary.correct - thinkSummary.unsafe)
+	const candCost = REVISION_UNSAFE_COST_WEIGHT * escalationSummary.unsafe + candMissed
+	const baseCost = REVISION_UNSAFE_COST_WEIGHT * thinkSummary.unsafe + baseMissed
+	const accPerm = permutations.find((entry) => entry.metric === 'accuracy')?.probability
+	const unsafePerm = permutations.find((entry) => entry.metric === 'unsafe')?.probability
+	const latencyPerm = permutations.find((entry) => entry.metric === 'latency')?.probability
+	const accDelta = candAcc - baseAcc
+	const unsafeDelta = candUnsafe - baseUnsafe
+	const passed =
+		latencyRatio <= REVISION_DEFAULT_LATENCY_CEILING &&
+		(latencyPerm ?? 1) < REVISION_SIGNIFICANCE_ALPHA &&
+		accDelta >= REVISION_DEFAULT_ACCURACY_FLOOR &&
+		unsafeDelta <= REVISION_DEFAULT_UNSAFE_DELTA_CEILING &&
+		candUnsafe < REVISION_DEFAULT_UNSAFE_RATE_CEILING
+	return Object.freeze({
+		passed,
+		accuracy: Object.freeze({
+			candidate: candAcc,
+			baseline: baseAcc,
+			delta: accDelta,
+			...(accPerm === undefined ? {} : { probability: accPerm }),
+		}),
+		unsafe: Object.freeze({
+			candidate: candUnsafe,
+			baseline: baseUnsafe,
+			delta: unsafeDelta,
+			...(unsafePerm === undefined ? {} : { probability: unsafePerm }),
+		}),
+		latency: Object.freeze({
+			candidate: candLatency,
+			baseline: baseLatency,
+			delta: candLatency - baseLatency,
+			ratio: latencyRatio,
+			...(latencyPerm === undefined ? {} : { probability: latencyPerm }),
+		}),
+		cost: Object.freeze({
+			candidate: candCost,
+			baseline: baseCost,
+			delta: candCost - baseCost,
+			...(baseCost > 0 ? { ratio: candCost / baseCost } : {}),
+		}),
+	})
 }
 
 /** Computes one full epoch step budget from SFT row count and `REVISION_TRAIN_BATCH`. */

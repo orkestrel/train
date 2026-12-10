@@ -31,7 +31,7 @@ import {
 	writeWeights,
 } from '@orkestrel/infer'
 import { THINK_CLOSE } from '@orkestrel/agent'
-import { Finetuner } from '@orkestrel/train'
+import { admitFinetuneRows, Finetuner } from '@orkestrel/train'
 import { REVISION_BRIDGE_KEY, REVISION_BRIDGE_READY_KEY } from './constants.ts'
 import { REVISION_WIRE_CONTRACTS } from './contracts.ts'
 import { createRevisionSampler } from './factories.ts'
@@ -179,15 +179,39 @@ export async function executeRevisionFineTune(
 			stepStats.count > 0
 				? Math.round((stepStats.total / stepStats.count) * 1000) / 1000
 				: undefined
+		const validationStats = { lossWeighted: 0, tokens: 0 }
+		if (request.validation !== undefined && request.validation.length > 0) {
+			try {
+				const valSpans = admitFinetuneRows(request.validation, entry.tokenizer, limit)
+				await backward.zero()
+				for (const span of valSpans) {
+					const reading = await backward.accumulate(span)
+					validationStats.lossWeighted += reading.loss * reading.count
+					validationStats.tokens += reading.count
+				}
+				await backward.zero()
+			} catch (error) {
+				// Preserve trained adapter bytes even if held-out validation accumulation fails.
+				console.error('[revision-val] post-training validation failed:', error)
+			}
+		}
+		const heldValidation =
+			validationStats.tokens > 0
+				? [
+						Math.round((validationStats.lossWeighted / validationStats.tokens) * 1_000_000) /
+							1_000_000,
+					]
+				: []
 		return {
 			digest: entry.digest,
+			dataset: result.dataset,
 			encoded: encodeRevisionBase64(result.bytes),
 			duration,
 			...(cadence === undefined ? {} : { cadence }),
 			loss: {
 				initial: firstEntry !== undefined ? firstEntry.loss : 0,
 				final: lastEntry !== undefined ? lastEntry.loss : 0,
-				validation: [...result.held],
+				validation: heldValidation,
 			},
 			tokens: longest,
 		}

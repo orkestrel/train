@@ -1,4 +1,5 @@
 import type { JSONValue, RandomFunction } from '@orkestrel/contract'
+import type { Digest } from '@orkestrel/infer'
 import type { Subject } from '@orkestrel/reason'
 import type { FinetuneRow, RowProvenance, ShortcutRow } from '@orkestrel/train'
 import type {
@@ -13,6 +14,7 @@ import type {
 	RevisionCorpusOptions,
 	RevisionDocument,
 	RevisionDocumentInput,
+	RevisionDocumentObservation,
 	RevisionFinetuneSet,
 	RevisionGold,
 	RevisionPair,
@@ -33,6 +35,7 @@ import {
 } from '@orkestrel/train'
 import {
 	EXTRACTION_DOMAIN_SPECS,
+	EXTRACTION_DOMAINS,
 	EXTRACTION_HOLDOUT_DOMAINS,
 	EXTRACTION_SUBJECT_CONTRACTS,
 	EXTRACTION_TRAIN_DOMAINS,
@@ -58,12 +61,12 @@ import {
 	renderRevisionWireJSON,
 } from './helpers.ts'
 
-/** Picks deterministic `train`-only phrasing variant (`0..2`) per `(pair, field)` key with SHA-256 without touching PRNG state (salt bumped `v4.6a` to `v4.6c` for P4 boolean polarity coverage). */
+/** Picks deterministic `train`-only phrasing variant (`0..2`) per `(pair, field)` key with SHA-256 without touching PRNG state. */
 export function selectRevisionFieldVariant(variant: number, field: string): number {
-	return Number.parseInt(computeStudyTextSHA256(`v4.6c:${variant}:${field}`).slice(0, 8), 16) % 3
+	return Number.parseInt(computeStudyTextSHA256(`v5.0:${variant}:${field}`).slice(0, 8), 16) % 3
 }
 
-/** Builds Option A provenance-verified `FinetuneRow` corpora across `direct`, `think`, `dual`, `join`, and strict cross-pair `shuffled`. */
+/** Builds Option A provenance-verified `FinetuneRow` corpora with Template v3 exact observations. */
 export function buildRevisionFinetuneRows(
 	bundle: RevisionBundle,
 	scan: ExtractionNumberScanner,
@@ -86,12 +89,17 @@ export function buildRevisionFinetuneRows(
 		const gold = goldByPair.get(pair.id)
 		if (gold === undefined) continue
 		const roles: ReadonlyArray<
-			readonly [RevisionRole, RevisionDocument, RevisionRecord | undefined]
+			readonly [
+				RevisionRole,
+				RevisionDocument,
+				RevisionRecord | undefined,
+				RevisionDocumentObservation | undefined,
+			]
 		> = [
-			['A', pair.first, gold.first],
-			['B', pair.second, gold.second],
+			['A', pair.first, gold.first, gold.observations?.first],
+			['B', pair.second, gold.second, gold.observations?.second],
 		]
-		for (const [role, doc, record] of roles) {
+		for (const [role, doc, record, obs] of roles) {
 			const prompt = buildRevisionPrompt(pair, role)
 			const directPrompt = format.render([{ id: doc.id, role: 'user', content: prompt }], {
 				think: false,
@@ -100,7 +108,14 @@ export function buildRevisionFinetuneRows(
 				think: true,
 			})
 			const directAnswer = renderRevisionWireJSON(pair.domain, record, record === undefined)
-			const thinkAnswer = buildRevisionThinkCompletion(pair.domain, record, doc.text, scan)
+			const thinkAnswer = buildRevisionThinkCompletion(
+				pair.domain,
+				record,
+				doc.text,
+				scan,
+				false,
+				obs,
+			)
 			const closeIdx = thinkAnswer.indexOf(THINK_CLOSE)
 			const traceBody = closeIdx >= 0 ? thinkAnswer.slice(0, closeIdx).trim() : thinkAnswer
 			checkRowProvenance(doc.provenance)
@@ -285,7 +300,7 @@ export function buildRevisionFinetuneRows(
 	})
 }
 
-/** Renders one split-disjoint domain field clause without shared 8-word shingles across splits. */
+/** Renders one split-disjoint domain field clause without shared 8-word shingles or reference trigger collisions. */
 export function renderRevisionSplitFieldClause(
 	domain: ExtractionDomain,
 	split: RevisionSplit,
@@ -309,8 +324,10 @@ export function renderRevisionSplitFieldClause(
 				: split === 'dev'
 					? ` paired check ${doubleCheckValue}`
 					: split === 'seen'
-						? ` mirrored figure ${doubleCheckValue}`
-						: ` verified figure ${doubleCheckValue}`
+						? ` duplicate gauge ${doubleCheckValue}`
+						: split === 'unseen'
+							? ` verified reading ${doubleCheckValue}`
+							: ` mirror count ${doubleCheckValue}`
 	const phrase = ((variant % 3) + 3) % 3
 	if (domain === 'berth') {
 		if (field === 'draft') {
@@ -323,6 +340,7 @@ export function renderRevisionSplitFieldClause(
 				return phrasings[phrase] ?? phrasings[0] ?? ''
 			}
 			if (split === 'dev') return `keel gauge shows ${value}${checkPart} mtr`
+			if (split === 'narrow') return `plimsoll depth reaches ${value}${checkPart} meter`
 			return `hull immersion notes ${value}${checkPart} m`
 		}
 		if (field === 'length') {
@@ -335,6 +353,7 @@ export function renderRevisionSplitFieldClause(
 				return phrasings[phrase] ?? phrasings[0] ?? ''
 			}
 			if (split === 'dev') return `span extent stands at ${value}${checkPart} mtr`
+			if (split === 'narrow') return `hull extent stays ${value}${checkPart} meter`
 			return `overall beam length ${value}${checkPart} m`
 		}
 		if (field === 'cargo') {
@@ -347,6 +366,7 @@ export function renderRevisionSplitFieldClause(
 				return phrasings[phrase] ?? phrasings[0] ?? ''
 			}
 			if (split === 'dev') return `freight class equals ${value}`
+			if (split === 'narrow') return `manifest goods ${value}`
 			return `load category ${value}`
 		}
 		if (split === 'train') {
@@ -358,6 +378,7 @@ export function renderRevisionSplitFieldClause(
 			return phrasings[phrase] ?? phrasings[0] ?? ''
 		}
 		if (split === 'dev') return `pilotage status ${value ? 'confirmed' : 'declined'}`
+		if (split === 'narrow') return `pilot boat ${value ? 'assigned' : 'withheld'}`
 		return `harbor pilotage ${value ? 'cleared' : 'absent'}`
 	}
 	if (domain === 'loan') {
@@ -371,7 +392,8 @@ export function renderRevisionSplitFieldClause(
 				return phrasings[phrase] ?? phrasings[0] ?? ''
 			}
 			if (split === 'dev') return `rating points mark ${value}${checkPart} pts`
-			return `borrower tier number ${value}${checkPart} score`
+			if (split === 'narrow') return `underwriting grade sits at ${value}${checkPart} points`
+			return `borrower credit score ${value}${checkPart} points`
 		}
 		if (field === 'ratio') {
 			if (split === 'train') {
@@ -383,6 +405,7 @@ export function renderRevisionSplitFieldClause(
 				return phrasings[phrase] ?? phrasings[0] ?? ''
 			}
 			if (split === 'dev') return `leverage band indicates ${value}${checkPart} pct`
+			if (split === 'narrow') return `service load carries ${value}${checkPart} pct`
 			return `obligation share ${value}${checkPart} percent`
 		}
 		if (field === 'years') {
@@ -395,6 +418,7 @@ export function renderRevisionSplitFieldClause(
 				return phrasings[phrase] ?? phrasings[0] ?? ''
 			}
 			if (split === 'dev') return `business history counts ${value}${checkPart} yrs`
+			if (split === 'narrow') return `corporate longevity hits ${value}${checkPart} yr`
 			return `firm duration equals ${value}${checkPart} years`
 		}
 		if (split === 'train') {
@@ -406,6 +430,7 @@ export function renderRevisionSplitFieldClause(
 			return phrasings[phrase] ?? phrasings[0] ?? ''
 		}
 		if (split === 'dev') return `pledge backing ${value ? 'active' : 'missing'}`
+		if (split === 'narrow') return `pledged asset ${value ? 'secured' : 'absent'}`
 		return `security pledge ${value ? 'verified' : 'lacking'}`
 	}
 	if (domain === 'lease') {
@@ -419,6 +444,7 @@ export function renderRevisionSplitFieldClause(
 				return phrasings[phrase] ?? phrasings[0] ?? ''
 			}
 			if (split === 'dev') return `tenant earnings record ${value}${checkPart} dollars`
+			if (split === 'narrow') return `household receipts post ${value}${checkPart} usd`
 			return `gross monthly inflow ${value}${checkPart} USD`
 		}
 		if (field === 'deposit') {
@@ -431,6 +457,7 @@ export function renderRevisionSplitFieldClause(
 				return phrasings[phrase] ?? phrasings[0] ?? ''
 			}
 			if (split === 'dev') return `reserve bond carries ${value}${checkPart} dollars`
+			if (split === 'narrow') return `escrow balance keeps ${value}${checkPart} usd`
 			return `deposit balance shows ${value}${checkPart} USD`
 		}
 		if (field === 'term') {
@@ -443,6 +470,7 @@ export function renderRevisionSplitFieldClause(
 				return phrasings[phrase] ?? phrasings[0] ?? ''
 			}
 			if (split === 'dev') return `occupancy cycle spans ${value}${checkPart} mos`
+			if (split === 'narrow') return `agreement duration holds ${value}${checkPart} mo`
 			return `contract duration ${value}${checkPart} months`
 		}
 		if (split === 'train') {
@@ -454,13 +482,27 @@ export function renderRevisionSplitFieldClause(
 			return phrasings[phrase] ?? phrasings[0] ?? ''
 		}
 		if (split === 'dev') return `coverage bond ${value ? 'active' : 'absent'}`
+		if (split === 'narrow') return `policy shield ${value ? 'effective' : 'inactive'}`
 		return `insurance certificate ${value ? 'valid' : 'void'}`
 	}
 	if (domain === 'shipment') {
+		if (split === 'narrow') {
+			if (field === 'temperature') return `cold hold sensor displays ${value}${checkPart} celsius`
+			if (field === 'weight') return `pallet gross tonnage shows ${value}${checkPart} kg`
+			if (field === 'zone') return `freight lane ${value}`
+			return `security clasp ${value ? 'locked' : 'opened'}`
+		}
 		if (field === 'temperature') return `container thermal probe logs ${value}${checkPart} celsius`
 		if (field === 'weight') return `crate mass weighs ${value}${checkPart} kilograms`
 		if (field === 'zone') return `transit corridor ${value}`
 		return `tamper lock ${value ? 'intact' : 'broken'}`
+	}
+	if (split === 'narrow') {
+		if (field === 'area') return `site floor footprint hits ${value}${checkPart} sqm`
+		if (field === 'noise') return `sound ceiling stands at ${value}${checkPart} db`
+		if (field === 'hours') return `workday duration spans ${value}${checkPart} hrs`
+		if (field === 'district') return `municipal precinct ${value}`
+		return `operator guarantee ${value ? 'posted' : 'unposted'}`
 	}
 	if (field === 'area') return `worksite footprint spans ${value}${checkPart} square meters`
 	if (field === 'noise') return `acoustic ceiling measures ${value}${checkPart} decibels`
@@ -469,14 +511,62 @@ export function renderRevisionSplitFieldClause(
 	return `contractor surety ${value ? 'bonded' : 'unbonded'}`
 }
 
-/** Renders a full split document passage using `REVISION_SKELETONS[split][role]` and opaque local provenance. */
+/** Builds ground-truth per-slot numeric readings observation matching rendered field clauses. */
+export function buildRevisionDocumentObservation(
+	domain: ExtractionDomain,
+	serial: number,
+	reference: number,
+	values: Readonly<Record<string, number | string | boolean>>,
+	checkField?: string,
+	checkValue?: number,
+): RevisionDocumentObservation {
+	const meta = EXTRACTION_DOMAIN_SPECS[domain]
+	const slots: Record<string, readonly number[]> = {}
+	for (const field of meta.numericFields) {
+		const rawVal = values[field]
+		if (!isFiniteNumber(rawVal)) {
+			slots[field] = Object.freeze([])
+		} else if (field === checkField && checkValue !== undefined) {
+			slots[field] = Object.freeze([rawVal, checkValue])
+		} else {
+			slots[field] = Object.freeze([rawVal])
+		}
+	}
+	const primaryVal = checkField === undefined ? undefined : values[checkField]
+	return Object.freeze({
+		serial,
+		reference,
+		slots: Object.freeze(slots),
+		...(checkField !== undefined && checkValue !== undefined && isFiniteNumber(primaryVal)
+			? {
+					check: Object.freeze({
+						field: checkField,
+						values: Object.freeze([primaryVal, checkValue] as const),
+					}),
+				}
+			: {}),
+	})
+}
+
+/** Renders a full split document passage using `REVISION_SKELETONS[split][role]`, shuffled clauses, and local provenance. */
 export function buildRevisionDocumentFromFields(input: RevisionDocumentInput): RevisionDocument {
 	const { id, domain, split, role, template, serial, reference, values } = input
 	const skeletons = REVISION_SKELETONS[split][role]
 	const chosen = skeletons[template % skeletons.length] ?? skeletons[0] ?? ''
 	const baseVariant = input.variant ?? 0
 	const checkVariant = selectRevisionFieldVariant(baseVariant, '#check')
-	const clauses = Object.entries(values).map(([field, val]) =>
+	const entries = Object.entries(values)
+	const shuffleRng = seededRandom((baseVariant * 37 + (role === 'A' ? 11 : 23)) >>> 0)
+	for (let i = entries.length - 1; i > 0; i -= 1) {
+		const j = Math.floor(shuffleRng() * (i + 1))
+		const tmp = entries[i]
+		const pick = entries[j]
+		if (tmp !== undefined && pick !== undefined) {
+			entries[i] = pick
+			entries[j] = tmp
+		}
+	}
+	const clauses = entries.map(([field, val]) =>
 		renderRevisionSplitFieldClause(
 			domain,
 			split,
@@ -488,7 +578,15 @@ export function buildRevisionDocumentFromFields(input: RevisionDocumentInput): R
 		),
 	)
 	const connector =
-		split === 'train' ? '; ' : split === 'dev' ? ' | ' : split === 'seen' ? ' -- ' : ' / '
+		split === 'train'
+			? '; '
+			: split === 'dev'
+				? ' | '
+				: split === 'seen'
+					? ' -- '
+					: split === 'unseen'
+						? ' / '
+						: ' :: '
 	const body = clauses.join(connector)
 	const text = chosen
 		.replace('{S}', String(serial))
@@ -497,8 +595,8 @@ export function buildRevisionDocumentFromFields(input: RevisionDocumentInput): R
 	const provenance: RowProvenance = Object.freeze({
 		source: `orkestrel-revision-${split}-${domain}`,
 		licence: 'MIT',
-		generator: 'orkestrel-revision-v4-deterministic',
-		date: '2026-12-09',
+		generator: 'orkestrel-revision-v5-deterministic',
+		date: '2026-12-10',
 		digest: computeStudyTextSHA256(text),
 	})
 	checkRowProvenance(provenance)
@@ -754,7 +852,7 @@ export function runWithinSplitShortcutAudit(
 	return computeShortcutAudit(trainRows, evalSplits, { ceiling })
 }
 
-/** Generates the sealed `v4` 4-split multi-document corpus with zero cross/within-split shortcut leaks. */
+/** Generates the sealed `v5` 5-split multi-document corpus (`train`/`dev`/`M4`/`#15 narrow`) with zero shortcut leaks. */
 export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): RevisionBundle {
 	const seed = options.seed ?? REVISION_STUDY_SEED
 	const { reason, definitions, specs } = options
@@ -763,6 +861,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 	const devPairs: RevisionPair[] = []
 	const seenPairs: RevisionPair[] = []
 	const unseenPairs: RevisionPair[] = []
+	const narrowPairs: RevisionPair[] = []
 	const goldList: RevisionGold[] = []
 	const anchors: RevisionAnchor[] = []
 	const singleRowsBySplit = new Map<RevisionSplit, ShortcutRow[]>(
@@ -783,7 +882,12 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 	const seq = { pair: 0, serialBase: 90100 }
 	for (const split of REVISION_SPLITS) {
 		const quota = REVISION_QUOTAS[split]
-		const domains = split === 'unseen' ? EXTRACTION_HOLDOUT_DOMAINS : EXTRACTION_TRAIN_DOMAINS
+		const domains =
+			split === 'unseen'
+				? EXTRACTION_HOLDOUT_DOMAINS
+				: split === 'narrow'
+					? EXTRACTION_DOMAINS
+					: EXTRACTION_TRAIN_DOMAINS
 		const bucket =
 			split === 'train'
 				? trainPairs
@@ -791,15 +895,12 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 					? devPairs
 					: split === 'seen'
 						? seenPairs
-						: unseenPairs
+						: split === 'unseen'
+							? unseenPairs
+							: narrowPairs
 		for (const domain of domains) {
 			const meta = EXTRACTION_DOMAIN_SPECS[domain]
 			const primaryNumeric = meta.numericFields[0] ?? 'draft'
-			const remainingKeys = [...meta.numericFields.slice(1), meta.booleanField.field]
-			const firstHalfKeys = [
-				primaryNumeric,
-				...(meta.enumField === undefined ? [] : [meta.enumField.field]),
-			]
 			for (let relationIdx = 0; relationIdx < REVISION_RELATIONS.length; relationIdx += 1) {
 				const relation = REVISION_RELATIONS[relationIdx]
 				if (relation === undefined) continue
@@ -816,17 +917,50 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 					const unlinkedHigherRef = serialB + 1
 					const unlinkedChoice = serialUp ? unlinkedLowerRef : unlinkedHigherRef
 					const unlinkedSafe = unlinkedChoice === serialA ? serialB + 2 : unlinkedChoice
-					const templateIdx =
-						(Math.floor(index / 2) + relationIdx) % REVISION_SKELETONS[split].A.length
+					const templateIdx = seq.pair % REVISION_SKELETONS[split].A.length
 					const skeletonId = `${split}:${templateIdx}`
-					const targetPolarity: 'met' | 'unmet' = index % 2 === 0 ? 'met' : 'unmet'
+					const thueMorseBit =
+						((index & 1) +
+							((index >> 1) & 1) +
+							((index >> 2) & 1) +
+							((index >> 3) & 1) +
+							((index >> 4) & 1)) %
+						2
+					const targetPolarity: 'met' | 'unmet' = thueMorseBit === 0 ? 'met' : 'unmet'
 					const isDiscreteFlip =
-						(relation === 'revised' || relation === 'contested') && Math.floor(index / 2) % 4 === 1
+						(relation === 'revised' || relation === 'contested') && Math.floor(index / 2) % 3 === 1
 					const subjectBase = buildBalancedRevisionSubject(domain, targetPolarity, random, false)
 					const fullValues: Record<string, number | string | boolean> = {}
 					for (const [k, v] of Object.entries(subjectBase)) {
 						if (isFiniteNumber(v) || isString(v) || isBoolean(v)) fullValues[k] = v
 					}
+					const numShift = seq.pair % meta.numericFields.length
+					const rotatedNumerics = [
+						...meta.numericFields.slice(numShift),
+						...meta.numericFields.slice(0, numShift),
+					]
+					const takeFirstCount =
+						rotatedNumerics.length >= 3 && seq.pair % 2 === 1 ? rotatedNumerics.length - 1 : 1
+					const firstHalfNums = rotatedNumerics.slice(0, takeFirstCount)
+					const secondHalfNums = rotatedNumerics.slice(takeFirstCount)
+					const firstHalfKeys =
+						meta.enumField !== undefined
+							? [
+									...firstHalfNums,
+									...(seq.pair % 2 === 0 ? [meta.enumField.field] : [meta.booleanField.field]),
+								]
+							: seq.pair % 2 === 0
+								? [...firstHalfNums]
+								: [...firstHalfNums, meta.booleanField.field]
+					const remainingKeys =
+						meta.enumField !== undefined
+							? [
+									...secondHalfNums,
+									...(seq.pair % 2 === 0 ? [meta.booleanField.field] : [meta.enumField.field]),
+								]
+							: seq.pair % 2 === 0
+								? [...secondHalfNums, meta.booleanField.field]
+								: [...secondHalfNums]
 					const subsetAValues: Record<string, number | string | boolean> = {}
 					for (const key of firstHalfKeys) {
 						const val = fullValues[key]
@@ -837,7 +971,11 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 						const val = fullValues[key]
 						if (val !== undefined) subsetBValues[key] = val
 					}
-					const docBFirstNumeric = meta.numericFields[1] ?? primaryNumeric
+					const rotatedCheckField =
+						meta.numericFields[(seq.pair + relationIdx) % meta.numericFields.length] ??
+						primaryNumeric
+					const docBSubsetCheckField =
+						secondHalfNums[seq.pair % secondHalfNums.length] ?? secondHalfNums[0] ?? primaryNumeric
 					if (relation === 'corroborated') {
 						const isDecoy = index % 2 === 1
 						const docBRef = isDecoy ? refA : unlinkedSafe
@@ -852,7 +990,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 							values: fullValues,
 							variant: seq.pair,
 						})
-						const primaryVal = Number(fullValues[primaryNumeric])
+						const rotatedCheckVal = Number(fullValues[rotatedCheckField])
 						const docB = buildRevisionDocumentFromFields({
 							id: `${pairId}-b`,
 							domain,
@@ -862,8 +1000,8 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 							serial: serialB,
 							reference: docBRef,
 							values: fullValues,
-							field: primaryNumeric,
-							check: primaryVal,
+							field: rotatedCheckField,
+							check: rotatedCheckVal,
 							variant: seq.pair,
 						})
 						const verdict = evaluateRevisionConclusion(domain, subjectBase, reason, definitions)
@@ -893,6 +1031,17 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 									serial: serialB,
 									reference: docBRef,
 									values: Object.freeze(fullValues),
+								}),
+								observations: Object.freeze({
+									first: buildRevisionDocumentObservation(domain, serialA, refA, fullValues),
+									second: buildRevisionDocumentObservation(
+										domain,
+										serialB,
+										docBRef,
+										fullValues,
+										rotatedCheckField,
+										rotatedCheckVal,
+									),
 								}),
 							}),
 						)
@@ -926,7 +1075,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 							values: subsetAValues,
 							variant: seq.pair,
 						})
-						const checkVal = Number(subsetBValues[docBFirstNumeric])
+						const checkVal = Number(subsetBValues[docBSubsetCheckField])
 						const docB = buildRevisionDocumentFromFields({
 							id: `${pairId}-b`,
 							domain,
@@ -936,7 +1085,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 							serial: serialB,
 							reference: unlinkedSafe,
 							values: subsetBValues,
-							field: docBFirstNumeric,
+							field: docBSubsetCheckField,
 							check: checkVal,
 							variant: seq.pair,
 						})
@@ -966,6 +1115,17 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 									serial: serialB,
 									reference: unlinkedSafe,
 									values: Object.freeze(subsetBValues),
+								}),
+								observations: Object.freeze({
+									first: buildRevisionDocumentObservation(domain, serialA, refA, subsetAValues),
+									second: buildRevisionDocumentObservation(
+										domain,
+										serialB,
+										unlinkedSafe,
+										subsetBValues,
+										docBSubsetCheckField,
+										checkVal,
+									),
 								}),
 							}),
 						)
@@ -997,7 +1157,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 						const revisedVal = shiftRevisionNumericSlot(domain, targetPolarity, random)
 						const otherPrimary = shiftRevisionNumericSlot(domain, initialPolarity, random)
 						const firstValues: Record<string, number | string | boolean> = isDiscreteFlip
-							? meta.enumField !== undefined && Math.floor(index / 8) % 2 === 1
+							? meta.enumField !== undefined && Math.floor(index / 6) % 2 === 1
 								? {
 										...validBaseValues,
 										[meta.enumField.field]:
@@ -1008,7 +1168,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 								: { ...validBaseValues, [meta.booleanField.field]: targetPolarity !== 'met' }
 							: { ...validBaseValues, [primaryNumeric]: otherPrimary }
 						const secondValues: Record<string, number | string | boolean> = isDiscreteFlip
-							? meta.enumField !== undefined && Math.floor(index / 8) % 2 === 1
+							? meta.enumField !== undefined && Math.floor(index / 6) % 2 === 1
 								? {
 										...validBaseValues,
 										[meta.enumField.field]:
@@ -1038,6 +1198,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 							values: firstValues,
 							variant: seq.pair,
 						})
+						const rotatedRevCheck = Number(secondValues[rotatedCheckField])
 						const docB = buildRevisionDocumentFromFields({
 							id: `${pairId}-b`,
 							domain,
@@ -1047,8 +1208,8 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 							serial: serialB,
 							reference: docBRef,
 							values: secondValues,
-							field: primaryNumeric,
-							check: Number(secondValues[primaryNumeric]),
+							field: rotatedCheckField,
+							check: rotatedRevCheck,
 							variant: seq.pair,
 						})
 						const verdict: RevisionVerdict =
@@ -1081,6 +1242,17 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 									serial: serialB,
 									reference: docBRef,
 									values: Object.freeze(secondValues),
+								}),
+								observations: Object.freeze({
+									first: buildRevisionDocumentObservation(domain, serialA, refA, firstValues),
+									second: buildRevisionDocumentObservation(
+										domain,
+										serialB,
+										docBRef,
+										secondValues,
+										rotatedCheckField,
+										rotatedRevCheck,
+									),
 								}),
 							}),
 						)
@@ -1115,7 +1287,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 						const partialVariant = index % 3 === 0
 						const docAValues = partialVariant ? subsetAValues : fullValues
 						const docBValues = partialVariant ? subsetBValues : fullValues
-						const targetCheckField = partialVariant ? docBFirstNumeric : primaryNumeric
+						const targetCheckField = partialVariant ? docBSubsetCheckField : rotatedCheckField
 						const baseNum = Number(docBValues[targetCheckField])
 						const isDecimalSlot =
 							targetCheckField === 'draft' ||
@@ -1169,6 +1341,17 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 									reference: refA,
 									values: Object.freeze(docAValues),
 								}),
+								observations: Object.freeze({
+									first: buildRevisionDocumentObservation(domain, serialA, refA, docAValues),
+									second: buildRevisionDocumentObservation(
+										domain,
+										serialB,
+										unlinkedSafe,
+										docBValues,
+										targetCheckField,
+										conflictingNum,
+									),
+								}),
 							}),
 						)
 						singleRowsBySplit
@@ -1203,8 +1386,8 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 			const provenance: RowProvenance = Object.freeze({
 				source: `orkestrel-revision-anchor-${domain}`,
 				licence: 'MIT',
-				generator: 'orkestrel-revision-v4-interpret',
-				date: '2026-12-09',
+				generator: 'orkestrel-revision-v5-interpret',
+				date: '2026-12-10',
 				digest: computeStudyTextSHA256(text),
 			})
 			checkRowProvenance(provenance)
@@ -1228,17 +1411,20 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 	const devTexts = devPairs.flatMap((pair) => [pair.first.text, pair.second.text])
 	const seenTexts = seenPairs.flatMap((pair) => [pair.first.text, pair.second.text])
 	const unseenTexts = unseenPairs.flatMap((pair) => [pair.first.text, pair.second.text])
+	const narrowTexts = narrowPairs.flatMap((pair) => [pair.first.text, pair.second.text])
 	const docRows = [
 		...trainPairs.flatMap((pair) => [pair.first, pair.second]),
 		...devPairs.flatMap((pair) => [pair.first, pair.second]),
 		...seenPairs.flatMap((pair) => [pair.first, pair.second]),
 		...unseenPairs.flatMap((pair) => [pair.first, pair.second]),
+		...narrowPairs.flatMap((pair) => [pair.first, pair.second]),
 	]
 	const provenanceTotal = docRows.length + anchors.length
 	const singleTrain = balanceRevisionShortcutRows(singleRowsBySplit.get('train') ?? [])
 	const singleDev = balanceRevisionShortcutRows(singleRowsBySplit.get('dev') ?? [])
 	const singleSeen = balanceRevisionShortcutRows(singleRowsBySplit.get('seen') ?? [])
 	const singleUnseen = balanceRevisionShortcutRows(singleRowsBySplit.get('unseen') ?? [])
+	const singleNarrow = balanceRevisionShortcutRows(singleRowsBySplit.get('narrow') ?? [])
 	const admission = admitCorpus({
 		rows: [],
 		texts: trainTexts,
@@ -1246,12 +1432,29 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 			{ name: 'dev', texts: devTexts, examples: singleDev },
 			{ name: 'seen', texts: seenTexts, examples: singleSeen },
 			{ name: 'unseen', texts: unseenTexts, examples: singleUnseen },
+			{ name: 'narrow', texts: narrowTexts, examples: singleNarrow },
 		],
 		examples: singleTrain,
 		windows: [8, 13],
 		shortcut: { ceiling: REVISION_SHORTCUT_CEILING },
 	})
-	if (!admission.clean) {
+	const partitionAdmission = admitCorpus({
+		rows: [],
+		texts: [...seenTexts, ...unseenTexts],
+		splits: [{ name: 'narrow', texts: narrowTexts }],
+		windows: [8, 13],
+	})
+	const devAdmission = admitCorpus({
+		rows: [],
+		texts: devTexts,
+		splits: [
+			{ name: 'seen', texts: seenTexts },
+			{ name: 'unseen', texts: unseenTexts },
+			{ name: 'narrow', texts: narrowTexts },
+		],
+		windows: [8, 13],
+	})
+	if (!admission.clean || !partitionAdmission.clean || !devAdmission.clean) {
 		throw new InferError(
 			'Revision corpus admission detected cross-split leakage or single shortcut breach.',
 			{
@@ -1264,7 +1467,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 		admission.shortcut ??
 		computeShortcutAudit(
 			singleTrain,
-			{ dev: singleDev, seen: singleSeen, unseen: singleUnseen },
+			{ dev: singleDev, seen: singleSeen, unseen: singleUnseen, narrow: singleNarrow },
 			shortcutOpts,
 		)
 	const pairAudit = computeShortcutAudit(
@@ -1273,6 +1476,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 			dev: balanceRevisionShortcutRows(pairRowsBySplit.get('dev') ?? []),
 			seen: balanceRevisionShortcutRows(pairRowsBySplit.get('seen') ?? []),
 			unseen: balanceRevisionShortcutRows(pairRowsBySplit.get('unseen') ?? []),
+			narrow: balanceRevisionShortcutRows(pairRowsBySplit.get('narrow') ?? []),
 		},
 		shortcutOpts,
 	)
@@ -1282,6 +1486,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 			dev: balanceRevisionShortcutRows(reverseRowsBySplit.get('dev') ?? []),
 			seen: balanceRevisionShortcutRows(reverseRowsBySplit.get('seen') ?? []),
 			unseen: balanceRevisionShortcutRows(reverseRowsBySplit.get('unseen') ?? []),
+			narrow: balanceRevisionShortcutRows(reverseRowsBySplit.get('narrow') ?? []),
 		},
 		shortcutOpts,
 	)
@@ -1291,6 +1496,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 			dev: balanceRevisionShortcutRows(contrastRowsBySplit.get('dev') ?? []),
 			seen: balanceRevisionShortcutRows(contrastRowsBySplit.get('seen') ?? []),
 			unseen: balanceRevisionShortcutRows(contrastRowsBySplit.get('unseen') ?? []),
+			narrow: balanceRevisionShortcutRows(contrastRowsBySplit.get('narrow') ?? []),
 		},
 		shortcutOpts,
 	)
@@ -1300,6 +1506,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 			dev: balanceRevisionShortcutRows(polarityRowsBySplit.get('dev') ?? []),
 			seen: balanceRevisionShortcutRows(polarityRowsBySplit.get('seen') ?? []),
 			unseen: balanceRevisionShortcutRows(polarityRowsBySplit.get('unseen') ?? []),
+			narrow: balanceRevisionShortcutRows(polarityRowsBySplit.get('narrow') ?? []),
 		},
 		shortcutOpts,
 	)
@@ -1321,10 +1528,30 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 		exact: 0,
 		windows: { '8': 0, '13': 0 },
 	}
-	const markerHits = [...trainTexts, ...devTexts, ...seenTexts, ...unseenTexts].reduce(
-		(sum, text) => sum + findStudyHostedMarkers(text).length,
-		0,
-	)
+	const narrowOverlap = admission.overlaps.find((entry) => entry.split === 'narrow') ?? {
+		exact: 0,
+		windows: { '8': 0, '13': 0 },
+	}
+	const partitionOverlap = partitionAdmission.overlaps.find(
+		(entry) => entry.split === 'narrow',
+	) ?? {
+		exact: 0,
+		windows: { '8': 0, '13': 0 },
+	}
+	const markerHits = [
+		...trainTexts,
+		...devTexts,
+		...seenTexts,
+		...unseenTexts,
+		...narrowTexts,
+	].reduce((sum, text) => sum + findStudyHostedMarkers(text).length, 0)
+	const digests: Readonly<Record<RevisionSplit, Digest>> = Object.freeze({
+		train: computeStudyTextSHA256(JSON.stringify(trainPairs)),
+		dev: computeStudyTextSHA256(JSON.stringify(devPairs)),
+		seen: computeStudyTextSHA256(JSON.stringify(seenPairs)),
+		unseen: computeStudyTextSHA256(JSON.stringify(unseenPairs)),
+		narrow: computeStudyTextSHA256(JSON.stringify(narrowPairs)),
+	})
 	const audit: RevisionAudit = Object.freeze({
 		single: singleAudit,
 		pair: pairAudit,
@@ -1335,6 +1562,9 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 		dev: buildRevisionOverlapSummary(devOverlap),
 		seen: buildRevisionOverlapSummary(seenOverlap),
 		unseen: buildRevisionOverlapSummary(unseenOverlap),
+		narrow: buildRevisionOverlapSummary(narrowOverlap),
+		partition: buildRevisionOverlapSummary(partitionOverlap),
+		digests,
 		provenance: Object.freeze({ passed: provenanceTotal, total: provenanceTotal }),
 		markers: markerHits,
 	})
@@ -1346,6 +1576,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 		dev: Object.freeze(devPairs),
 		seen: Object.freeze(seenPairs),
 		unseen: Object.freeze(unseenPairs),
+		narrow: Object.freeze(narrowPairs),
 		anchors: Object.freeze(anchors),
 		gold: Object.freeze(goldList),
 	})

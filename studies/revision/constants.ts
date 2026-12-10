@@ -1,8 +1,8 @@
 import type { ExtractionDomain } from '../extraction/index.ts'
 import type { RevisionArm, RevisionQuota, RevisionRole, RevisionSplit } from './types.ts'
 
-/** Identifies the fourth study iteration (`v4`) for closed-loop belief revision. */
-export const REVISION_STUDY_VERSION = 4
+/** Identifies the fifth study iteration (`v5`) for Horizon 3 closed-loop belief revision. */
+export const REVISION_STUDY_VERSION = 5
 
 /** Fixes deterministic PRNG seed used for skeleton selection and split generation. */
 export const REVISION_STUDY_SEED = 202612094
@@ -41,6 +41,27 @@ export const REVISION_SHORTCUT_CEILING = 0.65
 /** Fixes McNemar exact two-sided significance threshold. */
 export const REVISION_SIGNIFICANCE_ALPHA = 0.05
 
+/** Fixes unsafe-commit vs missed-decision cost ratio used for Pareto routing calibration. */
+export const REVISION_UNSAFE_COST_WEIGHT = 6
+
+/** Fixes maximum dev mean extraction latency ratio relative to `dualThink` allowed during calibration. */
+export const REVISION_DEV_LATENCY_CEILING = 0.8
+
+/** Fixes maximum sealed mean extraction latency ratio relative to `dualThink` for default promotion. */
+export const REVISION_DEFAULT_LATENCY_CEILING = 0.85
+
+/** Fixes minimum sealed accuracy delta (`dualEscalation - dualThink`) for default promotion. */
+export const REVISION_DEFAULT_ACCURACY_FLOOR = -0.02
+
+/** Fixes maximum sealed unsafe-rate delta (`dualEscalation - dualThink`) for default promotion. */
+export const REVISION_DEFAULT_UNSAFE_DELTA_CEILING = 0.025
+
+/** Fixes maximum sealed absolute unsafe-commit rate on abstain-gold pairs for default promotion. */
+export const REVISION_DEFAULT_UNSAFE_RATE_CEILING = 0.02
+
+/** Fixes deterministic Monte Carlo draw count for cluster-level permutation tests. */
+export const REVISION_PERMUTATION_DRAWS = 10_000
+
 /** Lists the five mutually exclusive multi-document pair relations. */
 export const REVISION_RELATIONS = Object.freeze([
 	'corroborated',
@@ -50,22 +71,38 @@ export const REVISION_RELATIONS = Object.freeze([
 	'ambiguous',
 ] as const)
 
-/** Lists pair splits (`train`, `dev`, `seen`, `unseen`). */
-export const REVISION_SPLITS = Object.freeze(['train', 'dev', 'seen', 'unseen'] as const)
+/** Lists pair splits (`train`, `dev`, `seen`, `unseen`, `narrow`). */
+export const REVISION_SPLITS = Object.freeze(['train', 'dev', 'seen', 'unseen', 'narrow'] as const)
+
+/** Lists active Horizon 3 dual-adapter arms carried forward in `v5`. */
+export const REVISION_ACTIVE_ARMS = Object.freeze([
+	'dualDirect',
+	'dualThink',
+	'dualEscalation',
+] as const)
+
+/** Lists clause-level Gate 3B grounding rejection reasons. */
+export const REVISION_CLAUSE_REASONS = Object.freeze(['conflict', 'omitted'] as const)
+
+/** Lists deterministic triggers for per-document `dualEscalation` routing. */
+export const REVISION_ESCALATION_TRIGGERS = Object.freeze([
+	'grounding',
+	'clause',
+	'margin',
+] as const)
+
+/** Lists paired metrics evaluated by the cluster-level sign-flip permutation test. */
+export const REVISION_PERMUTATION_METRICS = Object.freeze([
+	'accuracy',
+	'unsafe',
+	'latency',
+] as const)
 
 /** Lists closed-loop domain verdict literals. */
 export const REVISION_VERDICTS = Object.freeze(['met', 'unmet', 'abstain'] as const)
 
 /** Lists deterministic extractor-to-memory store operations. */
 export const REVISION_OPERATIONS = Object.freeze(['add', 'supersede', 'skip'] as const)
-
-/** Lists stored claim lifecycle statuses aligned with `@orkestrel/memory@0.0.3`. */
-export const REVISION_STATUSES = Object.freeze([
-	'held',
-	'superseded',
-	'retracted',
-	'contested',
-] as const)
 
 /** Lists offline error classes for `D-MECH-20` threshold tracking (`>= 1%`). */
 export const REVISION_FAULTS = Object.freeze([
@@ -96,7 +133,7 @@ export const REVISION_ARMS = Object.freeze([
 	'referenceThink',
 ] as const)
 
-/** Declares per-domain pair counts matching the reconciled 420-pair sealed evaluation design. */
+/** Declares per-split per-domain pair counts for `train`, `dev`, `M4` (`seen`/`unseen`, 40 clusters), and `#15` (`narrow`, 40 clusters). */
 export const REVISION_QUOTAS: Readonly<Record<RevisionSplit, RevisionQuota>> = Object.freeze({
 	train: Object.freeze({
 		corroborated: 10,
@@ -106,41 +143,45 @@ export const REVISION_QUOTAS: Readonly<Record<RevisionSplit, RevisionQuota>> = O
 		ambiguous: 14,
 	}),
 	dev: Object.freeze({
-		corroborated: 4,
-		extended: 4,
-		revised: 4,
-		contested: 6,
+		corroborated: 5,
+		extended: 5,
+		revised: 6,
+		contested: 8,
 		ambiguous: 6,
 	}),
 	seen: Object.freeze({
 		corroborated: 12,
 		extended: 12,
-		revised: 18,
+		revised: 16,
 		contested: 24,
-		ambiguous: 18,
+		ambiguous: 16,
 	}),
 	unseen: Object.freeze({
 		corroborated: 12,
 		extended: 12,
-		revised: 18,
+		revised: 16,
 		contested: 24,
-		ambiguous: 18,
+		ambiguous: 16,
+	}),
+	narrow: Object.freeze({
+		corroborated: 6,
+		extended: 6,
+		revised: 8,
+		contested: 12,
+		ambiguous: 8,
 	}),
 })
 
 /** Fixes single-document `interpret` anchor count per seen domain inside training splits. */
 export const REVISION_ANCHORS_PER_DOMAIN = 12
 
-/** Lists pre-registered Holm-corrected pairwise McNemar comparisons (`v4.1` 6-comparison family). */
+/** Lists pre-registered Holm-corrected pairwise McNemar comparisons across active `v5` dual arms. */
 export const REVISION_COMPARISONS: ReadonlyArray<
 	readonly [candidate: RevisionArm, baseline: RevisionArm]
 > = Object.freeze([
-	['thinkAdapter', 'directAdapter'],
-	['dualDirect', 'directAdapter'],
-	['dualThink', 'thinkAdapter'],
-	['thinkAdapter', 'latestWins'],
-	['thinkAdapter', 'shuffledThink'],
+	['dualThink', 'dualDirect'],
 	['dualEscalation', 'dualThink'],
+	['dualEscalation', 'dualDirect'],
 ])
 
 /** Holds compact JSON schema hints printed inside prompts for each revision domain. */
@@ -158,7 +199,7 @@ export const REVISION_SCHEMA_HINTS: Readonly<Record<ExtractionDomain, string>> =
 
 /**
  * Holds split-disjoint symmetric sentence skeletons (`0` calendar dates, `0` revision cues,
- * identical numeral slots `{S}`, `{R}`, and clause bodies `{BODY}`) per split and role.
+ * `8` clusters per eval split for `40` `M4` clusters + `40` `narrow` clusters) per split and role.
  */
 export const REVISION_SKELETONS: Readonly<
 	Record<RevisionSplit, Readonly<Record<RevisionRole, readonly string[]>>>
@@ -168,11 +209,13 @@ export const REVISION_SKELETONS: Readonly<
 			'Record {S} (prior ref {R}) logs section alpha as follows: {BODY}.',
 			'Station entry {S} with baseline tag {R} reports primary reading: {BODY}.',
 			'Docket sheet {S} indexing code {R} states deck parameters: {BODY}.',
+			'Logbook folio {S} citing mark {R} sets opening values: {BODY}.',
 		]),
 		B: Object.freeze([
 			'Record {S} (prior ref {R}) logs section beta as follows: {BODY}.',
 			'Station entry {S} with link tag {R} reports secondary reading: {BODY}.',
 			'Docket sheet {S} referencing code {R} states addendum parameters: {BODY}.',
+			'Logbook folio {S} citing mark {R} sets second values: {BODY}.',
 		]),
 	}),
 	dev: Object.freeze({
@@ -180,11 +223,13 @@ export const REVISION_SKELETONS: Readonly<
 			'Harbor ledger {S} citing pointer {R} notes initial figures: {BODY}.',
 			'Inspect desk {S} beside index {R} sets opening specification: {BODY}.',
 			'Audit voucher {S} pinning clue {R} enters provisional data: {BODY}.',
+			'Bench card {S} aligned to token {R} captures initial items: {BODY}.',
 		]),
 		B: Object.freeze([
 			'Harbor ledger {S} citing pointer {R} notes follow-on figures: {BODY}.',
 			'Inspect desk {S} beside index {R} sets companion specification: {BODY}.',
 			'Audit voucher {S} pinning clue {R} enters supplemental data: {BODY}.',
+			'Bench card {S} aligned to token {R} captures counterpart items: {BODY}.',
 		]),
 	}),
 	seen: Object.freeze({
@@ -192,11 +237,21 @@ export const REVISION_SKELETONS: Readonly<
 			'Manifest {S} marked marker {R} transmits initial dossier: {BODY}.',
 			'Roster slip {S} tracking key {R} establishes opening record: {BODY}.',
 			'Survey sheet {S} bearing handle {R} details initial scope: {BODY}.',
+			'Tally memorandum {S} under label {R} registers first facts: {BODY}.',
+			'Clerk abstract {S} linking serial {R} records opening state: {BODY}.',
+			'Check register {S} carrying stamp {R} provides base metrics: {BODY}.',
+			'Filing abstract {S} bound to stub {R} presents primary details: {BODY}.',
+			'Notice extract {S} holding label {R} affirms starting metrics: {BODY}.',
 		]),
 		B: Object.freeze([
 			'Manifest {S} marked marker {R} transmits counterpart dossier: {BODY}.',
 			'Roster slip {S} tracking key {R} establishes counterpart record: {BODY}.',
 			'Survey sheet {S} bearing handle {R} details counterpart scope: {BODY}.',
+			'Tally memorandum {S} under label {R} registers parallel facts: {BODY}.',
+			'Clerk abstract {S} linking serial {R} records companion state: {BODY}.',
+			'Check register {S} carrying stamp {R} provides paired metrics: {BODY}.',
+			'Filing abstract {S} bound to stub {R} presents secondary details: {BODY}.',
+			'Notice extract {S} holding label {R} affirms adjacent metrics: {BODY}.',
 		]),
 	}),
 	unseen: Object.freeze({
@@ -204,11 +259,115 @@ export const REVISION_SKELETONS: Readonly<
 			'Dispatch brief {S} holding tracer {R} outlines opening packet: {BODY}.',
 			'Clearance form {S} carrying badge {R} captures opening terms: {BODY}.',
 			'Transit ticket {S} archiving trace {R} posts advance summary: {BODY}.',
+			'Consignment note {S} paired to token {R} specifies base items: {BODY}.',
+			'Inspection writ {S} tied to pointer {R} lists opening checks: {BODY}.',
+			'Permit synopsis {S} binding badge {R} quotes initial findings: {BODY}.',
+			'Customs docket {S} matching trace {R} prints opening values: {BODY}.',
+			'Compliance memo {S} quoting handle {R} delivers base summary: {BODY}.',
 		]),
 		B: Object.freeze([
 			'Dispatch brief {S} holding tracer {R} outlines paired packet: {BODY}.',
 			'Clearance form {S} carrying badge {R} captures paired terms: {BODY}.',
 			'Transit ticket {S} archiving trace {R} posts matched summary: {BODY}.',
+			'Consignment note {S} paired to token {R} specifies second items: {BODY}.',
+			'Inspection writ {S} tied to pointer {R} lists counterpart checks: {BODY}.',
+			'Permit synopsis {S} binding badge {R} quotes paired findings: {BODY}.',
+			'Customs docket {S} matching trace {R} prints paired values: {BODY}.',
+			'Compliance memo {S} quoting handle {R} delivers follow-up summary: {BODY}.',
 		]),
 	}),
+	narrow: Object.freeze({
+		A: Object.freeze([
+			'Protocol summary {S} referencing folio {R} stores initial figures: {BODY}.',
+			'Verification slip {S} naming emblem {R} compiles opening numbers: {BODY}.',
+			'Field bulletin {S} citing ticket {R} states starting measures: {BODY}.',
+			'Assessment sheet {S} bearing cipher {R} declares opening clause: {BODY}.',
+			'Archive transcript {S} tied to seal {R} sets base telemetry: {BODY}.',
+			'Review statement {S} holding tab {R} collects initial readings: {BODY}.',
+			'Control packet {S} paired with sigil {R} documents opening facts: {BODY}.',
+			'Auditor note {S} indexing badge {R} supplies opening attributes: {BODY}.',
+		]),
+		B: Object.freeze([
+			'Protocol summary {S} referencing folio {R} stores paired figures: {BODY}.',
+			'Verification slip {S} naming emblem {R} compiles companion numbers: {BODY}.',
+			'Field bulletin {S} citing ticket {R} states counterpart measures: {BODY}.',
+			'Assessment sheet {S} bearing cipher {R} declares companion clause: {BODY}.',
+			'Archive transcript {S} tied to seal {R} sets adjacent telemetry: {BODY}.',
+			'Review statement {S} holding tab {R} collects paired readings: {BODY}.',
+			'Control packet {S} paired with sigil {R} documents second facts: {BODY}.',
+			'Auditor note {S} indexing badge {R} supplies paired attributes: {BODY}.',
+		]),
+	}),
+})
+
+/** Lists validated unit tokens passed to `@orkestrel/interpret` `scanNumbers` per domain in Gate 3B. */
+export const REVISION_DOMAIN_UNITS: Readonly<Record<ExtractionDomain, readonly string[]>> =
+	Object.freeze({
+		berth: Object.freeze(['m', 'mtr', 'meter', 'meters']),
+		loan: Object.freeze(['pts', 'point', 'points', 'pct', 'percent', 'yr', 'yrs', 'year', 'years']),
+		lease: Object.freeze(['usd', 'dollar', 'dollars', 'mo', 'mos', 'month', 'months']),
+		shipment: Object.freeze(['c', 'celsius', 'kg', 'kilogram', 'kilograms']),
+		permit: Object.freeze([
+			'sqm',
+			'meter',
+			'meters',
+			'db',
+			'decibel',
+			'decibels',
+			'hr',
+			'hrs',
+			'hour',
+			'hours',
+		]),
+	})
+
+/** Maps domain numeric fields to distinctive unit tokens recognized directly in text or `ReadNumber.unit`. */
+export const REVISION_FIELD_UNITS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+	draft: Object.freeze(['m', 'mtr', 'meter', 'meters']),
+	length: Object.freeze(['m', 'mtr', 'meter', 'meters']),
+	score: Object.freeze(['pts', 'point', 'points']),
+	ratio: Object.freeze(['pct', 'percent', 'ratio']),
+	years: Object.freeze(['yr', 'yrs', 'year', 'years', 'duration']),
+	income: Object.freeze(['usd', 'dollar', 'dollars', 'currency']),
+	deposit: Object.freeze(['usd', 'dollar', 'dollars', 'currency']),
+	term: Object.freeze(['mo', 'mos', 'month', 'months', 'duration']),
+	temperature: Object.freeze(['celsius', 'temperature']),
+	weight: Object.freeze(['kg', 'kilogram', 'kilograms', 'mass']),
+	area: Object.freeze(['sqm', 'square', 'meter', 'meters']),
+	noise: Object.freeze(['db', 'decibel', 'decibels']),
+	hours: Object.freeze(['hr', 'hrs', 'hour', 'hours', 'duration']),
+})
+
+/** Maps domain numeric fields to lexical keywords used for clause-scoped silent-drop detection in Gate 3B. */
+export const REVISION_FIELD_TOKENS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+	draft: Object.freeze(['draft', 'depth', 'waterline', 'keel', 'immersion', 'plimsoll']),
+	length: Object.freeze(['length', 'span', 'beam', 'loa', 'overall']),
+	score: Object.freeze(['score', 'rating', 'credit', 'fico', 'tier']),
+	ratio: Object.freeze([
+		'ratio',
+		'dti',
+		'debt',
+		'leverage',
+		'obligation',
+		'burden',
+		'repayment',
+		'proportion',
+	]),
+	years: Object.freeze(['years', 'year', 'yrs', 'tenure', 'history', 'operating', 'trading']),
+	income: Object.freeze(['income', 'revenue', 'salary', 'pay', 'earnings', 'inflow']),
+	deposit: Object.freeze(['deposit', 'escrow', 'retainer', 'reserve', 'bond']),
+	term: Object.freeze(['term', 'schedule', 'window', 'period', 'occupancy', 'tenancy']),
+	temperature: Object.freeze([
+		'temperature',
+		'thermal',
+		'probe',
+		'temp',
+		'chilled',
+		'cold',
+		'celsius',
+	]),
+	weight: Object.freeze(['weight', 'mass', 'crate', 'tonnage', 'payload', 'kilograms']),
+	area: Object.freeze(['area', 'footprint', 'worksite', 'floor', 'parcel', 'acreage']),
+	noise: Object.freeze(['noise', 'acoustic', 'ceiling', 'sound', 'decibel', 'decibels', 'volume']),
+	hours: Object.freeze(['hours', 'hour', 'hrs', 'shift', 'workday', 'operating']),
 })

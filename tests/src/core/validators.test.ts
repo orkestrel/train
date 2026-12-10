@@ -991,6 +991,7 @@ describe('Horizon 1 corpus, shortcut, think-trace, and grounding validators', ()
 				fields: ['draft'],
 				flag: 'skip',
 				tolerance: 0,
+				counted: true,
 			}),
 		).toBe(true)
 
@@ -1004,6 +1005,7 @@ describe('Horizon 1 corpus, shortcut, think-trace, and grounding validators', ()
 			{ candidate: {}, source: [1], fields: ['a'], flag: undefined },
 			{ candidate: {}, source: [1], fields: ['a'], tolerance: -1 },
 			{ candidate: {}, source: [1], fields: ['a'], tolerance: Number.POSITIVE_INFINITY },
+			{ candidate: {}, source: [1], fields: ['a'], counted: 'true' },
 			{ candidate: {}, source: [1], fields: ['a'], extra: 1 },
 		]) {
 			expect(isGroundedRecordInput(candidate)).toBe(false)

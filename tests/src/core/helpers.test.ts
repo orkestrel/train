@@ -9026,6 +9026,59 @@ describe('Horizon 1 corpus, shortcut, think-trace, and grounding helpers', () =>
 				flag: '   ',
 			}),
 		).toThrow(/flag/)
+
+		expect(
+			scanGroundedRecord({
+				candidate: { abstain: false, area: 52, noise: 52 },
+				source: [52, 52],
+				fields: ['area', 'noise'],
+				counted: true,
+			}),
+		).toStrictEqual({ valid: true, abstained: false, faults: [] })
+
+		expect(
+			scanGroundedRecord({
+				candidate: { abstain: false, area: 52, noise: 52 },
+				source: [52],
+				fields: ['area', 'noise'],
+				counted: true,
+			}),
+		).toStrictEqual({
+			valid: false,
+			abstained: false,
+			faults: [{ field: 'noise', reason: 'ungrounded', value: 52 }],
+		})
+
+		expect(
+			scanGroundedRecord({
+				candidate: { abstain: false, serial: 52, area: 52 },
+				source: [52],
+				fields: ['serial', 'area'],
+				counted: true,
+			}),
+		).toStrictEqual({
+			valid: false,
+			abstained: false,
+			faults: [{ field: 'area', reason: 'ungrounded', value: 52 }],
+		})
+
+		expect(
+			scanGroundedRecord({
+				candidate: { abstain: false, first: 10.0, second: 10.04 },
+				source: [10.0, 10.04],
+				fields: ['first', 'second'],
+				tolerance: 0.05,
+				counted: true,
+			}),
+		).toStrictEqual({ valid: true, abstained: false, faults: [] })
+
+		expect(
+			scanGroundedRecord({
+				candidate: { abstain: false, area: 52, noise: 52 },
+				source: [52],
+				fields: ['area', 'noise'],
+			}),
+		).toStrictEqual({ valid: true, abstained: false, faults: [] })
 	})
 
 	it('admits provenance, overlap, and optional shortcut gates in admitCorpus cleanly', () => {

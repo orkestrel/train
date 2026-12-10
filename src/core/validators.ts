@@ -1024,7 +1024,14 @@ export function isGroundedRecordReason(value: unknown): value is GroundedRecordR
 export function isGroundedRecordInput(value: unknown): value is GroundedRecordInput {
 	return holds(() => {
 		if (!isRecord(value)) return false
-		const allowed: readonly string[] = ['candidate', 'source', 'fields', 'flag', 'tolerance']
+		const allowed: readonly string[] = [
+			'candidate',
+			'source',
+			'fields',
+			'flag',
+			'tolerance',
+			'counted',
+		]
 		if (!Object.keys(value).every((key) => allowed.includes(key))) return false
 		if (
 			!Object.hasOwn(value, 'candidate') ||
@@ -1049,6 +1056,9 @@ export function isGroundedRecordInput(value: unknown): value is GroundedRecordIn
 			Object.hasOwn(value, 'tolerance') &&
 			(!isFiniteNumber(value['tolerance']) || value['tolerance'] < 0)
 		) {
+			return false
+		}
+		if (Object.hasOwn(value, 'counted') && !isBoolean(value['counted'])) {
 			return false
 		}
 		return true

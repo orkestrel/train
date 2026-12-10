@@ -3790,6 +3790,8 @@ export interface GroundedRecordInput {
 	readonly flag?: string
 	/** Holds numeric match tolerance (`>= 0`). Default: `GROUNDED_TOLERANCE`. */
 	readonly tolerance?: number
+	/** When `true`, enforces occurrence counts so each source literal grounds at most one field (multiset subbag). Default: `false`. */
+	readonly counted?: boolean
 }
 
 /**

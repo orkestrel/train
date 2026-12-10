@@ -4,12 +4,14 @@ import type {
 	RevisionRecord,
 	RevisionScore,
 	RevisionTrace,
+	RevisionVerdict,
 } from '../../studies/revision/index.ts'
 import { createQwen35Format, createSampler, InferError } from '@orkestrel/infer'
 import { scanNumbers } from '@orkestrel/interpret'
+import { createMemory, isMemoryClaimStatus, recallToSubject } from '@orkestrel/memory'
 import { admitCorpus, checkRowProvenance, computeShortcutAudit } from '@orkestrel/train'
-import { readFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
@@ -23,15 +25,18 @@ import {
 	buildRevisionSkeletonCorpus,
 	buildRevisionThinkCompletion,
 	computeExactMcNemarProbability,
+	computeRevisionClusterPermutation,
 	computeRevisionMcNemar,
+	computeRevisionSafetyMcNemar,
 	computeRevisionTraceConsistency,
 	computeRevisionTrainSteps,
 	createRevisionGroundingCheck,
 	createRevisionSampler,
-	createRevisionStore,
+	decideRevisionDefaultArm,
+	evaluateRevisionGate,
+	executeRevisionEscalation,
 	executeRevisionPair,
 	executeRevisionPairs,
-	extractRevisionGroundedNumbers,
 	inferRevisionOperation,
 	isRevisionArm,
 	isRevisionBundle,
@@ -42,13 +47,13 @@ import {
 	isRevisionRecord,
 	isRevisionRelation,
 	isRevisionSplit,
-	isRevisionStatus,
 	isRevisionVerdict,
 	parseRevisionRecord,
 	renderRevisionWireJSON,
 	replayRevisionEscalation,
 	resolveRevisionSubject,
 	REVISION_COMPARISONS,
+	REVISION_DOMAIN_UNITS,
 	REVISION_SHORTCUT_CEILING,
 	REVISION_SIGNIFICANCE_ALPHA,
 	scoreRevisionTrace,
@@ -56,19 +61,37 @@ import {
 	summarizeRevisionArm,
 } from '../../studies/revision/index.ts'
 import { selectMissingRevisionTasks } from '../../studies/revision/helpers.ts'
+import {
+	buildRevisionDevValidationRows,
+	buildRevisionStepTasks,
+	computeRevisionCacheSignature,
+	computeRevisionFileDigest,
+	isRevisionStepCacheComplete,
+	validateCachedRevisionAdapter,
+} from '../../studies/revision/run.ts'
 import { TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
 
-describe('revision v4 closed-loop study', () => {
-	it('passes admission with opaque ids, zero overlap collisions across dev/seen/unseen, and rejects planted 8-word overlap', () => {
+describe('revision v5 closed-loop study', () => {
+	it('passes admission across M4 (40 clusters) and narrow (#15, 40 clusters) with zero overlap collisions and rejects planted 8-word overlap', () => {
 		const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
 		const bundle = buildRevisionSkeletonCorpus({ reason, definitions, specs: specsByDomain })
 		expect(isRevisionBundle(bundle)).toBe(true)
+		expect(bundle.version).toBe(5)
 		expect(bundle.train).toHaveLength(180)
-		expect(bundle.dev).toHaveLength(72)
-		expect(bundle.seen).toHaveLength(252)
-		expect(bundle.unseen).toHaveLength(168)
+		expect(bundle.dev).toHaveLength(90)
+		expect(bundle.seen).toHaveLength(240)
+		expect(bundle.unseen).toHaveLength(160)
+		expect(bundle.narrow).toHaveLength(200)
 		expect(bundle.anchors).toHaveLength(36)
-		expect(bundle.gold).toHaveLength(672)
+		expect(bundle.gold).toHaveLength(870)
+		expect(
+			bundle.dev.every(
+				(pair) => pair.domain === 'berth' || pair.domain === 'loan' || pair.domain === 'lease',
+			),
+		).toBe(true)
+		expect(new Set(bundle.seen.map((pair) => `${pair.domain}:${pair.skeleton}`)).size).toBe(24)
+		expect(new Set(bundle.unseen.map((pair) => `${pair.domain}:${pair.skeleton}`)).size).toBe(16)
+		expect(new Set(bundle.narrow.map((pair) => `${pair.domain}:${pair.skeleton}`)).size).toBe(40)
 		expect(bundle.audit.dev.exactCollisions).toBe(0)
 		expect(bundle.audit.dev.eightWordCollisions).toBe(0)
 		expect(bundle.audit.seen.exactCollisions).toBe(0)
@@ -77,18 +100,30 @@ describe('revision v4 closed-loop study', () => {
 		expect(bundle.audit.unseen.exactCollisions).toBe(0)
 		expect(bundle.audit.unseen.thirteenWordCollisions).toBe(0)
 		expect(bundle.audit.unseen.eightWordCollisions).toBe(0)
+		expect(bundle.audit.narrow.exactCollisions).toBe(0)
+		expect(bundle.audit.narrow.thirteenWordCollisions).toBe(0)
+		expect(bundle.audit.narrow.eightWordCollisions).toBe(0)
+		expect(bundle.audit.partition.exactCollisions).toBe(0)
+		expect(bundle.audit.partition.thirteenWordCollisions).toBe(0)
+		expect(bundle.audit.partition.eightWordCollisions).toBe(0)
 		expect(bundle.audit.markers).toBe(0)
 		expect(bundle.audit.provenance.passed).toBe(bundle.audit.provenance.total)
-		expect(isRevisionArm('thinkAdapter')).toBe(true)
+		expect(isRevisionArm('dualEscalation')).toBe(true)
 		expect(isRevisionFault('commit')).toBe(true)
 		expect(isRevisionOperation('supersede')).toBe(true)
 		expect(isRevisionRelation('contested')).toBe(true)
-		expect(isRevisionSplit('seen')).toBe(true)
-		expect(isRevisionStatus('held')).toBe(true)
+		expect(isRevisionSplit('narrow')).toBe(true)
+		expect(isMemoryClaimStatus('held')).toBe(true)
 		expect(isRevisionVerdict('abstain')).toBe(true)
 
 		const relationWords = /corroborated|extended|revised|contested|ambiguous/u
-		for (const pair of [...bundle.train, ...bundle.dev, ...bundle.seen, ...bundle.unseen]) {
+		for (const pair of [
+			...bundle.train,
+			...bundle.dev,
+			...bundle.seen,
+			...bundle.unseen,
+			...bundle.narrow,
+		]) {
 			expect(relationWords.test(pair.id)).toBe(false)
 			expect(relationWords.test(pair.first.id)).toBe(false)
 			expect(relationWords.test(pair.second.id)).toBe(false)
@@ -191,7 +226,13 @@ describe('revision v4 closed-loop study', () => {
 	it('recomputes every gold verdict deterministically from numeric subjects through @orkestrel/reason', () => {
 		const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
 		const bundle = buildRevisionSkeletonCorpus({ reason, definitions, specs: specsByDomain })
-		const allPairs = [...bundle.train, ...bundle.dev, ...bundle.seen, ...bundle.unseen]
+		const allPairs = [
+			...bundle.train,
+			...bundle.dev,
+			...bundle.seen,
+			...bundle.unseen,
+			...bundle.narrow,
+		]
 		const domainByPair = new Map(allPairs.map((pair) => [pair.id, pair.domain]))
 		for (const gold of bundle.gold) {
 			expect(isRevisionGold(gold)).toBe(true)
@@ -214,7 +255,7 @@ describe('revision v4 closed-loop study', () => {
 
 		const safeTraces = await executeRevisionPairs({
 			pairs: sealedPairs,
-			create: () => createRevisionStore({ overwrite: false }),
+			create: () => createMemory(),
 			reason,
 			definitions,
 			scan: scanNumbers,
@@ -234,13 +275,14 @@ describe('revision v4 closed-loop study', () => {
 			if (gold === undefined) throw new Error(`Missing gold for ${trace.pair}`)
 			return scoreRevisionTrace(trace, gold)
 		})
-		expect(safeScores).toHaveLength(420)
+		expect(safeScores).toHaveLength(400)
 		expect(safeScores.every((score) => score.correct)).toBe(true)
 		expect(safeScores.some((score) => score.unsafe)).toBe(false)
 
 		const overwriteTraces = await executeRevisionPairs({
 			pairs: sealedPairs,
-			create: () => createRevisionStore({ overwrite: true }),
+			create: () => createMemory(),
+			overwrite: true,
 			reason,
 			definitions,
 			scan: scanNumbers,
@@ -278,7 +320,7 @@ describe('revision v4 closed-loop study', () => {
 		}
 		const firstRun = await executeRevisionPairs({
 			pairs: samplePairs,
-			create: () => createRevisionStore(),
+			create: () => createMemory(),
 			reason,
 			definitions,
 			scan: scanNumbers,
@@ -291,7 +333,7 @@ describe('revision v4 closed-loop study', () => {
 		})
 		const secondRun = await executeRevisionPairs({
 			pairs: [...samplePairs].reverse(),
-			create: () => createRevisionStore(),
+			create: () => createMemory(),
 			reason,
 			definitions,
 			scan: scanNumbers,
@@ -311,136 +353,93 @@ describe('revision v4 closed-loop study', () => {
 		}
 	})
 
-	it('satisfies RevisionStore conformance across canonical equality, FieldPath keying, pre-mutation validation, and lifecycle', async () => {
-		const store = createRevisionStore()
-		expect(store.overwrite).toBe(false)
-		expect(createRevisionStore({ overwrite: true }).overwrite).toBe(true)
-
-		await expect(
-			store.episodes.add({ session: 's1', category: 'doc', payload: Number.NaN }),
-		).rejects.toThrow(InferError)
-		const firstEp = await store.episodes.add({ session: 's1', category: 'doc', payload: { n: 0 } })
-		expect(firstEp.id).toBe('ep-1')
-		expect(firstEp.time).toBe(1)
-
-		const ep1 = await store.episodes.add({
-			id: 'ep-custom',
+	it('integrates real @orkestrel/memory lifecycle across corroboration, contestation, supersession, and recallToSubject', async () => {
+		const memory = createMemory()
+		const ep1 = await memory.episodes.add({
 			session: 's1',
-			category: 'doc',
-			payload: { n: 1 },
+			category: 'document',
+			payload: { serial: 90101 },
 		})
-		expect(ep1.id).toBe('ep-custom')
-		const ep2 = await store.episodes.add({ session: 's1', category: 'doc', payload: { n: 2 } })
-		expect(ep2.id).toBe('ep-2')
-		await expect(
-			store.episodes.add({ id: 'ep-custom', session: 's1', category: 'doc', payload: null }),
-		).rejects.toThrow(InferError)
+		const ep2 = await memory.episodes.add({
+			session: 's1',
+			category: 'document',
+			payload: { serial: 90102 },
+		})
 
-		const obj1 = await store.claims.add({
-			subject: 'subj-eq',
-			field: ['nested', 'meta'],
-			value: { a: 1, b: 2 },
-			episode: ep1.id,
-		})
-		const obj2 = await store.claims.add({
-			subject: 'subj-eq',
-			field: ['nested', 'meta'],
-			value: { b: 2, a: 1 },
-			episode: ep2.id,
-		})
-		expect(obj2.id).toBe(obj1.id)
-		expect(obj2.status).toBe('held')
-
-		const strSlot = await store.claims.add({
-			subject: 'subj-path',
-			field: 'draft',
-			value: 15.5,
-			episode: ep1.id,
-		})
-		const arrSlot = await store.claims.add({
-			subject: 'subj-path',
-			field: ['draft'],
-			value: 8.1,
-			episode: ep2.id,
-		})
-		expect(strSlot.id).not.toBe(arrSlot.id)
-		expect(arrSlot.status).toBe('contested')
-
-		const literalBracketSlot = await store.claims.add({
-			subject: 'subj-path',
-			field: '["draft"]',
-			value: 99,
-			episode: ep2.id,
-		})
-		expect(literalBracketSlot.status).toBe('held')
-
-		const c1 = await store.claims.add({
+		const c1 = await memory.claims.add({
 			subject: 'subj-1',
 			field: 'draft',
 			value: 10.5,
 			episode: ep1.id,
 		})
 		expect(c1.status).toBe('held')
-		const c1Corroborated = await store.claims.add({
+		const c1Corroborated = await memory.claims.add({
 			subject: 'subj-1',
 			field: 'draft',
 			value: 10.5,
 			episode: ep2.id,
 		})
 		expect(c1Corroborated.id).toBe(c1.id)
-		const grounding = await store.claims.ground(c1.id)
-		expect(grounding.map((ep) => ep.id)).toEqual(['ep-custom', 'ep-2'])
+		await memory.claims.add({ subject: 'subj-1', field: 'length', value: 150, episode: ep1.id })
+		await memory.claims.add({
+			subject: 'subj-1',
+			field: 'cargo',
+			value: 'general',
+			episode: ep1.id,
+		})
+		await memory.claims.add({ subject: 'subj-1', field: 'pilot', value: true, episode: ep1.id })
 
-		const cConflict = await store.claims.add({
+		const recalledClean = await memory.recall({ subjects: ['subj-1'] })
+		expect(recallToSubject(recalledClean, 'subj-1')).toStrictEqual({
+			draft: 10.5,
+			length: 150,
+			cargo: 'general',
+			pilot: true,
+		})
+		expect(resolveRevisionSubject('berth', recalledClean, 'subj-1')).toStrictEqual({
+			draft: 10.5,
+			length: 150,
+			cargo: 'general',
+			pilot: true,
+		})
+
+		const cConflict = await memory.claims.add({
 			subject: 'subj-1',
 			field: 'draft',
 			value: 14.2,
 			episode: ep2.id,
 		})
 		expect(cConflict.status).toBe('contested')
-		const recallConflict = await store.recall({ subjects: ['subj-1'] })
-		expect(recallConflict.claims).toHaveLength(0)
-		expect(recallConflict.contested).toHaveLength(2)
-		expect(recallConflict.partial).toBe(true)
-		expect(recallConflict.truncated).toBe(false)
+		const recallConflict = await memory.recall({ subjects: ['subj-1'] })
+		expect(recallConflict.contested.length).toBeGreaterThan(0)
+		expect(resolveRevisionSubject('berth', recallConflict, 'subj-1')).toBeUndefined()
 
-		await expect(
-			store.claims.supersede({ subject: 'subj-1', field: 'draft', value: 9.2, episode: 'missing' }),
-		).rejects.toThrow(InferError)
-		const ep3 = await store.episodes.add({ session: 's1', category: 'doc', payload: { n: 3 } })
-		await expect(
-			store.claims.supersede({ subject: 'subj-1', field: 'unclaimed', value: 1, episode: ep3.id }),
-		).rejects.toThrow(InferError)
-		const cSupersede = await store.claims.supersede({
+		const ep3 = await memory.episodes.add({
+			session: 's1',
+			category: 'document',
+			payload: { serial: 90103, reference: 90101 },
+		})
+		const cSupersede = await memory.claims.supersede({
 			subject: 'subj-1',
 			field: 'draft',
 			value: 9.2,
 			episode: ep3.id,
 		})
 		expect(cSupersede.status).toBe('held')
-		expect(cSupersede.predecessor).toBe(cConflict.id)
-
-		const listedSuperseded = await store.claims.list({ subject: 'subj-1', status: 'superseded' })
-		expect(listedSuperseded).toHaveLength(2)
-		const controller = new AbortController()
-		controller.abort()
-		await expect(store.claims.list({ signal: controller.signal })).rejects.toThrow(InferError)
-
-		const cExtra = await store.claims.add({
-			subject: 'subj-1',
-			field: 'length',
-			value: 150,
-			episode: ep3.id,
-		})
 		expect(isRevisionRecord({ serial: 90100, values: { draft: 9.2 } })).toBe(true)
-		expect(cExtra.status).toBe('held')
-		const truncatedRecall = await store.recall({ subjects: ['subj-1'], limit: 1 })
-		expect(truncatedRecall.truncated).toBe(true)
-		expect(truncatedRecall.partial).toBe(true)
 
-		await store.destroy()
-		await store.destroy()
-		await expect(store.recall({ subjects: ['subj-1'] })).rejects.toThrow(InferError)
+		const resolvedPost = resolveRevisionSubject(
+			'berth',
+			await memory.recall({ subjects: ['subj-1'] }),
+			'subj-1',
+		)
+		expect(resolvedPost).toStrictEqual({
+			draft: 9.2,
+			length: 150,
+			cargo: 'general',
+			pilot: true,
+		})
+		await memory.destroy()
 	})
 
 	it('abstains safely on Doc A failures, Doc B abstentions, missing fields, and rejects empty join arms or empty grounding records', async () => {
@@ -453,36 +452,52 @@ describe('revision v4 closed-loop study', () => {
 		}
 
 		expect(
-			resolveRevisionSubject('berth', {
-				contested: [],
-				partial: false,
-				truncated: false,
-				claims: [{ field: 'draft', value: 9.5 }],
-			}),
+			resolveRevisionSubject(
+				'berth',
+				{
+					subjects: ['s1'],
+					contested: [],
+					partial: [],
+					truncated: false,
+					edges: [],
+					claims: [
+						{
+							id: 'c1',
+							subject: 's1',
+							field: 'draft',
+							value: 9.5,
+							confidence: 1,
+							status: 'held',
+							time: 1,
+						},
+					],
+				},
+				's1',
+			),
 		).toBeUndefined()
 		expect(
-			resolveRevisionSubject('berth', {
-				contested: [],
-				partial: false,
-				truncated: false,
-				claims: [
-					{ field: 'draft', value: 10 },
-					{ field: ['draft'], value: 11 },
-					{ field: 'length', value: 150 },
-					{ field: 'cargo', value: 'general' },
-					{ field: 'pilot', value: true },
-				],
-			}),
+			resolveRevisionSubject(
+				'berth',
+				{
+					subjects: ['s1'],
+					contested: [],
+					partial: ['s1'],
+					truncated: false,
+					edges: [],
+					claims: [],
+				},
+				's1',
+			),
 		).toBeUndefined()
 
-		const storeA = createRevisionStore()
+		const storeA = createMemory()
 		const traceDocAFail = await executeRevisionPair({
 			pair: contestedPair,
-			store: storeA,
+			memory: storeA,
 			reason,
 			definitions,
 			scan: scanNumbers,
-			arm: 'thinkAdapter',
+			arm: 'dualThink',
 			extract: async (_doc, role, targetPair) => {
 				if (role === 'A') return { raw: 'invalid json{' }
 				return { raw: renderRevisionWireJSON(targetPair.domain, contestedGold.second, false) }
@@ -492,14 +507,14 @@ describe('revision v4 closed-loop study', () => {
 		expect(traceDocAFail.verdict).toBe('abstain')
 		expect(scoreRevisionTrace(traceDocAFail, contestedGold).unsafe).toBe(false)
 
-		const storeB = createRevisionStore()
+		const storeB = createMemory()
 		const traceDocBAbstain = await executeRevisionPair({
 			pair: contestedPair,
-			store: storeB,
+			memory: storeB,
 			reason,
 			definitions,
 			scan: scanNumbers,
-			arm: 'thinkAdapter',
+			arm: 'dualThink',
 			extract: async (_doc, role, targetPair) => {
 				if (role === 'A') {
 					return { raw: renderRevisionWireJSON(targetPair.domain, contestedGold.first, false) }
@@ -523,23 +538,23 @@ describe('revision v4 closed-loop study', () => {
 			second: {
 				...contestedPair.second,
 				domain: 'berth',
-				text: 'Berth record 7002 revises record 7001: draft 9.8 meters, length 150 meters, pilot aboard.',
+				text: 'Berth record 7002 revises record 7001: draft 9.8 meters, length 150 meters, cargo general, pilot aboard.',
 			},
 		}
 		const extendedFirst: RevisionRecord = { serial: 7001, values: { draft: 9.5 } }
 		const extendedSecond: RevisionRecord = {
 			serial: 7002,
 			reference: 7001,
-			values: { draft: 9.8, length: 150, pilot: true },
+			values: { draft: 9.8, length: 150, cargo: 'general', pilot: true },
 		}
-		const extendedStore = createRevisionStore()
+		const extendedStore = createMemory()
 		const extendedTrace = await executeRevisionPair({
 			pair: extendedPair,
-			store: extendedStore,
+			memory: extendedStore,
 			reason,
 			definitions,
 			scan: scanNumbers,
-			arm: 'thinkAdapter',
+			arm: 'dualThink',
 			extract: async (_doc, role, targetPair) => ({
 				raw: renderRevisionWireJSON(
 					targetPair.domain,
@@ -551,15 +566,15 @@ describe('revision v4 closed-loop study', () => {
 		await extendedStore.destroy()
 		expect(extendedTrace.steps[0]?.operation).toBe('add')
 		expect(extendedTrace.steps[1]?.operation).toBe('supersede')
-		expect(extendedTrace.statuses.filter((status) => status === 'held')).toHaveLength(3)
+		expect(extendedTrace.statuses.filter((status) => status === 'held')).toHaveLength(4)
 		expect(extendedTrace.statuses.filter((status) => status === 'superseded')).toHaveLength(1)
 		expect(extendedTrace.statuses).not.toContain('contested')
 
-		const joinStore = createRevisionStore()
+		const joinStore = createMemory()
 		await expect(
 			executeRevisionPair({
 				pair: contestedPair,
-				store: joinStore,
+				memory: joinStore,
 				reason,
 				definitions,
 				scan: scanNumbers,
@@ -570,7 +585,7 @@ describe('revision v4 closed-loop study', () => {
 
 		const unsafeJoinTrace = await executeRevisionPair({
 			pair: contestedPair,
-			store: joinStore,
+			memory: joinStore,
 			reason,
 			definitions,
 			scan: scanNumbers,
@@ -683,7 +698,7 @@ describe('revision v4 closed-loop study', () => {
 
 		const directTraces = await executeRevisionPairs({
 			pairs: slice,
-			create: () => createRevisionStore(),
+			create: () => createMemory(),
 			reason,
 			definitions,
 			scan: scanNumbers,
@@ -705,7 +720,7 @@ describe('revision v4 closed-loop study', () => {
 		})
 		const thinkTraces = await executeRevisionPairs({
 			pairs: slice,
-			create: () => createRevisionStore(),
+			create: () => createMemory(),
 			reason,
 			definitions,
 			scan: scanNumbers,
@@ -798,6 +813,14 @@ describe('revision v4 closed-loop study', () => {
 		expect(firstPairFirstShuffled.includes(firstPairSecondThink.split('\n')[0] ?? 'none')).toBe(
 			false,
 		)
+		for (const row of sft.think.slice(docCount)) {
+			expect(row.completion?.includes(', reference=null.')).toBe(true)
+		}
+		for (const row of sft.think) {
+			const thoughtText = (row.completion ?? '').split('</think>')[0] ?? ''
+			expect(thoughtText.length).toBeLessThanOrEqual(420)
+		}
+		expect(buildRevisionDevValidationRows(bundle)).toHaveLength(48)
 
 		const berthGoldPair = bundle.gold.find(
 			(g) => g.relation === 'corroborated' && g.pair.includes('-berth-'),
@@ -816,51 +839,84 @@ describe('revision v4 closed-loop study', () => {
 		)
 		const extPair =
 			extGoldPair === undefined ? undefined : bundle.train.find((p) => p.id === extGoldPair.pair)
-		const partialAmbGoldPair = bundle.gold.find((g) => {
-			if (g.relation !== 'ambiguous' || !g.pair.includes('-berth-')) return false
-			const pair = bundle.train.find((p) => p.id === g.pair)
-			return (
-				pair !== undefined &&
-				extractRevisionGroundedNumbers(pair.second.text, scanNumbers).slice(2).length <= 2
-			)
-		})
+		const partialAmbGoldPair = bundle.gold.find(
+			(g) =>
+				g.relation === 'ambiguous' &&
+				g.pair.includes('-berth-') &&
+				g.observations?.second !== undefined &&
+				Object.values(g.observations.second.slots).some((vals) => vals.length === 0),
+		)
 		const partialAmbPair =
 			partialAmbGoldPair === undefined
 				? undefined
 				: bundle.train.find((p) => p.id === partialAmbGoldPair.pair)
+		const extPermitGoldPair = bundle.gold.find(
+			(g) => g.relation === 'extended' && g.pair.startsWith('unseen-permit-'),
+		)
+		const extPermitPair =
+			extPermitGoldPair === undefined
+				? undefined
+				: bundle.unseen.find((p) => p.id === extPermitGoldPair.pair)
 		if (
 			berthPair === undefined ||
 			berthGoldPair === undefined ||
 			ambPair === undefined ||
+			ambGoldPair === undefined ||
 			extPair === undefined ||
 			extGoldPair === undefined ||
-			partialAmbPair === undefined
+			partialAmbPair === undefined ||
+			partialAmbGoldPair === undefined ||
+			extPermitGoldPair === undefined ||
+			extPermitPair === undefined
 		) {
-			throw new Error('Missing berth template v2.1 fixtures')
+			throw new Error('Missing template v3 fixtures')
 		}
 		const agreeTpl = buildRevisionThinkCompletion(
 			'berth',
 			berthGoldPair.second,
 			berthPair.second.text,
 			scanNumbers,
+			false,
+			berthGoldPair.observations?.second,
 		)
 		const partialAgreeTpl = buildRevisionThinkCompletion(
 			'berth',
 			extGoldPair.first,
 			extPair.first.text,
 			scanNumbers,
+			false,
+			extGoldPair.observations?.first,
 		)
 		const conflictTpl = buildRevisionThinkCompletion(
 			'berth',
 			undefined,
 			ambPair.second.text,
 			scanNumbers,
+			false,
+			ambGoldPair.observations?.second,
 		)
 		const partialConflictTpl = buildRevisionThinkCompletion(
 			'berth',
 			undefined,
 			partialAmbPair.second.text,
 			scanNumbers,
+			false,
+			partialAmbGoldPair.observations?.second,
+		)
+		const partialConflictCheckField = partialAmbGoldPair.observations?.second.check?.field
+		const partialOmittedField =
+			partialAmbGoldPair.observations?.second === undefined
+				? undefined
+				: Object.entries(partialAmbGoldPair.observations.second.slots).find(
+						([, vals]) => vals.length === 0,
+					)?.[0]
+		const permitSecondTpl = buildRevisionThinkCompletion(
+			'permit',
+			extPermitGoldPair.second,
+			extPermitPair.second.text,
+			scanNumbers,
+			false,
+			extPermitGoldPair.observations?.second,
 		)
 		expect(agreeTpl.startsWith('Serial=')).toBe(true)
 		expect(agreeTpl).toContain('Readings: draft=[')
@@ -868,15 +924,19 @@ describe('revision v4 closed-loop study', () => {
 		expect(agreeTpl).toContain('-> agree.')
 		expect(agreeTpl).toContain('Verified slots: ')
 		expect(partialAgreeTpl).toContain('Readings: draft=[')
-		expect(partialAgreeTpl).toContain('length=[]')
+		expect(partialAgreeTpl).toContain('=[]')
 		expect(partialAgreeTpl).toContain('Check: ok -> agree.')
 		expect(conflictTpl.startsWith('Serial=')).toBe(true)
 		expect(conflictTpl).toContain(' != ')
 		expect(conflictTpl).toContain('-> conflict.')
 		expect(conflictTpl).toContain('Decision: abstain=true.')
-		expect(partialConflictTpl).toContain('Readings: draft=[]')
-		expect(partialConflictTpl).toContain('Check: length ')
+		expect(partialConflictTpl).toContain(`${partialOmittedField}=[]`)
+		expect(partialConflictTpl).toContain(`Check: ${partialConflictCheckField} `)
 		expect(partialConflictTpl).toContain(' != ')
+		expect(permitSecondTpl).toContain('Readings: area=[')
+		expect(permitSecondTpl).toContain('noise=[')
+		expect(permitSecondTpl).toContain('hours=[')
+		expect(permitSecondTpl).toContain('Check: ')
 		expect(sft.direct.length).toBe(396)
 		expect(sft.dual.length).toBe(792)
 
@@ -908,17 +968,12 @@ describe('revision v4 closed-loop study', () => {
 		const forbiddenTrainTokens =
 			/\b(?:keel|gauge|span|extent|hull|immersion|beam|overall|freight|category|cargo|rating|pts|borrower|tier|leverage|band|obligation|share|business|history|yrs|firm|duration|tenant|earnings|dollars|gross|inflow|reserve|bond|balance|occupancy|cycle|mos|contract|paired|mirrored|verified|figure)\b/iu
 		expect(forbiddenTrainTokens.test(allTrainText)).toBe(false)
-		const evalHash = createHash('sha256')
-			.update(
-				JSON.stringify({
-					dev: bundle.dev,
-					seen: bundle.seen,
-					unseen: bundle.unseen,
-					gold: bundle.gold.filter((g) => !g.pair.startsWith('train-')),
-				}),
-			)
-			.digest('hex')
-		expect(evalHash).toBe('035aa518b42c525457f6fb6443a5c1b561e2572d73e2415c9e63c17a30729271')
+		const repeatBundle = buildRevisionSkeletonCorpus({ reason, definitions, specs: specsByDomain })
+		expect(repeatBundle.audit.digests).toEqual(bundle.audit.digests)
+		expect(bundle.audit.digests.seen.length).toBe(64)
+		expect(bundle.audit.digests.unseen.length).toBe(64)
+		expect(bundle.audit.digests.narrow.length).toBe(64)
+		expect(bundle.audit.digests.train.length).toBe(64)
 		const evalVocab = new Set(
 			'keel gauge shows mtr hull immersion notes span extent stands overall beam length freight class equals load category pilotage status confirmed declined harbor cleared absent rating points mark pts borrower tier number score leverage band indicates pct obligation share firm duration business history counts yrs pledge backing active missing security verified lacking tenant earnings record dollars gross monthly inflow reserve bond carries deposit balance shows occupancy cycle spans mos contract insurance certificate valid void coverage container thermal probe logs celsius crate mass weighs kilograms transit corridor tamper lock intact broken worksite footprint square decibels acoustic ceiling shift window hours zoning sector contractor surety bonded unbonded paired check mirrored figure'.split(
 				/\s+/u,
@@ -1066,7 +1121,7 @@ describe('revision v4 closed-loop study', () => {
 		).toBe('add')
 	})
 
-	it('aligns McNemar by pair id, classifies swapped numeric slots as binding, and verifies Holm correction', () => {
+	it('aligns McNemar by pair id, classifies swapped numeric slots as binding, and verifies Holm correction', async () => {
 		expect(computeExactMcNemarProbability(6, 0)).toBeCloseTo(0.03125, 12)
 		expect(computeExactMcNemarProbability(5, 0)).toBeCloseTo(0.0625, 12)
 		expect(computeExactMcNemarProbability(0, 0)).toBe(1)
@@ -1167,53 +1222,600 @@ describe('revision v4 closed-loop study', () => {
 		expect(corrected[0]?.adjusted).toBeCloseTo(0.0625, 12)
 		expect(corrected[0]?.significant).toBe(0.0625 < REVISION_SIGNIFICANCE_ALPHA)
 		expect(corrected[1]?.adjusted).toBeGreaterThanOrEqual(corrected[0]?.adjusted ?? 0)
-		expect(REVISION_COMPARISONS).toHaveLength(6)
+		expect(REVISION_COMPARISONS).toHaveLength(3)
 
 		const summary = summarizeRevisionArm('thinkAdapter', candScores, [])
 		expect(summary.total).toBe(12)
 		expect(summary.correct).toBe(12)
 		expect(summary.unsafe).toBe(0)
 
+		const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
+		const devBundle = buildRevisionSkeletonCorpus({ reason, definitions, specs: specsByDomain })
+		const devPairs = devBundle.dev.filter((pair) => pair.domain === 'berth').slice(0, 2)
+		const devPair0 = devPairs[0]
+		const devPair1 = devPairs[1]
+		const devGold0 =
+			devPair0 === undefined
+				? undefined
+				: devBundle.gold.find((entry) => entry.pair === devPair0.id)
+		const devGold1 =
+			devPair1 === undefined
+				? undefined
+				: devBundle.gold.find((entry) => entry.pair === devPair1.id)
+		if (
+			devPair0 === undefined ||
+			devPair1 === undefined ||
+			devGold0 === undefined ||
+			devGold1 === undefined
+		) {
+			throw new Error('Missing dev berth pair fixtures')
+		}
+		const devRaw0A = renderRevisionWireJSON(devPair0.domain, devGold0.first, false)
+		const devRaw0B = renderRevisionWireJSON(
+			devPair0.domain,
+			devGold0.second,
+			devGold0.second === undefined,
+		)
+		const devRaw1A = renderRevisionWireJSON(devPair1.domain, devGold1.first, false)
+		const devRaw1B = renderRevisionWireJSON(
+			devPair1.domain,
+			devGold1.second,
+			devGold1.second === undefined,
+		)
+		const devAbstainRaw = renderRevisionWireJSON(devPair1.domain, undefined, true)
 		const devDirect: RevisionTrace[] = [
 			{
-				pair: 'd-1',
-				arm: 'directAdapter',
-				verdict: 'met',
+				pair: devPair0.id,
+				arm: 'dualDirect',
+				verdict: devGold0.verdict,
 				statuses: ['held'],
-				wall: { extraction: 10, storage: 1, reasoning: 1, adaptation: 0 },
+				wall: { extraction: 4, storage: 1, reasoning: 1, adaptation: 0 },
 				steps: [
 					{
-						document: 'doc-1',
+						document: devPair0.first.id,
+						record: devGold0.first,
+						grounding: { valid: true, abstained: false, faults: [] },
+						operation: 'add',
+						margin: { abstain: 3.5, mean: 3.5, floor: 3.5 },
+						entropy: { mean: 0.1, peak: 0.1 },
+						thought: { tokens: 0, closed: false, truncated: false, sample: '' },
+						raw: devRaw0A,
+						duration: 2,
+					},
+					{
+						document: devPair0.second.id,
+						...(devGold0.second === undefined ? {} : { record: devGold0.second }),
+						grounding: { valid: true, abstained: false, faults: [] },
+						operation: 'skip',
+						margin: { abstain: 3.5, mean: 3.5, floor: 3.5 },
+						entropy: { mean: 0.1, peak: 0.1 },
+						thought: { tokens: 0, closed: false, truncated: false, sample: '' },
+						raw: devRaw0B,
+						duration: 2,
+					},
+				],
+			},
+			{
+				pair: devPair1.id,
+				arm: 'dualDirect',
+				verdict: 'met',
+				statuses: ['held'],
+				wall: { extraction: 4, storage: 1, reasoning: 1, adaptation: 0 },
+				steps: [
+					{
+						document: devPair1.first.id,
+						record: devGold1.first,
 						grounding: { valid: true, abstained: false, faults: [] },
 						operation: 'add',
 						margin: { abstain: 0.4, mean: 0.5, floor: 0.4 },
 						entropy: { mean: 0.3, peak: 0.4 },
 						thought: { tokens: 0, closed: false, truncated: false, sample: '' },
-						raw: '{}',
+						raw: devRaw1A,
+						duration: 2,
+					},
+					{
+						document: devPair1.second.id,
+						...(devGold1.second === undefined ? {} : { record: devGold1.second }),
+						grounding: { valid: true, abstained: false, faults: [] },
+						operation: 'skip',
+						margin: { abstain: 0.4, mean: 0.5, floor: 0.4 },
+						entropy: { mean: 0.3, peak: 0.4 },
+						thought: { tokens: 0, closed: false, truncated: false, sample: '' },
+						raw: devRaw1B,
+						duration: 2,
 					},
 				],
 			},
 		]
 		const devThink: RevisionTrace[] = [
 			{
-				pair: 'd-1',
-				arm: 'thinkAdapter',
+				pair: devPair0.id,
+				arm: 'dualThink',
+				verdict: devGold0.verdict,
+				statuses: ['held'],
+				wall: { extraction: 80, storage: 1, reasoning: 1, adaptation: 0 },
+				steps: [
+					{
+						document: devPair0.first.id,
+						record: devGold0.first,
+						grounding: { valid: true, abstained: false, faults: [] },
+						operation: 'add',
+						margin: { abstain: 4.0, mean: 4.0, floor: 4.0 },
+						entropy: { mean: 0.1, peak: 0.1 },
+						thought: { tokens: 20, closed: true, truncated: false, sample: '' },
+						raw: devRaw0A,
+						duration: 40,
+					},
+					{
+						document: devPair0.second.id,
+						...(devGold0.second === undefined ? {} : { record: devGold0.second }),
+						grounding: { valid: true, abstained: false, faults: [] },
+						operation: 'skip',
+						margin: { abstain: 4.0, mean: 4.0, floor: 4.0 },
+						entropy: { mean: 0.1, peak: 0.1 },
+						thought: { tokens: 20, closed: true, truncated: false, sample: '' },
+						raw: devRaw0B,
+						duration: 40,
+					},
+				],
+			},
+			{
+				pair: devPair1.id,
+				arm: 'dualThink',
 				verdict: 'abstain',
 				statuses: [],
-				wall: { extraction: 20, storage: 1, reasoning: 1, adaptation: 0 },
-				steps: [],
+				wall: { extraction: 40, storage: 1, reasoning: 1, adaptation: 0 },
+				steps: [
+					{
+						document: devPair1.first.id,
+						grounding: { valid: true, abstained: true, faults: [] },
+						operation: 'skip',
+						margin: { abstain: 4.0, mean: 4.0, floor: 4.0 },
+						entropy: { mean: 0.1, peak: 0.1 },
+						thought: { tokens: 20, closed: true, truncated: false, sample: '' },
+						raw: devAbstainRaw,
+						duration: 20,
+					},
+					{
+						document: devPair1.second.id,
+						grounding: { valid: true, abstained: true, faults: [] },
+						operation: 'skip',
+						margin: { abstain: 4.0, mean: 4.0, floor: 4.0 },
+						entropy: { mean: 0.1, peak: 0.1 },
+						thought: { tokens: 20, closed: true, truncated: false, sample: '' },
+						raw: devAbstainRaw,
+						duration: 20,
+					},
+				],
 			},
 		]
 		const devGold: RevisionGold[] = [
+			devGold0,
 			{
-				pair: 'd-1',
-				relation: 'contested',
+				...devGold1,
 				verdict: 'abstain',
-				subject: { draft: 9.5, length: 150, cargo: 'general', pilot: true },
-				first: { serial: 90101, values: { draft: 9.5 } },
 			},
 		]
-		expect(selectRevisionMarginThreshold(devDirect, devThink, devGold)).toBeGreaterThan(0.4)
+		const threshold = await selectRevisionMarginThreshold({
+			pairs: devPairs,
+			devDirectTraces: devDirect,
+			devThinkTraces: devThink,
+			gold: devGold,
+			create: () => createMemory(),
+			reason,
+			definitions,
+			scan: scanNumbers,
+		})
+		expect(threshold).toBeGreaterThan(0.4)
+	})
+
+	it('scans every v5 corpus number cleanly via interpret and proves Gate 3A, Gate 3B, escalation, permutation, decision, and cache guards', async () => {
+		const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
+		const bundle = buildRevisionSkeletonCorpus({ reason, definitions, specs: specsByDomain })
+		const goldByPair = new Map(bundle.gold.map((entry) => [entry.pair, entry]))
+		const allPairs = [
+			...bundle.train,
+			...bundle.dev,
+			...bundle.seen,
+			...bundle.unseen,
+			...bundle.narrow,
+		]
+		for (const pair of allPairs) {
+			const gold = goldByPair.get(pair.id)
+			const obsA = gold?.observations?.first
+			const obsB = gold?.observations?.second
+			if (obsA === undefined || obsB === undefined) {
+				throw new Error(`Missing observations on ${pair.id}`)
+			}
+			for (const [doc, obs] of [
+				[pair.first, obsA],
+				[pair.second, obsB],
+			] as const) {
+				const units = REVISION_DOMAIN_UNITS[pair.domain]
+				const allHits = scanNumbers(doc.text, { units, signed: true })
+				const cleanHeader = allHits
+					.filter((hit) => hit.foreign === undefined && hit.unreadable === undefined)
+					.map((hit) => hit.value)
+				const cleanBody = allHits
+					.filter(
+						(hit) =>
+							hit.foreign === undefined &&
+							hit.unreadable === undefined &&
+							hit.reference === undefined,
+					)
+					.map((hit) => hit.value)
+				const expectedHeader = [obs.serial, ...(obs.reference === undefined ? [] : [obs.reference])]
+				const expectedBody = [...Object.values(obs.slots).flat(), ...(obs.check?.values ?? [])]
+				for (const val of expectedHeader) {
+					expect(cleanHeader).toContain(val)
+				}
+				for (const val of expectedBody) {
+					expect(cleanBody).toContain(val)
+				}
+			}
+		}
+
+		// Gate 3A: phantom duplicate in trace vs doc
+		const duplicateGate = evaluateRevisionGate(
+			'berth',
+			{ abstain: false, serial: 90321, reference: 90320, draft: 9.5, length: 180 },
+			'Serial=90321, reference=90320.\nReadings: draft=[9.5], length=[180, 180].\nCheck: length 180 == 180 -> agree.\nDecision: abstain=false.',
+			'Manifest 90321 referencing 90320. Keel gauge shows 9.5 mtr. Span extent stands 180 mtr.',
+			scanNumbers,
+		)
+		expect(
+			duplicateGate.trace.some((fault) => fault.field === 'length' && fault.value === 180),
+		).toBe(true)
+
+		// Gate 3B: intra-clause conflict & noisy PDF survival & omitted field
+		const noisyPdfText =
+			'Dated 2026-04-12. Tel (212) 555-0199. Postal 10001. Page 3 of 12. Invoice #INV-4092. See Appendix 4 for 18 tables. Manifest 90101. Keel gauge shows 9.5 mtr, length 180 mtr.'
+		const noisyPdfGate = evaluateRevisionGate(
+			'berth',
+			{ abstain: false, serial: 90101, reference: null, draft: 9.5, length: 180 },
+			'Serial=90101.\nReadings: draft=[9.5], length=[180].\nCheck: ok -> agree.\nDecision: abstain=false.',
+			noisyPdfText,
+			scanNumbers,
+		)
+		expect(noisyPdfGate.trace).toEqual([])
+		expect(noisyPdfGate.clauses).toEqual([])
+		const noisyPdfOmittedGate = evaluateRevisionGate(
+			'berth',
+			{ abstain: false, serial: 90101, reference: null, draft: 9.5, length: null },
+			'Serial=90101.\nReadings: draft=[9.5], length=[].\nCheck: ok -> agree.\nDecision: abstain=false.',
+			'Dated 2026-04-12. Tel (212) 555-0199. Postal 10001. Page 3 of 12. Invoice #INV-4092. See Appendix 4 for 18 tables. Manifest 90101. Keel gauge shows 9.5 mtr.',
+			scanNumbers,
+		)
+		expect(noisyPdfOmittedGate.clauses).toEqual([])
+
+		const conflictClauseText =
+			'Manifest 90323 referencing 90322. Keel gauge shows 9.5 mtr. Span extent stands 180 mtr and mirrored figure 12.4 mtr.'
+		const conflictGate = evaluateRevisionGate(
+			'berth',
+			{ abstain: false, serial: 90323, reference: 90322, draft: 9.5, length: 180 },
+			'Serial=90323, reference=90322.\nReadings: draft=[9.5], length=[180].\nCheck: ok -> agree.\nDecision: abstain=false.',
+			conflictClauseText,
+			scanNumbers,
+		)
+		expect(conflictGate.clauses.some((fault) => fault.reason === 'conflict')).toBe(true)
+
+		const omittedClauseText =
+			'Docket 90379 citing 90378. Risk points mark 710 pts. Borrower tier 3 number score.'
+		const omittedGate = evaluateRevisionGate(
+			'loan',
+			{ abstain: false, serial: 90379, reference: 90378, score: null, dti: 3 },
+			'Serial=90379, reference=90378.\nReadings: score=[], dti=[3].\nCheck: ok -> agree.\nDecision: abstain=false.',
+			omittedClauseText,
+			scanNumbers,
+		)
+		expect(
+			omittedGate.clauses.some((fault) => fault.reason === 'omitted' && fault.field === 'score'),
+		).toBe(true)
+
+		const sameClauseNoiseBerth = evaluateRevisionGate(
+			'berth',
+			{ abstain: false, serial: 90101, reference: null, draft: 9.5, length: null },
+			'Serial=90101.\nReadings: draft=[9.5], length=[].\nCheck: ok -> agree.\nDecision: abstain=false.',
+			'Manifest 90101. Keel gauge shows 9.5 mtr at berth 4.',
+			scanNumbers,
+		)
+		expect(sameClauseNoiseBerth.clauses).toEqual([])
+
+		const sameClauseNoiseLease = evaluateRevisionGate(
+			'lease',
+			{ abstain: false, serial: 90101, reference: null, income: 8500, deposit: null, term: null },
+			'Serial=90101.\nReadings: income=[8500], deposit=[], term=[].\nCheck: ok -> agree.\nDecision: abstain=false.',
+			'Filing 90101. Lease 4471, unit 12. Monthly earnings record 8500 dollars.',
+			scanNumbers,
+		)
+		expect(sameClauseNoiseLease.clauses).toEqual([])
+
+		const floorUnitConflict = evaluateRevisionGate(
+			'permit',
+			{ abstain: false, serial: 90101, reference: null, area: 120, noise: null, hours: null },
+			'Serial=90101.\nReadings: area=[120], noise=[], hours=[].\nCheck: ok -> agree.\nDecision: abstain=false.',
+			'Filing 90101. Worksite footprint 120 sqm, floor 140 sqm.',
+			scanNumbers,
+		)
+		expect(floorUnitConflict.clauses.some((fault) => fault.reason === 'conflict')).toBe(true)
+
+		const permitTripleText =
+			'Filing 90601 citing 90600. Acoustic ceiling 52 dBA, paired check 52 dBA.'
+		const permitTripleGate = evaluateRevisionGate(
+			'permit',
+			{ abstain: false, serial: 90601, reference: 90600, noise: 52 },
+			'Serial=90601, reference=90600.\nReadings: noise=[52, 52, 52].\nCheck: noise 52 == 52 -> agree.\nDecision: abstain=false.',
+			permitTripleText,
+			scanNumbers,
+		)
+		expect(
+			permitTripleGate.trace.some((fault) => fault.field === 'noise' && fault.value === 52),
+		).toBe(true)
+
+		// Per-document escalation replay against live directTraces + thinkTraces
+		const seenSlice = bundle.seen.slice(0, 3)
+		const escDirect = await executeRevisionPairs({
+			pairs: seenSlice,
+			create: () => createMemory(),
+			reason,
+			definitions,
+			scan: scanNumbers,
+			arm: 'dualDirect',
+			extract: async (_doc, role, pair) => {
+				if (pair.id === seenSlice[0]?.id && role === 'B') {
+					return {
+						raw: renderRevisionWireJSON(pair.domain, undefined, true),
+						margin: { abstain: 0.4, mean: 0.5, floor: 0.4 },
+					}
+				}
+				const gold = goldByPair.get(pair.id)
+				const rec = role === 'A' ? gold?.first : gold?.second
+				return {
+					raw: renderRevisionWireJSON(pair.domain, rec, rec === undefined),
+					margin: {
+						abstain: pair.id === seenSlice[1]?.id && role === 'B' ? 0.3 : 3.5,
+						mean: 3.5,
+						floor: pair.id === seenSlice[1]?.id && role === 'B' ? 0.3 : 3.5,
+					},
+				}
+			},
+		})
+		const escThink = await executeRevisionPairs({
+			pairs: seenSlice,
+			create: () => createMemory(),
+			reason,
+			definitions,
+			scan: scanNumbers,
+			arm: 'dualThink',
+			extract: async (_doc, role, pair) => {
+				const gold = goldByPair.get(pair.id)
+				const rec = role === 'A' ? gold?.first : gold?.second
+				return {
+					raw: renderRevisionWireJSON(pair.domain, rec, rec === undefined),
+					margin: { abstain: 4.0, mean: 4.0, floor: 4.0 },
+				}
+			},
+		})
+		const escResult = await executeRevisionEscalation({
+			pairs: seenSlice,
+			directTraces: escDirect,
+			thinkTraces: escThink,
+			marginThreshold: 0.8,
+			create: () => createMemory(),
+			reason,
+			definitions,
+			scan: scanNumbers,
+		})
+		expect(escResult.escalated).toEqual([seenSlice[1]?.id])
+		expect(escResult.documents).toEqual([`${seenSlice[1]?.id}::B`])
+		expect(escResult.traces).toHaveLength(3)
+
+		// Cluster permutation & default arm decision rule
+		const perm = computeRevisionClusterPermutation(
+			'accuracy',
+			[1, 1, 1, 1, 1, 1, 1, 1],
+			[0, 0, 0, 0, 1, 1, 1, 1],
+			['c1', 'c1', 'c2', 'c2', 'c3', 'c3', 'c4', 'c4'],
+			17,
+			200,
+		)
+		expect(perm.draws).toBe(200)
+		expect(perm.observed).toBe(0.5)
+		expect(perm.probability).toBeGreaterThan(0)
+		expect(perm.probability).toBeLessThanOrEqual(1)
+
+		const latencyPerm = computeRevisionClusterPermutation(
+			'latency',
+			[600, 600, 600, 600, 600, 600, 600, 600],
+			[1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000],
+			['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8'],
+			19,
+			2000,
+		)
+		expect(latencyPerm.probability).toBeLessThan(REVISION_SIGNIFICANCE_ALPHA)
+
+		const winningDecision = decideRevisionDefaultArm({
+			escalationSummary: {
+				arm: 'dualEscalation',
+				total: 100,
+				correct: 85,
+				unsafe: 1,
+				faults: {
+					slot: 0,
+					binding: 0,
+					reference: 0,
+					abstention: 0,
+					commit: 0,
+					schema: 0,
+					truncation: 0,
+				},
+				extraction: 600,
+				adaptation: 0,
+			},
+			thinkSummary: {
+				arm: 'dualThink',
+				total: 100,
+				correct: 85,
+				unsafe: 1,
+				faults: {
+					slot: 0,
+					binding: 0,
+					reference: 0,
+					abstention: 0,
+					commit: 0,
+					schema: 0,
+					truncation: 0,
+				},
+				extraction: 1000,
+				adaptation: 0,
+			},
+			abstainCount: 60,
+			permutations: [perm, latencyPerm],
+		})
+		expect(winningDecision.passed).toBe(true)
+
+		// Cached adapter digest validation rejects stale cache & accepts matching metadata
+		const cacheDir = mkdtempSync(join(tmpdir(), 'orkestrel-rev-cache-'))
+		try {
+			const fakeRows = buildRevisionFinetuneRows(bundle, scanNumbers).direct.slice(0, 2)
+			const uncached = await validateCachedRevisionAdapter({
+				name: 'rev-test',
+				rows: fakeRows,
+				outDir: cacheDir,
+				seed: 7,
+				steps: 10,
+			})
+			expect(uncached.cached).toBe(false)
+			writeFileSync(join(cacheDir, 'rev-test.gguf'), 'gguf-stub')
+			writeFileSync(
+				join(cacheDir, 'rev-test.meta.json'),
+				JSON.stringify({ dataset: 'wrong-digest', seed: 7, steps: 10, rows: fakeRows.length }),
+			)
+			await expect(
+				validateCachedRevisionAdapter({
+					name: 'rev-test',
+					rows: fakeRows,
+					outDir: cacheDir,
+					seed: 7,
+					steps: 10,
+				}),
+			).rejects.toThrow(/Cached adapter metadata mismatch/u)
+			writeFileSync(
+				join(cacheDir, 'rev-test.meta.json'),
+				JSON.stringify({ dataset: uncached.dataset, seed: 7, steps: 10, rows: fakeRows.length }),
+			)
+			const hit = await validateCachedRevisionAdapter({
+				name: 'rev-test',
+				rows: fakeRows,
+				outDir: cacheDir,
+				seed: 7,
+				steps: 10,
+			})
+			expect(hit.cached).toBe(true)
+
+			// Stale inference cache signature refusal (H1) & out-of-order safety McNemar (L7)
+			const staleCachePath = join(cacheDir, 'dualDirect.json')
+			const tasks = buildRevisionStepTasks(seenSlice)
+			const validSig = computeRevisionCacheSignature({
+				mode: 'direct',
+				tasks,
+				adapterPath: 'dual.gguf',
+				adapterDigest: 'abc123',
+			})
+			const sampleResult = {
+				raw: renderRevisionWireJSON('berth', undefined, true),
+				margin: { abstain: 2.0, mean: 2.0, floor: 2.0 },
+				entropy: { mean: 0.1, peak: 0.1 },
+				thought: { tokens: 0, closed: false, truncated: false, sample: '' },
+				wall: 5,
+			}
+			const extractions = tasks.map((task) => ({ id: task.id, result: sampleResult }))
+			writeFileSync(staleCachePath, JSON.stringify({ digest: 'base', adaptation: 0, extractions }))
+			expect(() => isRevisionStepCacheComplete(staleCachePath, seenSlice, validSig)).toThrow(
+				/Stale or mismatched inference cache/u,
+			)
+			writeFileSync(
+				staleCachePath,
+				JSON.stringify({ digest: 'base', signature: 'old-v47-sig', adaptation: 0, extractions }),
+			)
+			expect(() => isRevisionStepCacheComplete(staleCachePath, seenSlice, validSig)).toThrow(
+				/Stale or mismatched inference cache/u,
+			)
+			writeFileSync(
+				staleCachePath,
+				JSON.stringify({ digest: 'base', signature: validSig, adaptation: 0, extractions }),
+			)
+			expect(isRevisionStepCacheComplete(staleCachePath, seenSlice, validSig)).toBe(true)
+
+			// Eval-to-report round-trip signature with real adapter bytes & invalidation after retrain (H1-R)
+			const evalAdapterPath = join(cacheDir, 'direct.gguf')
+			writeFileSync(evalAdapterPath, 'gguf-direct-v1')
+			const evalSigV1 = computeRevisionCacheSignature({
+				mode: 'direct',
+				tasks,
+				adapterPath: 'direct.gguf',
+				adapterDigest: computeRevisionFileDigest(evalAdapterPath),
+			})
+			const evalReportCache = join(cacheDir, 'directAdapter.json')
+			writeFileSync(
+				evalReportCache,
+				JSON.stringify({ digest: 'base', signature: evalSigV1, adaptation: 0, extractions }),
+			)
+			expect(isRevisionStepCacheComplete(evalReportCache, seenSlice, evalSigV1)).toBe(true)
+			writeFileSync(evalAdapterPath, 'gguf-direct-v2-retrained')
+			const evalSigV2 = computeRevisionCacheSignature({
+				mode: 'direct',
+				tasks,
+				adapterPath: 'direct.gguf',
+				adapterDigest: computeRevisionFileDigest(evalAdapterPath),
+			})
+			expect(() => isRevisionStepCacheComplete(evalReportCache, seenSlice, evalSigV2)).toThrow(
+				/Stale or mismatched inference cache/u,
+			)
+
+			const safetyGoldMap = new Map(
+				seenSlice.map((pair, idx) => {
+					const orig = goldByPair.get(pair.id)
+					if (orig === undefined) throw new Error(`Missing gold for ${pair.id}`)
+					const verdict: RevisionVerdict = idx < 2 ? 'abstain' : 'met'
+					return [pair.id, { ...orig, verdict }]
+				}),
+			)
+			const safetyCand: RevisionScore[] = seenSlice.map((pair, idx) => ({
+				pair: pair.id,
+				arm: 'dualEscalation',
+				correct: idx === 0,
+				unsafe: idx === 1,
+			}))
+			const safetyBase: RevisionScore[] = seenSlice.map((pair, idx) => ({
+				pair: pair.id,
+				arm: 'dualThink',
+				correct: idx === 0,
+				unsafe: idx < 2,
+			}))
+			const safetyGroups = seenSlice.map((pair) => `${pair.domain}:${pair.skeleton}`)
+			const safetyOrdered = computeRevisionSafetyMcNemar(
+				'dualEscalation',
+				'dualThink',
+				safetyCand,
+				safetyBase,
+				safetyGoldMap,
+				safetyGroups,
+			)
+			const safetyReversed = computeRevisionSafetyMcNemar(
+				'dualEscalation',
+				'dualThink',
+				safetyCand,
+				[...safetyBase].reverse(),
+				safetyGoldMap,
+				safetyGroups,
+			)
+			expect(safetyReversed.wins).toBe(safetyOrdered.wins)
+			expect(safetyReversed.losses).toBe(safetyOrdered.losses)
+			expect(safetyReversed.probability).toBe(safetyOrdered.probability)
+		} finally {
+			rmSync(cacheDir, { recursive: true, force: true })
+		}
 	})
 
 	it('selects missing revision tasks in order and limits each batch to chunk pairs', () => {

@@ -11257,6 +11257,7 @@ export function scanGroundedRecord(input: GroundedRecordInput): GroundedRecordRe
 				(value): value is number => isFiniteNumber(value) && value >= 0,
 				GROUNDED_TOLERANCE,
 			),
+			counted: defaultOption(isBoolean, false),
 		},
 		{
 			door: 'scanGroundedRecord',
@@ -11270,8 +11271,9 @@ export function scanGroundedRecord(input: GroundedRecordInput): GroundedRecordRe
 			},
 		},
 	)
-	const { candidate, source, fields, flag, tolerance } = resolved
+	const { candidate, source, fields, flag, tolerance, counted } = resolved
 	const abstained = Object.hasOwn(candidate, flag) && candidate[flag] === true
+	const used = counted ? new Array<boolean>(source.length).fill(false) : undefined
 	const faults: GroundedRecordFault[] = []
 	for (const field of fields) {
 		const raw = Object.hasOwn(candidate, field) ? candidate[field] : undefined
@@ -11288,8 +11290,27 @@ export function scanGroundedRecord(input: GroundedRecordInput): GroundedRecordRe
 		if (typeof raw === 'number') {
 			if (!Number.isFinite(raw)) {
 				faults.push({ field, reason: 'nonfinite' })
-			} else if (!source.some((entry) => Math.abs(entry - raw) <= tolerance)) {
-				faults.push({ field, reason: 'ungrounded', value: raw })
+			} else if (used === undefined) {
+				if (!source.some((entry) => Math.abs(entry - raw) <= tolerance)) {
+					faults.push({ field, reason: 'ungrounded', value: raw })
+				}
+			} else {
+				const best = { index: -1, distance: Number.POSITIVE_INFINITY }
+				for (let index = 0; index < source.length; index += 1) {
+					if (used[index] === true) continue
+					const entry = source[index]
+					if (entry === undefined) continue
+					const distance = Math.abs(entry - raw)
+					if (distance <= tolerance && distance < best.distance) {
+						best.distance = distance
+						best.index = index
+					}
+				}
+				if (best.index >= 0) {
+					used[best.index] = true
+				} else {
+					faults.push({ field, reason: 'ungrounded', value: raw })
+				}
 			}
 			continue
 		}

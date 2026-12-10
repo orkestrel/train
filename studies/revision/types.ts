@@ -1,11 +1,12 @@
-import type { FieldPath, JSONValue } from '@orkestrel/contract'
 import type {
 	Architecture,
 	BackboneInterface,
+	Digest,
 	SamplerInterface,
 	TokenizerInterface,
 	WeightLayout,
 } from '@orkestrel/infer'
+import type { MemoryClaimStatus, MemoryInterface } from '@orkestrel/memory'
 import type { LogicalDefinition, ReasonInterface, Subject } from '@orkestrel/reason'
 import type {
 	BootstrapResult,
@@ -25,12 +26,14 @@ import type {
 import type { StudyDomainSpec } from '../records/types.ts'
 import type {
 	REVISION_ARMS,
+	REVISION_CLAUSE_REASONS,
+	REVISION_ESCALATION_TRIGGERS,
 	REVISION_FAULTS,
 	REVISION_OPERATIONS,
+	REVISION_PERMUTATION_METRICS,
 	REVISION_PHASES,
 	REVISION_RELATIONS,
 	REVISION_SPLITS,
-	REVISION_STATUSES,
 	REVISION_VERDICTS,
 } from './constants.ts'
 
@@ -49,22 +52,23 @@ export type RevisionVerdict = (typeof REVISION_VERDICTS)[number]
 /** Names deterministic belief-store write operators derived from grounded numbers alone. */
 export type RevisionOperation = (typeof REVISION_OPERATIONS)[number]
 
-/** Names stored claim lifecycle statuses aligned with `@orkestrel/memory@0.0.3`. */
-export type RevisionStatus = (typeof REVISION_STATUSES)[number]
+/** Names clause-level Gate 3B grounding rejection reasons. */
+export type RevisionClauseReason = (typeof REVISION_CLAUSE_REASONS)[number]
+
+/** Names deterministic triggers for per-document `dualEscalation` routing. */
+export type RevisionEscalationTrigger = (typeof REVISION_ESCALATION_TRIGGERS)[number]
+
+/** Names paired metrics evaluated by the cluster-level permutation test. */
+export type RevisionPermutationMetric = (typeof REVISION_PERMUTATION_METRICS)[number]
 
 /** Classifies error origins assigned offline by the scorer for `D-MECH-20`. */
 export type RevisionFault = (typeof REVISION_FAULTS)[number]
 
-/** Names every experimental condition and control arm evaluated in `v4`. */
+/** Names every experimental condition and control arm evaluated across `v4` and `v5`. */
 export type RevisionArm = (typeof REVISION_ARMS)[number]
 
-/** Names the execution scope for a `v4` study run (`smoke`, `pilot`, or `full`). */
+/** Names the execution scope for a study run (`smoke`, `pilot`, or `full`). */
 export type RevisionPhase = (typeof REVISION_PHASES)[number]
-
-/** Configures construction of `RevisionStore` and `createRevisionStore`. */
-export interface RevisionStoreOptions {
-	readonly overwrite?: boolean
-}
 
 /** Captures one generated passage document inside a multi-document pair. */
 export interface RevisionDocument {
@@ -92,6 +96,20 @@ export interface RevisionRecord {
 	readonly values: Readonly<Record<string, number | string | boolean>>
 }
 
+/** Records the true per-field repeating or conflicting pair check inside a document. */
+export interface RevisionFieldCheck {
+	readonly field: string
+	readonly values: readonly [number, number]
+}
+
+/** Captures exact ground-truth numeric readings per domain slot for Template v3 trace generation. */
+export interface RevisionDocumentObservation {
+	readonly serial: number
+	readonly reference?: number
+	readonly slots: Readonly<Record<string, readonly number[]>>
+	readonly check?: RevisionFieldCheck
+}
+
 /** Holds offline ground truth read solely by scorers and never exposed to extractors. */
 export interface RevisionGold {
 	readonly pair: string
@@ -100,6 +118,10 @@ export interface RevisionGold {
 	readonly subject: Subject
 	readonly first: RevisionRecord
 	readonly second?: RevisionRecord
+	readonly observations?: {
+		readonly first: RevisionDocumentObservation
+		readonly second: RevisionDocumentObservation
+	}
 }
 
 /** Captures one single-document `@orkestrel/interpret` anchor retained inside training splits. */
@@ -121,112 +143,24 @@ export interface RevisionWire {
 	readonly [key: string]: number | string | boolean | null | undefined
 }
 
-/** Supplies a propositional claim insertion or corroboration input to `RevisionStoreInterface`. */
-export interface RevisionClaimInput {
-	readonly subject: string
-	readonly field: FieldPath
-	readonly value: JSONValue
-	readonly confidence?: number
-	readonly episode?: string
+/** Records one `<think>` `Readings:` subbag or intra-slot multiplicity fault (Gate 3A). */
+export interface RevisionTraceFault {
+	readonly field: string
+	readonly value: number
 }
 
-/** Supplies an explicit supersession claim carrying the mandatory grounding episode identifier. */
-export interface RevisionSupersedeInput {
-	readonly subject: string
-	readonly field: FieldPath
-	readonly value: JSONValue
-	readonly episode: string
-	readonly confidence?: number
+/** Records one clause-level distinct-number conflict or silent-drop fault (Gate 3B). */
+export interface RevisionClauseFault {
+	readonly reason: RevisionClauseReason
+	readonly field?: string
+	readonly values: readonly number[]
+	readonly clause: string
 }
 
-/** Represents one stored belief claim matching the `RevisionStoreInterface` contract. */
-export interface RevisionClaim {
-	readonly id: string
-	readonly subject: string
-	readonly field: FieldPath
-	readonly value: JSONValue
-	readonly confidence: number
-	readonly status: RevisionStatus
-	readonly predecessor?: string
-	readonly time: number
-}
-
-/** Stores one immutable internal claim index record paired with its slot and episodes. */
-export interface RevisionClaimEntry {
-	readonly id: string
-	readonly status: RevisionStatus
-	readonly claim: RevisionClaim
-	readonly episodes: readonly string[]
-}
-
-/** Configures filtered claim queries against `RevisionClaimManagerInterface`. */
-export interface RevisionClaimQuery {
-	readonly subject?: string
-	readonly field?: FieldPath
-	readonly status?: RevisionStatus
-	readonly limit?: number
-	readonly offset?: number
-	readonly signal?: AbortSignal
-}
-
-/** Supplies an append-only episodic event aligned with `@orkestrel/memory@0.0.3` (`id?`). */
-export interface RevisionEpisodeInput {
-	readonly id?: string
-	readonly session: string
-	readonly category: string
-	readonly payload: JSONValue
-}
-
-/** Represents one persisted episode record linked to extracted claim sources. */
-export interface RevisionEpisode {
-	readonly id: string
-	readonly session: string
-	readonly category: string
-	readonly payload: JSONValue
-	readonly time: number
-}
-
-/** Configures bounded multi-subject recall over held and contested claims. */
-export interface RevisionRecallQuery {
-	readonly subjects: readonly string[]
-	readonly limit?: number
-	readonly signal?: AbortSignal
-}
-
-/** Holds frozen held and contested claims returned by `RevisionStoreInterface.recall`. */
-export interface RevisionRecall {
-	readonly subjects: readonly string[]
-	/** Holds active `'held'` claims included in normalized subject projection. */
-	readonly claims: readonly RevisionClaim[]
-	/** Holds conflicting `'contested'` claims excluded from active subject projection. */
-	readonly contested: readonly RevisionClaim[]
-	/** Marks whether recalled subjects contain unresolved contested or omitted fields. */
-	readonly partial: boolean
-	/** Marks whether claim enumeration stopped early at `limit`. */
-	readonly truncated: boolean
-}
-
-/** Exposes propositional claim writes, supersession, filtered listing, and grounding lookup. */
-export interface RevisionClaimManagerInterface {
-	add(input: RevisionClaimInput): Promise<RevisionClaim>
-	supersede(input: RevisionSupersedeInput): Promise<RevisionClaim>
-	list(query?: RevisionClaimQuery): Promise<readonly RevisionClaim[]>
-	ground(id: string): Promise<readonly RevisionEpisode[]>
-}
-
-/** Exposes append-only episodic event storage. */
-export interface RevisionEpisodeManagerInterface {
-	add(input: RevisionEpisodeInput): Promise<RevisionEpisode>
-}
-
-/** Abstracts belief storage across the local reference store and `@orkestrel/memory@0.0.3`. */
-export interface RevisionStoreInterface {
-	/** When true, applies destructive `latest-wins` overwrite semantics (Arm 5); otherwise marks conflicts `'contested'`. */
-	readonly overwrite: boolean
-	readonly claims: RevisionClaimManagerInterface
-	readonly episodes: RevisionEpisodeManagerInterface
-	recall(query: RevisionRecallQuery): Promise<RevisionRecall>
-	destroy(): Promise<void>
+/** Summarizes combined Gate 3A and Gate 3B grounding faults for one document extraction. */
+export interface RevisionGateResult {
+	readonly trace: readonly RevisionTraceFault[]
+	readonly clauses: readonly RevisionClauseFault[]
 }
 
 /** Records one conditional log-probability margin and entropy sample at a free draw. */
@@ -328,7 +262,8 @@ export type RevisionJoinHandler = (pair: RevisionPair) => Promise<RevisionExtrac
 /** Configures execution of one pair through `executeRevisionPair`. */
 export interface RevisionExecuteOptions {
 	readonly pair: RevisionPair
-	readonly store: RevisionStoreInterface
+	readonly memory: MemoryInterface
+	readonly overwrite?: boolean
 	readonly reason: ReasonInterface
 	readonly definitions: ReadonlyMap<ExtractionDomain, LogicalDefinition>
 	readonly scan: ExtractionNumberScanner
@@ -338,10 +273,11 @@ export interface RevisionExecuteOptions {
 	readonly adaptation?: number
 }
 
-/** Configures sequential execution across a batch of pairs with fresh per-pair store isolation. */
+/** Configures sequential execution across a batch of pairs with fresh per-pair memory isolation. */
 export interface RevisionBatchOptions {
 	readonly pairs: readonly RevisionPair[]
-	readonly create: () => RevisionStoreInterface
+	readonly create: () => MemoryInterface
+	readonly overwrite?: boolean
 	readonly reason: ReasonInterface
 	readonly definitions: ReadonlyMap<ExtractionDomain, LogicalDefinition>
 	readonly scan: ExtractionNumberScanner
@@ -356,11 +292,14 @@ export interface RevisionStep {
 	readonly document: string
 	readonly record?: RevisionRecord
 	readonly grounding: GroundedRecordResult
+	readonly gate?: RevisionGateResult
 	readonly operation: RevisionOperation
 	readonly margin: RevisionMargin
 	readonly entropy: RevisionEntropy
 	readonly thought: RevisionThink
 	readonly raw: string
+	readonly duration?: number
+	readonly trigger?: RevisionEscalationTrigger
 }
 
 /** Records one evaluated case trace per arm for offline scoring and `M4` routing. */
@@ -369,7 +308,7 @@ export interface RevisionTrace {
 	readonly arm: RevisionArm
 	readonly verdict: RevisionVerdict
 	readonly steps: readonly RevisionStep[]
-	readonly statuses: readonly RevisionStatus[]
+	readonly statuses: readonly MemoryClaimStatus[]
 	readonly wall: RevisionWall
 }
 
@@ -414,6 +353,9 @@ export interface RevisionAudit {
 	readonly dev: ExtractionOverlapSummary
 	readonly seen: ExtractionOverlapSummary
 	readonly unseen: ExtractionOverlapSummary
+	readonly narrow: ExtractionOverlapSummary
+	readonly partition: ExtractionOverlapSummary
+	readonly digests: Readonly<Record<RevisionSplit, Digest>>
 	readonly provenance: { readonly passed: number; readonly total: number }
 	/** Counts prohibited hosted-model marker hits across all generated corpus texts (must be `0`). */
 	readonly markers: number
@@ -451,10 +393,11 @@ export interface RevisionFinetuneSet {
 	readonly shuffled: readonly FinetuneRow[]
 }
 
-/** Bundles replayed Arm 3 / Arm 4c escalation traces and escalated pair ids. */
+/** Bundles replayed escalation traces beside pair and per-document escalated identifiers. */
 export interface RevisionReplayResult {
 	readonly traces: readonly RevisionTrace[]
 	readonly escalated: readonly string[]
+	readonly documents: readonly string[]
 }
 
 /** Declares per-split and per-domain pair counts used by `buildRevisionSkeletonCorpus`. */
@@ -466,15 +409,16 @@ export interface RevisionQuota {
 	readonly ambiguous: number
 }
 
-/** Stores the sealed multi-document corpus, anchors, audits, and offline gold labels (`v4`). */
+/** Stores the sealed multi-document corpus, anchors, audits, and offline gold labels (`v5`). */
 export interface RevisionBundle {
-	readonly version: 4
+	readonly version: 5
 	readonly seed: number
 	readonly audit: RevisionAudit
 	readonly train: readonly RevisionPair[]
 	readonly dev: readonly RevisionPair[]
 	readonly seen: readonly RevisionPair[]
 	readonly unseen: readonly RevisionPair[]
+	readonly narrow: readonly RevisionPair[]
 	readonly anchors: readonly RevisionAnchor[]
 	readonly gold: readonly RevisionGold[]
 }
@@ -512,9 +456,10 @@ export interface RevisionExtraction {
 	readonly result: RevisionExtractResult
 }
 
-/** Returns WebGPU extraction completions, base digest, and adapter swap duration. */
+/** Returns WebGPU extraction completions, base digest, adapter swap duration, and cache signature. */
 export interface RevisionInferenceResponse {
 	readonly digest: string
+	readonly signature?: string
 	readonly adaptation: number
 	readonly extractions: readonly RevisionExtraction[]
 }
@@ -523,6 +468,7 @@ export interface RevisionInferenceResponse {
 export interface RevisionFinetuneRequest {
 	readonly model: string
 	readonly rows: readonly FinetuneRow[]
+	readonly validation?: readonly FinetuneRow[]
 	readonly adapter: FinetunerAdapterOptions
 	readonly optimizer: FinetunerOptimizerOptions
 	readonly loop: FinetunerLoopOptions
@@ -535,9 +481,10 @@ export interface RevisionFinetuneLoss {
 	readonly validation: readonly number[]
 }
 
-/** Returns base64-encoded adapter GGUF bytes and WebGPU fine-tuning metrics. */
+/** Returns base64-encoded adapter GGUF bytes, dataset digest, and WebGPU fine-tuning metrics. */
 export interface RevisionFinetuneResponse {
 	readonly digest: string
+	readonly dataset: Digest
 	readonly encoded: string
 	readonly duration: number
 	readonly cadence?: number
@@ -583,15 +530,53 @@ export interface RevisionTraceConsistency {
 	readonly mismatchRate: number
 }
 
+/** Captures one cluster-level sign-flip permutation test result (`dualEscalation` vs `dualThink`). */
+export interface RevisionPermutationResult {
+	readonly metric: RevisionPermutationMetric
+	readonly clusters: number
+	readonly observed: number
+	readonly probability: number
+	readonly draws: number
+}
+
+/** Summarizes one pairwise comparison metric (`candidate`, `baseline`, and precomputed report `delta`/`ratio`). */
+export interface RevisionMetricDelta {
+	readonly candidate: number
+	readonly baseline: number
+	readonly delta: number
+	readonly ratio?: number
+	readonly probability?: number
+}
+
+/** Captures the pre-registered default-mode promotion verdict (`dualEscalation` vs `dualThink`). */
+export interface RevisionDefaultDecision {
+	readonly passed: boolean
+	readonly accuracy: RevisionMetricDelta
+	readonly unsafe: RevisionMetricDelta
+	readonly latency: RevisionMetricDelta
+	readonly cost: RevisionMetricDelta
+}
+
 /** Captures the sealed or smoke WebGPU experiment report across evaluated arms and comparisons. */
 export interface RevisionReport {
-	readonly version: 4
+	readonly version: 5
 	readonly phase: RevisionPhase
 	readonly timestamp: string
 	readonly digest: string
 	readonly seed: number
 	readonly threshold: number
 	readonly arms: Partial<Readonly<Record<RevisionArm, RevisionArmSummary>>>
+	readonly splits?: Partial<
+		Readonly<
+			Record<
+				Extract<RevisionSplit, 'seen' | 'unseen'>,
+				Partial<Readonly<Record<RevisionArm, RevisionArmSummary>>>
+			>
+		>
+	>
 	readonly comparisons: readonly RevisionMcNemar[]
+	readonly safety?: readonly RevisionMcNemar[]
+	readonly permutations?: readonly RevisionPermutationResult[]
+	readonly decision?: RevisionDefaultDecision
 	readonly traces: Partial<Readonly<Record<RevisionArm, readonly RevisionTrace[]>>>
 }

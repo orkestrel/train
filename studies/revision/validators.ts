@@ -4,7 +4,9 @@ import type {
 	RevisionAudit,
 	RevisionBundle,
 	RevisionDocument,
+	RevisionDocumentObservation,
 	RevisionFault,
+	RevisionFieldCheck,
 	RevisionGold,
 	RevisionLocalAudit,
 	RevisionOperation,
@@ -12,7 +14,6 @@ import type {
 	RevisionRecord,
 	RevisionRelation,
 	RevisionSplit,
-	RevisionStatus,
 	RevisionVerdict,
 } from './types.ts'
 import {
@@ -33,7 +34,6 @@ import {
 	REVISION_OPERATIONS,
 	REVISION_RELATIONS,
 	REVISION_SPLITS,
-	REVISION_STATUSES,
 	REVISION_STUDY_VERSION,
 	REVISION_VERDICTS,
 } from './constants.ts'
@@ -48,7 +48,7 @@ export function isRevisionRelation(value: unknown): value is RevisionRelation {
 	return isString(value) && REVISION_RELATIONS.some((relation) => relation === value)
 }
 
-/** Validates that a value is one of the four pair splits (`train`, `dev`, `seen`, `unseen`). */
+/** Validates that a value is one of the five multi-document pair splits (`train`, `dev`, `seen`, `unseen`, `narrow`). */
 export function isRevisionSplit(value: unknown): value is RevisionSplit {
 	return isString(value) && REVISION_SPLITS.some((split) => split === value)
 }
@@ -61,11 +61,6 @@ export function isRevisionVerdict(value: unknown): value is RevisionVerdict {
 /** Validates that a value is one of the three deterministic store operations. */
 export function isRevisionOperation(value: unknown): value is RevisionOperation {
 	return isString(value) && REVISION_OPERATIONS.some((operation) => operation === value)
-}
-
-/** Validates that a value is one of the four belief claim lifecycle statuses. */
-export function isRevisionStatus(value: unknown): value is RevisionStatus {
-	return isString(value) && REVISION_STATUSES.some((status) => status === value)
 }
 
 /** Validates that a value is one of the offline scorer fault classes. */
@@ -116,16 +111,53 @@ export function isRevisionPair(value: unknown): value is RevisionPair {
 	)
 }
 
-/** Validates one offline `RevisionGold` answer entry. */
-export function isRevisionGold(value: unknown): value is RevisionGold {
+/** Validates one repeating or conflicting pair check inside a document observation. */
+export function isRevisionFieldCheck(value: unknown): value is RevisionFieldCheck {
 	return (
 		isRecord(value) &&
-		isNonEmptyString(value['pair']) &&
-		isRevisionRelation(value['relation']) &&
-		isRevisionVerdict(value['verdict']) &&
-		isRecord(value['subject']) &&
-		isRevisionRecord(value['first']) &&
-		(value['second'] === undefined || isRevisionRecord(value['second']))
+		isNonEmptyString(value['field']) &&
+		isArray(value['values']) &&
+		value['values'].length === 2 &&
+		value['values'].every(isFiniteNumber)
+	)
+}
+
+/** Validates one ground-truth per-slot numeric reading observation used for Template v3 traces. */
+export function isRevisionDocumentObservation(
+	value: unknown,
+): value is RevisionDocumentObservation {
+	if (
+		!isRecord(value) ||
+		!isFiniteNumber(value['serial']) ||
+		(value['reference'] !== undefined && !isFiniteNumber(value['reference'])) ||
+		!isRecord(value['slots']) ||
+		(value['check'] !== undefined && !isRevisionFieldCheck(value['check']))
+	) {
+		return false
+	}
+	return Object.values(value['slots']).every(
+		(entries) => isArray(entries) && entries.every(isFiniteNumber),
+	)
+}
+
+/** Validates one offline `RevisionGold` answer entry. */
+export function isRevisionGold(value: unknown): value is RevisionGold {
+	if (
+		!isRecord(value) ||
+		!isNonEmptyString(value['pair']) ||
+		!isRevisionRelation(value['relation']) ||
+		!isRevisionVerdict(value['verdict']) ||
+		!isRecord(value['subject']) ||
+		!isRevisionRecord(value['first']) ||
+		(value['second'] !== undefined && !isRevisionRecord(value['second']))
+	) {
+		return false
+	}
+	if (value['observations'] === undefined) return true
+	return (
+		isRecord(value['observations']) &&
+		isRevisionDocumentObservation(value['observations']['first']) &&
+		isRevisionDocumentObservation(value['observations']['second'])
 	)
 }
 
@@ -156,27 +188,37 @@ export function isRevisionLocalAudit(value: unknown): value is RevisionLocalAudi
 	)
 }
 
-/** Validates the combined shortcut, overlap, provenance, and marker report (`RevisionAudit`). */
+/** Validates the combined shortcut, overlap, provenance, digest, and marker report (`RevisionAudit`). */
 export function isRevisionAudit(value: unknown): value is RevisionAudit {
-	return (
-		isRecord(value) &&
-		isRecord(value['single']) &&
-		isRecord(value['pair']) &&
-		isRecord(value['reverse']) &&
-		isRecord(value['contrast']) &&
-		isRecord(value['polarity']) &&
-		isRevisionLocalAudit(value['local']) &&
-		isExtractionOverlapSummary(value['dev']) &&
-		isExtractionOverlapSummary(value['seen']) &&
-		isExtractionOverlapSummary(value['unseen']) &&
-		isRecord(value['provenance']) &&
-		isSafeInteger(value['provenance']['passed']) &&
-		isSafeInteger(value['provenance']['total']) &&
-		isSafeInteger(value['markers'])
-	)
+	if (
+		!isRecord(value) ||
+		!isRecord(value['single']) ||
+		!isRecord(value['pair']) ||
+		!isRecord(value['reverse']) ||
+		!isRecord(value['contrast']) ||
+		!isRecord(value['polarity']) ||
+		!isRevisionLocalAudit(value['local']) ||
+		!isExtractionOverlapSummary(value['dev']) ||
+		!isExtractionOverlapSummary(value['seen']) ||
+		!isExtractionOverlapSummary(value['unseen']) ||
+		!isExtractionOverlapSummary(value['narrow']) ||
+		!isExtractionOverlapSummary(value['partition']) ||
+		!isRecord(value['digests']) ||
+		!isRecord(value['provenance']) ||
+		!isSafeInteger(value['provenance']['passed']) ||
+		!isSafeInteger(value['provenance']['total']) ||
+		!isSafeInteger(value['markers'])
+	) {
+		return false
+	}
+	const digests = value['digests']
+	return REVISION_SPLITS.every((split) => {
+		const entry = digests[split]
+		return isString(entry) && /^[0-9a-f]{64}$/u.test(entry)
+	})
 }
 
-/** Validates one sealed `RevisionBundle` (`version === 4`). */
+/** Validates one sealed `RevisionBundle` (`version === 5`). */
 export function isRevisionBundle(value: unknown): value is RevisionBundle {
 	if (
 		!isRecord(value) ||
@@ -187,6 +229,7 @@ export function isRevisionBundle(value: unknown): value is RevisionBundle {
 		!isArray(value['dev']) ||
 		!isArray(value['seen']) ||
 		!isArray(value['unseen']) ||
+		!isArray(value['narrow']) ||
 		!isArray(value['anchors']) ||
 		!isArray(value['gold'])
 	) {
@@ -197,6 +240,7 @@ export function isRevisionBundle(value: unknown): value is RevisionBundle {
 		value['dev'].every(isRevisionPair) &&
 		value['seen'].every(isRevisionPair) &&
 		value['unseen'].every(isRevisionPair) &&
+		value['narrow'].every(isRevisionPair) &&
 		value['anchors'].every(isRevisionAnchor) &&
 		value['gold'].every(isRevisionGold)
 	)

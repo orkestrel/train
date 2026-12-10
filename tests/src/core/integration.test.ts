@@ -1,4 +1,4 @@
-import { createConversation, createMemoryConversationStore } from '@orkestrel/agent'
+import { createConversation, createInMemoryConversationStore } from '@orkestrel/agent'
 import {
 	computeMixers,
 	createBackbone,
@@ -170,7 +170,7 @@ describe('src core integration', () => {
 			}
 			return conversation
 		})
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		await Promise.all(conversations.map((conversation) => store.set(conversation.snapshot())))
 		const stored = await Promise.all(
 			conversations.map((conversation) => store.get(conversation.id)),

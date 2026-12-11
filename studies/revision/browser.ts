@@ -2,6 +2,7 @@ import type { BackboneInterface, SchemaMaskInterface, TokenizerInterface } from 
 import type { ExtractionDomain } from '../extraction/types.ts'
 import type {
 	RevisionBrowserBridgeInterface,
+	RevisionDraw,
 	RevisionExtraction,
 	RevisionFinetuneRequest,
 	RevisionFinetuneResponse,
@@ -41,7 +42,11 @@ import {
 } from './constants.ts'
 import { REVISION_WIRE_CONTRACTS } from './contracts.ts'
 import { createRevisionSampler } from './factories.ts'
-import { alignRevisionDecisionDraws, computeRevisionPrefixBoundary } from './helpers.ts'
+import {
+	alignRevisionDecisionDraws,
+	classifyRevisionDraw,
+	computeRevisionPrefixBoundary,
+} from './helpers.ts'
 
 const REVISION_MODEL_CACHE_STATE: { entry: RevisionModelCache | undefined } = {
 	entry: undefined,
@@ -323,9 +328,12 @@ export async function executeRevisionInferenceBatch(
 			: schemaMask
 		const sampler = createRevisionSampler(createSampler({ temperature: 0 }))
 		const decoder = new TextDecoder()
+		const rivalDecoder = new TextDecoder()
+		const classifiedDraws: RevisionDraw[] = []
 		const streamState = {
 			completion: 0,
 			rawSoFar: '',
+			answerSoFar: '',
 			closedThink: false,
 			closeOffset: 0,
 			thinkTokens: 0,
@@ -348,11 +356,36 @@ export async function executeRevisionInferenceBatch(
 				if (step.done !== true) {
 					streamState.completion += 1
 					const chunk = decoder.decode(backbone.tokenizer.bytes(step.value), { stream: true })
+					const answerBefore = streamState.answerSoFar
+					const wasClosed = streamState.closedThink
+					const sampled = sampler.draws
+					for (const draw of sampled.slice(classifiedDraws.length)) {
+						const classified = classifyRevisionDraw(
+							task.domain,
+							answerBefore,
+							chunk,
+							rivalDecoder.decode(backbone.tokenizer.bytes(draw.rival)),
+							draw.token,
+							endSet,
+						)
+						classifiedDraws.push({
+							...draw,
+							category: classified.category,
+							...(classified.field === undefined ? {} : { field: classified.field }),
+						})
+					}
 					streamState.rawSoFar += chunk
 					if (!streamState.closedThink && streamState.rawSoFar.includes(THINK_CLOSE)) {
 						streamState.closedThink = true
 						streamState.closeOffset = sampler.draws.length
 						streamState.thinkTokens = Math.max(0, streamState.completion - openThink.length)
+					}
+					if (!useThink || wasClosed) {
+						streamState.answerSoFar += chunk
+					} else if (streamState.closedThink) {
+						streamState.answerSoFar = streamState.rawSoFar.slice(
+							streamState.rawSoFar.indexOf(THINK_CLOSE) + THINK_CLOSE.length,
+						)
 					}
 					if (chunk.length > 0) parser.read(chunk)
 				} else {
@@ -378,7 +411,7 @@ export async function executeRevisionInferenceBatch(
 
 		const wall = roundRevisionDuration(performance.now() - startedAt)
 		const aligned = alignRevisionDecisionDraws(
-			sampler.draws,
+			classifiedDraws,
 			useThink
 				? streamState.closedThink
 					? { offset: streamState.closeOffset, ends: endSet }

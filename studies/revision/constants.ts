@@ -110,7 +110,7 @@ export const REVISION_VERDICTS = Object.freeze(['met', 'unmet', 'abstain'] as co
 /** Lists deterministic extractor-to-memory store operations. */
 export const REVISION_OPERATIONS = Object.freeze(['add', 'supersede', 'skip'] as const)
 
-/** Lists offline error classes for `D-MECH-20` threshold tracking (`>= 1%`). */
+/** Lists offline error classes assigned by the scorer when tracking fault rates. */
 export const REVISION_FAULTS = Object.freeze([
 	'slot',
 	'binding',
@@ -120,6 +120,32 @@ export const REVISION_FAULTS = Object.freeze([
 	'schema',
 	'truncation',
 ] as const)
+
+/** Lists inline wire draw categories assigned to each free draw while the wire is decoded. */
+export const REVISION_DRAW_CATEGORIES = Object.freeze([
+	'formatting',
+	'key',
+	'abstain',
+	'numeric',
+	'enum',
+	'boolean',
+	'stop',
+	'other',
+] as const)
+
+/** Lists the draw categories that carry semantic decisions and drive margin escalation. */
+export const REVISION_SEMANTIC_CATEGORIES = Object.freeze([
+	'abstain',
+	'numeric',
+	'enum',
+	'boolean',
+] as const)
+
+/** Lists the wire cursor positions tracked while classifying draws inline. */
+export const REVISION_CURSOR_POSITIONS = Object.freeze(['struct', 'key', 'value', 'done'] as const)
+
+/** Matches decoded text made only of JSON whitespace and structural punctuation. */
+export const REVISION_SYNTAX_PATTERN = /^[\s{},:"]+$/u
 
 /** Lists every experimental arm evaluated across `v4`. */
 export const REVISION_ARMS = Object.freeze([

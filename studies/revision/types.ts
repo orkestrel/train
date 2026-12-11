@@ -28,6 +28,8 @@ import type { StudyDomainSpec } from '../records/types.ts'
 import type {
 	REVISION_ARMS,
 	REVISION_CLAUSE_REASONS,
+	REVISION_CURSOR_POSITIONS,
+	REVISION_DRAW_CATEGORIES,
 	REVISION_ESCALATION_TRIGGERS,
 	REVISION_FAULTS,
 	REVISION_OPERATIONS,
@@ -62,8 +64,26 @@ export type RevisionEscalationTrigger = (typeof REVISION_ESCALATION_TRIGGERS)[nu
 /** Names paired metrics evaluated by the cluster-level permutation test. */
 export type RevisionPermutationMetric = (typeof REVISION_PERMUTATION_METRICS)[number]
 
-/** Classifies error origins assigned offline by the scorer for `D-MECH-20`. */
+/** Classifies error origins assigned offline by the scorer. */
 export type RevisionFault = (typeof REVISION_FAULTS)[number]
+
+/** Names the inline wire category assigned to one free draw. */
+export type RevisionDrawCategory = (typeof REVISION_DRAW_CATEGORIES)[number]
+
+/** Names the wire cursor position reached while decoding a draw. */
+export type RevisionCursorPosition = (typeof REVISION_CURSOR_POSITIONS)[number]
+
+/** Tracks the wire cursor position and the current field name when one is known. */
+export interface RevisionCursor {
+	readonly position: RevisionCursorPosition
+	readonly field?: string
+}
+
+/** Pairs one draw category with the wire field it decided when one is known. */
+export interface RevisionDrawClassification {
+	readonly category: RevisionDrawCategory
+	readonly field?: string
+}
 
 /** Names every experimental condition and control arm evaluated across `v4` and `v5`. */
 export type RevisionArm = (typeof REVISION_ARMS)[number]
@@ -164,20 +184,26 @@ export interface RevisionGateResult {
 	readonly clauses: readonly RevisionClauseFault[]
 }
 
-/** Records one conditional log-probability margin and entropy sample at a free draw. */
+/** Records one conditional log-probability margin and entropy sample at a free draw (recorded only when `width > 1`, so `margin` and `rival` are always present), with its rival token and inline wire classification. */
 export interface RevisionDraw {
 	readonly index: number
 	readonly token: number
+	readonly rival: number
 	readonly margin: number
 	readonly entropy: number
 	readonly width: number
+	readonly category?: RevisionDrawCategory
+	readonly field?: string
 }
 
-/** Summarizes finite logit width, top-1 minus top-2 margin, and Shannon entropy for one step. */
+/** Summarizes finite logit width, top-1 minus top-2 margin, runner-up token, and Shannon entropy for one step. */
 export interface RevisionLogitStatistics {
 	readonly width: number
-	readonly margin: number
+	/** Holds the top-1 minus top-2 logit margin, or `undefined` when `width` is `1`. */
+	readonly margin?: number
 	readonly entropy: number
+	/** Holds the runner-up token, or `undefined` when `width` is `1`. */
+	readonly rival?: number
 }
 
 /** Extends `SamplerInterface` (`node_modules/@orkestrel/infer/dist/src/core/index.d.ts:31036`) with per-draw telemetry. */
@@ -188,16 +214,18 @@ export interface RevisionSamplerInterface extends SamplerInterface {
 
 /** Summarizes decision-token top-1 minus top-2 log-probability margin across an answer span. */
 export interface RevisionMargin {
-	readonly abstain?: number
-	readonly slot?: number
+	readonly lead?: number
+	readonly rest?: number
+	readonly semantic?: number
 	readonly mean: number
 	readonly floor: number
 }
 
 /** Summarizes decision-token Shannon entropy (nats) across an answer span. */
 export interface RevisionEntropy {
-	readonly abstain?: number
-	readonly slot?: number
+	readonly lead?: number
+	readonly rest?: number
+	readonly semantic?: number
 	readonly mean: number
 	readonly peak: number
 }

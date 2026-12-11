@@ -1,9 +1,11 @@
 import type {
+	RevisionDraw,
 	RevisionGold,
 	RevisionModelCache,
 	RevisionPair,
 	RevisionRecord,
 	RevisionScore,
+	RevisionStep,
 	RevisionTrace,
 	RevisionVerdict,
 } from '../../studies/revision/index.ts'
@@ -38,8 +40,11 @@ import {
 	buildRevisionFinetuneRows,
 	buildRevisionSkeletonCorpus,
 	buildRevisionThinkCompletion,
+	classifyRevisionDraw,
 	computeExactMcNemarProbability,
 	computeRevisionClusterPermutation,
+	computeRevisionEntropy,
+	computeRevisionMargin,
 	computeRevisionMcNemar,
 	computeRevisionPrefixBoundary,
 	computeRevisionSafetyMcNemar,
@@ -55,15 +60,20 @@ import {
 	inferRevisionOperation,
 	isRevisionArm,
 	isRevisionBundle,
+	isRevisionEntropy,
 	isRevisionFault,
 	isRevisionGold,
+	isRevisionMargin,
 	isRevisionOperation,
 	isRevisionPair,
 	isRevisionRecord,
 	isRevisionRelation,
 	isRevisionSplit,
 	isRevisionVerdict,
+	matchesRevisionSyntaxChunk,
+	measureRevisionLogitStats,
 	parseRevisionRecord,
+	readRevisionMarginFloor,
 	renderRevisionWireJSON,
 	replayRevisionEscalation,
 	resolveRevisionSubject,
@@ -72,8 +82,10 @@ import {
 	REVISION_DOMAIN_UNITS,
 	REVISION_SHORTCUT_CEILING,
 	REVISION_SIGNIFICANCE_ALPHA,
+	scanRevisionCursor,
 	scoreRevisionTrace,
 	selectRevisionMarginThreshold,
+	shouldEscalateRevisionStep,
 	summarizeRevisionArm,
 } from '../../studies/revision/index.ts'
 import { selectMissingRevisionTasks } from '../../studies/revision/helpers.ts'
@@ -83,6 +95,7 @@ import {
 	computeRevisionCacheSignature,
 	computeRevisionFileDigest,
 	isRevisionStepCacheComplete,
+	normalizeRevisionInferenceResponse,
 	validateCachedRevisionAdapter,
 } from '../../studies/revision/run.ts'
 import { TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
@@ -664,6 +677,7 @@ describe('revision v5 closed-loop study', () => {
 		expect(draw?.margin).toBeCloseTo(2, 10)
 		expect(draw?.entropy).toBeCloseTo(expectedEntropy, 10)
 		expect(draw?.width).toBe(3)
+		expect(draw?.rival).toBe(2)
 
 		const forced = Float32Array.from([-Infinity, 4.2, -Infinity, -Infinity])
 		expect(sampler.sample(forced)).toBe(unwrapped.sample(forced))
@@ -679,19 +693,20 @@ describe('revision v5 closed-loop study', () => {
 		expect(sampler.draws).toHaveLength(0)
 
 		const offsetDraws = [
-			{ index: 0, token: 10, margin: 0.1, entropy: 2.0, width: 5 },
-			{ index: 1, token: 11, margin: 0.2, entropy: 1.8, width: 5 },
-			{ index: 2, token: 20, margin: 1.0, entropy: 0.4, width: 2 },
-			{ index: 3, token: 21, margin: 5.0, entropy: 0.1, width: 4 },
-			{ index: 4, token: 99, margin: 6.0, entropy: 0.05, width: 2 },
+			{ index: 0, token: 10, rival: 0, margin: 0.1, entropy: 2.0, width: 5 },
+			{ index: 1, token: 11, rival: 0, margin: 0.2, entropy: 1.8, width: 5 },
+			{ index: 2, token: 20, rival: 0, margin: 1.0, entropy: 0.4, width: 2 },
+			{ index: 3, token: 21, rival: 0, margin: 5.0, entropy: 0.1, width: 4 },
+			{ index: 4, token: 99, rival: 0, margin: 6.0, entropy: 0.05, width: 2 },
 		]
 		const alignedOffset = alignRevisionDecisionDraws(offsetDraws, {
 			offset: 2,
 			ends: new Set([99]),
 		})
-		expect(alignedOffset.margin.abstain).toBe(1.0)
+		expect(alignedOffset.margin.lead).toBe(1.0)
 		expect(alignedOffset.margin.floor).toBe(1.0)
-		expect(alignedOffset.margin.slot).toBe(5.0)
+		expect(alignedOffset.margin.rest).toBe(5.0)
+		expect(alignedOffset.margin.semantic).toBeUndefined()
 		expect(alignedOffset.entropy.peak).toBe(0.4)
 
 		const alignedMissingClose = alignRevisionDecisionDraws(offsetDraws, {
@@ -741,6 +756,174 @@ describe('revision v5 closed-loop study', () => {
 		expect(sampler.draws[1]?.index).toBe(2)
 	})
 
+	it('classifies inline wire draws by cursor position and competing chunks', () => {
+		const ends = new Set([151645])
+		const berthPrefix = '{"abstain":false,"serial":1,"reference":null,"draft":9.5,"length":180,'
+		expect(scanRevisionCursor('')).toEqual({ position: 'struct' })
+		expect(scanRevisionCursor('{"')).toEqual({ position: 'key', field: '' })
+		expect(scanRevisionCursor(`${berthPrefix}"cargo":`)).toEqual({
+			position: 'value',
+			field: 'cargo',
+		})
+		expect(scanRevisionCursor('{"abstain":false}').position).toBe('done')
+		expect(matchesRevisionSyntaxChunk(' "')).toBe(true)
+		expect(matchesRevisionSyntaxChunk('null')).toBe(false)
+
+		const zone = '{"abstain":false,"serial":1,"reference":null,"temperature":4,"weight":900,"zone":'
+		expect(classifyRevisionDraw('shipment', zone, '"', '" "', 1, ends)).toEqual({
+			category: 'formatting',
+			field: 'zone',
+		})
+		expect(classifyRevisionDraw('shipment', '{"', 'ab', 'abs', 1, ends).category).toBe('key')
+		expect(classifyRevisionDraw('berth', '{"abstain":', 'false', 'true', 1, ends)).toEqual({
+			category: 'abstain',
+			field: 'abstain',
+		})
+		expect(classifyRevisionDraw('berth', '{"abstain":false,"serial":', '1', '2', 1, ends)).toEqual({
+			category: 'numeric',
+			field: 'serial',
+		})
+		expect(
+			classifyRevisionDraw(
+				'berth',
+				`${berthPrefix}"cargo":"bulk","pilot":`,
+				'true',
+				'false',
+				1,
+				ends,
+			),
+		).toEqual({ category: 'boolean', field: 'pilot' })
+		expect(classifyRevisionDraw('berth', `${berthPrefix}"cargo":`, '"', 'null', 1, ends)).toEqual({
+			category: 'enum',
+			field: 'cargo',
+		})
+		expect(classifyRevisionDraw('berth', berthPrefix, '<eos>', 'x', 151645, ends)).toEqual({
+			category: 'stop',
+		})
+	})
+
+	it('records winner, runner-up, and omits margin and rival when one candidate remains', () => {
+		const wide = measureRevisionLogitStats(Float32Array.from([-Infinity, 3, 1, -1]))
+		expect(wide.width).toBe(3)
+		expect(wide.margin).toBeCloseTo(2, 10)
+		expect(wide.rival).toBe(2)
+		expect(measureRevisionLogitStats(Float32Array.from([5, 5, 1])).rival).toBe(0)
+
+		const narrow = measureRevisionLogitStats(Float32Array.from([-Infinity, 4.2, -Infinity]))
+		expect(narrow.width).toBe(1)
+		expect(narrow.entropy).toBe(0)
+		expect(narrow.margin).toBeUndefined()
+		expect(narrow.rival).toBeUndefined()
+		expect('margin' in narrow).toBe(false)
+		expect('rival' in narrow).toBe(false)
+
+		const sampler = createRevisionSampler(createSampler({ temperature: 0 }))
+		sampler.sample(Float32Array.from([0, 2, 1]))
+		sampler.sample(Float32Array.from([-Infinity, 2, -Infinity]))
+		expect(sampler.draws).toHaveLength(1)
+		expect(sampler.draws[0]?.rival).toBe(2)
+		expect(sampler.draws[0]?.margin).toBeCloseTo(1, 10)
+	})
+
+	it('summarizes lead, rest, and semantic margin and entropy over categorized draws', () => {
+		const draws: readonly RevisionDraw[] = [
+			{ index: 0, token: 1, rival: 0, margin: 2, entropy: 0.5, width: 2, category: 'formatting' },
+			{ index: 1, token: 1, rival: 0, margin: 0.3, entropy: 1.5, width: 2, category: 'abstain' },
+			{ index: 2, token: 1, rival: 0, margin: 4, entropy: 0.1, width: 2, category: 'numeric' },
+			{ index: 3, token: 1, rival: 0, margin: 0.1, entropy: 2, width: 2, category: 'key' },
+		]
+		const margin = computeRevisionMargin(draws)
+		expect(margin.lead).toBe(2)
+		expect(margin.rest).toBe(0.1)
+		expect(margin.semantic).toBe(0.3)
+		expect(margin.floor).toBe(0.1)
+		expect(margin.mean).toBeCloseTo(1.6, 10)
+		const entropy = computeRevisionEntropy(draws)
+		expect(entropy.lead).toBe(0.5)
+		expect(entropy.rest).toBe(2)
+		expect(entropy.semantic).toBe(1.5)
+		expect(entropy.peak).toBe(2)
+		expect(entropy.mean).toBeCloseTo(1.025, 10)
+
+		const syntaxOnly = draws.slice(0, 1)
+		expect('semantic' in computeRevisionMargin(syntaxOnly)).toBe(false)
+		expect('semantic' in computeRevisionEntropy(syntaxOnly)).toBe(false)
+		expect(computeRevisionMargin([])).toEqual({ mean: 0, floor: 0 })
+	})
+
+	it('routes escalation on the semantic floor only when semantic is requested', () => {
+		const margin = { lead: 2, rest: 0.1, semantic: 0.3, mean: 1.6, floor: 0.1 }
+		expect(readRevisionMarginFloor(margin)).toBe(0.1)
+		expect(readRevisionMarginFloor(margin, true)).toBe(0.3)
+		expect(readRevisionMarginFloor({ mean: 0, floor: 0 })).toBeUndefined()
+		expect(readRevisionMarginFloor({ lead: 1, mean: 1, floor: 1 }, true)).toBeUndefined()
+
+		const step: RevisionStep = {
+			document: 'doc',
+			record: { serial: 1, values: {} },
+			grounding: { valid: true, abstained: false, faults: [] },
+			operation: 'add',
+			margin,
+			entropy: { mean: 0, peak: 0 },
+			thought: { tokens: 0, closed: false, truncated: false, sample: '' },
+			raw: '',
+		}
+		expect(shouldEscalateRevisionStep(step, 0.2)).toBe('margin')
+		expect(shouldEscalateRevisionStep(step, 0.2, false)).toBe('margin')
+		expect(shouldEscalateRevisionStep(step, 0.2, true)).toBeUndefined()
+		expect(shouldEscalateRevisionStep(step, 0.5, true)).toBe('margin')
+	})
+
+	it('rejects legacy abstain and slot margin or entropy caches fail closed', () => {
+		const legacy = { abstain: 1, slot: 2, mean: 1, floor: 1 }
+		expect(isRevisionMargin(legacy)).toBe(false)
+		expect(isRevisionEntropy({ abstain: 1, slot: 2, mean: 1, peak: 1 })).toBe(false)
+		expect(isRevisionMargin({ mean: 1, floor: 1 })).toBe(true)
+		expect(isRevisionMargin({ lead: 1, rest: 2, semantic: 3, mean: 1, floor: 1 })).toBe(true)
+		expect(isRevisionMargin({ lead: 'x', mean: 1, floor: 1 })).toBe(false)
+		expect(isRevisionEntropy({ lead: 1, rest: 2, semantic: 3, mean: 1, peak: 2 })).toBe(true)
+		expect(isRevisionEntropy({ mean: 1 })).toBe(false)
+
+		const thought = { tokens: 0, closed: false, truncated: false, sample: '' }
+		const rejected = [
+			{ margin: legacy, entropy: { mean: 0, peak: 0 } },
+			{ margin: { mean: 0, floor: 0 }, entropy: { abstain: 1, mean: 0, peak: 0 } },
+			{ margin: { slot: 1, mean: 0, floor: 0 }, entropy: { mean: 0, peak: 0 } },
+		]
+		for (const { margin, entropy } of rejected) {
+			const payload = {
+				digest: 'd',
+				adaptation: 0,
+				extractions: [{ id: 'a', result: { raw: '{}', margin, entropy, thought, wall: 1 } }],
+			}
+			expect(() => normalizeRevisionInferenceResponse(payload)).toThrow(/legacy/u)
+		}
+		const normalized = normalizeRevisionInferenceResponse({
+			digest: 'd',
+			adaptation: 0,
+			extractions: [
+				{
+					id: 'a',
+					result: {
+						raw: '{}',
+						margin: { lead: 1, rest: 2, semantic: 3, mean: 4, floor: 1 },
+						entropy: { lead: 0.1, rest: 0.2, semantic: 0.3, mean: 0.2, peak: 0.3 },
+						thought,
+						wall: 1,
+					},
+				},
+			],
+		})
+		expect(normalized.extractions[0]?.result.margin).toEqual({
+			lead: 1,
+			rest: 2,
+			semantic: 3,
+			mean: 4,
+			floor: 1,
+		})
+		expect(normalized.extractions[0]?.result.entropy?.semantic).toBe(0.3)
+	})
+
 	it('grounds all anchor SFT rows, eliminates same-pair shuffled leakage, and matches live Arm 3 replay', async () => {
 		const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
 		const bundle = buildRevisionSkeletonCorpus({ reason, definitions, specs: specsByDomain })
@@ -766,7 +949,7 @@ describe('revision v5 closed-loop study', () => {
 				return {
 					raw: renderRevisionWireJSON(pair.domain, record, record === undefined),
 					margin: {
-						abstain: isLow ? 0.4 : 3.5,
+						lead: isLow ? 0.4 : 3.5,
 						mean: isLow ? 0.5 : 4.0,
 						floor: isLow ? 0.4 : 3.5,
 					},
@@ -785,7 +968,7 @@ describe('revision v5 closed-loop study', () => {
 				const record = role === 'A' ? gold?.first : gold?.second
 				return {
 					raw: renderRevisionWireJSON(pair.domain, record, record === undefined),
-					margin: { abstain: 4.5, mean: 5.0, floor: 4.5 },
+					margin: { lead: 4.5, mean: 5.0, floor: 4.5 },
 				}
 			},
 		})
@@ -796,7 +979,7 @@ describe('revision v5 closed-loop study', () => {
 			if (direct === undefined || think === undefined) throw new Error('Missing escalation trace')
 			const hit = direct.steps.some(
 				(step) =>
-					!step.grounding.abstained && step.margin.abstain !== undefined && step.margin.floor < 1.0,
+					!step.grounding.abstained && step.margin.lead !== undefined && step.margin.floor < 1.0,
 			)
 			liveEscalated.push(
 				hit ? { ...think, arm: 'directThenThink' } : { ...direct, arm: 'directThenThink' },
@@ -1331,7 +1514,7 @@ describe('revision v5 closed-loop study', () => {
 						record: devGold0.first,
 						grounding: { valid: true, abstained: false, faults: [] },
 						operation: 'add',
-						margin: { abstain: 3.5, mean: 3.5, floor: 3.5 },
+						margin: { lead: 3.5, mean: 3.5, floor: 3.5 },
 						entropy: { mean: 0.1, peak: 0.1 },
 						thought: { tokens: 0, closed: false, truncated: false, sample: '' },
 						raw: devRaw0A,
@@ -1342,7 +1525,7 @@ describe('revision v5 closed-loop study', () => {
 						...(devGold0.second === undefined ? {} : { record: devGold0.second }),
 						grounding: { valid: true, abstained: false, faults: [] },
 						operation: 'skip',
-						margin: { abstain: 3.5, mean: 3.5, floor: 3.5 },
+						margin: { lead: 3.5, mean: 3.5, floor: 3.5 },
 						entropy: { mean: 0.1, peak: 0.1 },
 						thought: { tokens: 0, closed: false, truncated: false, sample: '' },
 						raw: devRaw0B,
@@ -1362,7 +1545,7 @@ describe('revision v5 closed-loop study', () => {
 						record: devGold1.first,
 						grounding: { valid: true, abstained: false, faults: [] },
 						operation: 'add',
-						margin: { abstain: 0.4, mean: 0.5, floor: 0.4 },
+						margin: { lead: 0.4, mean: 0.5, floor: 0.4 },
 						entropy: { mean: 0.3, peak: 0.4 },
 						thought: { tokens: 0, closed: false, truncated: false, sample: '' },
 						raw: devRaw1A,
@@ -1373,7 +1556,7 @@ describe('revision v5 closed-loop study', () => {
 						...(devGold1.second === undefined ? {} : { record: devGold1.second }),
 						grounding: { valid: true, abstained: false, faults: [] },
 						operation: 'skip',
-						margin: { abstain: 0.4, mean: 0.5, floor: 0.4 },
+						margin: { lead: 0.4, mean: 0.5, floor: 0.4 },
 						entropy: { mean: 0.3, peak: 0.4 },
 						thought: { tokens: 0, closed: false, truncated: false, sample: '' },
 						raw: devRaw1B,
@@ -1395,7 +1578,7 @@ describe('revision v5 closed-loop study', () => {
 						record: devGold0.first,
 						grounding: { valid: true, abstained: false, faults: [] },
 						operation: 'add',
-						margin: { abstain: 4.0, mean: 4.0, floor: 4.0 },
+						margin: { lead: 4.0, mean: 4.0, floor: 4.0 },
 						entropy: { mean: 0.1, peak: 0.1 },
 						thought: { tokens: 20, closed: true, truncated: false, sample: '' },
 						raw: devRaw0A,
@@ -1406,7 +1589,7 @@ describe('revision v5 closed-loop study', () => {
 						...(devGold0.second === undefined ? {} : { record: devGold0.second }),
 						grounding: { valid: true, abstained: false, faults: [] },
 						operation: 'skip',
-						margin: { abstain: 4.0, mean: 4.0, floor: 4.0 },
+						margin: { lead: 4.0, mean: 4.0, floor: 4.0 },
 						entropy: { mean: 0.1, peak: 0.1 },
 						thought: { tokens: 20, closed: true, truncated: false, sample: '' },
 						raw: devRaw0B,
@@ -1425,7 +1608,7 @@ describe('revision v5 closed-loop study', () => {
 						document: devPair1.first.id,
 						grounding: { valid: true, abstained: true, faults: [] },
 						operation: 'skip',
-						margin: { abstain: 4.0, mean: 4.0, floor: 4.0 },
+						margin: { lead: 4.0, mean: 4.0, floor: 4.0 },
 						entropy: { mean: 0.1, peak: 0.1 },
 						thought: { tokens: 20, closed: true, truncated: false, sample: '' },
 						raw: devAbstainRaw,
@@ -1435,7 +1618,7 @@ describe('revision v5 closed-loop study', () => {
 						document: devPair1.second.id,
 						grounding: { valid: true, abstained: true, faults: [] },
 						operation: 'skip',
-						margin: { abstain: 4.0, mean: 4.0, floor: 4.0 },
+						margin: { lead: 4.0, mean: 4.0, floor: 4.0 },
 						entropy: { mean: 0.1, peak: 0.1 },
 						thought: { tokens: 20, closed: true, truncated: false, sample: '' },
 						raw: devAbstainRaw,
@@ -1664,7 +1847,7 @@ describe('revision v5 closed-loop study', () => {
 				if (pair.id === seenSlice[0]?.id && role === 'B') {
 					return {
 						raw: renderRevisionWireJSON(pair.domain, undefined, true),
-						margin: { abstain: 0.4, mean: 0.5, floor: 0.4 },
+						margin: { lead: 0.4, mean: 0.5, floor: 0.4 },
 					}
 				}
 				const gold = goldByPair.get(pair.id)
@@ -1672,7 +1855,7 @@ describe('revision v5 closed-loop study', () => {
 				return {
 					raw: renderRevisionWireJSON(pair.domain, rec, rec === undefined),
 					margin: {
-						abstain: pair.id === seenSlice[1]?.id && role === 'B' ? 0.3 : 3.5,
+						lead: pair.id === seenSlice[1]?.id && role === 'B' ? 0.3 : 3.5,
 						mean: 3.5,
 						floor: pair.id === seenSlice[1]?.id && role === 'B' ? 0.3 : 3.5,
 					},
@@ -1691,7 +1874,7 @@ describe('revision v5 closed-loop study', () => {
 				const rec = role === 'A' ? gold?.first : gold?.second
 				return {
 					raw: renderRevisionWireJSON(pair.domain, rec, rec === undefined),
-					margin: { abstain: 4.0, mean: 4.0, floor: 4.0 },
+					margin: { lead: 4.0, mean: 4.0, floor: 4.0 },
 				}
 			},
 		})
@@ -1823,7 +2006,7 @@ describe('revision v5 closed-loop study', () => {
 			})
 			const sampleResult = {
 				raw: renderRevisionWireJSON('berth', undefined, true),
-				margin: { abstain: 2.0, mean: 2.0, floor: 2.0 },
+				margin: { lead: 2.0, mean: 2.0, floor: 2.0 },
 				entropy: { mean: 0.1, peak: 0.1 },
 				thought: { tokens: 0, closed: false, truncated: false, sample: '' },
 				wall: 5,

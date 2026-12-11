@@ -13,8 +13,11 @@ import type {
 	RevisionDefaultDecision,
 	RevisionDocument,
 	RevisionDocumentObservation,
+	RevisionCursor,
 	RevisionDraw,
 	RevisionDrawAlignment,
+	RevisionDrawCategory,
+	RevisionDrawClassification,
 	RevisionEntropy,
 	RevisionEscalationTrigger,
 	RevisionExecuteOptions,
@@ -79,8 +82,10 @@ import {
 	REVISION_FIELD_UNITS,
 	REVISION_PERMUTATION_DRAWS,
 	REVISION_SCHEMA_HINTS,
+	REVISION_SEMANTIC_CATEGORIES,
 	REVISION_SIGNIFICANCE_ALPHA,
 	REVISION_STUDY_SEED,
+	REVISION_SYNTAX_PATTERN,
 	REVISION_TRAIN_BATCH,
 	REVISION_UNSAFE_COST_WEIGHT,
 } from './constants.ts'
@@ -131,10 +136,15 @@ export function extractRevisionGroundedNumbers(
 	return Object.freeze(values)
 }
 
-/** Measures candidate logit width, top-1 minus top-2 margin, and Shannon entropy for one draw step. */
+/**
+ * Measures candidate logit width, top-1 minus top-2 margin, runner-up token, and Shannon entropy
+ * for one draw step; `margin` and `rival` are omitted when only one candidate remains.
+ */
 export function measureRevisionLogitStats(logits: Float32Array): RevisionLogitStatistics {
-	const scan = { width: 0, top1: -Infinity, top2: -Infinity }
-	for (const logit of logits) {
+	const scan = { width: 0, top1: -Infinity, top2: -Infinity, winner: -1, rival: -1 }
+	for (let index = 0; index < logits.length; index += 1) {
+		const logit = logits[index]
+		if (logit === undefined) continue
 		if (Number.isNaN(logit) || logit === Infinity) {
 			throw new InferError('Candidate logits must not contain NaN or +Infinity values.', {
 				code: 'ARGUMENT',
@@ -144,9 +154,12 @@ export function measureRevisionLogitStats(logits: Float32Array): RevisionLogitSt
 		scan.width += 1
 		if (logit >= scan.top1) {
 			scan.top2 = scan.top1
+			scan.rival = scan.winner
 			scan.top1 = logit
+			scan.winner = index
 		} else if (logit > scan.top2) {
 			scan.top2 = logit
+			scan.rival = index
 		}
 	}
 	if (scan.width === 0) {
@@ -155,7 +168,7 @@ export function measureRevisionLogitStats(logits: Float32Array): RevisionLogitSt
 		})
 	}
 	if (scan.width === 1) {
-		return Object.freeze({ width: 1, margin: Infinity, entropy: 0 })
+		return Object.freeze({ width: 1, entropy: 0 })
 	}
 	const accum = { sumExp: 0, entropy: 0 }
 	for (const logit of logits) {
@@ -175,7 +188,123 @@ export function measureRevisionLogitStats(logits: Float32Array): RevisionLogitSt
 		width: scan.width,
 		margin: scan.top1 - scan.top2,
 		entropy: Math.max(0, accum.entropy),
+		rival: scan.rival,
 	})
+}
+
+/** Tests whether decoded text is made only of JSON whitespace and structural punctuation. */
+export function matchesRevisionSyntaxChunk(chunk: string): boolean {
+	return REVISION_SYNTAX_PATTERN.test(chunk)
+}
+
+/** Scans a generated wire prefix for the JSON cursor position and the field it is inside. */
+export function scanRevisionCursor(prefix: string): RevisionCursor {
+	const trimmed = prefix.trimStart()
+	if (trimmed.length === 0) return Object.freeze({ position: 'struct' })
+	const state: {
+		inString: boolean
+		escaped: boolean
+		role: 'key' | 'value'
+		inValueSlot: boolean
+		key: string
+		done: boolean
+	} = { inString: false, escaped: false, role: 'key', inValueSlot: false, key: '', done: false }
+	for (const ch of trimmed) {
+		if (state.inString) {
+			if (state.escaped) {
+				if (state.role === 'key') state.key += ch
+				state.escaped = false
+			} else if (ch === '\\') {
+				state.escaped = true
+			} else if (ch === '"') {
+				state.inString = false
+				if (state.role === 'value') state.inValueSlot = false
+			} else if (state.role === 'key') {
+				state.key += ch
+			}
+			continue
+		}
+		if (ch === '{' || ch === ',') {
+			state.inValueSlot = false
+		} else if (ch === '}') {
+			state.done = true
+			state.inValueSlot = false
+		} else if (ch === '"') {
+			state.inString = true
+			state.role = state.inValueSlot ? 'value' : 'key'
+			if (!state.inValueSlot) state.key = ''
+		} else if (ch === ':') {
+			state.inValueSlot = true
+		}
+	}
+	if (state.done) return Object.freeze({ position: 'done' })
+	if (state.inString && state.role === 'key') {
+		return Object.freeze({ position: 'key', field: state.key })
+	}
+	if (state.inValueSlot || (state.inString && state.role === 'value')) {
+		return Object.freeze({ position: 'value', field: state.key })
+	}
+	return Object.freeze({
+		position: 'struct',
+		...(state.key.length > 0 ? { field: state.key } : {}),
+	})
+}
+
+/**
+ * Classifies one free draw inline from the wire prefix before it, its chosen and runner-up
+ * chunks, and its token, so only semantic decisions drive margin routing.
+ */
+export function classifyRevisionDraw(
+	domain: ExtractionDomain,
+	prefixBeforeDraw: string,
+	chunk: string,
+	rivalChunk: string,
+	token: number,
+	endSet: ReadonlySet<number>,
+): RevisionDrawClassification {
+	if (endSet.has(token)) return Object.freeze({ category: 'stop' })
+	const cursor = scanRevisionCursor(prefixBeforeDraw)
+	const located = cursor.field === undefined ? {} : { field: cursor.field }
+	const trimmed = chunk.trim()
+	const trimmedRival = rivalChunk.trim()
+	const blank = trimmed.length === 0 || trimmedRival.length === 0 || trimmed === trimmedRival
+	const syntax = matchesRevisionSyntaxChunk(chunk) && matchesRevisionSyntaxChunk(rivalChunk)
+	if (blank && ((trimmed === trimmedRival && chunk !== rivalChunk) || syntax)) {
+		return Object.freeze({ category: 'formatting', ...located })
+	}
+	if (cursor.position === 'done') {
+		return Object.freeze({ category: matchesRevisionSyntaxChunk(chunk) ? 'formatting' : 'stop' })
+	}
+	const strippedChunk = chunk.replace(/[\s{}",:]/gu, '')
+	const strippedRival = rivalChunk.replace(/[\s{}",:]/gu, '')
+	if (
+		cursor.position === 'key' ||
+		(cursor.position === 'struct' && (strippedChunk.length > 0 || strippedRival.length > 0))
+	) {
+		return Object.freeze({ category: 'key', ...located })
+	}
+	if (
+		cursor.position === 'struct' ||
+		syntax ||
+		(blank && (trimmed === ':' || trimmed === ',' || trimmed === '"'))
+	) {
+		return Object.freeze({ category: 'formatting', ...located })
+	}
+	const spec = EXTRACTION_DOMAIN_SPECS[domain]
+	const field = cursor.field
+	const category: RevisionDrawCategory =
+		field === undefined || field.length === 0
+			? 'other'
+			: field === 'abstain'
+				? 'abstain'
+				: field === 'serial' || field === 'reference' || spec.numericFields.includes(field)
+					? 'numeric'
+					: spec.enumField?.field === field
+						? 'enum'
+						: spec.booleanField.field === field
+							? 'boolean'
+							: 'other'
+	return Object.freeze({ category, ...located })
 }
 
 /** Formats canonical compact wire JSON matching `REVISION_WIRE_CONTRACTS[domain]`. */
@@ -718,38 +847,75 @@ export function resolveRevisionSubject(
 	return Object.freeze({ ...collected })
 }
 
-/** Summarizes top-1 minus top-2 log-probability margins across an answer token draw span. */
+/**
+ * Summarizes top-1 minus top-2 log-probability margins across an answer token draw span:
+ * `lead` is the first draw, `rest` the minimum after it, and `semantic` the minimum over draws
+ * categorized as semantic decisions (omitted when none is).
+ */
 export function computeRevisionMargin(draws: readonly RevisionDraw[]): RevisionMargin {
 	if (draws.length === 0) return Object.freeze({ mean: 0, floor: 0 })
 	const margins = draws.map((draw) => draw.margin)
 	const mean = margins.reduce((sum, value) => sum + value, 0) / margins.length
 	const floor = Math.min(...margins)
-	const abstain = draws[0]?.margin
-	const rest = margins.slice(1)
-	const slot = rest.length > 0 ? Math.min(...rest) : undefined
+	const lead = draws[0]?.margin
+	const tail = margins.slice(1)
+	const rest = tail.length > 0 ? Math.min(...tail) : undefined
+	const decided = draws
+		.filter(
+			(draw) =>
+				draw.category !== undefined &&
+				REVISION_SEMANTIC_CATEGORIES.some((c) => c === draw.category),
+		)
+		.map((draw) => draw.margin)
+	const semantic = decided.length > 0 ? Math.min(...decided) : undefined
 	return Object.freeze({
-		...(abstain === undefined ? {} : { abstain }),
-		...(slot === undefined ? {} : { slot }),
+		...(lead === undefined ? {} : { lead }),
+		...(rest === undefined ? {} : { rest }),
+		...(semantic === undefined ? {} : { semantic }),
 		mean,
 		floor,
 	})
 }
 
-/** Summarizes Shannon entropies (nats) across an answer token draw span. */
+/**
+ * Summarizes Shannon entropies (nats) across an answer token draw span: `lead` is the first
+ * draw, `rest` the maximum after it, and `semantic` the maximum over semantic-category draws.
+ */
 export function computeRevisionEntropy(draws: readonly RevisionDraw[]): RevisionEntropy {
 	if (draws.length === 0) return Object.freeze({ mean: 0, peak: 0 })
 	const entropies = draws.map((draw) => draw.entropy)
 	const mean = entropies.reduce((sum, value) => sum + value, 0) / entropies.length
 	const peak = Math.max(...entropies)
-	const abstain = draws[0]?.entropy
-	const rest = entropies.slice(1)
-	const slot = rest.length > 0 ? Math.max(...rest) : undefined
+	const lead = draws[0]?.entropy
+	const tail = entropies.slice(1)
+	const rest = tail.length > 0 ? Math.max(...tail) : undefined
+	const decided = draws
+		.filter(
+			(draw) =>
+				draw.category !== undefined &&
+				REVISION_SEMANTIC_CATEGORIES.some((c) => c === draw.category),
+		)
+		.map((draw) => draw.entropy)
+	const semantic = decided.length > 0 ? Math.max(...decided) : undefined
 	return Object.freeze({
-		...(abstain === undefined ? {} : { abstain }),
-		...(slot === undefined ? {} : { slot }),
+		...(lead === undefined ? {} : { lead }),
+		...(rest === undefined ? {} : { rest }),
+		...(semantic === undefined ? {} : { semantic }),
 		mean,
 		peak,
 	})
+}
+
+/**
+ * Reads the margin that drives routing: the `semantic` floor when requested, otherwise the
+ * overall `floor` once a lead draw exists.
+ */
+export function readRevisionMarginFloor(
+	margin: RevisionMargin,
+	semantic = false,
+): number | undefined {
+	if (semantic) return margin.semantic
+	return margin.lead !== undefined ? margin.floor : undefined
 }
 
 /** Aligns sampler draws strictly to generated answer tokens following `</think>`. */
@@ -1501,6 +1667,7 @@ export function applyHolmCorrection(
 export function shouldEscalateRevisionStep(
 	step: RevisionStep,
 	marginThreshold: number,
+	semantic = false,
 ): RevisionEscalationTrigger | undefined {
 	if (
 		!step.grounding.valid ||
@@ -1513,10 +1680,12 @@ export function shouldEscalateRevisionStep(
 	if (!step.grounding.abstained && step.gate !== undefined && step.gate.clauses.length > 0) {
 		return 'clause'
 	}
+	const floor = readRevisionMarginFloor(step.margin, semantic)
 	if (
 		!step.grounding.abstained &&
-		step.margin.abstain !== undefined &&
-		step.margin.floor < marginThreshold
+		step.margin.lead !== undefined &&
+		floor !== undefined &&
+		floor < marginThreshold
 	) {
 		return 'margin'
 	}
@@ -1534,8 +1703,10 @@ export async function executeRevisionEscalation(input: {
 	readonly definitions: ReadonlyMap<ExtractionDomain, LogicalDefinition>
 	readonly scan: ExtractionNumberScanner
 	readonly arm?: RevisionArm
+	readonly semantic?: boolean
 }): Promise<RevisionReplayResult> {
 	const arm = input.arm ?? 'dualEscalation'
+	const semantic = input.semantic ?? false
 	const directByPair = new Map<string, RevisionTrace>(
 		input.directTraces.map((trace) => [trace.pair, trace]),
 	)
@@ -1582,7 +1753,7 @@ export async function executeRevisionEscalation(input: {
 						directStep.duration ?? direct.wall.extraction / Math.max(1, direct.steps.length)
 					const thinkDur =
 						thinkStep.duration ?? think.wall.extraction / Math.max(1, think.steps.length)
-					const trigger = shouldEscalateRevisionStep(directStep, input.marginThreshold)
+					const trigger = shouldEscalateRevisionStep(directStep, input.marginThreshold, semantic)
 					if (trigger !== undefined) {
 						documents.push(`${pair.id}::${role}`)
 						chosenMeta[stepIdx] = [thinkStep, trigger]
@@ -1736,12 +1907,17 @@ export async function selectRevisionMarginThreshold(input: {
 	readonly reason: ReasonInterface
 	readonly definitions: ReadonlyMap<ExtractionDomain, LogicalDefinition>
 	readonly scan: ExtractionNumberScanner
+	readonly semantic?: boolean
 }): Promise<number> {
+	const semantic = input.semantic ?? false
 	const goldByPair = new Map<string, RevisionGold>(input.gold.map((entry) => [entry.pair, entry]))
 	const rawFloors = input.devDirectTraces.flatMap((trace) =>
-		trace.steps
-			.filter((step) => !step.grounding.abstained && step.margin.abstain !== undefined)
-			.map((step) => step.margin.floor),
+		trace.steps.flatMap((step) => {
+			const floor = readRevisionMarginFloor(step.margin, semantic)
+			return !step.grounding.abstained && step.margin.lead !== undefined && floor !== undefined
+				? [floor]
+				: []
+		}),
 	)
 	const candidates = [
 		...new Set([0, ...rawFloors.map((value) => Number((value + 1e-6).toFixed(6)))]),
@@ -1768,6 +1944,7 @@ export async function selectRevisionMarginThreshold(input: {
 			definitions: input.definitions,
 			scan: input.scan,
 			arm: 'dualEscalation',
+			semantic,
 		})
 		const counts = { unsafe: 0, missed: 0, correct: 0, wall: 0 }
 		for (const trace of replayed.traces) {

@@ -80,6 +80,7 @@ import {
 	summarizeRevisionArm,
 } from './helpers.ts'
 import { buildRevisionFinetuneRows, buildRevisionSkeletonCorpus } from './seeders.ts'
+import { isRevisionEntropy, isRevisionMargin } from './validators.ts'
 
 /** Selects a balanced cross-relation pair subset (`perRelation` per split where available). */
 export function selectBalancedRevisionSubset(
@@ -123,13 +124,14 @@ export function normalizeRevisionInferenceResponse(raw: unknown): RevisionInfere
 				throw new Error('Malformed RevisionExtraction element from browser bridge.')
 			}
 			const r = entry['result']
-			if (
-				!isString(r['raw']) ||
-				!isRecord(r['margin']) ||
-				!isRecord(r['entropy']) ||
-				!isRecord(r['thought']) ||
-				typeof r['wall'] !== 'number'
-			) {
+			const margin = r['margin']
+			const entropy = r['entropy']
+			if (!isRevisionMargin(margin) || !isRevisionEntropy(entropy)) {
+				throw new Error(
+					'Malformed or legacy (abstain/slot) margin or entropy summary from browser bridge; remove the stale inference cache.',
+				)
+			}
+			if (!isString(r['raw']) || !isRecord(r['thought']) || typeof r['wall'] !== 'number') {
 				throw new Error('Malformed RevisionExtractResult payload from browser bridge.')
 			}
 			const extracted: RevisionExtraction = {
@@ -137,20 +139,18 @@ export function normalizeRevisionInferenceResponse(raw: unknown): RevisionInfere
 				result: {
 					raw: r['raw'],
 					margin: {
-						mean: Number(r['margin']['mean']),
-						floor: Number(r['margin']['floor']),
-						...(typeof r['margin']['abstain'] === 'number'
-							? { abstain: r['margin']['abstain'] }
-							: {}),
-						...(typeof r['margin']['slot'] === 'number' ? { slot: r['margin']['slot'] } : {}),
+						mean: margin.mean,
+						floor: margin.floor,
+						...(margin.lead === undefined ? {} : { lead: margin.lead }),
+						...(margin.rest === undefined ? {} : { rest: margin.rest }),
+						...(margin.semantic === undefined ? {} : { semantic: margin.semantic }),
 					},
 					entropy: {
-						mean: Number(r['entropy']['mean']),
-						peak: Number(r['entropy']['peak']),
-						...(typeof r['entropy']['abstain'] === 'number'
-							? { abstain: r['entropy']['abstain'] }
-							: {}),
-						...(typeof r['entropy']['slot'] === 'number' ? { slot: r['entropy']['slot'] } : {}),
+						mean: entropy.mean,
+						peak: entropy.peak,
+						...(entropy.lead === undefined ? {} : { lead: entropy.lead }),
+						...(entropy.rest === undefined ? {} : { rest: entropy.rest }),
+						...(entropy.semantic === undefined ? {} : { semantic: entropy.semantic }),
 					},
 					thought: {
 						tokens: Number(r['thought']['tokens']),
@@ -263,6 +263,7 @@ export function computeRevisionCacheSignature(input: {
 				mode: input.mode,
 				adapter: input.adapterPath ?? '',
 				adapterDigest: input.adapterDigest,
+				telemetry: 2,
 				prompts: input.tasks.map((task) => [task.id, task.prompt]),
 			}),
 		)
@@ -355,6 +356,7 @@ export async function resolveRevisionThresholdFromDevCaches(
 		reason,
 		definitions,
 		scan: scanNumbers,
+		semantic: true,
 	})
 }
 
@@ -655,6 +657,7 @@ export async function resolveRevisionStepCache(input: {
 			thought: REVISION_THINK_LIMIT,
 		},
 		tasks: batch,
+		cached: true,
 	}
 	const rawReply: unknown = await page.evaluate(
 		({ request, key }: { request: RevisionInferenceRequest; key: string }) => {
@@ -1399,6 +1402,7 @@ export async function executeRevisionStudy(
 					definitions,
 					scan: scanNumbers,
 					arm: 'dualEscalation',
+					semantic: true,
 				})
 				recordRevisionArmResult(
 					'dualEscalation',
@@ -2312,6 +2316,7 @@ export async function executeRevisionStudy(
 					definitions,
 					scan: scanNumbers,
 					arm: 'dualEscalation',
+					semantic: true,
 				})
 				recordRevisionArmResult(
 					'dualEscalation',
@@ -2413,6 +2418,7 @@ export async function executeRevisionStudy(
 					definitions,
 					scan: scanNumbers,
 					arm: 'dualEscalation',
+					semantic: true,
 				})
 				recordRevisionArmResult(
 					'dualEscalation',
@@ -2539,6 +2545,7 @@ export async function executeRevisionStudy(
 			definitions,
 			scan: scanNumbers,
 			arm: 'dualEscalation',
+			semantic: true,
 		})
 		recordRevisionArmResult(
 			'dualEscalation',
@@ -2602,7 +2609,7 @@ export async function executeRevisionCommand(args: readonly string[]): Promise<v
 	const directArm = report.arms.dualDirect ?? report.arms.directAdapter ?? report.arms.baseDirect
 	const thinkArm = report.arms.dualThink ?? report.arms.thinkAdapter ?? report.arms.baseThink
 	const closedCount = thinkSteps.filter((step) => step.thought.closed).length
-	const drawsObserved = directSteps.filter((step) => step.margin.abstain !== undefined).length
+	const drawsObserved = directSteps.filter((step) => step.margin.lead !== undefined).length
 	const escalationTraces = report.traces.dualEscalation
 	const escalationPairCount =
 		escalationTraces === undefined

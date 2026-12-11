@@ -5,10 +5,12 @@ import type {
 	RevisionBundle,
 	RevisionDocument,
 	RevisionDocumentObservation,
+	RevisionEntropy,
 	RevisionFault,
 	RevisionFieldCheck,
 	RevisionGold,
 	RevisionLocalAudit,
+	RevisionMargin,
 	RevisionOperation,
 	RevisionPair,
 	RevisionRecord,
@@ -71,6 +73,30 @@ export function isRevisionFault(value: unknown): value is RevisionFault {
 /** Validates that a value is one of the experimental arm identifiers. */
 export function isRevisionArm(value: unknown): value is RevisionArm {
 	return isString(value) && REVISION_ARMS.some((arm) => arm === value)
+}
+
+/** Validates one `RevisionMargin` summary, rejecting the legacy `abstain` / `slot` cache shape. */
+export function isRevisionMargin(value: unknown): value is RevisionMargin {
+	if (!isRecord(value) || 'abstain' in value || 'slot' in value) return false
+	return (
+		isFiniteNumber(value['mean']) &&
+		isFiniteNumber(value['floor']) &&
+		(value['lead'] === undefined || isFiniteNumber(value['lead'])) &&
+		(value['rest'] === undefined || isFiniteNumber(value['rest'])) &&
+		(value['semantic'] === undefined || isFiniteNumber(value['semantic']))
+	)
+}
+
+/** Validates one `RevisionEntropy` summary, rejecting the legacy `abstain` / `slot` cache shape. */
+export function isRevisionEntropy(value: unknown): value is RevisionEntropy {
+	if (!isRecord(value) || 'abstain' in value || 'slot' in value) return false
+	return (
+		isFiniteNumber(value['mean']) &&
+		isFiniteNumber(value['peak']) &&
+		(value['lead'] === undefined || isFiniteNumber(value['lead'])) &&
+		(value['rest'] === undefined || isFiniteNumber(value['rest'])) &&
+		(value['semantic'] === undefined || isFiniteNumber(value['semantic']))
+	)
 }
 
 /** Validates one normalized multi-document `RevisionDocument` payload. */

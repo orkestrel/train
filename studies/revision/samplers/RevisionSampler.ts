@@ -70,11 +70,12 @@ export class RevisionSampler implements RevisionSamplerInterface {
 		const token = this.#inner.sample(logits, tokens)
 		const stepIndex = this.#state.index
 		this.#state.index += 1
-		if (stats.width > 1) {
+		if (stats.width > 1 && stats.margin !== undefined && stats.rival !== undefined) {
 			this.#draws.push(
 				Object.freeze({
 					index: stepIndex,
 					token,
+					rival: stats.rival,
 					margin: stats.margin,
 					entropy: stats.entropy,
 					width: stats.width,

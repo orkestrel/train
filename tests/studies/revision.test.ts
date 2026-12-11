@@ -699,6 +699,45 @@ describe('revision v5 closed-loop study', () => {
 		expect(alignedMissingClose.margin.mean).toBe(0)
 	})
 
+	it('delegates greedy RevisionSampler select() without recording draws and advances the draw index', () => {
+		const sampler = createRevisionSampler(createSampler({ temperature: 0 }))
+		expect(sampler.limit).toBe(1)
+
+		const token = sampler.select?.({ ids: Uint32Array.of(7, 3), logits: Float32Array.of(5, 4) })
+		expect(token).toBe(7)
+		expect(sampler.draws).toHaveLength(0)
+
+		const logits = Float32Array.from([0, 2, 1])
+		expect(sampler.sample(logits)).toBe(1)
+		expect(sampler.draws).toHaveLength(1)
+		expect(sampler.draws[0]?.index).toBe(1)
+	})
+
+	it('keeps RevisionSampler limit undefined for unbounded top-k sampling', () => {
+		const sampler = createRevisionSampler(createSampler({ temperature: 0.7, seed: 42 }))
+		expect(sampler.limit).toBeUndefined()
+	})
+
+	it('exposes undefined limit for a select-less inner sampler and rejects empty candidates before advancing', () => {
+		const sampler = createRevisionSampler({ seed: 0, limit: 1, sample: () => 0 })
+		expect(sampler.limit).toBeUndefined()
+
+		expect(() =>
+			sampler.select?.({ ids: new Uint32Array(0), logits: new Float32Array(0) }),
+		).toThrow(InferError)
+		expect(() =>
+			sampler.select?.({ ids: Uint32Array.of(1, 2), logits: Float32Array.of(1) }),
+		).toThrow(InferError)
+		sampler.sample(Float32Array.from([1, 2]))
+		expect(sampler.draws).toHaveLength(1)
+		expect(sampler.draws[0]?.index).toBe(0)
+
+		expect(sampler.select?.({ ids: Uint32Array.of(9, 4), logits: Float32Array.of(2, 1) })).toBe(9)
+		expect(sampler.draws).toHaveLength(1)
+		sampler.sample(Float32Array.from([1, 2]))
+		expect(sampler.draws[1]?.index).toBe(2)
+	})
+
 	it('grounds all anchor SFT rows, eliminates same-pair shuffled leakage, and matches live Arm 3 replay', async () => {
 		const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
 		const bundle = buildRevisionSkeletonCorpus({ reason, definitions, specs: specsByDomain })

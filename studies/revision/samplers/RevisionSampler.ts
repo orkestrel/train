@@ -1,12 +1,13 @@
-import type { SamplerInterface, SamplerOptions } from '@orkestrel/infer'
+import type { SamplerInterface, SamplerOptions, SelectResult } from '@orkestrel/infer'
 import type { RevisionDraw, RevisionSamplerInterface } from '../types.ts'
 import { createSampler, InferError } from '@orkestrel/infer'
 import { measureRevisionLogitStats } from '../helpers.ts'
 
 /**
- * Wraps an `@orkestrel/infer` `SamplerInterface` while keeping `limit: undefined` so constrained
- * generation routes full masked logits through `sample()` and records exact free-draw margins
- * and Shannon entropies without altering any sampled token decision.
+ * Wraps an `@orkestrel/infer` `SamplerInterface`, delegating `limit` and `select()` so free
+ * `<think>` steps may select on device, while constrained generation routes full masked logits
+ * through `sample()` and records exact free-draw margins and Shannon entropies without altering
+ * any sampled token decision.
  */
 export class RevisionSampler implements RevisionSamplerInterface {
 	readonly #inner: SamplerInterface
@@ -37,9 +38,13 @@ export class RevisionSampler implements RevisionSamplerInterface {
 		return this.#inner.temperature
 	}
 
-	/** Returns `undefined` so `Backbone` routes full masked logits through `sample()`. */
-	get limit(): undefined {
-		return undefined
+	/**
+	 * Delegates the wrapped sampler's top-k candidate count only when it implements `select()`;
+	 * otherwise `undefined` so `Backbone` routes full logits through `sample()`. Masked answer
+	 * steps force full logits regardless, so recorded draws stay exact.
+	 */
+	get limit(): number | undefined {
+		return typeof this.#inner.select === 'function' ? this.#inner.limit : undefined
 	}
 
 	/** Exposes wrapped sampler coordination options. */
@@ -76,6 +81,28 @@ export class RevisionSampler implements RevisionSamplerInterface {
 				}),
 			)
 		}
+		return token
+	}
+
+	/**
+	 * Draws one token from device-selected candidates through the wrapped sampler (or the top
+	 * candidate when it has no `select()`), advancing the draw counter without recording telemetry
+	 * and leaving it unchanged when validation or the inner `select()` throws.
+	 *
+	 * @param candidates - Top-k token ids and logits from device-side selection
+	 * @returns Chosen token id
+	 */
+	select(candidates: SelectResult): number {
+		const { ids, logits } = candidates
+		if (ids.length === 0 || ids.length !== logits.length) {
+			throw new InferError('A sampler selects from at least one candidate pair.', {
+				code: 'ARGUMENT',
+				context: { ids: ids.length, logits: logits.length },
+			})
+		}
+		const token =
+			typeof this.#inner.select === 'function' ? this.#inner.select(candidates) : (ids[0] ?? 0)
+		this.#state.index += 1
 		return token
 	}
 

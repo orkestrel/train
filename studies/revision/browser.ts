@@ -1,4 +1,5 @@
-import type { BackboneInterface } from '@orkestrel/infer'
+import type { BackboneInterface, SchemaMaskInterface, TokenizerInterface } from '@orkestrel/infer'
+import type { ExtractionDomain } from '../extraction/types.ts'
 import type {
 	RevisionBrowserBridgeInterface,
 	RevisionExtraction,
@@ -32,6 +33,7 @@ import {
 } from '@orkestrel/infer'
 import { THINK_CLOSE } from '@orkestrel/agent'
 import { admitFinetuneRows, Finetuner } from '@orkestrel/train'
+import { EXTRACTION_DOMAINS } from '../extraction/constants.ts'
 import { REVISION_BRIDGE_KEY, REVISION_BRIDGE_READY_KEY } from './constants.ts'
 import { REVISION_WIRE_CONTRACTS } from './contracts.ts'
 import { createRevisionSampler } from './factories.ts'
@@ -57,6 +59,42 @@ export function roundRevisionDuration(value: number): number {
 	return Math.round(value * 100) / 100
 }
 
+/** Compiles one `SchemaMask` per extraction domain from its wire contract schema. */
+export function buildRevisionSchemaMasks(
+	tokenizer: TokenizerInterface,
+	vocabulary: number,
+): ReadonlyMap<ExtractionDomain, SchemaMaskInterface> {
+	const masks = new Map<ExtractionDomain, SchemaMaskInterface>()
+	for (const domain of EXTRACTION_DOMAINS) {
+		masks.set(
+			domain,
+			createSchemaMask({
+				grammar: compileSchemaGrammar(REVISION_WIRE_CONTRACTS[domain].schema),
+				tokenizer,
+				vocabulary,
+			}),
+		)
+	}
+	return masks
+}
+
+/** Returns the cached domain `SchemaMask` when `cached` is true and present, otherwise compiles a fresh one. */
+export function resolveRevisionSchemaMask(
+	entry: RevisionModelCache,
+	domain: ExtractionDomain,
+	cached: boolean,
+): SchemaMaskInterface {
+	if (cached) {
+		const existing = entry.masks.get(domain)
+		if (existing !== undefined) return existing
+	}
+	return createSchemaMask({
+		grammar: compileSchemaGrammar(REVISION_WIRE_CONTRACTS[domain].schema),
+		tokenizer: entry.tokenizer,
+		vocabulary: entry.architecture.vocabulary,
+	})
+}
+
 /** Releases any active WebGPU forward backbone held inside the browser module cache. */
 export async function releaseRevisionBackbone(): Promise<void> {
 	const current = REVISION_MODEL_CACHE_STATE.entry
@@ -71,6 +109,7 @@ export async function releaseRevisionBackbone(): Promise<void> {
 			weights: current.weights,
 			memory: current.memory,
 			limit: current.limit,
+			masks: new Map(),
 		}
 		await active.destroy()
 	}
@@ -102,6 +141,7 @@ export async function ensureRevisionModel(url: string, limit: number): Promise<R
 		weights,
 		memory,
 		limit,
+		masks: new Map(),
 	}
 	REVISION_MODEL_CACHE_STATE.entry = loaded
 	return loaded
@@ -250,17 +290,22 @@ export async function executeRevisionInferenceBatch(
 	const endSet = new Set(backbone.tokenizer.ends)
 	const useThink = request.mode === 'think'
 	const extractions: RevisionExtraction[] = []
+	const cached = request.cached === true
+	const loadedEntry = await ensureRevisionModel(request.model, request.budget.context)
+	if (cached && loadedEntry.masks.size === 0) {
+		REVISION_MODEL_CACHE_STATE.entry = {
+			...loadedEntry,
+			masks: buildRevisionSchemaMasks(loadedEntry.tokenizer, loadedEntry.architecture.vocabulary),
+		}
+	}
+	const activeEntry = REVISION_MODEL_CACHE_STATE.entry ?? loadedEntry
 
 	for (const task of request.tasks) {
 		const messages = [{ id: task.id, role: 'user' as const, content: task.prompt }]
 		const rendered = format.render(messages, { think: useThink })
 		const promptIds = backbone.tokenizer.encode(rendered)
 		const parser = format.parse(messages, { think: useThink })
-		const schemaMask = createSchemaMask({
-			grammar: compileSchemaGrammar(REVISION_WIRE_CONTRACTS[task.domain].schema),
-			tokenizer: backbone.tokenizer,
-			vocabulary: backbone.architecture.vocabulary,
-		})
+		const schemaMask = resolveRevisionSchemaMask(activeEntry, task.domain, cached)
 		const mask = useThink
 			? createSpanMask({
 					inner: schemaMask,

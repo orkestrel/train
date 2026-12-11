@@ -1,12 +1,20 @@
 import type {
 	RevisionGold,
+	RevisionModelCache,
 	RevisionPair,
 	RevisionRecord,
 	RevisionScore,
 	RevisionTrace,
 	RevisionVerdict,
 } from '../../studies/revision/index.ts'
-import { createQwen35Format, createSampler, InferError } from '@orkestrel/infer'
+import {
+	buildByteTable,
+	createQwen35Format,
+	createSampler,
+	InferError,
+	Tokenizer,
+	TOKEN_TYPES,
+} from '@orkestrel/infer'
 import { scanNumbers } from '@orkestrel/interpret'
 import { createMemory, isMemoryClaimStatus, recallToSubject } from '@orkestrel/memory'
 import { admitCorpus, checkRowProvenance, computeShortcutAudit } from '@orkestrel/train'
@@ -17,7 +25,12 @@ import { describe, expect, it } from 'vitest'
 import {
 	createExtractionReasonBundle,
 	evaluateExtractionConclusion,
+	EXTRACTION_DOMAINS,
 } from '../../studies/extraction/index.ts'
+import {
+	buildRevisionSchemaMasks,
+	resolveRevisionSchemaMask,
+} from '../../studies/revision/browser.ts'
 import {
 	alignRevisionDecisionDraws,
 	applyHolmCorrection,
@@ -1874,6 +1887,84 @@ describe('revision v5 closed-loop study', () => {
 		expect(selectMissingRevisionTasks(tasks, done, 5)).toEqual([{ id: 'p3::A' }, { id: 'p3::B' }])
 		expect(selectMissingRevisionTasks(tasks, new Set<string>(), undefined)).toEqual(tasks)
 		expect(selectMissingRevisionTasks(tasks, new Set(tasks.map((task) => task.id)), 2)).toEqual([])
+	})
+
+	it('builds one revision SchemaMask per extraction domain and resolves cached masks by identity', () => {
+		const alphabet = buildByteTable()
+		const tokenizer = new Tokenizer({
+			tokens: [...alphabet, '<|im_end|>'],
+			types: [...alphabet.map(() => TOKEN_TYPES.normal), TOKEN_TYPES.control],
+			merges: [],
+			patterns: [],
+			end: alphabet.length,
+			ends: [alphabet.length],
+		})
+		const vocabulary = alphabet.length + 1
+		const built = buildRevisionSchemaMasks(tokenizer, vocabulary)
+		expect([...built.keys()]).toEqual([...EXTRACTION_DOMAINS])
+		const entry: RevisionModelCache = {
+			url: 'memory://revision',
+			bytes: new Uint8Array(0),
+			digest: 'test',
+			architecture: {
+				family: 'llama',
+				dimension: 1,
+				layers: 1,
+				queries: 1,
+				groups: 1,
+				head: 1,
+				rotary: 0,
+				width: 1,
+				vocabulary,
+				theta: 10000,
+				epsilon: 1e-6,
+			},
+			tokenizer,
+			weights: { embedding: { offset: 0, format: 'F32', rows: 1 }, blocks: [], norm: 0, length: 0 },
+			memory: new WebAssembly.Memory({ initial: 0 }),
+			limit: 1,
+			masks: built,
+		}
+		for (const domain of EXTRACTION_DOMAINS) {
+			const first = resolveRevisionSchemaMask(entry, domain, true)
+			expect(first).toBe(built.get(domain))
+			expect(resolveRevisionSchemaMask(entry, domain, true)).toBe(first)
+			const fresh = resolveRevisionSchemaMask(entry, domain, false)
+			expect(fresh).not.toBe(first)
+			expect(resolveRevisionSchemaMask(entry, domain, false)).not.toBe(fresh)
+		}
+		const distinct = new Set(EXTRACTION_DOMAINS.map((domain) => built.get(domain)))
+		expect(distinct.size).toBe(EXTRACTION_DOMAINS.length)
+		const empty: RevisionModelCache = { ...entry, masks: new Map() }
+		const compiled = resolveRevisionSchemaMask(empty, EXTRACTION_DOMAINS[0] ?? 'berth', true)
+		expect(empty.masks.size).toBe(0)
+		expect(compiled.grammar).toBeDefined()
+
+		const domain = EXTRACTION_DOMAINS[0] ?? 'berth'
+		const reused = resolveRevisionSchemaMask(entry, domain, true)
+		const fresh = resolveRevisionSchemaMask(entry, domain, false)
+		const steps = 24
+		const traces = [reused, reused, fresh].map((mask) => {
+			let state = mask.clear()
+			const forced: Array<readonly number[] | undefined> = []
+			const logitsTrace: number[][] = []
+			const tokens: number[] = []
+			for (let step = 0; step < steps; step += 1) {
+				forced.push(mask.force(state))
+				const logits = new Float32Array(vocabulary)
+				mask.mask(state, logits)
+				logitsTrace.push(Array.from(logits))
+				const token = logits.findIndex((value) => value !== Number.NEGATIVE_INFINITY)
+				if (token < 0) break
+				tokens.push(token)
+				state = mask.advance(state, token)
+			}
+			return { forced, logitsTrace, tokens }
+		})
+		const [firstCycle, secondCycle, freshCycle] = traces
+		expect(firstCycle?.tokens.length).toBeGreaterThan(0)
+		expect(secondCycle).toEqual(firstCycle)
+		expect(freshCycle).toEqual(firstCycle)
 	})
 
 	it('keeps train package.json clean with zero file specifiers', () => {

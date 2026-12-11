@@ -3,6 +3,7 @@ import type {
 	BackboneInterface,
 	Digest,
 	SamplerInterface,
+	SchemaMaskInterface,
 	TokenizerInterface,
 	WeightLayout,
 } from '@orkestrel/infer'
@@ -445,6 +446,7 @@ export interface RevisionInferenceTask {
 export interface RevisionInferenceRequest {
 	readonly model: string
 	readonly adapter?: string
+	readonly cached?: boolean
 	readonly mode: RevisionInferenceMode
 	readonly budget: RevisionInferenceBudget
 	readonly tasks: readonly RevisionInferenceTask[]
@@ -503,6 +505,7 @@ export interface RevisionModelCache {
 	readonly memory: WebAssembly.Memory
 	readonly limit: number
 	readonly backbone?: BackboneInterface
+	readonly masks: ReadonlyMap<ExtractionDomain, SchemaMaskInterface>
 }
 
 /** Exposes browser-side WebGPU fine-tuning and inference methods on `globalThis`. */

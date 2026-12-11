@@ -150,15 +150,15 @@ export interface RewriteDecisiveCheck {
 	readonly formatted: string
 }
 
-/** Carries one composite verification outcome layering membership comparator checks on `Narrator.verify`. */
+/** Carries one verification outcome over `Narrator.verify` (`@orkestrel/interpret@^0.0.41`). */
 export interface RewriteCompositeVerifyOutcome {
 	/** Holds the raw read-back reading. */
 	readonly reading: ReadbackResult
 	/** Holds whether raw `Narrator.verify` passed with zero ungrounded numbers. */
 	readonly rawPassed: boolean
-	/** Holds membership comparison polarity faults found by `checkRewriteClauses`. */
+	/** Holds any supplementary clause faults (empty under native `@orkestrel/interpret@^0.0.41`). */
 	readonly clauseFaults: readonly string[]
-	/** Holds whether both raw `Narrator.verify` and `checkRewriteClauses` passed. */
+	/** Holds whether verification passed. */
 	readonly passed: boolean
 }
 

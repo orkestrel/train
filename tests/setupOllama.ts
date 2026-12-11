@@ -1,7 +1,19 @@
 import type { AdapterInterface, AdapterPair, AdapterTarget } from '@orkestrel/infer'
 import type { ChildHandle } from '@orkestrel/test/server'
 import type { IncomingMessage } from 'node:http'
-import { isArray, isRecord, isString, parseJSON, seededRandom } from '@orkestrel/contract'
+import {
+	defaultOption,
+	isArray,
+	isFiniteNumber,
+	isNonEmptyString,
+	isRecord,
+	isString,
+	optionalOption,
+	optionFaultToError,
+	parseJSON,
+	resolveOptions,
+	seededRandom,
+} from '@orkestrel/contract'
 import {
 	Adapter,
 	ADAPTER_TARGET_SPECS,
@@ -378,8 +390,22 @@ export async function stopIsolatedOllamaProcess(
 export async function startIsolatedOllama(
 	options: { readonly executable?: string; readonly timeout?: number } = {},
 ): Promise<IsolatedOllamaHandle> {
-	const executable = options.executable ?? resolveOllamaExecutable()
-	const timeout = options.timeout ?? 30_000
+	const resolved = resolveOptions(
+		options,
+		{
+			executable: optionalOption(isNonEmptyString),
+			timeout: defaultOption(
+				(value): value is number => isFiniteNumber(value) && value > 0,
+				30_000,
+			),
+		},
+		{
+			door: 'startIsolatedOllama',
+			refuse: (fault) => optionFaultToError(fault, 'startIsolatedOllama'),
+		},
+	)
+	const executable = resolved.executable ?? resolveOllamaExecutable()
+	const timeout = resolved.timeout
 	const modelsDir = mkdtempSync(join(tmpdir(), 'orkestrel-train-ollama-'))
 	const port = await findEphemeralLoopbackPort()
 	const origin = checkIsolatedOrigin(`http://127.0.0.1:${port}`)

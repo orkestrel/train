@@ -13,7 +13,6 @@ import {
 } from '../../studies/records/index.ts'
 import {
 	buildRewriteCorpus,
-	checkRewriteClauses,
 	checkRewriteWrapper,
 	createRewriteNarrator,
 	isRewriteStudyReport,
@@ -98,7 +97,7 @@ describe('studies/rewrite Wave 3A composite verifier & local SFT/pick study', ()
 		).toEqual(['copy'])
 	})
 
-	it('catches directional comparator and cross-field label faults natively through Narrator.verify and membership polarity through checkRewriteClauses', () => {
+	it('catches directional comparator, cross-field label, and membership polarity faults natively through Narrator.verify', () => {
 		const corpus = buildRewriteCorpus()
 		const entry = getRequiredEntry(corpus, 'berth-001')
 		const narrator = createRewriteNarrator('plain', entry.glossary)
@@ -171,6 +170,15 @@ describe('studies/rewrite Wave 3A composite verifier & local SFT/pick study', ()
 			'which is one of general or bulk',
 		)
 		expect(memberFault).not.toBe(memberClean)
+		const memberRaw = verifyRewriteText(
+			memberFault,
+			memberEntry.definition,
+			memberEntry.result,
+			narrator,
+			memberEntry.subject,
+		)
+		expect(memberRaw.passed).toBe(false)
+		expect(memberRaw.reading.comparisons).toContain('cargo')
 		const memberOutcome = verifyRewriteComposite(
 			memberFault,
 			memberEntry.definition,
@@ -180,10 +188,9 @@ describe('studies/rewrite Wave 3A composite verifier & local SFT/pick study', ()
 			memberEntry.subject,
 			lexicon,
 		)
+		expect(memberOutcome.rawPassed).toBe(false)
 		expect(memberOutcome.passed).toBe(false)
-		expect(
-			checkRewriteClauses(memberFault, memberAccount, narrator, memberEntry.subject, lexicon),
-		).toContain('comparator:cargo:is one of')
+		expect(memberOutcome.clauseFaults).toEqual([])
 	})
 
 	it('clears clean calibration and all planted negative controls for the Stage 2 verifier', () => {

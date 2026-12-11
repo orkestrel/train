@@ -46,7 +46,7 @@ import type {
 } from './types.ts'
 import { escapeRegExp, parseJSON, seededRandom } from '@orkestrel/contract'
 import { createNarrator, renderAccount, renderProse, resolveLexicon } from '@orkestrel/interpret'
-import { COMPARISONS, createLogicalReasoner } from '@orkestrel/reason'
+import { createLogicalReasoner } from '@orkestrel/reason'
 import {
 	advanceFlipWager,
 	checkRowProvenance,
@@ -300,113 +300,17 @@ export function collectRewriteDecisiveChecks(
 }
 
 /**
- * Builds one comparison-phrase pool per operator combining `lexicon` with resolved `standard`,
- * `plain`, and override-cleaned `concise` phrases.
- *
- * @param lexicon - The active narrator lexicon for the cell
- * @returns Merged holding and failing phrase pools keyed by comparison operator
- *
- * @example
- * ```ts
- * collectRewriteComparisonPool(resolveLexicon({}, 'standard')).to.holds // ['is at most']
- * ```
- */
-export function collectRewriteComparisonPool(
-	lexicon: Lexicon,
-): Readonly<Record<Comparison, Readonly<{ holds: readonly string[]; fails: readonly string[] }>>> {
-	const extraLexicons: readonly Lexicon[] = [
-		resolveLexicon({}, 'standard'),
-		resolveLexicon(REWRITE_LEXICONS.plain, 'plain'),
-		resolveLexicon(REWRITE_LEXICONS.concise, 'concise'),
-	]
-	const entries = COMPARISONS.map((operator) => {
-		const sources = [
-			lexicon.comparisons[operator],
-			...extraLexicons.map((l) => l.comparisons[operator]),
-		]
-		const holds = [...new Set(sources.map((pair) => pair.holds))]
-		const fails = [...new Set(sources.map((pair) => pair.fails))]
-		return [operator, { holds, fails }] as const
-	})
-	const pool = new Map(entries)
-	return {
-		equals: pool.get('equals') ?? { holds: [], fails: [] },
-		not: pool.get('not') ?? { holds: [], fails: [] },
-		above: pool.get('above') ?? { holds: [], fails: [] },
-		below: pool.get('below') ?? { holds: [], fails: [] },
-		from: pool.get('from') ?? { holds: [], fails: [] },
-		to: pool.get('to') ?? { holds: [], fails: [] },
-		any: pool.get('any') ?? { holds: [], fails: [] },
-		none: pool.get('none') ?? { holds: [], fails: [] },
-		between: pool.get('between') ?? { holds: [], fails: [] },
-		outside: pool.get('outside') ?? { holds: [], fails: [] },
-	}
-}
-
-/**
- * Checks decisive membership comparison polarity (`any` and `none`) in clauses that
- * `@orkestrel/interpret@0.0.37` `Narrator.verify` leaves outside its directional comparator check.
- *
- * @param text - Candidate or narrated text to inspect
- * @param account - Logical account carrying the decisive checks
- * @param narrator - Narrator supplying field labels and value renderings
- * @param subject - Subject record under evaluation
- * @param lexicon - Resolved narrator lexicon
- * @returns One fault identifier per inverted membership comparison phrase
- *
- * @example
- * ```ts
- * checkRewriteClauses(text, account, narrator, subject, lexicon) // []
- * ```
- */
-export function checkRewriteClauses(
-	text: string,
-	account: Account,
-	narrator: NarratorInterface,
-	subject: Subject,
-	lexicon: Lexicon,
-): readonly string[] {
-	const faults: string[] = []
-	const anchors = locateRewriteAnchors(text, subject, narrator)
-	const pool = collectRewriteComparisonPool(lexicon)
-	const checks = collectRewriteDecisiveChecks(account, narrator)
-	for (const check of checks) {
-		if (check.operator !== 'any' && check.operator !== 'none') continue
-		if (check.state !== 'met' && check.state !== 'unmet') continue
-		const phrases = pool[check.operator]
-		const wrong = check.state === 'met' ? phrases.fails : phrases.holds
-		const all = [...phrases.holds, ...phrases.fails]
-		if (all.length === 0) continue
-		const phrasePattern = new RegExp(`(?<![\\w])(${joinRewriteAlternation(all)})(?![\\w])`, 'u')
-		for (const [idx, anchor] of anchors.entries()) {
-			if (anchor.field !== check.field) continue
-			const clauseEnd = findRewriteClauseEnd(text, anchor.to)
-			const nextAnchor = anchors[idx + 1]
-			const bound =
-				nextAnchor !== undefined && nextAnchor.start > anchor.to
-					? Math.min(clauseEnd, nextAnchor.start)
-					: clauseEnd
-			const tail = text.slice(anchor.to, bound)
-			const hit = phrasePattern.exec(tail)?.[1]
-			if (hit !== undefined && wrong.includes(hit)) {
-				faults.push(`comparator:${check.field}:${hit}`)
-			}
-		}
-	}
-	return faults
-}
-
-/**
- * Verifies one text using native `Narrator.verify` plus membership comparison polarity checks.
+ * Verifies one text natively through `Narrator.verify` (`@orkestrel/interpret@^0.0.41` covers
+ * directional comparators, field labels, values, and `any`/`none` membership polarity natively).
  *
  * @param text - Text to verify
  * @param definition - Logical definition
  * @param result - Logical evaluation result
- * @param account - Narrated logical account carrying decisive checks
+ * @param _account - Narrated logical account (retained for caller symmetry)
  * @param narrator - Narrator performing `verify`
  * @param subject - Evaluated subject record
- * @param lexicon - Resolved narrator lexicon
- * @returns Raw reading, raw pass flag, deterministic clause faults, and composite pass decision
+ * @param _lexicon - Resolved narrator lexicon (retained for caller symmetry)
+ * @returns Raw reading, raw pass flag, empty clause faults, and composite pass decision
  *
  * @example
  * ```ts
@@ -417,18 +321,17 @@ export function verifyRewriteComposite(
 	text: string,
 	definition: LogicalDefinition,
 	result: LogicalResult,
-	account: Account,
+	_account: Account,
 	narrator: NarratorInterface,
 	subject: Subject,
-	lexicon: Lexicon,
+	_lexicon: Lexicon,
 ): RewriteCompositeVerifyOutcome {
 	const raw = verifyRewriteText(text, definition, result, narrator, subject)
-	const clauseFaults = checkRewriteClauses(text, account, narrator, subject, lexicon)
 	return {
 		reading: raw.reading,
 		rawPassed: raw.passed,
-		clauseFaults,
-		passed: raw.passed && clauseFaults.length === 0,
+		clauseFaults: [],
+		passed: raw.passed,
 	}
 }
 

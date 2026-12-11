@@ -8106,9 +8106,32 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 				),
 				fold: optionalOption((value): value is number => isSafeInteger(value) && value >= 0),
 			}),
-			adapter: optionalOption((value): value is NonNullable<FinetunerOptions['adapter']> =>
-				isRecord(value),
-			),
+			adapter: optionalGroupOption({
+				rank: requiredOption(isNumber),
+				alpha: requiredOption(isNumber),
+				targets: optionalOption((value): value is readonly AdapterTarget[] => isArray(value), {
+					normalize: (value) => {
+						const copied = attempt(() => [...value])
+						if (!copied.success) {
+							throw new InferError('The adapter targets threw while being read.', {
+								code: 'ARGUMENT',
+							})
+						}
+						return copied.value
+					},
+				}),
+				layers: optionalOption((value): value is readonly number[] => isArray(value), {
+					normalize: (value) => {
+						const copied = attempt(() => [...value])
+						if (!copied.success) {
+							throw new InferError('The adapter layers threw while being read.', {
+								code: 'ARGUMENT',
+							})
+						}
+						return copied.value
+					},
+				}),
+			}),
 			section: optionalGroupOption({
 				blocks: optionalOption((value): value is number => isNumber(value)),
 				interval: optionalOption((value): value is number => isNumber(value)),
@@ -8147,10 +8170,32 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 				),
 				resume: defaultOption(isBoolean, false),
 			}),
-			preference: optionalOption((value): value is NonNullable<FinetunerOptions['preference']> =>
-				isRecord(value),
+			preference: optionalOption(
+				(value): value is NonNullable<FinetunerSettings['preference']> => isRecord(value),
+				{ normalize: (value) => resolveFinetunerPreference(value) },
 			),
-			on: optionalOption((value): value is NonNullable<FinetunerOptions['on']> => isRecord(value)),
+			on: optionalGroupOption({
+				start: optionalOption(
+					(value): value is NonNullable<NonNullable<FinetunerOptions['on']>['start']> =>
+						isFunction(value),
+				),
+				step: optionalOption(
+					(value): value is NonNullable<NonNullable<FinetunerOptions['on']>['step']> =>
+						isFunction(value),
+				),
+				epoch: optionalOption(
+					(value): value is NonNullable<NonNullable<FinetunerOptions['on']>['epoch']> =>
+						isFunction(value),
+				),
+				checkpoint: optionalOption(
+					(value): value is NonNullable<NonNullable<FinetunerOptions['on']>['checkpoint']> =>
+						isFunction(value),
+				),
+				done: optionalOption(
+					(value): value is NonNullable<NonNullable<FinetunerOptions['on']>['done']> =>
+						isFunction(value),
+				),
+			}),
 			error: optionalOption((value): value is NonNullable<FinetunerOptions['error']> =>
 				isFunction(value),
 			),
@@ -8158,6 +8203,61 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 		{
 			door: 'Finetuner',
 			refuse: (fault) => {
+				if (fault.path[0] === 'adapter') {
+					if (fault.reason === 'record' && fault.path.length === 1) {
+						return new InferError('The adapter options must be a plain object.', {
+							code: 'ARGUMENT',
+						})
+					}
+					if (fault.reason === 'read') {
+						return new InferError('An adapter option threw while being read.', {
+							code: 'ARGUMENT',
+						})
+					}
+					if (fault.reason === 'unknown') {
+						return new InferError(
+							`The adapter option ${quoteFaultText(fault.key ?? '')} is not recognized.`,
+							{
+								code: 'ARGUMENT',
+								...(fault.key === undefined ? {} : { context: { key: fault.key } }),
+							},
+						)
+					}
+					if (fault.key === 'targets') {
+						return new InferError('The adapter targets must be an array.', { code: 'ARGUMENT' })
+					}
+					if (fault.key === 'layers') {
+						return new InferError('The adapter layers must be an array.', { code: 'ARGUMENT' })
+					}
+					return new InferError('The adapter options contain an invalid value.', {
+						code: 'ARGUMENT',
+					})
+				}
+				if (fault.path[0] === 'on') {
+					if (fault.reason === 'record' && fault.path.length === 1) {
+						return new InferError('The finetuner event hooks must be a plain object.', {
+							code: 'ARGUMENT',
+						})
+					}
+					if (fault.reason === 'read') {
+						return new InferError('A finetuner event hook threw while being read.', {
+							code: 'ARGUMENT',
+						})
+					}
+					if (fault.reason === 'unknown') {
+						return new InferError(
+							`The finetuner event hook ${quoteFaultText(fault.key ?? '')} is not recognized.`,
+							{
+								code: 'ARGUMENT',
+								...(fault.key === undefined ? {} : { context: { key: fault.key } }),
+							},
+						)
+					}
+					return new InferError(
+						`The finetuner event hook ${quoteFaultText(fault.key ?? '')} must be a function.`,
+						{ code: 'ARGUMENT' },
+					)
+				}
 				if (fault.path[0] === 'section') {
 					if (fault.reason === 'record' && fault.path.length === 1) {
 						return new InferError('The section options must be a plain object.', {
@@ -8380,7 +8480,6 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 					})
 				}
 				if (candidate.preference !== undefined) {
-					resolveFinetunerPreference(candidate.preference)
 					if (candidate.mode !== 'adapter') {
 						throw new InferError(
 							'Preference optimization requires mode "adapter"; section mode is not supported.',
@@ -8416,8 +8515,6 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 			},
 		},
 	)
-	const resolvedPreference =
-		resolved.preference === undefined ? undefined : resolveFinetunerPreference(resolved.preference)
 	return {
 		mode: resolved.mode,
 		base: resolved.base,
@@ -8437,7 +8534,7 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 			adapter: resolved.adapter,
 			section: resolved.section,
 			checkpoint: resolved.checkpoint,
-			preference: resolvedPreference,
+			preference: resolved.preference,
 		}),
 	}
 }
@@ -10255,75 +10352,72 @@ export async function executeCheckedCorrection<
 export function resolveFinetunerPreference(
 	raw: unknown,
 ): NonNullable<FinetunerSettings['preference']> {
-	if (!isRecord(raw) || !isPreferenceLoss(raw['loss'])) {
-		throw new InferError('The preference options must specify loss as "orpo" or "simpo".', {
-			code: 'ARGUMENT',
-		})
-	}
-	if (raw['loss'] === 'orpo') {
-		const resolved = resolveOptions(
-			raw,
-			{
-				loss: requiredOption((value): value is 'orpo' => value === 'orpo'),
-				weight: defaultOption(
-					(value): value is number => isFiniteNumber(value) && value > 0,
-					PREFERENCE_WEIGHT,
-				),
-			},
-			{
-				door: 'resolveFinetunerPreference',
-				refuse: (fault) => {
-					if (fault.reason === 'unknown') {
-						return new InferError(
-							'The ORPO preference options accept only "loss" and optional "weight".',
-							{ code: 'ARGUMENT' },
-						)
-					}
-					return new InferError(
-						`The ORPO preference weight ${renderNumber(raw['weight'])} must be a positive finite number.`,
-						{ code: 'ARGUMENT', context: { weight: raw['weight'] } },
-					)
-				},
-			},
-		)
-		return { loss: resolved.loss, weight: resolved.weight }
-	}
 	const resolved = resolveOptions(
 		raw,
 		{
-			loss: requiredOption((value): value is 'simpo' => value === 'simpo'),
-			beta: defaultOption(
-				(value): value is number => isFiniteNumber(value) && value > 0,
-				PREFERENCE_BETA,
-			),
-			margin: defaultOption(
-				(value): value is number => isFiniteNumber(value) && value >= 0,
-				PREFERENCE_MARGIN,
-			),
+			loss: requiredOption(isPreferenceLoss),
+			weight: optionalOption((value): value is number => isFiniteNumber(value) && value > 0),
+			beta: optionalOption((value): value is number => isFiniteNumber(value) && value > 0),
+			margin: optionalOption((value): value is number => isFiniteNumber(value) && value >= 0),
 		},
 		{
 			door: 'resolveFinetunerPreference',
 			refuse: (fault) => {
-				if (fault.reason === 'unknown') {
+				if (fault.key === 'loss' || (fault.path.length === 0 && fault.reason === 'record')) {
+					return new InferError('The preference options must specify loss as "orpo" or "simpo".', {
+						code: 'ARGUMENT',
+					})
+				}
+				if (fault.key === 'weight') {
 					return new InferError(
-						'The SimPO preference options accept only "loss", optional "beta", and optional "margin".',
-						{ code: 'ARGUMENT' },
+						`The ORPO preference weight ${renderNumber(fault.received)} must be a positive finite number.`,
+						{ code: 'ARGUMENT', context: { weight: fault.received } },
 					)
 				}
 				if (fault.key === 'beta') {
 					return new InferError(
-						`The SimPO preference beta ${renderNumber(raw['beta'])} must be a positive finite number.`,
-						{ code: 'ARGUMENT', context: { beta: raw['beta'] } },
+						`The SimPO preference beta ${renderNumber(fault.received)} must be a positive finite number.`,
+						{ code: 'ARGUMENT', context: { beta: fault.received } },
+					)
+				}
+				if (fault.key === 'margin') {
+					return new InferError(
+						`The SimPO preference margin ${renderNumber(fault.received)} must be a non-negative finite number.`,
+						{ code: 'ARGUMENT', context: { margin: fault.received } },
 					)
 				}
 				return new InferError(
-					`The SimPO preference margin ${renderNumber(raw['margin'])} must be a non-negative finite number.`,
-					{ code: 'ARGUMENT', context: { margin: raw['margin'] } },
+					'The preference options accept only "loss" ("orpo" with optional "weight", or "simpo" with optional "beta" and "margin").',
+					{ code: 'ARGUMENT' },
 				)
+			},
+			check: (candidate) => {
+				if (
+					candidate.loss === 'orpo' &&
+					(candidate.beta !== undefined || candidate.margin !== undefined)
+				) {
+					throw new InferError(
+						'The ORPO preference options accept only "loss" and optional "weight".',
+						{ code: 'ARGUMENT' },
+					)
+				}
+				if (candidate.loss === 'simpo' && candidate.weight !== undefined) {
+					throw new InferError(
+						'The SimPO preference options accept only "loss", optional "beta", and optional "margin".',
+						{ code: 'ARGUMENT' },
+					)
+				}
 			},
 		},
 	)
-	return { loss: resolved.loss, beta: resolved.beta, margin: resolved.margin }
+	if (resolved.loss === 'orpo') {
+		return { loss: 'orpo', weight: resolved.weight ?? PREFERENCE_WEIGHT }
+	}
+	return {
+		loss: 'simpo',
+		beta: resolved.beta ?? PREFERENCE_BETA,
+		margin: resolved.margin ?? PREFERENCE_MARGIN,
+	}
 }
 
 /**

@@ -4,6 +4,8 @@ import type {
 	AdamState,
 	Checkpoint,
 	CheckpointTarget,
+	FinetunerAdapterOptions,
+	FinetunerOptions,
 	FinetuneRow,
 	FinetunerSectionOptions,
 	PreferenceComparison,
@@ -6932,6 +6934,64 @@ describe('Finetuner helpers and traceSections', () => {
 					isInferError(err) ? err.code : undefined,
 				),
 			).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'ARGUMENT', 'ARGUMENT'])
+
+			const adapterBaseRequest = {
+				mode: 'adapter' as const,
+				backward: handle.backward,
+				tokenizer: handle.tokenizer,
+				architecture: handle.architecture,
+				base: handle.base,
+				rows: rows.map((row) => ({ ...row, rejected: 'no' })),
+			}
+			const adapterExtra: FinetunerAdapterOptions = { rank: 4, alpha: 8 }
+			Reflect.set(adapterExtra, 'unknownAdapterKey', 1)
+			const unknownAdapter = captureError(() =>
+				resolveFinetunerSettings({
+					...adapterBaseRequest,
+					adapter: adapterExtra,
+				}),
+			)
+			expect(isInferError(unknownAdapter) && unknownAdapter.code).toBe('ARGUMENT')
+
+			const hookCount = { reads: 0 }
+			const onHooks: FinetunerOptions['on'] = {}
+			Object.defineProperty(onHooks, 'step', {
+				enumerable: true,
+				get() {
+					hookCount.reads += 1
+					return captureError
+				},
+			})
+			const prefReads = { count: 0 }
+			const singlePref: NonNullable<FinetunerOptions['preference']> = { loss: 'orpo' }
+			Object.defineProperty(singlePref, 'loss', {
+				enumerable: true,
+				get() {
+					prefReads.count += 1
+					return 'orpo'
+				},
+			})
+			const resolvedAdapter = resolveFinetunerSettings({
+				...adapterBaseRequest,
+				adapter: { rank: 4, alpha: 8, targets: ['attn_q'], layers: [0] },
+				preference: singlePref,
+				on: onHooks,
+			})
+			expect(hookCount.reads).toBe(1)
+			expect(prefReads.count).toBe(1)
+			expect(resolvedAdapter.preference).toStrictEqual({ loss: 'orpo', weight: 0.1 })
+
+			const badHookRecord: unknown = 123
+			const hookErr = captureError(() =>
+				Reflect.apply(resolveFinetunerSettings, undefined, [{ ...baseRequest, on: badHookRecord }]),
+			)
+			expect(isInferError(hookErr) && hookErr.code).toBe('ARGUMENT')
+
+			const extraHook: Record<string, unknown> = { extraHook: 1 }
+			const extraHookErr = captureError(() =>
+				Reflect.apply(resolveFinetunerSettings, undefined, [{ ...baseRequest, on: extraHook }]),
+			)
+			expect(isInferError(extraHookErr) && extraHookErr.code).toBe('ARGUMENT')
 		} finally {
 			await handle.destroy()
 		}

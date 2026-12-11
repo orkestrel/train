@@ -541,6 +541,7 @@ export function createTableBackbone(
 		tokenizer: {
 			span: 4,
 			ends: [],
+			specials: new Set(),
 			encode(text: string): readonly number[] {
 				return Array.from(text, (character) => character.codePointAt(0) ?? 0)
 			},

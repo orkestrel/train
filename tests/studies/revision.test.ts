@@ -1561,6 +1561,28 @@ describe('revision v5 closed-loop study', () => {
 		)
 		expect(unrelatedPriorNumberClean.clauses).toEqual([])
 
+		const shipmentSharedTrailingUnitConflict = evaluateRevisionGate(
+			'shipment',
+			{ abstain: false, serial: 90101, reference: null, temperature: null, weight: 33 },
+			'Serial=90101.\nReadings: temperature=[], weight=[33].\nCheck: ok -> agree.\nDecision: abstain=false.',
+			'Filing 90101. Gross cargo mass lists 8 verified reading 33 kg.',
+			scanNumbers,
+		)
+		expect(
+			shipmentSharedTrailingUnitConflict.clauses.some(
+				(fault) => fault.reason === 'conflict' && fault.field === 'weight',
+			),
+		).toBe(true)
+
+		const sameValueSharedUnitClean = evaluateRevisionGate(
+			'permit',
+			{ abstain: false, serial: 90101, reference: null, hours: 84 },
+			'Serial=90101.\nReadings: hours=[84, 84].\nCheck: hours 84 == 84 -> agree.\nDecision: abstain=false.',
+			'Filing 90101. Shift window logs 84 verified reading 84 hours.',
+			scanNumbers,
+		)
+		expect(sameValueSharedUnitClean.clauses).toEqual([])
+
 		const permitTripleText =
 			'Filing 90601 citing 90600. Acoustic ceiling 52 dBA, paired check 52 dBA.'
 		const permitTripleGate = evaluateRevisionGate(

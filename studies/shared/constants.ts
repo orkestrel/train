@@ -32,6 +32,21 @@ export const STUDY_TEV1_MANIFEST_V2_SEGMENTS: readonly string[] = Object.freeze(
 	'0.8b',
 ])
 
+/** Names the `hf.co/sky7350/Mica-v0.1-4B:Q4_K_M` model served by Ollama. */
+export const STUDY_MICA_MODEL = 'hf.co/sky7350/Mica-v0.1-4B:Q4_K_M'
+
+/** Lists path segments from `OLLAMA_MODELS` to the `Mica-v0.1-4B:Q4_K_M` manifest file. */
+export const STUDY_MICA_MANIFEST_SEGMENTS: readonly string[] = Object.freeze([
+	'manifests',
+	'hf.co',
+	'sky7350',
+	'Mica-v0.1-4B',
+	'Q4_K_M',
+])
+
+/** Lists execution devices supported by `startStudySystemOneDaemon`. */
+export const STUDY_SYSTEMONE_DEVICES = Object.freeze(['cpu', 'gpu'] as const)
+
 /** Holds the default bin count used when computing binned Expected Calibration Error. */
 export const STUDY_CALIBRATION_BINS = 5
 

@@ -5,6 +5,8 @@ import type {
 	StudyCalibrationStats,
 	StudyModelKey,
 	StudySystemOneDaemon,
+	StudySystemOneDevice,
+	StudySystemOneOptions,
 	StudyWebGpuCalibrateHeadResult,
 	StudyWebGpuEmbedOutcome,
 	StudyWebGpuFinetuneResult,
@@ -57,6 +59,8 @@ import {
 import {
 	STUDY_CALIBRATION_BINS,
 	STUDY_GPU_BROWSER_HTML,
+	STUDY_MICA_MANIFEST_SEGMENTS,
+	STUDY_MICA_MODEL,
 	STUDY_SHARED_WORKSPACE_ROOT,
 	STUDY_TEV1_MANIFEST_SEGMENTS,
 	STUDY_TEV1_MANIFEST_V2_SEGMENTS,
@@ -499,42 +503,62 @@ export function collectManifestDigests(manifest: unknown): readonly string[] {
 	return [...new Set(digests)]
 }
 
+/** Resolves host Ollama manifest path segments for a supported System-1 study model. */
+export function resolveStudySystemOneManifests(model: string): {
+	readonly v1: readonly string[]
+	readonly v2?: readonly string[]
+} {
+	if (model === STUDY_TEV1_MODEL) {
+		return { v1: STUDY_TEV1_MANIFEST_SEGMENTS, v2: STUDY_TEV1_MANIFEST_V2_SEGMENTS }
+	}
+	if (model === STUDY_MICA_MODEL) {
+		return { v1: STUDY_MICA_MANIFEST_SEGMENTS }
+	}
+	throw new Error(
+		`Unsupported System-1 study model ${JSON.stringify(model)}; expected ${STUDY_TEV1_MODEL} or ${STUDY_MICA_MODEL}.`,
+	)
+}
+
 /**
- * Starts an ephemeral CPU-only `ollama.exe serve` daemon on a dedicated non-`11434` loopback port,
- * hard-linking `tev1:0.8b` blobs from the host store without copying 833 MB or touching `~/.ollama/models`.
+ * Starts an ephemeral `ollama.exe serve` daemon on a dedicated non-`11434` loopback port,
+ * hard-linking blobs from the host store without copying large model files or touching `~/.ollama/models`.
  */
 export async function startStudySystemOneDaemon(
-	options: { readonly timeout?: number; readonly env?: NodeJS.ProcessEnv } = {},
+	options: StudySystemOneOptions = {},
 ): Promise<StudySystemOneDaemon> {
+	const model = options.model ?? STUDY_TEV1_MODEL
+	const device: StudySystemOneDevice = options.device ?? 'cpu'
 	const env = options.env ?? process.env
 	const executable = resolveStudyOllamaExecutable(env)
 	const hostRoot = resolveStudyOllamaModelsRoot(env)
-	const hostManifest = join(hostRoot, ...STUDY_TEV1_MANIFEST_SEGMENTS)
-	const hostManifestV2 = join(hostRoot, ...STUDY_TEV1_MANIFEST_V2_SEGMENTS)
+	const manifests = resolveStudySystemOneManifests(model)
+	const hostManifest = join(hostRoot, ...manifests.v1)
+	const hostManifestV2 = manifests.v2 === undefined ? undefined : join(hostRoot, ...manifests.v2)
 	if (!existsSync(hostManifest)) {
-		throw new Error(`Missing tev1:0.8b manifest at ${JSON.stringify(hostManifest)}.`)
+		throw new Error(`Missing ${model} manifest at ${JSON.stringify(hostManifest)}.`)
 	}
 	const v1Digests = collectManifestDigests(parseJSON(readFileSync(hostManifest, 'utf8')))
-	const v2Digests = existsSync(hostManifestV2)
-		? collectManifestDigests(parseJSON(readFileSync(hostManifestV2, 'utf8')))
-		: []
+	const v2Digests =
+		hostManifestV2 !== undefined && existsSync(hostManifestV2)
+			? collectManifestDigests(parseJSON(readFileSync(hostManifestV2, 'utf8')))
+			: []
 	const digests = [...new Set([...v1Digests, ...v2Digests])]
-	const modelsDir = mkdtempSync(join(tmpdir(), 'orkestrel-study-tev1-'))
-	const tempManifestDir = join(modelsDir, ...STUDY_TEV1_MANIFEST_SEGMENTS.slice(0, -1))
+	const modelsDir = mkdtempSync(join(tmpdir(), 'orkestrel-study-systemone-'))
+	const tempManifestDir = join(modelsDir, ...manifests.v1.slice(0, -1))
 	const tempBlobsDir = join(modelsDir, 'blobs')
 	mkdirSync(tempManifestDir, { recursive: true })
 	mkdirSync(tempBlobsDir, { recursive: true })
-	copyFileSync(hostManifest, join(modelsDir, ...STUDY_TEV1_MANIFEST_SEGMENTS))
-	if (existsSync(hostManifestV2)) {
-		mkdirSync(join(modelsDir, ...STUDY_TEV1_MANIFEST_V2_SEGMENTS.slice(0, -1)), { recursive: true })
-		copyFileSync(hostManifestV2, join(modelsDir, ...STUDY_TEV1_MANIFEST_V2_SEGMENTS))
+	copyFileSync(hostManifest, join(modelsDir, ...manifests.v1))
+	if (manifests.v2 !== undefined && hostManifestV2 !== undefined && existsSync(hostManifestV2)) {
+		mkdirSync(join(modelsDir, ...manifests.v2.slice(0, -1)), { recursive: true })
+		copyFileSync(hostManifestV2, join(modelsDir, ...manifests.v2))
 	}
 	for (const digest of digests) {
 		const blobName = digest.replace(':', '-')
 		const sourceBlob = join(hostRoot, 'blobs', blobName)
 		if (!existsSync(sourceBlob)) {
 			removeTree(modelsDir)
-			throw new Error(`Missing tev1:0.8b blob ${JSON.stringify(sourceBlob)}.`)
+			throw new Error(`Missing ${model} blob ${JSON.stringify(sourceBlob)}.`)
 		}
 		linkOrCopyBlob(sourceBlob, join(tempBlobsDir, blobName))
 	}
@@ -542,14 +566,22 @@ export async function startStudySystemOneDaemon(
 	const timeout = options.timeout ?? 30_000
 	const port = await findEphemeralLoopbackPort()
 	const origin = checkIsolatedOrigin(`http://127.0.0.1:${port}`)
+	const childEnv: NodeJS.ProcessEnv =
+		device === 'cpu'
+			? {
+					...env,
+					OLLAMA_HOST: `127.0.0.1:${port}`,
+					OLLAMA_MODELS: modelsDir,
+					CUDA_VISIBLE_DEVICES: '-1',
+					GGML_VK_VISIBLE_DEVICES: '-1',
+				}
+			: {
+					...env,
+					OLLAMA_HOST: `127.0.0.1:${port}`,
+					OLLAMA_MODELS: modelsDir,
+				}
 	const child = spawn(executable, ['serve'], {
-		env: {
-			...env,
-			OLLAMA_HOST: `127.0.0.1:${port}`,
-			OLLAMA_MODELS: modelsDir,
-			CUDA_VISIBLE_DEVICES: '-1',
-			GGML_VK_VISIBLE_DEVICES: '-1',
-		},
+		env: childEnv,
 		stdio: ['ignore', 'ignore', 'pipe'],
 		windowsHide: true,
 	})
@@ -561,11 +593,11 @@ export async function startStudySystemOneDaemon(
 
 	try {
 		await waitForCondition(
-			`isolated tev1:0.8b Ollama readiness at ${origin}`,
+			`isolated ${model} Ollama readiness at ${origin}`,
 			async () => {
 				if (child.exitCode !== null) {
 					throw new Error(
-						`Isolated tev1 Ollama exited with ${child.exitCode}: ${stderrTail.slice(-8).join('')}`,
+						`Isolated ${model} Ollama exited with ${child.exitCode}: ${stderrTail.slice(-8).join('')}`,
 					)
 				}
 				const response = await fetch(`${origin}/api/tags`, {
@@ -582,12 +614,14 @@ export async function startStudySystemOneDaemon(
 
 	const judge = createSystemOneJudge({
 		url: origin,
-		model: STUDY_TEV1_MODEL,
-		timeout: 60_000,
+		model,
+		timeout: 120_000,
 	})
 	return {
 		origin,
 		modelsDir,
+		model,
+		device,
 		judge,
 		destroy: () => cleanupStudySystemOneDaemon(child, modelsDir),
 	}

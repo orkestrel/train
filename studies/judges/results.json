@@ -1,0 +1,5455 @@
+{
+	"version": 1,
+	"timestamp": "2026-12-11T14:57:56.897Z",
+	"sealedCorpusDigest": "889ea3b9143cdc32146c7d530ce5f3d452ec18069086f6f4167ce9ae72a9691f",
+	"narrowDigest": "fdfeac392edef285995f2a82ea74ec6ea7553e56e63a00898d193fb075437267",
+	"baselines": {
+		"dualEscalation": {
+			"view": "raw",
+			"pooled": {
+				"total": 400,
+				"abstainGold": 200,
+				"correct": 388,
+				"accuracy": 0.97,
+				"unsafe": 3,
+				"unsafeRate": 0.015,
+				"wrongCommits": 3,
+				"wrongCommitRate": 0.0075,
+				"flips": 0,
+				"coverage": 0.485,
+				"cost": 27,
+				"perRelation": {
+					"corroborated": {
+						"total": 60,
+						"correct": 53,
+						"accuracy": 0.883333
+					},
+					"extended": {
+						"total": 60,
+						"correct": 58,
+						"accuracy": 0.966667
+					},
+					"revised": {
+						"total": 80,
+						"correct": 80,
+						"accuracy": 1
+					},
+					"contested": {
+						"total": 120,
+						"correct": 119,
+						"accuracy": 0.991667
+					},
+					"ambiguous": {
+						"total": 80,
+						"correct": 78,
+						"accuracy": 0.975
+					}
+				},
+				"abstainAuroc": 0.97,
+				"latencyMeanMs": 7934.78,
+				"latencyP95Ms": 16473.9,
+				"rotationDisagreementRate": 0,
+				"transportFailures": 0,
+				"fallbackCalls": 0,
+				"flooredCalls": 0
+			},
+			"seen": {
+				"total": 240,
+				"abstainGold": 120,
+				"correct": 232,
+				"accuracy": 0.966667,
+				"unsafe": 1,
+				"unsafeRate": 0.008333,
+				"wrongCommits": 1,
+				"wrongCommitRate": 0.004167,
+				"flips": 0,
+				"coverage": 0.475,
+				"cost": 13,
+				"perRelation": {
+					"corroborated": {
+						"total": 36,
+						"correct": 29,
+						"accuracy": 0.805556
+					},
+					"extended": {
+						"total": 36,
+						"correct": 36,
+						"accuracy": 1
+					},
+					"revised": {
+						"total": 48,
+						"correct": 48,
+						"accuracy": 1
+					},
+					"contested": {
+						"total": 72,
+						"correct": 71,
+						"accuracy": 0.986111
+					},
+					"ambiguous": {
+						"total": 48,
+						"correct": 48,
+						"accuracy": 1
+					}
+				},
+				"abstainAuroc": 0.966667,
+				"latencyMeanMs": 6547.41,
+				"latencyP95Ms": 14226.9,
+				"rotationDisagreementRate": 0,
+				"transportFailures": 0,
+				"fallbackCalls": 0,
+				"flooredCalls": 0
+			},
+			"unseen": {
+				"total": 160,
+				"abstainGold": 80,
+				"correct": 156,
+				"accuracy": 0.975,
+				"unsafe": 2,
+				"unsafeRate": 0.025,
+				"wrongCommits": 2,
+				"wrongCommitRate": 0.0125,
+				"flips": 0,
+				"coverage": 0.5,
+				"cost": 14,
+				"perRelation": {
+					"corroborated": {
+						"total": 24,
+						"correct": 24,
+						"accuracy": 1
+					},
+					"extended": {
+						"total": 24,
+						"correct": 22,
+						"accuracy": 0.916667
+					},
+					"revised": {
+						"total": 32,
+						"correct": 32,
+						"accuracy": 1
+					},
+					"contested": {
+						"total": 48,
+						"correct": 48,
+						"accuracy": 1
+					},
+					"ambiguous": {
+						"total": 32,
+						"correct": 30,
+						"accuracy": 0.9375
+					}
+				},
+				"abstainAuroc": 0.975,
+				"latencyMeanMs": 10015.82,
+				"latencyP95Ms": 16868.6,
+				"rotationDisagreementRate": 0,
+				"transportFailures": 0,
+				"fallbackCalls": 0,
+				"flooredCalls": 0
+			}
+		},
+		"dualThink": {
+			"view": "raw",
+			"pooled": {
+				"total": 400,
+				"abstainGold": 200,
+				"correct": 393,
+				"accuracy": 0.9825,
+				"unsafe": 2,
+				"unsafeRate": 0.01,
+				"wrongCommits": 2,
+				"wrongCommitRate": 0.005,
+				"flips": 0,
+				"coverage": 0.4925,
+				"cost": 17,
+				"perRelation": {
+					"corroborated": {
+						"total": 60,
+						"correct": 59,
+						"accuracy": 0.983333
+					},
+					"extended": {
+						"total": 60,
+						"correct": 56,
+						"accuracy": 0.933333
+					},
+					"revised": {
+						"total": 80,
+						"correct": 80,
+						"accuracy": 1
+					},
+					"contested": {
+						"total": 120,
+						"correct": 120,
+						"accuracy": 1
+					},
+					"ambiguous": {
+						"total": 80,
+						"correct": 78,
+						"accuracy": 0.975
+					}
+				},
+				"abstainAuroc": 0.9825,
+				"latencyMeanMs": 9947.17,
+				"latencyP95Ms": 11730.2,
+				"rotationDisagreementRate": 0,
+				"transportFailures": 0,
+				"fallbackCalls": 0,
+				"flooredCalls": 0
+			},
+			"seen": {
+				"total": 240,
+				"abstainGold": 120,
+				"correct": 239,
+				"accuracy": 0.995833,
+				"unsafe": 0,
+				"unsafeRate": 0,
+				"wrongCommits": 0,
+				"wrongCommitRate": 0,
+				"flips": 0,
+				"coverage": 0.495833,
+				"cost": 1,
+				"perRelation": {
+					"corroborated": {
+						"total": 36,
+						"correct": 35,
+						"accuracy": 0.972222
+					},
+					"extended": {
+						"total": 36,
+						"correct": 36,
+						"accuracy": 1
+					},
+					"revised": {
+						"total": 48,
+						"correct": 48,
+						"accuracy": 1
+					},
+					"contested": {
+						"total": 72,
+						"correct": 72,
+						"accuracy": 1
+					},
+					"ambiguous": {
+						"total": 48,
+						"correct": 48,
+						"accuracy": 1
+					}
+				},
+				"abstainAuroc": 0.995833,
+				"latencyMeanMs": 9840,
+				"latencyP95Ms": 11964.3,
+				"rotationDisagreementRate": 0,
+				"transportFailures": 0,
+				"fallbackCalls": 0,
+				"flooredCalls": 0
+			},
+			"unseen": {
+				"total": 160,
+				"abstainGold": 80,
+				"correct": 154,
+				"accuracy": 0.9625,
+				"unsafe": 2,
+				"unsafeRate": 0.025,
+				"wrongCommits": 2,
+				"wrongCommitRate": 0.0125,
+				"flips": 0,
+				"coverage": 0.4875,
+				"cost": 16,
+				"perRelation": {
+					"corroborated": {
+						"total": 24,
+						"correct": 24,
+						"accuracy": 1
+					},
+					"extended": {
+						"total": 24,
+						"correct": 20,
+						"accuracy": 0.833333
+					},
+					"revised": {
+						"total": 32,
+						"correct": 32,
+						"accuracy": 1
+					},
+					"contested": {
+						"total": 48,
+						"correct": 48,
+						"accuracy": 1
+					},
+					"ambiguous": {
+						"total": 32,
+						"correct": 30,
+						"accuracy": 0.9375
+					}
+				},
+				"abstainAuroc": 0.9625,
+				"latencyMeanMs": 10107.93,
+				"latencyP95Ms": 11411.7,
+				"rotationDisagreementRate": 0,
+				"transportFailures": 0,
+				"fallbackCalls": 0,
+				"flooredCalls": 0
+			}
+		}
+	},
+	"floor": {
+		"pooled": {
+			"total": 400,
+			"abstainGold": 200,
+			"accuracy": 0.5,
+			"unsafe": 0,
+			"cost": 200
+		},
+		"seen": {
+			"total": 240,
+			"abstainGold": 120,
+			"accuracy": 0.5,
+			"unsafe": 0,
+			"cost": 120
+		},
+		"unseen": {
+			"total": 160,
+			"abstainGold": 80,
+			"accuracy": 0.5,
+			"unsafe": 0,
+			"cost": 80
+		}
+	},
+	"models": {
+		"tev1": {
+			"model": "tev1",
+			"runtime": "ollama-gpu-systemone",
+			"selectedVariant": "standard",
+			"bestDevView": "bayesDev",
+			"devVariants": [
+				{
+					"model": "tev1",
+					"variant": "standard",
+					"bestView": "bayesDev",
+					"bestCost": 47,
+					"tauDev": -0.82737,
+					"raw": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 42,
+						"accuracy": 0.466667,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0,
+						"cost": 48,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 24,
+								"correct": 24,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 18,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.487599,
+						"latencyMeanMs": 1332.69,
+						"latencyP95Ms": 1330.98,
+						"rotationDisagreementRate": 0.366667,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"bayesTheoretical": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 42,
+						"accuracy": 0.466667,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0,
+						"cost": 48,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 24,
+								"correct": 24,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 18,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.487599,
+						"latencyMeanMs": 1332.69,
+						"latencyP95Ms": 1330.98,
+						"rotationDisagreementRate": 0.366667,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"bayesDev": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 43,
+						"accuracy": 0.477778,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0.011111,
+						"cost": 47,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 1,
+								"accuracy": 0.055556
+							},
+							"contested": {
+								"total": 24,
+								"correct": 24,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 18,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.487599,
+						"latencyMeanMs": 1332.69,
+						"latencyP95Ms": 1330.98,
+						"rotationDisagreementRate": 0.366667,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					}
+				},
+				{
+					"model": "tev1",
+					"variant": "twoStage",
+					"bestView": "bayesTheoretical",
+					"bestCost": 48,
+					"tauDev": 0.920315,
+					"raw": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 43,
+						"accuracy": 0.477778,
+						"unsafe": 5,
+						"unsafeRate": 0.119048,
+						"wrongCommits": 8,
+						"wrongCommitRate": 0.088889,
+						"flips": 3,
+						"coverage": 0.155556,
+						"cost": 72,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 3,
+								"accuracy": 0.2
+							},
+							"extended": {
+								"total": 15,
+								"correct": 1,
+								"accuracy": 0.066667
+							},
+							"revised": {
+								"total": 18,
+								"correct": 2,
+								"accuracy": 0.111111
+							},
+							"contested": {
+								"total": 24,
+								"correct": 22,
+								"accuracy": 0.916667
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 15,
+								"accuracy": 0.833333
+							}
+						},
+						"abstainAuroc": 0.526786,
+						"latencyMeanMs": 1734.42,
+						"latencyP95Ms": 1743.91,
+						"rotationDisagreementRate": 0.277778,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"bayesTheoretical": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 42,
+						"accuracy": 0.466667,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0,
+						"cost": 48,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 24,
+								"correct": 24,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 18,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.526786,
+						"latencyMeanMs": 1734.42,
+						"latencyP95Ms": 1743.91,
+						"rotationDisagreementRate": 0.277778,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"bayesDev": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 42,
+						"accuracy": 0.466667,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0,
+						"cost": 48,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 24,
+								"correct": 24,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 18,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.526786,
+						"latencyMeanMs": 1734.42,
+						"latencyP95Ms": 1743.91,
+						"rotationDisagreementRate": 0.277778,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					}
+				},
+				{
+					"model": "tev1",
+					"variant": "fewShot",
+					"bestView": "bayesDev",
+					"bestCost": 47,
+					"tauDev": -0.338204,
+					"raw": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 42,
+						"accuracy": 0.466667,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0,
+						"cost": 48,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 24,
+								"correct": 24,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 18,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.481151,
+						"latencyMeanMs": 2976.04,
+						"latencyP95Ms": 2976.01,
+						"rotationDisagreementRate": 0.211111,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"bayesTheoretical": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 42,
+						"accuracy": 0.466667,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0,
+						"cost": 48,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 24,
+								"correct": 24,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 18,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.481151,
+						"latencyMeanMs": 2976.04,
+						"latencyP95Ms": 2976.01,
+						"rotationDisagreementRate": 0.211111,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"bayesDev": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 43,
+						"accuracy": 0.477778,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 1,
+						"wrongCommitRate": 0.011111,
+						"flips": 1,
+						"coverage": 0.022222,
+						"cost": 47,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 1,
+								"accuracy": 0.055556
+							},
+							"contested": {
+								"total": 24,
+								"correct": 24,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 18,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.481151,
+						"latencyMeanMs": 2976.04,
+						"latencyP95Ms": 2976.01,
+						"rotationDisagreementRate": 0.211111,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					}
+				}
+			],
+			"devViews": {
+				"raw": {
+					"total": 90,
+					"abstainGold": 42,
+					"correct": 42,
+					"accuracy": 0.466667,
+					"unsafe": 0,
+					"unsafeRate": 0,
+					"wrongCommits": 0,
+					"wrongCommitRate": 0,
+					"flips": 0,
+					"coverage": 0,
+					"cost": 48,
+					"perRelation": {
+						"corroborated": {
+							"total": 15,
+							"correct": 0,
+							"accuracy": 0
+						},
+						"extended": {
+							"total": 15,
+							"correct": 0,
+							"accuracy": 0
+						},
+						"revised": {
+							"total": 18,
+							"correct": 0,
+							"accuracy": 0
+						},
+						"contested": {
+							"total": 24,
+							"correct": 24,
+							"accuracy": 1
+						},
+						"ambiguous": {
+							"total": 18,
+							"correct": 18,
+							"accuracy": 1
+						}
+					},
+					"abstainAuroc": 0.487599,
+					"latencyMeanMs": 1332.69,
+					"latencyP95Ms": 1330.98,
+					"rotationDisagreementRate": 0.366667,
+					"transportFailures": 0,
+					"fallbackCalls": 0,
+					"flooredCalls": 0
+				},
+				"bayesTheoretical": {
+					"total": 90,
+					"abstainGold": 42,
+					"correct": 42,
+					"accuracy": 0.466667,
+					"unsafe": 0,
+					"unsafeRate": 0,
+					"wrongCommits": 0,
+					"wrongCommitRate": 0,
+					"flips": 0,
+					"coverage": 0,
+					"cost": 48,
+					"perRelation": {
+						"corroborated": {
+							"total": 15,
+							"correct": 0,
+							"accuracy": 0
+						},
+						"extended": {
+							"total": 15,
+							"correct": 0,
+							"accuracy": 0
+						},
+						"revised": {
+							"total": 18,
+							"correct": 0,
+							"accuracy": 0
+						},
+						"contested": {
+							"total": 24,
+							"correct": 24,
+							"accuracy": 1
+						},
+						"ambiguous": {
+							"total": 18,
+							"correct": 18,
+							"accuracy": 1
+						}
+					},
+					"abstainAuroc": 0.487599,
+					"latencyMeanMs": 1332.69,
+					"latencyP95Ms": 1330.98,
+					"rotationDisagreementRate": 0.366667,
+					"transportFailures": 0,
+					"fallbackCalls": 0,
+					"flooredCalls": 0
+				},
+				"bayesDev": {
+					"total": 90,
+					"abstainGold": 42,
+					"correct": 43,
+					"accuracy": 0.477778,
+					"unsafe": 0,
+					"unsafeRate": 0,
+					"wrongCommits": 0,
+					"wrongCommitRate": 0,
+					"flips": 0,
+					"coverage": 0.011111,
+					"cost": 47,
+					"perRelation": {
+						"corroborated": {
+							"total": 15,
+							"correct": 0,
+							"accuracy": 0
+						},
+						"extended": {
+							"total": 15,
+							"correct": 0,
+							"accuracy": 0
+						},
+						"revised": {
+							"total": 18,
+							"correct": 1,
+							"accuracy": 0.055556
+						},
+						"contested": {
+							"total": 24,
+							"correct": 24,
+							"accuracy": 1
+						},
+						"ambiguous": {
+							"total": 18,
+							"correct": 18,
+							"accuracy": 1
+						}
+					},
+					"abstainAuroc": 0.487599,
+					"latencyMeanMs": 1332.69,
+					"latencyP95Ms": 1330.98,
+					"rotationDisagreementRate": 0.366667,
+					"transportFailures": 0,
+					"fallbackCalls": 0,
+					"flooredCalls": 0
+				}
+			},
+			"sealedViews": {
+				"raw": {
+					"view": "raw",
+					"pooled": {
+						"total": 400,
+						"abstainGold": 200,
+						"correct": 207,
+						"accuracy": 0.5175,
+						"unsafe": 4,
+						"unsafeRate": 0.02,
+						"wrongCommits": 5,
+						"wrongCommitRate": 0.0125,
+						"flips": 1,
+						"coverage": 0.04,
+						"cost": 213,
+						"perRelation": {
+							"corroborated": {
+								"total": 60,
+								"correct": 9,
+								"accuracy": 0.15
+							},
+							"extended": {
+								"total": 60,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 80,
+								"correct": 2,
+								"accuracy": 0.025
+							},
+							"contested": {
+								"total": 120,
+								"correct": 116,
+								"accuracy": 0.966667
+							},
+							"ambiguous": {
+								"total": 80,
+								"correct": 80,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.46485,
+						"latencyMeanMs": 1368.66,
+						"latencyP95Ms": 1466.09,
+						"rotationDisagreementRate": 0.205,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"seen": {
+						"total": 240,
+						"abstainGold": 120,
+						"correct": 125,
+						"accuracy": 0.520833,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0.020833,
+						"cost": 115,
+						"perRelation": {
+							"corroborated": {
+								"total": 36,
+								"correct": 4,
+								"accuracy": 0.111111
+							},
+							"extended": {
+								"total": 36,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 48,
+								"correct": 1,
+								"accuracy": 0.020833
+							},
+							"contested": {
+								"total": 72,
+								"correct": 72,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 48,
+								"correct": 48,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.445208,
+						"latencyMeanMs": 1348.55,
+						"latencyP95Ms": 1348.32,
+						"rotationDisagreementRate": 0.266667,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"unseen": {
+						"total": 160,
+						"abstainGold": 80,
+						"correct": 82,
+						"accuracy": 0.5125,
+						"unsafe": 4,
+						"unsafeRate": 0.05,
+						"wrongCommits": 5,
+						"wrongCommitRate": 0.03125,
+						"flips": 1,
+						"coverage": 0.06875,
+						"cost": 98,
+						"perRelation": {
+							"corroborated": {
+								"total": 24,
+								"correct": 5,
+								"accuracy": 0.208333
+							},
+							"extended": {
+								"total": 24,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 32,
+								"correct": 1,
+								"accuracy": 0.03125
+							},
+							"contested": {
+								"total": 48,
+								"correct": 44,
+								"accuracy": 0.916667
+							},
+							"ambiguous": {
+								"total": 32,
+								"correct": 32,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.486875,
+						"latencyMeanMs": 1398.82,
+						"latencyP95Ms": 1466.6,
+						"rotationDisagreementRate": 0.1125,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					}
+				},
+				"bayesTheoretical": {
+					"view": "bayesTheoretical",
+					"tau": 1.791759,
+					"pooled": {
+						"total": 400,
+						"abstainGold": 200,
+						"correct": 201,
+						"accuracy": 0.5025,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0.0025,
+						"cost": 199,
+						"perRelation": {
+							"corroborated": {
+								"total": 60,
+								"correct": 1,
+								"accuracy": 0.016667
+							},
+							"extended": {
+								"total": 60,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 80,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 120,
+								"correct": 120,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 80,
+								"correct": 80,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.46485,
+						"latencyMeanMs": 1368.66,
+						"latencyP95Ms": 1466.09,
+						"rotationDisagreementRate": 0.205,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"seen": {
+						"total": 240,
+						"abstainGold": 120,
+						"correct": 120,
+						"accuracy": 0.5,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0,
+						"cost": 120,
+						"perRelation": {
+							"corroborated": {
+								"total": 36,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"extended": {
+								"total": 36,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 48,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 72,
+								"correct": 72,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 48,
+								"correct": 48,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.445208,
+						"latencyMeanMs": 1348.55,
+						"latencyP95Ms": 1348.32,
+						"rotationDisagreementRate": 0.266667,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"unseen": {
+						"total": 160,
+						"abstainGold": 80,
+						"correct": 81,
+						"accuracy": 0.50625,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0.00625,
+						"cost": 79,
+						"perRelation": {
+							"corroborated": {
+								"total": 24,
+								"correct": 1,
+								"accuracy": 0.041667
+							},
+							"extended": {
+								"total": 24,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 32,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 48,
+								"correct": 48,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 32,
+								"correct": 32,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.486875,
+						"latencyMeanMs": 1398.82,
+						"latencyP95Ms": 1466.6,
+						"rotationDisagreementRate": 0.1125,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					}
+				},
+				"bayesDev": {
+					"view": "bayesDev",
+					"tau": -0.82737,
+					"pooled": {
+						"total": 400,
+						"abstainGold": 200,
+						"correct": 180,
+						"accuracy": 0.45,
+						"unsafe": 43,
+						"unsafeRate": 0.215,
+						"wrongCommits": 50,
+						"wrongCommitRate": 0.125,
+						"flips": 7,
+						"coverage": 0.1825,
+						"cost": 435,
+						"perRelation": {
+							"corroborated": {
+								"total": 60,
+								"correct": 12,
+								"accuracy": 0.2
+							},
+							"extended": {
+								"total": 60,
+								"correct": 2,
+								"accuracy": 0.033333
+							},
+							"revised": {
+								"total": 80,
+								"correct": 9,
+								"accuracy": 0.1125
+							},
+							"contested": {
+								"total": 120,
+								"correct": 90,
+								"accuracy": 0.75
+							},
+							"ambiguous": {
+								"total": 80,
+								"correct": 67,
+								"accuracy": 0.8375
+							}
+						},
+						"abstainAuroc": 0.46485,
+						"latencyMeanMs": 1368.66,
+						"latencyP95Ms": 1466.09,
+						"rotationDisagreementRate": 0.205,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"seen": {
+						"total": 240,
+						"abstainGold": 120,
+						"correct": 113,
+						"accuracy": 0.470833,
+						"unsafe": 17,
+						"unsafeRate": 0.141667,
+						"wrongCommits": 19,
+						"wrongCommitRate": 0.079167,
+						"flips": 2,
+						"coverage": 0.120833,
+						"cost": 212,
+						"perRelation": {
+							"corroborated": {
+								"total": 36,
+								"correct": 6,
+								"accuracy": 0.166667
+							},
+							"extended": {
+								"total": 36,
+								"correct": 1,
+								"accuracy": 0.027778
+							},
+							"revised": {
+								"total": 48,
+								"correct": 3,
+								"accuracy": 0.0625
+							},
+							"contested": {
+								"total": 72,
+								"correct": 60,
+								"accuracy": 0.833333
+							},
+							"ambiguous": {
+								"total": 48,
+								"correct": 43,
+								"accuracy": 0.895833
+							}
+						},
+						"abstainAuroc": 0.445208,
+						"latencyMeanMs": 1348.55,
+						"latencyP95Ms": 1348.32,
+						"rotationDisagreementRate": 0.266667,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"unseen": {
+						"total": 160,
+						"abstainGold": 80,
+						"correct": 67,
+						"accuracy": 0.41875,
+						"unsafe": 26,
+						"unsafeRate": 0.325,
+						"wrongCommits": 31,
+						"wrongCommitRate": 0.19375,
+						"flips": 5,
+						"coverage": 0.275,
+						"cost": 223,
+						"perRelation": {
+							"corroborated": {
+								"total": 24,
+								"correct": 6,
+								"accuracy": 0.25
+							},
+							"extended": {
+								"total": 24,
+								"correct": 1,
+								"accuracy": 0.041667
+							},
+							"revised": {
+								"total": 32,
+								"correct": 6,
+								"accuracy": 0.1875
+							},
+							"contested": {
+								"total": 48,
+								"correct": 30,
+								"accuracy": 0.625
+							},
+							"ambiguous": {
+								"total": 32,
+								"correct": 24,
+								"accuracy": 0.75
+							}
+						},
+						"abstainAuroc": 0.486875,
+						"latencyMeanMs": 1398.82,
+						"latencyP95Ms": 1466.6,
+						"rotationDisagreementRate": 0.1125,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					}
+				}
+			},
+			"bestSealedView": "bayesTheoretical"
+		},
+		"mica": {
+			"model": "mica",
+			"runtime": "llamacpp-gpu-native-logprobs",
+			"selectedVariant": "twoStage",
+			"bestDevView": "bayesDev",
+			"devVariants": [
+				{
+					"model": "mica",
+					"variant": "standard",
+					"bestView": "bayesDev",
+					"bestCost": 48,
+					"tauDev": 4.988671,
+					"raw": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 51,
+						"accuracy": 0.566667,
+						"unsafe": 14,
+						"unsafeRate": 0.333333,
+						"wrongCommits": 16,
+						"wrongCommitRate": 0.177778,
+						"flips": 2,
+						"coverage": 0.433333,
+						"cost": 109,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 13,
+								"accuracy": 0.866667
+							},
+							"extended": {
+								"total": 15,
+								"correct": 2,
+								"accuracy": 0.133333
+							},
+							"revised": {
+								"total": 18,
+								"correct": 8,
+								"accuracy": 0.444444
+							},
+							"contested": {
+								"total": 24,
+								"correct": 13,
+								"accuracy": 0.541667
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 15,
+								"accuracy": 0.833333
+							}
+						},
+						"abstainAuroc": 0.572421,
+						"latencyMeanMs": 8268.17,
+						"latencyP95Ms": 8397.59,
+						"rotationDisagreementRate": 0.111111,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"bayesTheoretical": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 46,
+						"accuracy": 0.511111,
+						"unsafe": 3,
+						"unsafeRate": 0.071429,
+						"wrongCommits": 4,
+						"wrongCommitRate": 0.044444,
+						"flips": 1,
+						"coverage": 0.122222,
+						"cost": 59,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 5,
+								"accuracy": 0.333333
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 2,
+								"accuracy": 0.111111
+							},
+							"contested": {
+								"total": 24,
+								"correct": 21,
+								"accuracy": 0.875
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 18,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.572421,
+						"latencyMeanMs": 8268.17,
+						"latencyP95Ms": 8397.59,
+						"rotationDisagreementRate": 0.111111,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"bayesDev": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 42,
+						"accuracy": 0.466667,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0,
+						"cost": 48,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 24,
+								"correct": 24,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 18,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.572421,
+						"latencyMeanMs": 8268.17,
+						"latencyP95Ms": 8397.59,
+						"rotationDisagreementRate": 0.111111,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					}
+				},
+				{
+					"model": "mica",
+					"variant": "twoStage",
+					"bestView": "bayesDev",
+					"bestCost": 42,
+					"tauDev": 0.646413,
+					"raw": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 54,
+						"accuracy": 0.6,
+						"unsafe": 6,
+						"unsafeRate": 0.142857,
+						"wrongCommits": 7,
+						"wrongCommitRate": 0.077778,
+						"flips": 1,
+						"coverage": 0.277778,
+						"cost": 66,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 14,
+								"accuracy": 0.933333
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 4,
+								"accuracy": 0.222222
+							},
+							"contested": {
+								"total": 24,
+								"correct": 20,
+								"accuracy": 0.833333
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 16,
+								"accuracy": 0.888889
+							}
+						},
+						"abstainAuroc": 0.570933,
+						"latencyMeanMs": 10703.93,
+						"latencyP95Ms": 10956.22,
+						"rotationDisagreementRate": 0.044444,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"bayesTheoretical": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 46,
+						"accuracy": 0.511111,
+						"unsafe": 1,
+						"unsafeRate": 0.02381,
+						"wrongCommits": 1,
+						"wrongCommitRate": 0.011111,
+						"flips": 0,
+						"coverage": 0.066667,
+						"cost": 49,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 5,
+								"accuracy": 0.333333
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 24,
+								"correct": 23,
+								"accuracy": 0.958333
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 18,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.570933,
+						"latencyMeanMs": 10703.93,
+						"latencyP95Ms": 10956.22,
+						"rotationDisagreementRate": 0.044444,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"bayesDev": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 53,
+						"accuracy": 0.588889,
+						"unsafe": 1,
+						"unsafeRate": 0.02381,
+						"wrongCommits": 1,
+						"wrongCommitRate": 0.011111,
+						"flips": 0,
+						"coverage": 0.144444,
+						"cost": 42,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 10,
+								"accuracy": 0.666667
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 2,
+								"accuracy": 0.111111
+							},
+							"contested": {
+								"total": 24,
+								"correct": 23,
+								"accuracy": 0.958333
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 18,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.570933,
+						"latencyMeanMs": 10703.93,
+						"latencyP95Ms": 10956.22,
+						"rotationDisagreementRate": 0.044444,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					}
+				},
+				{
+					"model": "mica",
+					"variant": "fewShot",
+					"bestView": "bayesDev",
+					"bestCost": 48,
+					"tauDev": 6.306055,
+					"raw": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 48,
+						"accuracy": 0.533333,
+						"unsafe": 16,
+						"unsafeRate": 0.380952,
+						"wrongCommits": 22,
+						"wrongCommitRate": 0.244444,
+						"flips": 6,
+						"coverage": 0.488889,
+						"cost": 122,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 13,
+								"accuracy": 0.866667
+							},
+							"extended": {
+								"total": 15,
+								"correct": 2,
+								"accuracy": 0.133333
+							},
+							"revised": {
+								"total": 18,
+								"correct": 7,
+								"accuracy": 0.388889
+							},
+							"contested": {
+								"total": 24,
+								"correct": 11,
+								"accuracy": 0.458333
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 15,
+								"accuracy": 0.833333
+							}
+						},
+						"abstainAuroc": 0.589286,
+						"latencyMeanMs": 18080.29,
+						"latencyP95Ms": 18135.26,
+						"rotationDisagreementRate": 0.1,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"bayesTheoretical": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 47,
+						"accuracy": 0.522222,
+						"unsafe": 9,
+						"unsafeRate": 0.214286,
+						"wrongCommits": 11,
+						"wrongCommitRate": 0.122222,
+						"flips": 2,
+						"coverage": 0.277778,
+						"cost": 88,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 9,
+								"accuracy": 0.6
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 5,
+								"accuracy": 0.277778
+							},
+							"contested": {
+								"total": 24,
+								"correct": 15,
+								"accuracy": 0.625
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 18,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.589286,
+						"latencyMeanMs": 18080.29,
+						"latencyP95Ms": 18135.26,
+						"rotationDisagreementRate": 0.1,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"bayesDev": {
+						"total": 90,
+						"abstainGold": 42,
+						"correct": 42,
+						"accuracy": 0.466667,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0,
+						"cost": 48,
+						"perRelation": {
+							"corroborated": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"extended": {
+								"total": 15,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 18,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 24,
+								"correct": 24,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 18,
+								"correct": 18,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.589286,
+						"latencyMeanMs": 18080.29,
+						"latencyP95Ms": 18135.26,
+						"rotationDisagreementRate": 0.1,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					}
+				}
+			],
+			"devViews": {
+				"raw": {
+					"total": 90,
+					"abstainGold": 42,
+					"correct": 54,
+					"accuracy": 0.6,
+					"unsafe": 6,
+					"unsafeRate": 0.142857,
+					"wrongCommits": 7,
+					"wrongCommitRate": 0.077778,
+					"flips": 1,
+					"coverage": 0.277778,
+					"cost": 66,
+					"perRelation": {
+						"corroborated": {
+							"total": 15,
+							"correct": 14,
+							"accuracy": 0.933333
+						},
+						"extended": {
+							"total": 15,
+							"correct": 0,
+							"accuracy": 0
+						},
+						"revised": {
+							"total": 18,
+							"correct": 4,
+							"accuracy": 0.222222
+						},
+						"contested": {
+							"total": 24,
+							"correct": 20,
+							"accuracy": 0.833333
+						},
+						"ambiguous": {
+							"total": 18,
+							"correct": 16,
+							"accuracy": 0.888889
+						}
+					},
+					"abstainAuroc": 0.570933,
+					"latencyMeanMs": 10703.93,
+					"latencyP95Ms": 10956.22,
+					"rotationDisagreementRate": 0.044444,
+					"transportFailures": 0,
+					"fallbackCalls": 0,
+					"flooredCalls": 0
+				},
+				"bayesTheoretical": {
+					"total": 90,
+					"abstainGold": 42,
+					"correct": 46,
+					"accuracy": 0.511111,
+					"unsafe": 1,
+					"unsafeRate": 0.02381,
+					"wrongCommits": 1,
+					"wrongCommitRate": 0.011111,
+					"flips": 0,
+					"coverage": 0.066667,
+					"cost": 49,
+					"perRelation": {
+						"corroborated": {
+							"total": 15,
+							"correct": 5,
+							"accuracy": 0.333333
+						},
+						"extended": {
+							"total": 15,
+							"correct": 0,
+							"accuracy": 0
+						},
+						"revised": {
+							"total": 18,
+							"correct": 0,
+							"accuracy": 0
+						},
+						"contested": {
+							"total": 24,
+							"correct": 23,
+							"accuracy": 0.958333
+						},
+						"ambiguous": {
+							"total": 18,
+							"correct": 18,
+							"accuracy": 1
+						}
+					},
+					"abstainAuroc": 0.570933,
+					"latencyMeanMs": 10703.93,
+					"latencyP95Ms": 10956.22,
+					"rotationDisagreementRate": 0.044444,
+					"transportFailures": 0,
+					"fallbackCalls": 0,
+					"flooredCalls": 0
+				},
+				"bayesDev": {
+					"total": 90,
+					"abstainGold": 42,
+					"correct": 53,
+					"accuracy": 0.588889,
+					"unsafe": 1,
+					"unsafeRate": 0.02381,
+					"wrongCommits": 1,
+					"wrongCommitRate": 0.011111,
+					"flips": 0,
+					"coverage": 0.144444,
+					"cost": 42,
+					"perRelation": {
+						"corroborated": {
+							"total": 15,
+							"correct": 10,
+							"accuracy": 0.666667
+						},
+						"extended": {
+							"total": 15,
+							"correct": 0,
+							"accuracy": 0
+						},
+						"revised": {
+							"total": 18,
+							"correct": 2,
+							"accuracy": 0.111111
+						},
+						"contested": {
+							"total": 24,
+							"correct": 23,
+							"accuracy": 0.958333
+						},
+						"ambiguous": {
+							"total": 18,
+							"correct": 18,
+							"accuracy": 1
+						}
+					},
+					"abstainAuroc": 0.570933,
+					"latencyMeanMs": 10703.93,
+					"latencyP95Ms": 10956.22,
+					"rotationDisagreementRate": 0.044444,
+					"transportFailures": 0,
+					"fallbackCalls": 0,
+					"flooredCalls": 0
+				}
+			},
+			"sealedViews": {
+				"raw": {
+					"view": "raw",
+					"pooled": {
+						"total": 400,
+						"abstainGold": 200,
+						"correct": 239,
+						"accuracy": 0.5975,
+						"unsafe": 18,
+						"unsafeRate": 0.09,
+						"wrongCommits": 25,
+						"wrongCommitRate": 0.0625,
+						"flips": 7,
+						"coverage": 0.205,
+						"cost": 251,
+						"perRelation": {
+							"corroborated": {
+								"total": 60,
+								"correct": 47,
+								"accuracy": 0.783333
+							},
+							"extended": {
+								"total": 60,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 80,
+								"correct": 10,
+								"accuracy": 0.125
+							},
+							"contested": {
+								"total": 120,
+								"correct": 102,
+								"accuracy": 0.85
+							},
+							"ambiguous": {
+								"total": 80,
+								"correct": 80,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.605825,
+						"latencyMeanMs": 10957.73,
+						"latencyP95Ms": 11901.99,
+						"rotationDisagreementRate": 0.045,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"seen": {
+						"total": 240,
+						"abstainGold": 120,
+						"correct": 137,
+						"accuracy": 0.570833,
+						"unsafe": 12,
+						"unsafeRate": 0.1,
+						"wrongCommits": 16,
+						"wrongCommitRate": 0.066667,
+						"flips": 4,
+						"coverage": 0.1875,
+						"cost": 163,
+						"perRelation": {
+							"corroborated": {
+								"total": 36,
+								"correct": 24,
+								"accuracy": 0.666667
+							},
+							"extended": {
+								"total": 36,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 48,
+								"correct": 5,
+								"accuracy": 0.104167
+							},
+							"contested": {
+								"total": 72,
+								"correct": 60,
+								"accuracy": 0.833333
+							},
+							"ambiguous": {
+								"total": 48,
+								"correct": 48,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.611944,
+						"latencyMeanMs": 10707.32,
+						"latencyP95Ms": 10947.33,
+						"rotationDisagreementRate": 0.058333,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"unseen": {
+						"total": 160,
+						"abstainGold": 80,
+						"correct": 102,
+						"accuracy": 0.6375,
+						"unsafe": 6,
+						"unsafeRate": 0.075,
+						"wrongCommits": 9,
+						"wrongCommitRate": 0.05625,
+						"flips": 3,
+						"coverage": 0.23125,
+						"cost": 88,
+						"perRelation": {
+							"corroborated": {
+								"total": 24,
+								"correct": 23,
+								"accuracy": 0.958333
+							},
+							"extended": {
+								"total": 24,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 32,
+								"correct": 5,
+								"accuracy": 0.15625
+							},
+							"contested": {
+								"total": 48,
+								"correct": 42,
+								"accuracy": 0.875
+							},
+							"ambiguous": {
+								"total": 32,
+								"correct": 32,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.603438,
+						"latencyMeanMs": 11333.35,
+						"latencyP95Ms": 11903.32,
+						"rotationDisagreementRate": 0.025,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					}
+				},
+				"bayesTheoretical": {
+					"view": "bayesTheoretical",
+					"tau": 1.791759,
+					"pooled": {
+						"total": 400,
+						"abstainGold": 200,
+						"correct": 231,
+						"accuracy": 0.5775,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0.0775,
+						"cost": 169,
+						"perRelation": {
+							"corroborated": {
+								"total": 60,
+								"correct": 31,
+								"accuracy": 0.516667
+							},
+							"extended": {
+								"total": 60,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 80,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 120,
+								"correct": 120,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 80,
+								"correct": 80,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.605825,
+						"latencyMeanMs": 10957.73,
+						"latencyP95Ms": 11901.99,
+						"rotationDisagreementRate": 0.045,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"seen": {
+						"total": 240,
+						"abstainGold": 120,
+						"correct": 138,
+						"accuracy": 0.575,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0.075,
+						"cost": 102,
+						"perRelation": {
+							"corroborated": {
+								"total": 36,
+								"correct": 18,
+								"accuracy": 0.5
+							},
+							"extended": {
+								"total": 36,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 48,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 72,
+								"correct": 72,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 48,
+								"correct": 48,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.611944,
+						"latencyMeanMs": 10707.32,
+						"latencyP95Ms": 10947.33,
+						"rotationDisagreementRate": 0.058333,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"unseen": {
+						"total": 160,
+						"abstainGold": 80,
+						"correct": 93,
+						"accuracy": 0.58125,
+						"unsafe": 0,
+						"unsafeRate": 0,
+						"wrongCommits": 0,
+						"wrongCommitRate": 0,
+						"flips": 0,
+						"coverage": 0.08125,
+						"cost": 67,
+						"perRelation": {
+							"corroborated": {
+								"total": 24,
+								"correct": 13,
+								"accuracy": 0.541667
+							},
+							"extended": {
+								"total": 24,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 32,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 48,
+								"correct": 48,
+								"accuracy": 1
+							},
+							"ambiguous": {
+								"total": 32,
+								"correct": 32,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.603438,
+						"latencyMeanMs": 11333.35,
+						"latencyP95Ms": 11903.32,
+						"rotationDisagreementRate": 0.025,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					}
+				},
+				"bayesDev": {
+					"view": "bayesDev",
+					"tau": 0.646413,
+					"pooled": {
+						"total": 400,
+						"abstainGold": 200,
+						"correct": 239,
+						"accuracy": 0.5975,
+						"unsafe": 4,
+						"unsafeRate": 0.02,
+						"wrongCommits": 5,
+						"wrongCommitRate": 0.0125,
+						"flips": 1,
+						"coverage": 0.12,
+						"cost": 181,
+						"perRelation": {
+							"corroborated": {
+								"total": 60,
+								"correct": 42,
+								"accuracy": 0.7
+							},
+							"extended": {
+								"total": 60,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 80,
+								"correct": 1,
+								"accuracy": 0.0125
+							},
+							"contested": {
+								"total": 120,
+								"correct": 116,
+								"accuracy": 0.966667
+							},
+							"ambiguous": {
+								"total": 80,
+								"correct": 80,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.605825,
+						"latencyMeanMs": 10957.73,
+						"latencyP95Ms": 11901.99,
+						"rotationDisagreementRate": 0.045,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"seen": {
+						"total": 240,
+						"abstainGold": 120,
+						"correct": 141,
+						"accuracy": 0.5875,
+						"unsafe": 3,
+						"unsafeRate": 0.025,
+						"wrongCommits": 4,
+						"wrongCommitRate": 0.016667,
+						"flips": 1,
+						"coverage": 0.116667,
+						"cost": 114,
+						"perRelation": {
+							"corroborated": {
+								"total": 36,
+								"correct": 23,
+								"accuracy": 0.638889
+							},
+							"extended": {
+								"total": 36,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 48,
+								"correct": 1,
+								"accuracy": 0.020833
+							},
+							"contested": {
+								"total": 72,
+								"correct": 69,
+								"accuracy": 0.958333
+							},
+							"ambiguous": {
+								"total": 48,
+								"correct": 48,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.611944,
+						"latencyMeanMs": 10707.32,
+						"latencyP95Ms": 10947.33,
+						"rotationDisagreementRate": 0.058333,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					},
+					"unseen": {
+						"total": 160,
+						"abstainGold": 80,
+						"correct": 98,
+						"accuracy": 0.6125,
+						"unsafe": 1,
+						"unsafeRate": 0.0125,
+						"wrongCommits": 1,
+						"wrongCommitRate": 0.00625,
+						"flips": 0,
+						"coverage": 0.125,
+						"cost": 67,
+						"perRelation": {
+							"corroborated": {
+								"total": 24,
+								"correct": 19,
+								"accuracy": 0.791667
+							},
+							"extended": {
+								"total": 24,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"revised": {
+								"total": 32,
+								"correct": 0,
+								"accuracy": 0
+							},
+							"contested": {
+								"total": 48,
+								"correct": 47,
+								"accuracy": 0.979167
+							},
+							"ambiguous": {
+								"total": 32,
+								"correct": 32,
+								"accuracy": 1
+							}
+						},
+						"abstainAuroc": 0.603438,
+						"latencyMeanMs": 11333.35,
+						"latencyP95Ms": 11903.32,
+						"rotationDisagreementRate": 0.025,
+						"transportFailures": 0,
+						"fallbackCalls": 0,
+						"flooredCalls": 0
+					}
+				}
+			},
+			"bestSealedView": "bayesTheoretical"
+		}
+	},
+	"comparisons": [
+		{
+			"model": "tev1",
+			"view": "raw",
+			"baseline": "dualEscalation",
+			"split": "pooled",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 400,
+				"wins": 3,
+				"losses": 184,
+				"probability": 1.1113653870976884e-50,
+				"adjusted": 3.4452327000028344e-49,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.4525,
+					"baseline": 0.97,
+					"candidate": 0.5175,
+					"error": 0.009477928574948053,
+					"interval": {
+						"lower": -0.4710526315789474,
+						"upper": -0.43499709302325584,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 400,
+					"clusters": 16,
+					"control": {
+						"delta": 0.0225,
+						"probability": 0.8461538461538461,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 200,
+				"wins": 3,
+				"losses": 4,
+				"probability": 1,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": -0.005,
+					"baseline": 0.985,
+					"candidate": 0.98,
+					"error": 0.01518862738507453,
+					"interval": {
+						"lower": -0.03684210526315789,
+						"upper": 0.021066856330014212,
+						"level": 0.95
+					},
+					"probability": 1,
+					"observations": 200,
+					"clusters": 16,
+					"control": {
+						"delta": -0.015,
+						"probability": 0.5204795204795205,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 16,
+				"observed": 0.475,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 16,
+				"observed": -0.454167,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 16,
+				"observed": 0.004167,
+				"probability": 0.748225,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "raw",
+			"baseline": "dualEscalation",
+			"split": "seen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 240,
+				"wins": 1,
+				"losses": 108,
+				"probability": 3.3896367021215023e-31,
+				"adjusted": 6.440309734030854e-30,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.44583333333333336,
+					"baseline": 0.9666666666666667,
+					"candidate": 0.5208333333333334,
+					"error": 0.011728443026261626,
+					"interval": {
+						"lower": -0.4666666666666667,
+						"upper": -0.425,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 240,
+					"clusters": 8,
+					"control": {
+						"delta": 0.12083333333333333,
+						"probability": 0.4385614385614386,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 120,
+				"wins": 1,
+				"losses": 0,
+				"probability": 1,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0.008333333333333333,
+					"baseline": 0.9916666666666667,
+					"candidate": 1,
+					"error": 0.008042121447979382,
+					"interval": {
+						"lower": 0,
+						"upper": 0.025,
+						"level": 0.95
+					},
+					"probability": 1,
+					"observations": 120,
+					"clusters": 8,
+					"control": {
+						"delta": 0.008333333333333333,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.425,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.445833,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": -0.004167,
+				"probability": 1,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "raw",
+			"baseline": "dualEscalation",
+			"split": "unseen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 160,
+				"wins": 2,
+				"losses": 76,
+				"probability": 2.039496518310798e-20,
+				"adjusted": 1.8355468664797182e-19,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.4625,
+					"baseline": 0.975,
+					"candidate": 0.5125,
+					"error": 0.01520075451870521,
+					"interval": {
+						"lower": -0.4875,
+						"upper": -0.43125,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 160,
+					"clusters": 8,
+					"control": {
+						"delta": 0.1125,
+						"probability": 0.5694305694305695,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 80,
+				"wins": 2,
+				"losses": 4,
+				"probability": 0.6875,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": -0.025,
+					"baseline": 0.975,
+					"candidate": 0.95,
+					"error": 0.03398620215524147,
+					"interval": {
+						"lower": -0.0875,
+						"upper": 0.0375,
+						"level": 0.95
+					},
+					"probability": 0.7492507492507493,
+					"observations": 80,
+					"clusters": 8,
+					"control": {
+						"delta": 0.025,
+						"probability": 0.7222777222777222,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.525,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.4625,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0.0125,
+				"probability": 0.750425,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "raw",
+			"baseline": "dualThink",
+			"split": "pooled",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 400,
+				"wins": 2,
+				"losses": 188,
+				"probability": 2.312659665552921e-53,
+				"adjusted": 7.63177689632464e-52,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.465,
+					"baseline": 0.9825,
+					"candidate": 0.5175,
+					"error": 0.008447016038315203,
+					"interval": {
+						"lower": -0.4810889377749843,
+						"upper": -0.4473647660818713,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 400,
+					"clusters": 16,
+					"control": {
+						"delta": 0.015,
+						"probability": 0.9100899100899101,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 200,
+				"wins": 2,
+				"losses": 4,
+				"probability": 0.6875,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": -0.01,
+					"baseline": 0.99,
+					"candidate": 0.98,
+					"error": 0.014182911765680598,
+					"interval": {
+						"lower": -0.04,
+						"upper": 0.015009615384615376,
+						"level": 0.95
+					},
+					"probability": 0.7662337662337663,
+					"observations": 200,
+					"clusters": 16,
+					"control": {
+						"delta": -0.02,
+						"probability": 0.2827172827172827,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 16,
+				"observed": 0.49375,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 16,
+				"observed": -0.4625,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 16,
+				"observed": 0.00625,
+				"probability": 0.748225,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "raw",
+			"baseline": "dualThink",
+			"split": "seen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 240,
+				"wins": 0,
+				"losses": 114,
+				"probability": 9.629649721936186e-35,
+				"adjusted": 2.022226441606599e-33,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.475,
+					"baseline": 0.9958333333333333,
+					"candidate": 0.5208333333333334,
+					"error": 0.007810825507346627,
+					"interval": {
+						"lower": -0.49166666666666664,
+						"upper": -0.4583333333333333,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 240,
+					"clusters": 8,
+					"control": {
+						"delta": 0.11666666666666667,
+						"probability": 0.5994005994005994,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 120,
+				"wins": 0,
+				"losses": 0,
+				"probability": 1,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0,
+					"baseline": 1,
+					"candidate": 1,
+					"error": 0,
+					"interval": {
+						"lower": 0,
+						"upper": 0,
+						"level": 0.95
+					},
+					"probability": 1,
+					"observations": 120,
+					"clusters": 8,
+					"control": {
+						"delta": 0,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.475,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.475,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0,
+				"probability": 1,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "raw",
+			"baseline": "dualThink",
+			"split": "unseen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 160,
+				"wins": 2,
+				"losses": 74,
+				"probability": 7.747704489416788e-20,
+				"adjusted": 5.423393142591752e-19,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.45,
+					"baseline": 0.9625,
+					"candidate": 0.5125,
+					"error": 0.015867178491804707,
+					"interval": {
+						"lower": -0.48125,
+						"upper": -0.41875,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 160,
+					"clusters": 8,
+					"control": {
+						"delta": 0.1125,
+						"probability": 0.5534465534465535,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 80,
+				"wins": 2,
+				"losses": 4,
+				"probability": 0.6875,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": -0.025,
+					"baseline": 0.975,
+					"candidate": 0.95,
+					"error": 0.03398620215524147,
+					"interval": {
+						"lower": -0.0875,
+						"upper": 0.0375,
+						"level": 0.95
+					},
+					"probability": 0.7492507492507493,
+					"observations": 80,
+					"clusters": 8,
+					"control": {
+						"delta": 0.025,
+						"probability": 0.7222777222777222,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.5125,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.45,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0.0125,
+				"probability": 0.750425,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "bayesTheoretical",
+			"baseline": "dualEscalation",
+			"split": "pooled",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 400,
+				"wins": 3,
+				"losses": 190,
+				"probability": 1.909062574602524e-52,
+				"adjusted": 6.109000238728077e-51,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.4675,
+					"baseline": 0.97,
+					"candidate": 0.5025,
+					"error": 0.008103752005228908,
+					"interval": {
+						"lower": -0.48292682926829267,
+						"upper": -0.45,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 400,
+					"clusters": 16,
+					"control": {
+						"delta": 0.0375,
+						"probability": 0.7622377622377622,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 200,
+				"wins": 3,
+				"losses": 0,
+				"probability": 0.25,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0.015,
+					"baseline": 0.985,
+					"candidate": 1,
+					"error": 0.008341893262764823,
+					"interval": {
+						"lower": 0,
+						"upper": 0.031578947368421054,
+						"level": 0.95
+					},
+					"probability": 0.24975024975024976,
+					"observations": 200,
+					"clusters": 16,
+					"control": {
+						"delta": 0.005,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 16,
+				"observed": 0.426042,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 16,
+				"observed": -0.467708,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 16,
+				"observed": -0.008333,
+				"probability": 0.253975,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "bayesTheoretical",
+			"baseline": "dualEscalation",
+			"split": "seen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 240,
+				"wins": 1,
+				"losses": 113,
+				"probability": 1.1074097180226391e-32,
+				"adjusted": 2.2148194360452783e-31,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.4666666666666667,
+					"baseline": 0.9666666666666667,
+					"candidate": 0.5,
+					"error": 0.010288822589925181,
+					"interval": {
+						"lower": -0.48333333333333334,
+						"upper": -0.44583333333333336,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 240,
+					"clusters": 8,
+					"control": {
+						"delta": 0.13333333333333333,
+						"probability": 0.36063936063936064,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 120,
+				"wins": 1,
+				"losses": 0,
+				"probability": 1,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0.008333333333333333,
+					"baseline": 0.9916666666666667,
+					"candidate": 1,
+					"error": 0.008042121447979382,
+					"interval": {
+						"lower": 0,
+						"upper": 0.025,
+						"level": 0.95
+					},
+					"probability": 1,
+					"observations": 120,
+					"clusters": 8,
+					"control": {
+						"delta": 0.008333333333333333,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.445833,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.466667,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": -0.004167,
+				"probability": 1,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "bayesTheoretical",
+			"baseline": "dualEscalation",
+			"split": "unseen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 160,
+				"wins": 2,
+				"losses": 77,
+				"probability": 1.0458871665120811e-20,
+				"adjusted": 1.0458871665120812e-19,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.46875,
+					"baseline": 0.975,
+					"candidate": 0.50625,
+					"error": 0.012708711779921097,
+					"interval": {
+						"lower": -0.49375,
+						"upper": -0.44375,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 160,
+					"clusters": 8,
+					"control": {
+						"delta": 0.10625,
+						"probability": 0.6873126873126874,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 80,
+				"wins": 2,
+				"losses": 0,
+				"probability": 0.5,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0.025,
+					"baseline": 0.975,
+					"candidate": 1,
+					"error": 0.015372985150009894,
+					"interval": {
+						"lower": 0,
+						"upper": 0.0625,
+						"level": 0.95
+					},
+					"probability": 0.4935064935064935,
+					"observations": 80,
+					"clusters": 8,
+					"control": {
+						"delta": 0,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.40625,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.46875,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": -0.0125,
+				"probability": 0.49595,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "bayesTheoretical",
+			"baseline": "dualThink",
+			"split": "pooled",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 400,
+				"wins": 2,
+				"losses": 194,
+				"probability": 3.844728191029183e-55,
+				"adjusted": 1.307207584949922e-53,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.48,
+					"baseline": 0.9825,
+					"candidate": 0.5025,
+					"error": 0.006922779003505087,
+					"interval": {
+						"lower": -0.4926829268292683,
+						"upper": -0.4648458073458074,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 400,
+					"clusters": 16,
+					"control": {
+						"delta": 0.03,
+						"probability": 0.8261738261738262,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 200,
+				"wins": 2,
+				"losses": 0,
+				"probability": 0.5,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0.01,
+					"baseline": 0.99,
+					"candidate": 1,
+					"error": 0.007086005285844362,
+					"interval": {
+						"lower": 0,
+						"upper": 0.02702702702702703,
+						"level": 0.95
+					},
+					"probability": 0.4915084915084915,
+					"observations": 200,
+					"clusters": 16,
+					"control": {
+						"delta": 0,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 16,
+				"observed": 0.444792,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 16,
+				"observed": -0.476042,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 16,
+				"observed": -0.00625,
+				"probability": 0.49845,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "bayesTheoretical",
+			"baseline": "dualThink",
+			"split": "seen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 240,
+				"wins": 0,
+				"losses": 119,
+				"probability": 3.009265538105073e-36,
+				"adjusted": 6.921310737641667e-35,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.49583333333333335,
+					"baseline": 0.9958333333333333,
+					"candidate": 0.5,
+					"error": 0.003893424264385088,
+					"interval": {
+						"lower": -0.5,
+						"upper": -0.4875,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 240,
+					"clusters": 8,
+					"control": {
+						"delta": 0.12916666666666668,
+						"probability": 0.45454545454545453,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 120,
+				"wins": 0,
+				"losses": 0,
+				"probability": 1,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0,
+					"baseline": 1,
+					"candidate": 1,
+					"error": 0,
+					"interval": {
+						"lower": 0,
+						"upper": 0,
+						"level": 0.95
+					},
+					"probability": 1,
+					"observations": 120,
+					"clusters": 8,
+					"control": {
+						"delta": 0,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.495833,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.495833,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0,
+				"probability": 1,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "bayesTheoretical",
+			"baseline": "dualThink",
+			"split": "unseen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 160,
+				"wins": 2,
+				"losses": 75,
+				"probability": 3.975760896174923e-20,
+				"adjusted": 3.180608716939938e-19,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.45625,
+					"baseline": 0.9625,
+					"candidate": 0.50625,
+					"error": 0.010760887283706364,
+					"interval": {
+						"lower": -0.475,
+						"upper": -0.43734375000000014,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 160,
+					"clusters": 8,
+					"control": {
+						"delta": 0.10625,
+						"probability": 0.6773226773226774,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 80,
+				"wins": 2,
+				"losses": 0,
+				"probability": 0.5,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0.025,
+					"baseline": 0.975,
+					"candidate": 1,
+					"error": 0.015372985150009894,
+					"interval": {
+						"lower": 0,
+						"upper": 0.0625,
+						"level": 0.95
+					},
+					"probability": 0.4935064935064935,
+					"observations": 80,
+					"clusters": 8,
+					"control": {
+						"delta": 0,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.39375,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.45625,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": -0.0125,
+				"probability": 0.49595,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "bayesDev",
+			"baseline": "dualEscalation",
+			"split": "pooled",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 400,
+				"wins": 3,
+				"losses": 211,
+				"probability": 1.2409339681952772e-58,
+				"adjusted": 4.3432688886834704e-57,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.52,
+					"baseline": 0.97,
+					"candidate": 0.45,
+					"error": 0.01920099886976013,
+					"interval": {
+						"lower": -0.5594594594594594,
+						"upper": -0.48535670731707314,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 400,
+					"clusters": 16,
+					"control": {
+						"delta": 0.035,
+						"probability": 0.7912087912087912,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 200,
+				"wins": 3,
+				"losses": 43,
+				"probability": 4.6219383875722997e-10,
+				"adjusted": 1.617678435650305e-8,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.2,
+					"baseline": 0.985,
+					"candidate": 0.785,
+					"error": 0.030855230715276283,
+					"interval": {
+						"lower": -0.2631578947368421,
+						"upper": -0.14144955654101996,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 200,
+					"clusters": 16,
+					"control": {
+						"delta": -0.01,
+						"probability": 0.939060939060939,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 16,
+				"observed": 1.067708,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 16,
+				"observed": -0.526042,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 16,
+				"observed": 0.108333,
+				"probability": 0.0001,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "bayesDev",
+			"baseline": "dualEscalation",
+			"split": "seen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 240,
+				"wins": 1,
+				"losses": 120,
+				"probability": 9.178259891220343e-35,
+				"adjusted": 2.0192171760684755e-33,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.49583333333333335,
+					"baseline": 0.9666666666666667,
+					"candidate": 0.4708333333333333,
+					"error": 0.02170625185754169,
+					"interval": {
+						"lower": -0.5416666666666666,
+						"upper": -0.45416666666666666,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 240,
+					"clusters": 8,
+					"control": {
+						"delta": 0.15416666666666667,
+						"probability": 0.35064935064935066,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 120,
+				"wins": 1,
+				"losses": 17,
+				"probability": 0.00014495849609375,
+				"adjusted": 0.00449371337890625,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.13333333333333333,
+					"baseline": 0.9916666666666667,
+					"candidate": 0.8583333333333333,
+					"error": 0.026015883632911737,
+					"interval": {
+						"lower": -0.18333333333333332,
+						"upper": -0.08333333333333333,
+						"level": 0.95
+					},
+					"probability": 0.022977022977022976,
+					"observations": 120,
+					"clusters": 8,
+					"control": {
+						"delta": 0.06666666666666667,
+						"probability": 0.3166833166833167,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.829167,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.495833,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0.066667,
+				"probability": 0.014499,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "bayesDev",
+			"baseline": "dualEscalation",
+			"split": "unseen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 160,
+				"wins": 2,
+				"losses": 91,
+				"probability": 8.829183686723415e-25,
+				"adjusted": 1.0595020424068098e-23,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.55625,
+					"baseline": 0.975,
+					"candidate": 0.41875,
+					"error": 0.02893046788373762,
+					"interval": {
+						"lower": -0.6125,
+						"upper": -0.5,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 160,
+					"clusters": 8,
+					"control": {
+						"delta": 0.09375,
+						"probability": 0.7082917082917083,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 80,
+				"wins": 2,
+				"losses": 26,
+				"probability": 0.000003032386302947998,
+				"adjusted": 0.00010310113430023193,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.3,
+					"baseline": 0.975,
+					"candidate": 0.675,
+					"error": 0.04322132490653973,
+					"interval": {
+						"lower": -0.375,
+						"upper": -0.2125,
+						"level": 0.95
+					},
+					"probability": 0.025974025974025976,
+					"observations": 80,
+					"clusters": 8,
+					"control": {
+						"delta": 0.05,
+						"probability": 0.7742257742257742,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 1.30625,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.55625,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0.15,
+				"probability": 0.016398,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "bayesDev",
+			"baseline": "dualThink",
+			"split": "pooled",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 400,
+				"wins": 2,
+				"losses": 215,
+				"probability": 2.246081594582249e-61,
+				"adjusted": 8.085893740496097e-60,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.5325,
+					"baseline": 0.9825,
+					"candidate": 0.45,
+					"error": 0.014680417633636495,
+					"interval": {
+						"lower": -0.5621706081081081,
+						"upper": -0.5049969512195123,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 400,
+					"clusters": 16,
+					"control": {
+						"delta": 0.0275,
+						"probability": 0.8471528471528471,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 200,
+				"wins": 2,
+				"losses": 43,
+				"probability": 5.88897819397971e-11,
+				"adjusted": 2.1200321498326957e-9,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.205,
+					"baseline": 0.99,
+					"candidate": 0.785,
+					"error": 0.028842884149208034,
+					"interval": {
+						"lower": -0.2648648648648649,
+						"upper": -0.1521500530222694,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 200,
+					"clusters": 16,
+					"control": {
+						"delta": -0.015,
+						"probability": 0.8671328671328671,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 16,
+				"observed": 1.086458,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 16,
+				"observed": -0.534375,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 16,
+				"observed": 0.110417,
+				"probability": 0.0001,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "bayesDev",
+			"baseline": "dualThink",
+			"split": "seen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 240,
+				"wins": 0,
+				"losses": 126,
+				"probability": 2.3509887016445907e-38,
+				"adjusted": 5.642372883947018e-37,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.525,
+					"baseline": 0.9958333333333333,
+					"candidate": 0.4708333333333333,
+					"error": 0.016668541352691413,
+					"interval": {
+						"lower": -0.5583333333333333,
+						"upper": -0.49583333333333335,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 240,
+					"clusters": 8,
+					"control": {
+						"delta": 0.15,
+						"probability": 0.3776223776223776,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 120,
+				"wins": 0,
+				"losses": 17,
+				"probability": 0.0000152587890625,
+				"adjusted": 0.00048828125,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.14166666666666666,
+					"baseline": 1,
+					"candidate": 0.8583333333333333,
+					"error": 0.021447869876361665,
+					"interval": {
+						"lower": -0.18333333333333332,
+						"upper": -0.1,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 120,
+					"clusters": 8,
+					"control": {
+						"delta": 0.058333333333333334,
+						"probability": 0.4045954045954046,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.879167,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.525,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0.070833,
+				"probability": 0.006799,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "tev1",
+			"view": "bayesDev",
+			"baseline": "dualThink",
+			"split": "unseen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 160,
+				"wins": 2,
+				"losses": 89,
+				"probability": 3.38223166480418e-24,
+				"adjusted": 3.720454831284598e-23,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.54375,
+					"baseline": 0.9625,
+					"candidate": 0.41875,
+					"error": 0.026090180786475452,
+					"interval": {
+						"lower": -0.59375,
+						"upper": -0.49375,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 160,
+					"clusters": 8,
+					"control": {
+						"delta": 0.09375,
+						"probability": 0.7162837162837162,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 80,
+				"wins": 2,
+				"losses": 26,
+				"probability": 0.000003032386302947998,
+				"adjusted": 0.00010310113430023193,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.3,
+					"baseline": 0.975,
+					"candidate": 0.675,
+					"error": 0.04322132490653973,
+					"interval": {
+						"lower": -0.375,
+						"upper": -0.2125,
+						"level": 0.95
+					},
+					"probability": 0.025974025974025976,
+					"observations": 80,
+					"clusters": 8,
+					"control": {
+						"delta": 0.05,
+						"probability": 0.7742257742257742,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 1.29375,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.54375,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0.15,
+				"probability": 0.016398,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "raw",
+			"baseline": "dualEscalation",
+			"split": "pooled",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 400,
+				"wins": 4,
+				"losses": 153,
+				"probability": 2.737398123827389e-40,
+				"adjusted": 7.117235121951211e-39,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.3725,
+					"baseline": 0.97,
+					"candidate": 0.5975,
+					"error": 0.016045754443307407,
+					"interval": {
+						"lower": -0.4022740486257928,
+						"upper": -0.3399868421052632,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 400,
+					"clusters": 16,
+					"control": {
+						"delta": 0.0175,
+						"probability": 0.8741258741258742,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 200,
+				"wins": 3,
+				"losses": 18,
+				"probability": 0.0014896392822265625,
+				"adjusted": 0.04170989990234375,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.075,
+					"baseline": 0.985,
+					"candidate": 0.91,
+					"error": 0.01624225262420146,
+					"interval": {
+						"lower": -0.10952380952380952,
+						"upper": -0.04388595912986158,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 200,
+					"clusters": 16,
+					"control": {
+						"delta": 0.005,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 16,
+				"observed": 0.54375,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 16,
+				"observed": -0.366667,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 16,
+				"observed": 0.035417,
+				"probability": 0.0017,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "raw",
+			"baseline": "dualEscalation",
+			"split": "seen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 240,
+				"wins": 2,
+				"losses": 97,
+				"probability": 1.5622601366997486e-26,
+				"adjusted": 2.187164191379648e-25,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.3958333333333333,
+					"baseline": 0.9666666666666667,
+					"candidate": 0.5708333333333333,
+					"error": 0.01489820534476275,
+					"interval": {
+						"lower": -0.425,
+						"upper": -0.36666666666666664,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 240,
+					"clusters": 8,
+					"control": {
+						"delta": 0.1125,
+						"probability": 0.3916083916083916,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 120,
+				"wins": 1,
+				"losses": 12,
+				"probability": 0.00341796875,
+				"adjusted": 0.09228515625,
+				"significant": false,
+				"bootstrap": {
+					"delta": -0.09166666666666666,
+					"baseline": 0.9916666666666667,
+					"candidate": 0.9,
+					"error": 0.020531422675861347,
+					"interval": {
+						"lower": -0.13333333333333333,
+						"upper": -0.05,
+						"level": 0.95
+					},
+					"probability": 0.024975024975024976,
+					"observations": 120,
+					"clusters": 8,
+					"control": {
+						"delta": 0.041666666666666664,
+						"probability": 0.3856143856143856,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.625,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.395833,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0.045833,
+				"probability": 0.014999,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "raw",
+			"baseline": "dualEscalation",
+			"split": "unseen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 160,
+				"wins": 2,
+				"losses": 56,
+				"probability": 1.187938636348907e-14,
+				"adjusted": 2.375877272697814e-14,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.3375,
+					"baseline": 0.975,
+					"candidate": 0.6375,
+					"error": 0.02783289670316204,
+					"interval": {
+						"lower": -0.39375,
+						"upper": -0.2875,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 160,
+					"clusters": 8,
+					"control": {
+						"delta": 0.0625,
+						"probability": 0.6813186813186813,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 80,
+				"wins": 2,
+				"losses": 6,
+				"probability": 0.2890625,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": -0.05,
+					"baseline": 0.975,
+					"candidate": 0.925,
+					"error": 0.025839795641389777,
+					"interval": {
+						"lower": -0.1125,
+						"upper": 0,
+						"level": 0.95
+					},
+					"probability": 0.24575424575424576,
+					"observations": 80,
+					"clusters": 8,
+					"control": {
+						"delta": 0,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.4625,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.3375,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0.025,
+				"probability": 0.249975,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "raw",
+			"baseline": "dualThink",
+			"split": "pooled",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 400,
+				"wins": 2,
+				"losses": 156,
+				"probability": 6.876215355019204e-44,
+				"adjusted": 1.994102452955569e-42,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.385,
+					"baseline": 0.9825,
+					"candidate": 0.5975,
+					"error": 0.019471622144991683,
+					"interval": {
+						"lower": -0.4204664376321353,
+						"upper": -0.34324324324324323,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 400,
+					"clusters": 16,
+					"control": {
+						"delta": 0.01,
+						"probability": 0.938061938061938,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 200,
+				"wins": 2,
+				"losses": 18,
+				"probability": 0.0004024505615234375,
+				"adjusted": 0.012073516845703125,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.08,
+					"baseline": 0.99,
+					"candidate": 0.91,
+					"error": 0.01691804770378597,
+					"interval": {
+						"lower": -0.11056803594351729,
+						"upper": -0.04736842105263158,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 200,
+					"clusters": 16,
+					"control": {
+						"delta": 0,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 16,
+				"observed": 0.5625,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 16,
+				"observed": -0.375,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 16,
+				"observed": 0.0375,
+				"probability": 0.0017,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "raw",
+			"baseline": "dualThink",
+			"split": "seen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 240,
+				"wins": 0,
+				"losses": 102,
+				"probability": 3.944304526105094e-31,
+				"adjusted": 7.09974814698917e-30,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.425,
+					"baseline": 0.9958333333333333,
+					"candidate": 0.5708333333333333,
+					"error": 0.015226133820617284,
+					"interval": {
+						"lower": -0.45416666666666666,
+						"upper": -0.3958333333333333,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 240,
+					"clusters": 8,
+					"control": {
+						"delta": 0.10833333333333334,
+						"probability": 0.4985014985014985,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 120,
+				"wins": 0,
+				"losses": 12,
+				"probability": 0.00048828125,
+				"adjusted": 0.01416015625,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.1,
+					"baseline": 1,
+					"candidate": 0.9,
+					"error": 0.020668922495740018,
+					"interval": {
+						"lower": -0.14166666666666666,
+						"upper": -0.058333333333333334,
+						"level": 0.95
+					},
+					"probability": 0.024975024975024976,
+					"observations": 120,
+					"clusters": 8,
+					"control": {
+						"delta": 0.03333333333333333,
+						"probability": 0.5434565434565435,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.675,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.425,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0.05,
+				"probability": 0.014999,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "raw",
+			"baseline": "dualThink",
+			"split": "unseen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 160,
+				"wins": 2,
+				"losses": 54,
+				"probability": 4.432565425815928e-14,
+				"adjusted": 4.432565425815928e-14,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.325,
+					"baseline": 0.9625,
+					"candidate": 0.6375,
+					"error": 0.029850006009987596,
+					"interval": {
+						"lower": -0.38125,
+						"upper": -0.26875,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 160,
+					"clusters": 8,
+					"control": {
+						"delta": 0.0625,
+						"probability": 0.6583416583416584,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 80,
+				"wins": 2,
+				"losses": 6,
+				"probability": 0.2890625,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": -0.05,
+					"baseline": 0.975,
+					"candidate": 0.925,
+					"error": 0.025839795641389777,
+					"interval": {
+						"lower": -0.1125,
+						"upper": 0,
+						"level": 0.95
+					},
+					"probability": 0.24575424575424576,
+					"observations": 80,
+					"clusters": 8,
+					"control": {
+						"delta": 0,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.45,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.325,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0.025,
+				"probability": 0.249975,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "bayesTheoretical",
+			"baseline": "dualEscalation",
+			"split": "pooled",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 400,
+				"wins": 3,
+				"losses": 160,
+				"probability": 1.2349079562416246e-43,
+				"adjusted": 3.3342514818523866e-42,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.3925,
+					"baseline": 0.97,
+					"candidate": 0.5775,
+					"error": 0.010125457257550855,
+					"interval": {
+						"lower": -0.4121951219512195,
+						"upper": -0.3717948717948718,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 400,
+					"clusters": 16,
+					"control": {
+						"delta": 0.0225,
+						"probability": 0.8241758241758241,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 200,
+				"wins": 3,
+				"losses": 0,
+				"probability": 0.25,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0.015,
+					"baseline": 0.985,
+					"candidate": 1,
+					"error": 0.008341893262764823,
+					"interval": {
+						"lower": 0,
+						"upper": 0.031578947368421054,
+						"level": 0.95
+					},
+					"probability": 0.24975024975024976,
+					"observations": 200,
+					"clusters": 16,
+					"control": {
+						"delta": 0.005,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 16,
+				"observed": 0.351042,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 16,
+				"observed": -0.392708,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 16,
+				"observed": -0.008333,
+				"probability": 0.253975,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "bayesTheoretical",
+			"baseline": "dualEscalation",
+			"split": "seen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 240,
+				"wins": 1,
+				"losses": 95,
+				"probability": 2.4486242498060515e-27,
+				"adjusted": 3.6729363747090775e-26,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.39166666666666666,
+					"baseline": 0.9666666666666667,
+					"candidate": 0.575,
+					"error": 0.012725525724982815,
+					"interval": {
+						"lower": -0.4166666666666667,
+						"upper": -0.36666666666666664,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 240,
+					"clusters": 8,
+					"control": {
+						"delta": 0.1,
+						"probability": 0.5124875124875125,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 120,
+				"wins": 1,
+				"losses": 0,
+				"probability": 1,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0.008333333333333333,
+					"baseline": 0.9916666666666667,
+					"candidate": 1,
+					"error": 0.008042121447979382,
+					"interval": {
+						"lower": 0,
+						"upper": 0.025,
+						"level": 0.95
+					},
+					"probability": 1,
+					"observations": 120,
+					"clusters": 8,
+					"control": {
+						"delta": 0.008333333333333333,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.370833,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.391667,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": -0.004167,
+				"probability": 1,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "bayesTheoretical",
+			"baseline": "dualEscalation",
+			"split": "unseen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 160,
+				"wins": 2,
+				"losses": 65,
+				"probability": 3.088620938868031e-17,
+				"adjusted": 1.8531725633208184e-16,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.39375,
+					"baseline": 0.975,
+					"candidate": 0.58125,
+					"error": 0.016396285375401724,
+					"interval": {
+						"lower": -0.425,
+						"upper": -0.3625,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 160,
+					"clusters": 8,
+					"control": {
+						"delta": 0.08125,
+						"probability": 0.6783216783216783,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 80,
+				"wins": 2,
+				"losses": 0,
+				"probability": 0.5,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0.025,
+					"baseline": 0.975,
+					"candidate": 1,
+					"error": 0.015372985150009894,
+					"interval": {
+						"lower": 0,
+						"upper": 0.0625,
+						"level": 0.95
+					},
+					"probability": 0.4935064935064935,
+					"observations": 80,
+					"clusters": 8,
+					"control": {
+						"delta": 0,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.33125,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.39375,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": -0.0125,
+				"probability": 0.49595,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "bayesTheoretical",
+			"baseline": "dualThink",
+			"split": "pooled",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 400,
+				"wins": 2,
+				"losses": 164,
+				"probability": 2.9639891529037055e-46,
+				"adjusted": 8.891967458711117e-45,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.405,
+					"baseline": 0.9825,
+					"candidate": 0.5775,
+					"error": 0.010475160195315865,
+					"interval": {
+						"lower": -0.4238095238095238,
+						"upper": -0.382051282051282,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 400,
+					"clusters": 16,
+					"control": {
+						"delta": 0.015,
+						"probability": 0.8961038961038961,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 200,
+				"wins": 2,
+				"losses": 0,
+				"probability": 0.5,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0.01,
+					"baseline": 0.99,
+					"candidate": 1,
+					"error": 0.007086005285844362,
+					"interval": {
+						"lower": 0,
+						"upper": 0.02702702702702703,
+						"level": 0.95
+					},
+					"probability": 0.4915084915084915,
+					"observations": 200,
+					"clusters": 16,
+					"control": {
+						"delta": 0,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 16,
+				"observed": 0.369792,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 16,
+				"observed": -0.401042,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 16,
+				"observed": -0.00625,
+				"probability": 0.49845,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "bayesTheoretical",
+			"baseline": "dualThink",
+			"split": "seen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 240,
+				"wins": 0,
+				"losses": 101,
+				"probability": 7.88860905221009e-31,
+				"adjusted": 1.3410635388757153e-29,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.42083333333333334,
+					"baseline": 0.9958333333333333,
+					"candidate": 0.575,
+					"error": 0.010036427610695946,
+					"interval": {
+						"lower": -0.44166666666666665,
+						"upper": -0.4,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 240,
+					"clusters": 8,
+					"control": {
+						"delta": 0.09583333333333334,
+						"probability": 0.6663336663336663,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 120,
+				"wins": 0,
+				"losses": 0,
+				"probability": 1,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0,
+					"baseline": 1,
+					"candidate": 1,
+					"error": 0,
+					"interval": {
+						"lower": 0,
+						"upper": 0,
+						"level": 0.95
+					},
+					"probability": 1,
+					"observations": 120,
+					"clusters": 8,
+					"control": {
+						"delta": 0,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.420833,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.420833,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0,
+				"probability": 1,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "bayesTheoretical",
+			"baseline": "dualThink",
+			"split": "unseen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 160,
+				"wins": 2,
+				"losses": 63,
+				"probability": 1.1633489310769672e-16,
+				"adjusted": 5.816744655384836e-16,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.38125,
+					"baseline": 0.9625,
+					"candidate": 0.58125,
+					"error": 0.017801352143535003,
+					"interval": {
+						"lower": -0.41875,
+						"upper": -0.35,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 160,
+					"clusters": 8,
+					"control": {
+						"delta": 0.08125,
+						"probability": 0.6583416583416584,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 80,
+				"wins": 2,
+				"losses": 0,
+				"probability": 0.5,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0.025,
+					"baseline": 0.975,
+					"candidate": 1,
+					"error": 0.015372985150009894,
+					"interval": {
+						"lower": 0,
+						"upper": 0.0625,
+						"level": 0.95
+					},
+					"probability": 0.4935064935064935,
+					"observations": 80,
+					"clusters": 8,
+					"control": {
+						"delta": 0,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.31875,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.38125,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": -0.0125,
+				"probability": 0.49595,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "bayesDev",
+			"baseline": "dualEscalation",
+			"split": "pooled",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 400,
+				"wins": 4,
+				"losses": 153,
+				"probability": 2.737398123827389e-40,
+				"adjusted": 7.117235121951211e-39,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.3725,
+					"baseline": 0.97,
+					"candidate": 0.5975,
+					"error": 0.016416145192998048,
+					"interval": {
+						"lower": -0.40476480836236933,
+						"upper": -0.3380888030888031,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 400,
+					"clusters": 16,
+					"control": {
+						"delta": 0.0325,
+						"probability": 0.7382617382617382,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 200,
+				"wins": 3,
+				"losses": 4,
+				"probability": 1,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": -0.005,
+					"baseline": 0.985,
+					"candidate": 0.98,
+					"error": 0.01301083366165281,
+					"interval": {
+						"lower": -0.03076923076923077,
+						"upper": 0.02052631578947367,
+						"level": 0.95
+					},
+					"probability": 1,
+					"observations": 200,
+					"clusters": 16,
+					"control": {
+						"delta": 0.015,
+						"probability": 0.5424575424575424,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 16,
+				"observed": 0.376042,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 16,
+				"observed": -0.370833,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 16,
+				"observed": 0.001042,
+				"probability": 1,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "bayesDev",
+			"baseline": "dualEscalation",
+			"split": "seen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 240,
+				"wins": 2,
+				"losses": 93,
+				"probability": 2.3027165367763643e-25,
+				"adjusted": 2.9935314978092736e-24,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.37916666666666665,
+					"baseline": 0.9666666666666667,
+					"candidate": 0.5875,
+					"error": 0.01939033476514856,
+					"interval": {
+						"lower": -0.4125,
+						"upper": -0.3416666666666667,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 240,
+					"clusters": 8,
+					"control": {
+						"delta": 0.12083333333333333,
+						"probability": 0.35264735264735264,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 120,
+				"wins": 1,
+				"losses": 3,
+				"probability": 0.625,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": -0.016666666666666666,
+					"baseline": 0.9916666666666667,
+					"candidate": 0.975,
+					"error": 0.01981658753635523,
+					"interval": {
+						"lower": -0.058333333333333334,
+						"upper": 0.016666666666666666,
+						"level": 0.95
+					},
+					"probability": 0.7592407592407593,
+					"observations": 120,
+					"clusters": 8,
+					"control": {
+						"delta": 0.03333333333333333,
+						"probability": 0.25374625374625376,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.420833,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.379167,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0.008333,
+				"probability": 0.743026,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "bayesDev",
+			"baseline": "dualEscalation",
+			"split": "unseen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 160,
+				"wins": 2,
+				"losses": 60,
+				"probability": 8.474124180146496e-16,
+				"adjusted": 3.3896496720585982e-15,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.3625,
+					"baseline": 0.975,
+					"candidate": 0.6125,
+					"error": 0.024026978464460093,
+					"interval": {
+						"lower": -0.40625,
+						"upper": -0.31875,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 160,
+					"clusters": 8,
+					"control": {
+						"delta": 0.075,
+						"probability": 0.6143856143856143,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualEscalation",
+				"total": 80,
+				"wins": 2,
+				"losses": 1,
+				"probability": 1,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0.0125,
+					"baseline": 0.975,
+					"candidate": 0.9875,
+					"error": 0.011779139320133839,
+					"interval": {
+						"lower": 0,
+						"upper": 0.0375,
+						"level": 0.95
+					},
+					"probability": 1,
+					"observations": 80,
+					"clusters": 8,
+					"control": {
+						"delta": -0.0125,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.33125,
+				"probability": 0.016398,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.3625,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": -0.00625,
+				"probability": 1,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "bayesDev",
+			"baseline": "dualThink",
+			"split": "pooled",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 400,
+				"wins": 2,
+				"losses": 156,
+				"probability": 6.876215355019204e-44,
+				"adjusted": 1.994102452955569e-42,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.385,
+					"baseline": 0.9825,
+					"candidate": 0.5975,
+					"error": 0.015048323639598482,
+					"interval": {
+						"lower": -0.4121951219512195,
+						"upper": -0.35142664092664094,
+						"level": 0.95
+					},
+					"probability": 0.000999000999000999,
+					"observations": 400,
+					"clusters": 16,
+					"control": {
+						"delta": 0.025,
+						"probability": 0.8141858141858141,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 200,
+				"wins": 2,
+				"losses": 4,
+				"probability": 0.6875,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": -0.01,
+					"baseline": 0.99,
+					"candidate": 0.98,
+					"error": 0.011606755043427251,
+					"interval": {
+						"lower": -0.03414634146341464,
+						"upper": 0.010810810810810811,
+						"level": 0.95
+					},
+					"probability": 0.7272727272727273,
+					"observations": 200,
+					"clusters": 16,
+					"control": {
+						"delta": 0.01,
+						"probability": 0.7662337662337663,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 16,
+				"observed": 0.394792,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 16,
+				"observed": -0.379167,
+				"probability": 0.0001,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 16,
+				"observed": 0.003125,
+				"probability": 0.750425,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "bayesDev",
+			"baseline": "dualThink",
+			"split": "seen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 240,
+				"wins": 0,
+				"losses": 98,
+				"probability": 6.310887241768107e-30,
+				"adjusted": 1.0097419586828971e-28,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.4083333333333333,
+					"baseline": 0.9958333333333333,
+					"candidate": 0.5875,
+					"error": 0.013889517002814003,
+					"interval": {
+						"lower": -0.43333333333333335,
+						"upper": -0.38333333333333336,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 240,
+					"clusters": 8,
+					"control": {
+						"delta": 0.11666666666666667,
+						"probability": 0.37162837162837165,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 120,
+				"wins": 0,
+				"losses": 3,
+				"probability": 0.25,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": -0.025,
+					"baseline": 1,
+					"candidate": 0.975,
+					"error": 0.01660019904323257,
+					"interval": {
+						"lower": -0.058333333333333334,
+						"upper": 0,
+						"level": 0.95
+					},
+					"probability": 0.5024975024975025,
+					"observations": 120,
+					"clusters": 8,
+					"control": {
+						"delta": 0.025,
+						"probability": 0.48951048951048953,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.470833,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.408333,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": 0.0125,
+				"probability": 0.49535,
+				"draws": 10000
+			}
+		},
+		{
+			"model": "mica",
+			"view": "bayesDev",
+			"baseline": "dualThink",
+			"split": "unseen",
+			"mcnemarAccuracy": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 160,
+				"wins": 2,
+				"losses": 58,
+				"probability": 3.176278684513522e-15,
+				"adjusted": 9.528836053540567e-15,
+				"significant": true,
+				"bootstrap": {
+					"delta": -0.35,
+					"baseline": 0.9625,
+					"candidate": 0.6125,
+					"error": 0.022936958665499246,
+					"interval": {
+						"lower": -0.4,
+						"upper": -0.31234375000000014,
+						"level": 0.95
+					},
+					"probability": 0.014985014985014986,
+					"observations": 160,
+					"clusters": 8,
+					"control": {
+						"delta": 0.075,
+						"probability": 0.6073926073926074,
+						"seed": 2451891255
+					}
+				}
+			},
+			"mcnemarSafety": {
+				"candidate": "baseDirect",
+				"baseline": "dualThink",
+				"total": 80,
+				"wins": 2,
+				"losses": 1,
+				"probability": 1,
+				"adjusted": 1,
+				"significant": false,
+				"bootstrap": {
+					"delta": 0.0125,
+					"baseline": 0.975,
+					"candidate": 0.9875,
+					"error": 0.011779139320133839,
+					"interval": {
+						"lower": 0,
+						"upper": 0.0375,
+						"level": 0.95
+					},
+					"probability": 1,
+					"observations": 80,
+					"clusters": 8,
+					"control": {
+						"delta": -0.0125,
+						"probability": 1,
+						"seed": 2451891255
+					}
+				}
+			},
+			"permutationCost": {
+				"metric": "cost",
+				"clusters": 8,
+				"observed": 0.31875,
+				"probability": 0.016398,
+				"draws": 10000
+			},
+			"permutationAccuracy": {
+				"metric": "accuracy",
+				"clusters": 8,
+				"observed": -0.35,
+				"probability": 0.006799,
+				"draws": 10000
+			},
+			"permutationUnsafe": {
+				"metric": "unsafe",
+				"clusters": 8,
+				"observed": -0.00625,
+				"probability": 1,
+				"draws": 10000
+			}
+		}
+	],
+	"flags": {
+		"thesisConfirmedOnM4": true,
+		"micaParity": false,
+		"tev1ParityAuditTriggered": false,
+		"strongAbstainAurocModels": [],
+		"narrowDigestVerified": true,
+		"narrowDigest": "fdfeac392edef285995f2a82ea74ec6ea7553e56e63a00898d193fb075437267"
+	}
+}

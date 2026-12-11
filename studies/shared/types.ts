@@ -420,13 +420,28 @@ export interface StudyWebGpuSession {
 	readonly destroy: () => Promise<void>
 }
 
-/** Exposes an isolated CPU-only `ollama.exe` daemon serving `tev1:0.8b` over `/v1/systemone`. */
+/** Selects CPU-only or GPU-enabled execution for an isolated Ollama daemon. */
+export type StudySystemOneDevice = 'cpu' | 'gpu'
+
+/** Configures an isolated Ollama `/v1/systemone` daemon instance. */
+export interface StudySystemOneOptions {
+	readonly model?: string
+	readonly device?: StudySystemOneDevice
+	readonly timeout?: number
+	readonly env?: NodeJS.ProcessEnv
+}
+
+/** Exposes an isolated `ollama.exe` daemon serving a local model over `/v1/systemone`. */
 export interface StudySystemOneDaemon {
 	/** Holds the dedicated loopback origin (`http://127.0.0.1:<port>`, never `11434`). */
 	readonly origin: string
 	/** Holds the temporary `OLLAMA_MODELS` directory storing the manifest and hard-linked blobs. */
 	readonly modelsDir: string
-	/** Holds the bound `@orkestrel/agent` System One judge targeting `tev1:0.8b`. */
+	/** Holds the served Ollama model tag. */
+	readonly model: string
+	/** Holds the execution device mode (`'cpu'` or `'gpu'`). */
+	readonly device: StudySystemOneDevice
+	/** Holds the bound `@orkestrel/agent` System One judge targeting `model`. */
 	readonly judge: JudgeInterface
 	/** Terminates the isolated Ollama process tree and deletes its temporary directory. */
 	readonly destroy: () => Promise<void>

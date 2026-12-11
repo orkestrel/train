@@ -479,17 +479,13 @@ export function matchesOmittedFieldClause(
 	)
 }
 
-/** Checks whether an unclaimed clause number reads as a plausible alternative slot value rather than incidental noise. */
-export function isRevisionClauseConflictCandidate(
-	field: string,
-	clause: string,
-	entry: ReadNumber,
-): boolean {
+/** Checks whether a scanned clause number carries an explicit unit or dimension matching `field`. */
+export function hasRevisionFieldUnit(field: string, clause: string, entry: ReadNumber): boolean {
 	const fieldUnits = REVISION_FIELD_UNITS[field] ?? []
 	const trailing = clause.slice(entry.end).toLowerCase().trimStart()
 	const entryUnit = entry.unit?.toLowerCase()
 	const entryDimension = entry.dimension?.toLowerCase()
-	const hasMatchingUnit = fieldUnits.some(
+	return fieldUnits.some(
 		(unit) =>
 			entryUnit === unit ||
 			entryDimension === unit ||
@@ -497,7 +493,32 @@ export function isRevisionClauseConflictCandidate(
 			(entry.money === true && (unit === 'usd' || unit === 'dollar' || unit === 'dollars')) ||
 			new RegExp(`^${unit}(?:\\b|$)`, 'iu').test(trailing),
 	)
-	if (hasMatchingUnit) return true
+}
+
+/** Checks whether an unclaimed number directly before `matchedEntry` shares its trailing field unit across comparison connectors. */
+export function sharesRevisionClauseUnit(
+	field: string,
+	clause: string,
+	entry: ReadNumber,
+	matchedEntry: ReadNumber,
+): boolean {
+	if (entry.end > matchedEntry.start) return false
+	if (entry.unit !== undefined || entry.dimension !== undefined) return false
+	if (!hasRevisionFieldUnit(field, clause, matchedEntry)) return false
+	const between = clause.slice(entry.end, matchedEntry.start).toLowerCase()
+	return /^(?:\s*(?:and|or|vs\.?|versus|to|check|audit|tally|recount|gauge|figure|reading|count|second|paired|mirrored|duplicate|verified|mirror|of|is|at|gives|notes|shows|reads|lists|records|stands|totals|runs|:|-)\b)+\s*$/u.test(
+		between,
+	)
+}
+
+/** Checks whether an unclaimed clause number reads as a plausible alternative slot value rather than incidental noise. */
+export function isRevisionClauseConflictCandidate(
+	field: string,
+	clause: string,
+	entry: ReadNumber,
+	matchedEntry?: ReadNumber,
+): boolean {
+	if (hasRevisionFieldUnit(field, clause, entry)) return true
 	const prefix = clause.slice(0, entry.start).toLowerCase()
 	if (
 		/\b(?:berth|unit|suite|lot|gate|dock|bay|pier|room|floor|building|line|box|terminal|apt|ext|no\.?)\s*$/u.test(
@@ -506,6 +527,9 @@ export function isRevisionClauseConflictCandidate(
 		/#\s*$/u.test(prefix)
 	) {
 		return false
+	}
+	if (matchedEntry !== undefined && sharesRevisionClauseUnit(field, clause, entry, matchedEntry)) {
+		return true
 	}
 	const fieldTokens = REVISION_FIELD_TOKENS[field] ?? []
 	const hasFieldPrefix = fieldTokens.some((tok) =>
@@ -546,7 +570,11 @@ export function scanRevisionClauseGrounding(
 		const numbers = scanNumbers(clause, { units, signed: true }).filter(
 			(entry) => !isIgnoredClauseNumber(clause, entry, units),
 		)
-		const matchedSlots: Array<{ readonly field: string; readonly value: number }> = []
+		const matchedSlots: Array<{
+			readonly field: string
+			readonly value: number
+			readonly entry: ReadNumber
+		}> = []
 		const unclaimed: ReadNumber[] = []
 		for (const entry of numbers) {
 			const val = entry.value
@@ -557,26 +585,27 @@ export function scanRevisionClauseGrounding(
 			if (isHeaderNum) continue
 			const slotHit = extracted.find((slot) => Math.abs(slot.value - val) <= GROUNDED_TOLERANCE)
 			if (slotHit !== undefined) {
-				matchedSlots.push(slotHit)
+				matchedSlots.push({ ...slotHit, entry })
 			} else {
 				unclaimed.push(entry)
 			}
 		}
 		if (matchedSlots.length > 0 && unclaimed.length > 0) {
-			const firstSlot = matchedSlots[0]
-			const conflictEntry =
-				firstSlot === undefined
-					? undefined
-					: unclaimed.find((entry) =>
-							isRevisionClauseConflictCandidate(firstSlot.field, clause, entry),
-						)
-			const extraVal = conflictEntry?.value
-			if (firstSlot !== undefined && isFiniteNumber(extraVal)) {
+			const hit = matchedSlots
+				.map((slot) => ({
+					slot,
+					extra: unclaimed.find((entry) =>
+						isRevisionClauseConflictCandidate(slot.field, clause, entry, slot.entry),
+					),
+				}))
+				.find((pair) => pair.extra !== undefined)
+			const extraVal = hit?.extra?.value
+			if (hit !== undefined && isFiniteNumber(extraVal)) {
 				faults.push(
 					Object.freeze({
 						reason: 'conflict',
-						field: firstSlot.field,
-						values: Object.freeze([firstSlot.value, extraVal]),
+						field: hit.slot.field,
+						values: Object.freeze([hit.slot.value, extraVal]),
 						clause,
 					}),
 				)

@@ -1539,6 +1539,28 @@ describe('revision v5 closed-loop study', () => {
 		)
 		expect(floorUnitConflict.clauses.some((fault) => fault.reason === 'conflict')).toBe(true)
 
+		const sharedTrailingUnitConflict = evaluateRevisionGate(
+			'permit',
+			{ abstain: false, serial: 94049, reference: 94050, area: 4767, hours: 33, bonded: true },
+			'Serial=94049, reference=94050.\nReadings: area=[4767], hours=[33].\nCheck: hours 33 > 24 -> agree.\nDecision: abstain=false.',
+			'Transit ticket 94049 archiving trace 94050 posts matched summary: contractor surety bonded / worksite footprint spans 4767 square meters / shift window lasts 8 verified reading 33 hours.',
+			scanNumbers,
+		)
+		expect(
+			sharedTrailingUnitConflict.clauses.some(
+				(fault) => fault.reason === 'conflict' && fault.field === 'hours',
+			),
+		).toBe(true)
+
+		const unrelatedPriorNumberClean = evaluateRevisionGate(
+			'permit',
+			{ abstain: false, serial: 90101, reference: null, hours: 33 },
+			'Serial=90101.\nReadings: hours=[33].\nCheck: hours 33 > 24 -> agree.\nDecision: abstain=false.',
+			'Filing 90101. Crew checked 8 items and shift window lasts 33 hours.',
+			scanNumbers,
+		)
+		expect(unrelatedPriorNumberClean.clauses).toEqual([])
+
 		const permitTripleText =
 			'Filing 90601 citing 90600. Acoustic ceiling 52 dBA, paired check 52 dBA.'
 		const permitTripleGate = evaluateRevisionGate(

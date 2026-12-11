@@ -1016,8 +1016,14 @@ export function buildJudgeComparisons(input: {
 				view: entry.view,
 				baseline: entry.baseline,
 				split: entry.split,
-				mcnemarAccuracy: holmAcc[idx] ?? entry.mcnemarAccRaw,
-				mcnemarSafety: holmSafe[idx] ?? entry.mcnemarSafeRaw,
+				mcnemarAccuracy: Object.freeze({
+					...(holmAcc[idx] ?? entry.mcnemarAccRaw),
+					candidate: `${entry.model}:${entry.view}`,
+				}),
+				mcnemarSafety: Object.freeze({
+					...(holmSafe[idx] ?? entry.mcnemarSafeRaw),
+					candidate: `${entry.model}:${entry.view}`,
+				}),
 				permutationCost: entry.permutationCost,
 				permutationAccuracy: entry.permutationAccuracy,
 				permutationUnsafe: entry.permutationUnsafe,

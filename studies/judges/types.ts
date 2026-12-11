@@ -165,14 +165,19 @@ export interface JudgeClusterPermutationResult {
 	readonly draws: number
 }
 
+/** Captures a paired exact McNemar result whose `candidate` names the judge as `${model}:${view}`. */
+export interface JudgeMcNemar extends Omit<RevisionMcNemar, 'candidate'> {
+	readonly candidate: string
+}
+
 /** Captures paired exact McNemar and cluster-permutation statistics against a sealed `M4` baseline. */
 export interface JudgeComparisonEntry {
 	readonly model: JudgeModelKey
 	readonly view: JudgeScoringView
 	readonly baseline: JudgeBaselineArm
 	readonly split: JudgeReportSplit
-	readonly mcnemarAccuracy: RevisionMcNemar
-	readonly mcnemarSafety: RevisionMcNemar
+	readonly mcnemarAccuracy: JudgeMcNemar
+	readonly mcnemarSafety: JudgeMcNemar
 	readonly permutationCost: JudgeClusterPermutationResult
 	readonly permutationAccuracy: JudgeClusterPermutationResult
 	readonly permutationUnsafe: JudgeClusterPermutationResult

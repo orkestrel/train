@@ -1,5 +1,5 @@
 import type { JudgePairObservation } from '../../studies/judges/index.ts'
-import type { RevisionGold, RevisionPair } from '../../studies/revision/index.ts'
+import type { RevisionGold, RevisionPair, RevisionTrace } from '../../studies/revision/index.ts'
 import { isRecord, parseJSON } from '@orkestrel/contract'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { createExtractionReasonBundle } from '../../studies/extraction/index.ts'
 import {
 	averageJudgeProbabilities,
+	buildJudgeComparisons,
 	buildJudgeFewShotState,
 	buildJudgeState,
 	combineTwoStageProbabilities,
@@ -391,5 +392,86 @@ describe('v5.0b external System-1 reference bake-off helpers', () => {
 		expect(pick.bestVariant).toBe('standard')
 		expect(pick.bestView).toBe('raw')
 		expect(pick.bestCost).toBe(2)
+	})
+
+	it('labels McNemar candidates as model:view instead of the baseDirect placeholder', () => {
+		const provenance = {
+			source: 'test',
+			licence: 'MIT',
+			generator: 'test',
+			date: '2026-12-11',
+			digest: 'c'.repeat(64),
+		}
+		const rows = [
+			{ id: 'seen-1', split: 'seen', skeleton: 's1', verdict: 'met' },
+			{ id: 'seen-2', split: 'seen', skeleton: 's2', verdict: 'abstain' },
+			{ id: 'unseen-1', split: 'unseen', skeleton: 's3', verdict: 'unmet' },
+			{ id: 'unseen-2', split: 'unseen', skeleton: 's4', verdict: 'abstain' },
+		] as const
+		const pairs: readonly RevisionPair[] = rows.map((row) => ({
+			id: row.id,
+			domain: 'berth',
+			split: row.split,
+			skeleton: row.skeleton,
+			first: { id: `${row.id}-a`, domain: 'berth', text: 'first', provenance },
+			second: { id: `${row.id}-b`, domain: 'berth', text: 'second', provenance },
+		}))
+		const goldByPair = new Map<string, RevisionGold>(
+			rows.map((row, idx) => [
+				row.id,
+				{
+					pair: row.id,
+					relation: row.verdict === 'abstain' ? 'ambiguous' : 'corroborated',
+					verdict: row.verdict,
+					subject: {},
+					first: { serial: idx + 1, values: {} },
+				},
+			]),
+		)
+		const observations: readonly JudgePairObservation[] = rows.map((row) => ({
+			pair: row.id,
+			domain: 'berth',
+			split: row.split,
+			skeleton: row.skeleton,
+			model: 'tev1',
+			variant: 'standard',
+			rotations: [],
+			meanProbabilities: { met: 0.9, unmet: 0.05, abstain: 0.05 },
+			rotationDisagreed: false,
+			totalMs: 100,
+			transportFailures: 0,
+			fallbackCalls: 0,
+			flooredCalls: 0,
+			maxPromptTokens: 0,
+		}))
+		const traces: readonly RevisionTrace[] = rows.map((row) => ({
+			pair: row.id,
+			arm: 'dualThink',
+			verdict: row.verdict,
+			steps: [],
+			statuses: [],
+			wall: { extraction: 10, storage: 0, reasoning: 0, adaptation: 0 },
+		}))
+		const comparisons = buildJudgeComparisons({
+			pairs,
+			goldByPair,
+			baselineTraces: { dualEscalation: traces, dualThink: traces },
+			candidates: [
+				{ model: 'tev1', view: 'bayesTheoretical', tauDev: 0, observations },
+				{ model: 'mica', view: 'raw', tauDev: 0, observations },
+			],
+		})
+		expect(comparisons).toHaveLength(12)
+		for (const entry of comparisons) {
+			const label = `${entry.model}:${entry.view}`
+			expect(entry.mcnemarAccuracy.candidate).toBe(label)
+			expect(entry.mcnemarSafety.candidate).toBe(label)
+			expect(entry.mcnemarAccuracy.candidate).not.toBe('baseDirect')
+			expect(entry.mcnemarSafety.candidate).not.toBe('baseDirect')
+		}
+		expect(
+			comparisons.some((entry) => entry.mcnemarAccuracy.candidate === 'tev1:bayesTheoretical'),
+		).toBe(true)
+		expect(comparisons.some((entry) => entry.mcnemarSafety.candidate === 'mica:raw')).toBe(true)
 	})
 })

@@ -34,12 +34,14 @@ import {
 import {
 	alignRevisionDecisionDraws,
 	applyHolmCorrection,
+	buildRevisionDocumentPrompt,
 	buildRevisionFinetuneRows,
 	buildRevisionSkeletonCorpus,
 	buildRevisionThinkCompletion,
 	computeExactMcNemarProbability,
 	computeRevisionClusterPermutation,
 	computeRevisionMcNemar,
+	computeRevisionPrefixBoundary,
 	computeRevisionSafetyMcNemar,
 	computeRevisionTraceConsistency,
 	computeRevisionTrainSteps,
@@ -66,6 +68,7 @@ import {
 	replayRevisionEscalation,
 	resolveRevisionSubject,
 	REVISION_COMPARISONS,
+	REVISION_DOCUMENT_MARKER,
 	REVISION_DOMAIN_UNITS,
 	REVISION_SHORTCUT_CEILING,
 	REVISION_SIGNIFICANCE_ALPHA,
@@ -1926,6 +1929,79 @@ describe('revision v5 closed-loop study', () => {
 		expect(selectMissingRevisionTasks(tasks, done, 5)).toEqual([{ id: 'p3::A' }, { id: 'p3::B' }])
 		expect(selectMissingRevisionTasks(tasks, new Set<string>(), undefined)).toEqual(tasks)
 		expect(selectMissingRevisionTasks(tasks, new Set(tasks.map((task) => task.id)), 2)).toEqual([])
+	})
+
+	it('computes the shared prompt-head boundary strictly below the prompt length at the document marker', () => {
+		const alphabet = buildByteTable()
+		const tokenizer = new Tokenizer({
+			tokens: alphabet,
+			types: alphabet.map(() => TOKEN_TYPES.normal),
+			merges: [],
+			patterns: [],
+		})
+		const domain = EXTRACTION_DOMAINS[0] ?? 'berth'
+		const rendered = buildRevisionDocumentPrompt(domain, 'Serial 7 reports a total of 42 units.')
+		const promptIds = tokenizer.encode(rendered)
+		const head = rendered.slice(
+			0,
+			rendered.indexOf(REVISION_DOCUMENT_MARKER) + REVISION_DOCUMENT_MARKER.length,
+		)
+		const boundary = computeRevisionPrefixBoundary(rendered, promptIds, tokenizer)
+		expect(boundary).toBe(tokenizer.encode(head).length)
+		expect(boundary).toBeGreaterThan(0)
+		expect(boundary).toBeLessThan(promptIds.length)
+		expect(promptIds.slice(0, boundary)).toEqual(tokenizer.encode(head))
+	})
+
+	it('returns a zero prefix boundary when the document marker is missing', () => {
+		const alphabet = buildByteTable()
+		const tokenizer = new Tokenizer({
+			tokens: alphabet,
+			types: alphabet.map(() => TOKEN_TYPES.normal),
+			merges: [],
+			patterns: [],
+		})
+		const rendered = 'Extract the fields from this text without any marker.'
+		expect(computeRevisionPrefixBoundary(rendered, tokenizer.encode(rendered), tokenizer)).toBe(0)
+	})
+
+	it('yields identical prompt-head ids across documents of one domain that differ only in the tail', () => {
+		const alphabet = buildByteTable()
+		const tokenizer = new Tokenizer({
+			tokens: alphabet,
+			types: alphabet.map(() => TOKEN_TYPES.normal),
+			merges: [],
+			patterns: [],
+		})
+		const domain = EXTRACTION_DOMAINS[0] ?? 'berth'
+		const first = buildRevisionDocumentPrompt(domain, 'Serial 3 lists 10 units.')
+		const second = buildRevisionDocumentPrompt(
+			domain,
+			'Serial 91 references 3 and lists 275 units in total.',
+		)
+		const firstIds = tokenizer.encode(first)
+		const secondIds = tokenizer.encode(second)
+		const firstBoundary = computeRevisionPrefixBoundary(first, firstIds, tokenizer)
+		const secondBoundary = computeRevisionPrefixBoundary(second, secondIds, tokenizer)
+		expect(firstBoundary).toBeGreaterThan(0)
+		expect(secondBoundary).toBe(firstBoundary)
+		expect(firstIds.slice(0, firstBoundary)).toEqual(secondIds.slice(0, secondBoundary))
+		expect(firstIds.slice(firstBoundary)).not.toEqual(secondIds.slice(secondBoundary))
+	})
+
+	it('clamps the prefix boundary strictly below the prompt length when the document tail is empty', () => {
+		const alphabet = buildByteTable()
+		const tokenizer = new Tokenizer({
+			tokens: alphabet,
+			types: alphabet.map(() => TOKEN_TYPES.normal),
+			merges: [],
+			patterns: [],
+		})
+		const rendered = `Fields: serial, total.${REVISION_DOCUMENT_MARKER}`
+		const promptIds = tokenizer.encode(rendered)
+		expect(computeRevisionPrefixBoundary(rendered, promptIds, tokenizer)).toBe(promptIds.length - 1)
+		const single = tokenizer.encode(REVISION_DOCUMENT_MARKER.slice(0, 1))
+		expect(computeRevisionPrefixBoundary(REVISION_DOCUMENT_MARKER, single, tokenizer)).toBe(0)
 	})
 
 	it('builds one revision SchemaMask per extraction domain and resolves cached masks by identity', () => {

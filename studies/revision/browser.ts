@@ -34,10 +34,14 @@ import {
 import { THINK_CLOSE } from '@orkestrel/agent'
 import { admitFinetuneRows, Finetuner } from '@orkestrel/train'
 import { EXTRACTION_DOMAINS } from '../extraction/constants.ts'
-import { REVISION_BRIDGE_KEY, REVISION_BRIDGE_READY_KEY } from './constants.ts'
+import {
+	REVISION_BRIDGE_KEY,
+	REVISION_BRIDGE_READY_KEY,
+	REVISION_PREFIX_SNAPSHOTS,
+} from './constants.ts'
 import { REVISION_WIRE_CONTRACTS } from './contracts.ts'
 import { createRevisionSampler } from './factories.ts'
-import { alignRevisionDecisionDraws } from './helpers.ts'
+import { alignRevisionDecisionDraws, computeRevisionPrefixBoundary } from './helpers.ts'
 
 const REVISION_MODEL_CACHE_STATE: { entry: RevisionModelCache | undefined } = {
 	entry: undefined,
@@ -160,6 +164,7 @@ export async function ensureRevisionBackbone(
 			createGraphicsForward({ ...opts, request: { powerPreference: 'high-performance' } }, signal),
 		strict: false,
 		limit: entry.limit,
+		prefixes: REVISION_PREFIX_SNAPSHOTS,
 	})
 	REVISION_MODEL_CACHE_STATE.entry = { ...entry, backbone }
 	return backbone
@@ -306,6 +311,9 @@ export async function executeRevisionInferenceBatch(
 		const promptIds = backbone.tokenizer.encode(rendered)
 		const parser = format.parse(messages, { think: useThink })
 		const schemaMask = resolveRevisionSchemaMask(activeEntry, task.domain, cached)
+		const prefix = cached
+			? computeRevisionPrefixBoundary(rendered, promptIds, backbone.tokenizer)
+			: 0
 		const mask = useThink
 			? createSpanMask({
 					inner: schemaMask,
@@ -330,6 +338,7 @@ export async function executeRevisionInferenceBatch(
 				sampler,
 				mask,
 				limit: request.budget.completion,
+				...(prefix > 0 ? { prefix } : {}),
 			},
 			new AbortController().signal,
 		)

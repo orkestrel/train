@@ -1,3 +1,4 @@
+import type { TokenizerInterface } from '@orkestrel/infer'
 import type { ReadNumber } from '@orkestrel/interpret'
 import type { MemoryClaimStatus, MemoryInterface, MemoryRecall } from '@orkestrel/memory'
 import type { LogicalDefinition, ReasonInterface, Subject } from '@orkestrel/reason'
@@ -72,6 +73,7 @@ import {
 	REVISION_DEFAULT_UNSAFE_DELTA_CEILING,
 	REVISION_DEFAULT_UNSAFE_RATE_CEILING,
 	REVISION_DEV_LATENCY_CEILING,
+	REVISION_DOCUMENT_MARKER,
 	REVISION_DOMAIN_UNITS,
 	REVISION_FIELD_TOKENS,
 	REVISION_FIELD_UNITS,
@@ -813,6 +815,23 @@ export function buildRevisionDocumentPrompt(
 		'Set abstain=true and all other fields to null only when two different numbers for the same field disagree inside this document.\n\n' +
 		`Document: ${documentText}`
 	)
+}
+
+/** Returns the shared domain-head token count of `promptIds`, strictly below its length, or `0` when the document marker is absent. */
+export function computeRevisionPrefixBoundary(
+	rendered: string,
+	promptIds: readonly number[],
+	tokenizer: Pick<TokenizerInterface, 'encode'>,
+): number {
+	const markerAt = rendered.indexOf(REVISION_DOCUMENT_MARKER)
+	if (markerAt < 0) return 0
+	if (promptIds.length <= 1) return 0
+	const headIds = tokenizer.encode(rendered.slice(0, markerAt + REVISION_DOCUMENT_MARKER.length))
+	const limit = Math.min(headIds.length, promptIds.length - 1)
+	for (let index = 0; index < limit; index += 1) {
+		if (headIds[index] !== promptIds[index]) return index
+	}
+	return limit
 }
 
 /** Formats the cue-free per-document extraction prompt sent on each closed-loop pair step. */

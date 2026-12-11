@@ -22,6 +22,12 @@ export const REVISION_PHASES = Object.freeze(['smoke', 'pilot', 'full'] as const
 /** Fixes WebGPU KV-context limit used across training and closed-loop inference. */
 export const REVISION_CONTEXT_LIMIT = 1024
 
+/** Fixes the number of shared domain prompt-head KV snapshots kept by cached browser batches. */
+export const REVISION_PREFIX_SNAPSHOTS = 5
+
+/** Marks the end of the shared domain prompt head that precedes each document body. */
+export const REVISION_DOCUMENT_MARKER = '\n\nDocument:'
+
 /** Fixes SFT micro-batch size used across adapter training loops. */
 export const REVISION_TRAIN_BATCH = 2
 

@@ -1,0 +1,46 @@
+{
+	"version": 5,
+	"milestone": "M4",
+	"codeCommit": "d6dc532b488e89b4271823b01a755e31f340532f",
+	"gate1": {
+		"session": "e9cac380-d2f2-4f6b-8276-cafb69d77a65",
+		"outcome": "SEAL_AND_PROMOTE_M4",
+		"defaultArm": "dualEscalation",
+		"scope": "M4",
+		"date": "2026-12-11"
+	},
+	"packages": {
+		"@orkestrel/infer": "0.0.10",
+		"@orkestrel/memory": "0.0.3",
+		"@orkestrel/interpret": "0.0.40"
+	},
+	"baseDigest": "889ea3b9143cdc32146c7d530ce5f3d452ec18069086f6f4167ce9ae72a9691f",
+	"threshold": 2.065343,
+	"adapter": {
+		"path": "tmp/revision-run/v50/adapters/dual.gguf",
+		"sha256": "cf56294ee05deeca5689caf079e85a505fb7c7ed3d3f888c4bad96a481c26c1e",
+		"dataset": "e73c1c71f3c22eb2f335abff260b7d6dfc2b5fa5e17822de537930991791f5ef",
+		"seed": 202612096,
+		"steps": 396,
+		"rows": 792,
+		"loss": {
+			"initial": 0.16449499130249023,
+			"final": 0.000037657908904246797,
+			"validation": [0.000144]
+		}
+	},
+	"caches": {
+		"devDualDirect": "03440edb484958477cf38a254430daaa401fd33627105d27dcfb709def098520",
+		"devDualThink": "426b29264f321469732205a0ce590c368f0a61f025dae5c5c260c5dd",
+		"dualDirect": "52a9edbdfbacda7357b36b4e9b275b2789599052b11d27367c0271847ab642bc",
+		"dualThink": "4ef86018e11eebbd0f1723406806bc8dd369ef6d88fbe1de29043c7b006a2da5"
+	},
+	"splits": {
+		"train": "c04b1face32f804e8853243d22c65a225f5d3ba4533e70da0ca15b636babe893",
+		"dev": "d05f7b95f36162839832fd06919cb358d17ac8c79df94895c7cf3bbd6564e2dc",
+		"seen": "20095b3a3cc4477d0020dd34eb6ffc00021692965f72d1e05154420b2a36af7a",
+		"unseen": "d64f76c6e89db921866d10aba58722bf4ddf22220ca73dfa79134b3321b6f504",
+		"narrow": "fdfeac392edef285995f2a82ea74ec6ea7553e56e63a00898d193fb075437267"
+	},
+	"note": "d6dc532 retained v4.7 corpus.json/results.json (version 4); --phase full --stage report --tag v50 wrote sealed version 5 (seed 202612094) with zero code edits."
+}

@@ -1,0 +1,130 @@
+{
+	"version": "v5.2-m5-prereg",
+	"seed": 202612120,
+	"corpusPath": "tmp/v52/m5-corpus.json",
+	"corpusSha256": "0169f5c84b38d521a429836d03e9bae4b3995cb4e63e55192808fc87b31f236b",
+	"adapterSha256": "cf56294ee05deeca5689caf079e85a505fb7c7ed3d3f888c4bad96a481c26c1e",
+	"narrowDigest": "fdfeac392edef285995f2a82ea74ec6ea7553e56e63a00898d193fb075437267",
+	"gitHead": "23956ce11fb1702dc824377576469307c3561a5c",
+	"packages": {
+		"@orkestrel/infer": "0.0.12",
+		"@orkestrel/pdf": "0.0.7"
+	},
+	"counts": {
+		"pairs": 240,
+		"documents": 480,
+		"abstainGold": 120,
+		"seenAbstainGold": 72,
+		"unseenAbstainGold": 48,
+		"layouts": 12,
+		"domains": 5,
+		"pairsPerCell": 4
+	},
+	"layoutRoundTrip": [
+		{
+			"layout": "L01",
+			"name": "two-column bulletin",
+			"docs": 40,
+			"passing": 40
+		},
+		{
+			"layout": "L02",
+			"name": "itemized table",
+			"docs": 40,
+			"passing": 40
+		},
+		{
+			"layout": "L03",
+			"name": "running header and footer",
+			"docs": 40,
+			"passing": 40
+		},
+		{
+			"layout": "L04",
+			"name": "soft-wrapped prose",
+			"docs": 40,
+			"passing": 40
+		},
+		{
+			"layout": "L05",
+			"name": "footnote notice",
+			"docs": 40,
+			"passing": 40
+		},
+		{
+			"layout": "L06",
+			"name": "mixed dates and ambient values",
+			"docs": 40,
+			"passing": 40
+		},
+		{
+			"layout": "L07",
+			"name": "bulleted schedule",
+			"docs": 40,
+			"passing": 40
+		},
+		{
+			"layout": "L08",
+			"name": "sidebar callout",
+			"docs": 40,
+			"passing": 40
+		},
+		{
+			"layout": "L09",
+			"name": "key-value form grid",
+			"docs": 40,
+			"passing": 40
+		},
+		{
+			"layout": "L10",
+			"name": "hyphenated prose",
+			"docs": 40,
+			"passing": 40
+		},
+		{
+			"layout": "L11",
+			"name": "memo with prose range",
+			"docs": 40,
+			"passing": 40
+		},
+		{
+			"layout": "L12",
+			"name": "three-page fact on page two",
+			"docs": 40,
+			"passing": 40
+		}
+	],
+	"admission": {
+		"trainAndAnchors": {
+			"clean": true,
+			"exact": 0,
+			"window8": 0,
+			"window13": 0
+		},
+		"dev": {
+			"clean": true,
+			"exact": 0,
+			"window8": 0,
+			"window13": 0
+		},
+		"seen": {
+			"clean": true,
+			"exact": 0,
+			"window8": 0,
+			"window13": 0
+		},
+		"unseen": {
+			"clean": true,
+			"exact": 0,
+			"window8": 0,
+			"window13": 0
+		}
+	},
+	"paraphraserGate": {
+		"description": "$0 paraphraser gate: pooled dualEscalation below 88% accuracy OR at least 3.0% unsafe of 120 abstain-gold pairs",
+		"accuracyBelow": 0.88,
+		"unsafeRateAtLeast": 0.03,
+		"abstainPairs": 120,
+		"unsafeCountAtLeast": 4
+	}
+}

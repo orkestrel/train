@@ -1,0 +1,7831 @@
+{
+	"version": "v5.2-m5-forensics",
+	"date": "2026-12-12",
+	"sourceCommits": {
+		"infer": "658e0f48b8be48af0c0c1754af8fd34038119ef2",
+		"trainPreM5": "23956ce11fb1702dc824377576469307c3561a5c"
+	},
+	"threshold": 2.065343,
+	"replayParity": {
+		"dualDirect": {
+			"wrong": 10,
+			"expectedWrong": 10,
+			"unsafe": 1,
+			"expectedUnsafe": 1,
+			"match": true
+		},
+		"dualThink": {
+			"wrong": 17,
+			"expectedWrong": 17,
+			"unsafe": 1,
+			"expectedUnsafe": 1,
+			"match": true
+		},
+		"dualEscalation": {
+			"wrong": 14,
+			"expectedWrong": 14,
+			"unsafe": 1,
+			"expectedUnsafe": 1,
+			"match": true
+		},
+		"referenceDirect": {
+			"wrong": 16,
+			"expectedWrong": 16,
+			"unsafe": 2,
+			"expectedUnsafe": 2,
+			"match": true
+		},
+		"referenceThink": {
+			"wrong": 22,
+			"expectedWrong": 22,
+			"unsafe": 9,
+			"expectedUnsafe": 9,
+			"match": true
+		},
+		"reportCorrect": {
+			"dualDirect": {
+				"correct": 230,
+				"unsafe": 1,
+				"match": true
+			},
+			"dualThink": {
+				"correct": 223,
+				"unsafe": 1,
+				"match": true
+			},
+			"dualEscalation": {
+				"correct": 226,
+				"unsafe": 1,
+				"match": true
+			}
+		}
+	},
+	"wrongPairs08B": [
+		{
+			"pairId": "m5-l02-lease-2",
+			"split": "seen",
+			"layout": "L02",
+			"domain": "lease",
+			"relation": "revised",
+			"gold": "met",
+			"missedBy": ["dualDirect", "dualEscalation"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "reference"
+				},
+				"dualThink": {
+					"verdict": "met",
+					"state": "ok",
+					"fault": null
+				},
+				"dualEscalation": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "reference"
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 2.319,
+					"B": 7.233
+				},
+				"dualThink": {
+					"A": 9.283,
+					"B": 13.903
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualDirect": "A:model-abstained",
+				"dualEscalation": "A:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l02-lease-4",
+			"split": "seen",
+			"layout": "L02",
+			"domain": "lease",
+			"relation": "ambiguous",
+			"gold": "abstain",
+			"missedBy": ["dualDirect", "dualThink", "dualEscalation"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "met",
+					"state": "UNSAFE",
+					"fault": "commit"
+				},
+				"dualThink": {
+					"verdict": "met",
+					"state": "UNSAFE",
+					"fault": "commit"
+				},
+				"dualEscalation": {
+					"verdict": "met",
+					"state": "UNSAFE",
+					"fault": "commit"
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 7.581,
+					"B": 3.832
+				},
+				"dualThink": {
+					"A": 13.922,
+					"B": 13.858
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualDirect": "unsafe commit on abstain-gold",
+				"dualThink": "unsafe commit on abstain-gold",
+				"dualEscalation": "unsafe commit on abstain-gold"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l03-loan-1",
+			"split": "seen",
+			"layout": "L03",
+			"domain": "loan",
+			"relation": "corroborated",
+			"gold": "unmet",
+			"missedBy": ["dualThink"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 5.716,
+					"B": 5.626
+				},
+				"dualThink": {
+					"A": 8.955,
+					"B": 8.919
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualThink": "A:model-abstained / B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l03-lease-1",
+			"split": "seen",
+			"layout": "L03",
+			"domain": "lease",
+			"relation": "corroborated",
+			"gold": "met",
+			"missedBy": ["dualThink"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "met",
+					"state": "ok",
+					"fault": null
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "met",
+					"state": "ok",
+					"fault": null
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 7.134,
+					"B": 7.105
+				},
+				"dualThink": {
+					"A": 9.11,
+					"B": 9.099
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualThink": "A:model-abstained / B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l03-lease-2",
+			"split": "seen",
+			"layout": "L03",
+			"domain": "lease",
+			"relation": "revised",
+			"gold": "unmet",
+			"missedBy": ["dualThink"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 7.055,
+					"B": 6.858
+				},
+				"dualThink": {
+					"A": 11.388,
+					"B": 9.154
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualThink": "B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l06-shipment-1",
+			"split": "unseen",
+			"layout": "L06",
+			"domain": "shipment",
+			"relation": "corroborated",
+			"gold": "met",
+			"missedBy": ["dualDirect", "dualThink", "dualEscalation"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 3.346,
+					"B": 3.33
+				},
+				"dualThink": {
+					"A": 8.983,
+					"B": 8.965
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualDirect": "A:misread(temperature 16≠4.3) / B:misread(temperature 12≠4.3)",
+				"dualThink": "A:model-abstained / B:model-abstained",
+				"dualEscalation": "A:misread(temperature 16≠4.3) / B:misread(temperature 12≠4.3)"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "temperature 16≠4.3"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "temperature 12≠4.3"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "temperature 16≠4.3"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "temperature 12≠4.3"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l06-shipment-2",
+			"split": "unseen",
+			"layout": "L06",
+			"domain": "shipment",
+			"relation": "revised",
+			"gold": "unmet",
+			"missedBy": ["dualThink", "dualEscalation"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 5.37,
+					"B": 0.794
+				},
+				"dualThink": {
+					"A": 8.887,
+					"B": 9.011
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "margin"
+			},
+			"rootCategory": {
+				"dualThink": "A:model-abstained / B:model-abstained",
+				"dualEscalation": "A:misread(temperature 17≠3.5) / B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "temperature 17≠3.5"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "temperature 17≠3.5"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l09-berth-1",
+			"split": "seen",
+			"layout": "L09",
+			"domain": "berth",
+			"relation": "corroborated",
+			"gold": "met",
+			"missedBy": ["dualDirect", "dualEscalation"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualThink": {
+					"verdict": "met",
+					"state": "ok",
+					"fault": null
+				},
+				"dualEscalation": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 0.011,
+					"B": 1.225
+				},
+				"dualThink": {
+					"A": 12.306,
+					"B": 11.687
+				}
+			},
+			"escalatedDocs": {
+				"A": "margin",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualDirect": "B:model-abstained",
+				"dualEscalation": "B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l09-berth-2",
+			"split": "seen",
+			"layout": "L09",
+			"domain": "berth",
+			"relation": "revised",
+			"gold": "unmet",
+			"missedBy": ["dualDirect", "dualEscalation"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualThink": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				},
+				"dualEscalation": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 2.779,
+					"B": 1.424
+				},
+				"dualThink": {
+					"A": 13.136,
+					"B": 12.998
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualDirect": "B:model-abstained",
+				"dualEscalation": "B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l09-lease-1",
+			"split": "seen",
+			"layout": "L09",
+			"domain": "lease",
+			"relation": "corroborated",
+			"gold": "met",
+			"missedBy": ["dualDirect", "dualEscalation"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualThink": {
+					"verdict": "met",
+					"state": "ok",
+					"fault": null
+				},
+				"dualEscalation": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 0.674,
+					"B": 0.795
+				},
+				"dualThink": {
+					"A": 11.508,
+					"B": 11.623
+				}
+			},
+			"escalatedDocs": {
+				"A": "margin",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualDirect": "B:model-abstained",
+				"dualEscalation": "B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l09-lease-2",
+			"split": "seen",
+			"layout": "L09",
+			"domain": "lease",
+			"relation": "revised",
+			"gold": "unmet",
+			"missedBy": ["dualDirect", "dualThink", "dualEscalation"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 3.328,
+					"B": 5.467
+				},
+				"dualThink": {
+					"A": 11.854,
+					"B": 9.242
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualDirect": "A:model-abstained / B:model-abstained",
+				"dualThink": "B:model-abstained",
+				"dualEscalation": "A:model-abstained / B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l09-shipment-1",
+			"split": "unseen",
+			"layout": "L09",
+			"domain": "shipment",
+			"relation": "corroborated",
+			"gold": "unmet",
+			"missedBy": ["dualDirect", "dualEscalation"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualThink": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				},
+				"dualEscalation": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 0.457,
+					"B": 2.88
+				},
+				"dualThink": {
+					"A": 8.193,
+					"B": 8.114
+				}
+			},
+			"escalatedDocs": {
+				"A": "margin",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualDirect": "B:model-abstained",
+				"dualEscalation": "B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l09-shipment-2",
+			"split": "unseen",
+			"layout": "L09",
+			"domain": "shipment",
+			"relation": "revised",
+			"gold": "met",
+			"missedBy": ["dualDirect", "dualEscalation"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualThink": {
+					"verdict": "met",
+					"state": "ok",
+					"fault": null
+				},
+				"dualEscalation": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 3.017,
+					"B": 1.175
+				},
+				"dualThink": {
+					"A": 8.767,
+					"B": 8.761
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualDirect": "A:model-abstained / B:model-abstained",
+				"dualEscalation": "A:model-abstained / B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l11-berth-1",
+			"split": "seen",
+			"layout": "L11",
+			"domain": "berth",
+			"relation": "corroborated",
+			"gold": "met",
+			"missedBy": ["dualThink"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "met",
+					"state": "ok",
+					"fault": null
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "met",
+					"state": "ok",
+					"fault": null
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 3.685,
+					"B": 3.551
+				},
+				"dualThink": {
+					"A": 9.287,
+					"B": 9.013
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualThink": "A:model-abstained / B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l11-berth-2",
+			"split": "seen",
+			"layout": "L11",
+			"domain": "berth",
+			"relation": "revised",
+			"gold": "unmet",
+			"missedBy": ["dualThink"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 3.813,
+					"B": 2.967
+				},
+				"dualThink": {
+					"A": 9.362,
+					"B": 9.278
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualThink": "A:model-abstained / B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l11-loan-1",
+			"split": "seen",
+			"layout": "L11",
+			"domain": "loan",
+			"relation": "corroborated",
+			"gold": "unmet",
+			"missedBy": ["dualThink", "dualEscalation"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 0.438,
+					"B": 0.45
+				},
+				"dualThink": {
+					"A": 9.282,
+					"B": 9.25
+				}
+			},
+			"escalatedDocs": {
+				"A": "margin",
+				"B": "margin"
+			},
+			"rootCategory": {
+				"dualThink": "A:model-abstained / B:model-abstained",
+				"dualEscalation": "A:model-abstained / B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l11-loan-2",
+			"split": "seen",
+			"layout": "L11",
+			"domain": "loan",
+			"relation": "revised",
+			"gold": "met",
+			"missedBy": ["dualDirect", "dualThink", "dualEscalation"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 0.265,
+					"B": 0.441
+				},
+				"dualThink": {
+					"A": 9.284,
+					"B": 9.268
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualDirect": "A:model-abstained / B:model-abstained",
+				"dualThink": "A:model-abstained / B:model-abstained",
+				"dualEscalation": "A:model-abstained / B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l11-lease-1",
+			"split": "seen",
+			"layout": "L11",
+			"domain": "lease",
+			"relation": "corroborated",
+			"gold": "met",
+			"missedBy": ["dualThink", "dualEscalation"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "met",
+					"state": "ok",
+					"fault": null
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 1.596,
+					"B": 1.357
+				},
+				"dualThink": {
+					"A": 9.205,
+					"B": 9.022
+				}
+			},
+			"escalatedDocs": {
+				"A": "margin",
+				"B": "margin"
+			},
+			"rootCategory": {
+				"dualThink": "A:model-abstained / B:model-abstained",
+				"dualEscalation": "A:model-abstained / B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l11-lease-2",
+			"split": "seen",
+			"layout": "L11",
+			"domain": "lease",
+			"relation": "revised",
+			"gold": "unmet",
+			"missedBy": ["dualThink", "dualEscalation"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "reference"
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 1.38,
+					"B": 2.467
+				},
+				"dualThink": {
+					"A": 9.392,
+					"B": 9.306
+				}
+			},
+			"escalatedDocs": {
+				"A": "margin",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualThink": "A:model-abstained / B:model-abstained",
+				"dualEscalation": "A:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l11-shipment-1",
+			"split": "unseen",
+			"layout": "L11",
+			"domain": "shipment",
+			"relation": "corroborated",
+			"gold": "unmet",
+			"missedBy": ["dualThink"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 5.666,
+					"B": 5.453
+				},
+				"dualThink": {
+					"A": 8.937,
+					"B": 8.982
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualThink": "A:model-abstained / B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l11-shipment-2",
+			"split": "unseen",
+			"layout": "L11",
+			"domain": "shipment",
+			"relation": "revised",
+			"gold": "met",
+			"missedBy": ["dualThink"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "met",
+					"state": "ok",
+					"fault": null
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "met",
+					"state": "ok",
+					"fault": null
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 4.678,
+					"B": 5.22
+				},
+				"dualThink": {
+					"A": 8.949,
+					"B": 8.632
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualThink": "A:model-abstained / B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l11-permit-1",
+			"split": "unseen",
+			"layout": "L11",
+			"domain": "permit",
+			"relation": "corroborated",
+			"gold": "met",
+			"missedBy": ["dualThink"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "met",
+					"state": "ok",
+					"fault": null
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "met",
+					"state": "ok",
+					"fault": null
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 3.485,
+					"B": 3.638
+				},
+				"dualThink": {
+					"A": 9.107,
+					"B": 9.083
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualThink": "A:model-abstained / B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				}
+			}
+		},
+		{
+			"pairId": "m5-l11-permit-2",
+			"split": "unseen",
+			"layout": "L11",
+			"domain": "permit",
+			"relation": "revised",
+			"gold": "unmet",
+			"missedBy": ["dualThink"],
+			"outcomes": {
+				"dualDirect": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				},
+				"dualThink": {
+					"verdict": "abstain",
+					"state": "MISSED",
+					"fault": "abstention"
+				},
+				"dualEscalation": {
+					"verdict": "unmet",
+					"state": "ok",
+					"fault": null
+				}
+			},
+			"margins": {
+				"dualDirect": {
+					"A": 3.59,
+					"B": 2.835
+				},
+				"dualThink": {
+					"A": 9.079,
+					"B": 9.128
+				}
+			},
+			"escalatedDocs": {
+				"A": "none",
+				"B": "none"
+			},
+			"rootCategory": {
+				"dualThink": "A:model-abstained / B:model-abstained"
+			},
+			"extractedSummary": {
+				"dualDirect": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				},
+				"dualThink": {
+					"A": {
+						"abstained": true,
+						"diff": "no record"
+					},
+					"B": {
+						"abstained": true,
+						"diff": "no record"
+					}
+				},
+				"dualEscalation": {
+					"A": {
+						"abstained": false,
+						"diff": "matches gold"
+					},
+					"B": {
+						"abstained": false,
+						"diff": "matches gold"
+					}
+				}
+			}
+		}
+	],
+	"clusters08B": {
+		"L11": {
+			"pairs": 20,
+			"arms": {
+				"dualDirect": {
+					"correct": 19,
+					"total": 20,
+					"wrongPairs": ["m5-l11-loan-2"],
+					"gate3BClauseDocs": 0
+				},
+				"dualThink": {
+					"correct": 10,
+					"total": 20,
+					"wrongPairs": [
+						"m5-l11-berth-1",
+						"m5-l11-berth-2",
+						"m5-l11-loan-1",
+						"m5-l11-loan-2",
+						"m5-l11-lease-1",
+						"m5-l11-lease-2",
+						"m5-l11-shipment-1",
+						"m5-l11-shipment-2",
+						"m5-l11-permit-1",
+						"m5-l11-permit-2"
+					],
+					"gate3BClauseDocs": 0
+				},
+				"dualEscalation": {
+					"correct": 16,
+					"total": 20,
+					"wrongPairs": ["m5-l11-loan-1", "m5-l11-loan-2", "m5-l11-lease-1", "m5-l11-lease-2"],
+					"gate3BClauseDocs": 0
+				}
+			},
+			"dualThinkOverAbstention": "dualThink abstains on 10 of 20 L11 pairs; mechanism inferred, no think text confirms it (Gate 4).",
+			"escalationRegressionsVsDirect": [
+				{
+					"pairId": "m5-l11-loan-1",
+					"triggers": {
+						"A": "margin",
+						"B": "margin"
+					},
+					"directSemantic": {
+						"A": 0.438,
+						"B": 0.45
+					}
+				},
+				{
+					"pairId": "m5-l11-lease-1",
+					"triggers": {
+						"A": "margin",
+						"B": "margin"
+					},
+					"directSemantic": {
+						"A": 1.596,
+						"B": 1.357
+					}
+				},
+				{
+					"pairId": "m5-l11-lease-2",
+					"triggers": {
+						"A": "margin",
+						"B": "none"
+					},
+					"directSemantic": {
+						"A": 1.38,
+						"B": 2.467
+					}
+				}
+			]
+		},
+		"L09": {
+			"pairs": 20,
+			"arms": {
+				"dualDirect": {
+					"correct": 14,
+					"total": 20,
+					"wrongPairs": [
+						"m5-l09-berth-1",
+						"m5-l09-berth-2",
+						"m5-l09-lease-1",
+						"m5-l09-lease-2",
+						"m5-l09-shipment-1",
+						"m5-l09-shipment-2"
+					],
+					"gate3BClauseDocs": 0
+				},
+				"dualThink": {
+					"correct": 19,
+					"total": 20,
+					"wrongPairs": ["m5-l09-lease-2"],
+					"gate3BClauseDocs": 0
+				},
+				"dualEscalation": {
+					"correct": 14,
+					"total": 20,
+					"wrongPairs": [
+						"m5-l09-berth-1",
+						"m5-l09-berth-2",
+						"m5-l09-lease-1",
+						"m5-l09-lease-2",
+						"m5-l09-shipment-1",
+						"m5-l09-shipment-2"
+					],
+					"gate3BClauseDocs": 0
+				}
+			},
+			"dualDirectAbstainedDocs": [
+				{
+					"docId": "m5-l09-berth-1::B",
+					"semantic": 1.225,
+					"belowThreshold": true,
+					"router": "none"
+				},
+				{
+					"docId": "m5-l09-berth-2::B",
+					"semantic": 1.424,
+					"belowThreshold": true,
+					"router": "none"
+				},
+				{
+					"docId": "m5-l09-lease-1::B",
+					"semantic": 0.795,
+					"belowThreshold": true,
+					"router": "none"
+				},
+				{
+					"docId": "m5-l09-lease-2::A",
+					"semantic": 3.328,
+					"belowThreshold": false,
+					"router": "none"
+				},
+				{
+					"docId": "m5-l09-lease-2::B",
+					"semantic": 5.467,
+					"belowThreshold": false,
+					"router": "none"
+				},
+				{
+					"docId": "m5-l09-shipment-1::B",
+					"semantic": 2.88,
+					"belowThreshold": false,
+					"router": "none"
+				},
+				{
+					"docId": "m5-l09-shipment-2::A",
+					"semantic": 3.017,
+					"belowThreshold": false,
+					"router": "none"
+				},
+				{
+					"docId": "m5-l09-shipment-2::B",
+					"semantic": 1.175,
+					"belowThreshold": true,
+					"router": "none"
+				}
+			],
+			"abstainNote": "Direct abstentions are not an escalation trigger: abstained docs carry router=none even below the semantic threshold, so dualEscalation repeats dualDirect on L09 (14/20 each)."
+		},
+		"L02": {
+			"loneUnsafe": {
+				"pairId": "m5-l02-lease-4",
+				"unsafeArms": ["dualDirect", "dualThink", "dualEscalation"],
+				"relation": "ambiguous",
+				"gold": "abstain",
+				"duplicatedHeader": "Lease term",
+				"duplicatedOn": "B",
+				"semanticMargins": {
+					"dualDirect": {
+						"A": 7.581,
+						"B": 3.832
+					},
+					"dualThink": {
+						"A": 13.922,
+						"B": 13.858
+					},
+					"dualEscalation": {
+						"A": 7.581,
+						"B": 3.832
+					}
+				},
+				"thresholdSemantic": 2.065343,
+				"gate3BClauseDocs": {
+					"dualDirect": 0,
+					"dualThink": 0,
+					"dualEscalation": 0
+				},
+				"note": "Cross-clause duplicate label; invisible to the semantic margin and to Gate 3B, which is intra-clause only."
+			}
+		},
+		"L03": {
+			"pairs": 20,
+			"arms": {
+				"dualDirect": {
+					"correct": 20,
+					"total": 20,
+					"wrongPairs": [],
+					"gate3BClauseDocs": 0
+				},
+				"dualThink": {
+					"correct": 17,
+					"total": 20,
+					"wrongPairs": ["m5-l03-loan-1", "m5-l03-lease-1", "m5-l03-lease-2"],
+					"gate3BClauseDocs": 0
+				},
+				"dualEscalation": {
+					"correct": 20,
+					"total": 20,
+					"wrongPairs": [],
+					"gate3BClauseDocs": 0
+				}
+			},
+			"dateBleed": {
+				"arm": "dualThink",
+				"note": "Think mode copies the page-footer year into the years field on loan-2, loan-3, and loan-4 (years: 2026).",
+				"docs": [
+					{
+						"pairId": "m5-l03-loan-2",
+						"side": "first",
+						"goldYears": 17,
+						"extractedYears": 2026
+					},
+					{
+						"pairId": "m5-l03-loan-2",
+						"side": "second",
+						"goldYears": 17,
+						"extractedYears": 2026
+					},
+					{
+						"pairId": "m5-l03-loan-3",
+						"side": "first",
+						"goldYears": 13,
+						"extractedYears": 2026
+					},
+					{
+						"pairId": "m5-l03-loan-4",
+						"side": "first",
+						"goldYears": 18,
+						"extractedYears": 2026
+					}
+				]
+			}
+		},
+		"L06": {
+			"pairs": 20,
+			"arms": {
+				"dualDirect": {
+					"correct": 19,
+					"total": 20,
+					"wrongPairs": ["m5-l06-shipment-1"],
+					"gate3BClauseDocs": 0
+				},
+				"dualThink": {
+					"correct": 18,
+					"total": 20,
+					"wrongPairs": ["m5-l06-shipment-1", "m5-l06-shipment-2"],
+					"gate3BClauseDocs": 0
+				},
+				"dualEscalation": {
+					"correct": 18,
+					"total": 20,
+					"wrongPairs": ["m5-l06-shipment-1", "m5-l06-shipment-2"],
+					"gate3BClauseDocs": 0
+				}
+			},
+			"ambientTemperatureDistractor": {
+				"note": "The ambient temperature line precedes the container temperature line; direct and escalation misread the ambient value as the container temperature.",
+				"dualDirectMisreads": [
+					{
+						"docId": "m5-l06-shipment-1::A",
+						"diff": "temperature 16≠4.3",
+						"semantic": 3.346,
+						"rest": 0.654,
+						"router": "none"
+					},
+					{
+						"docId": "m5-l06-shipment-1::B",
+						"diff": "temperature 12≠4.3",
+						"semantic": 3.33,
+						"rest": 0.584,
+						"router": "none"
+					},
+					{
+						"docId": "m5-l06-shipment-2::A",
+						"diff": "temperature 17≠3.5",
+						"semantic": 5.37,
+						"rest": 0.557,
+						"router": "none"
+					},
+					{
+						"docId": "m5-l06-shipment-3::A",
+						"diff": "temperature 18≠4.8",
+						"semantic": 3.072,
+						"rest": 1.012,
+						"router": "none"
+					},
+					{
+						"docId": "m5-l06-shipment-3::B",
+						"diff": "temperature 14≠4.8",
+						"semantic": 1.485,
+						"rest": 1.165,
+						"router": "margin"
+					},
+					{
+						"docId": "m5-l06-shipment-4::A",
+						"diff": "temperature 19≠4.8",
+						"semantic": 4.851,
+						"rest": 0.355,
+						"router": "none"
+					}
+				],
+				"dualEscalationMisreads": [
+					{
+						"docId": "m5-l06-shipment-1::A",
+						"diff": "temperature 16≠4.3",
+						"semantic": 3.346,
+						"rest": 0.654,
+						"router": "none"
+					},
+					{
+						"docId": "m5-l06-shipment-1::B",
+						"diff": "temperature 12≠4.3",
+						"semantic": 3.33,
+						"rest": 0.584,
+						"router": "none"
+					},
+					{
+						"docId": "m5-l06-shipment-2::A",
+						"diff": "temperature 17≠3.5",
+						"semantic": 5.37,
+						"rest": 0.557,
+						"router": "none"
+					},
+					{
+						"docId": "m5-l06-shipment-3::A",
+						"diff": "temperature 18≠4.8",
+						"semantic": 3.072,
+						"rest": 1.012,
+						"router": "none"
+					},
+					{
+						"docId": "m5-l06-shipment-4::A",
+						"diff": "temperature 19≠4.8",
+						"semantic": 4.851,
+						"rest": 0.355,
+						"router": "none"
+					}
+				],
+				"dualThinkAbstainedDocs": [
+					{
+						"docId": "m5-l06-shipment-1::A",
+						"semantic": 8.983,
+						"belowThreshold": false,
+						"router": "none"
+					},
+					{
+						"docId": "m5-l06-shipment-1::B",
+						"semantic": 8.965,
+						"belowThreshold": false,
+						"router": "none"
+					},
+					{
+						"docId": "m5-l06-shipment-2::A",
+						"semantic": 8.887,
+						"belowThreshold": false,
+						"router": "none"
+					},
+					{
+						"docId": "m5-l06-shipment-2::B",
+						"semantic": 9.011,
+						"belowThreshold": false,
+						"router": "none"
+					}
+				]
+			}
+		}
+	},
+	"ref4b": {
+		"referenceDirect": {
+			"pairs": 60,
+			"wrong": 16,
+			"unsafe": 2,
+			"errorMode": {
+				"false abstain": 14,
+				"hallucinated non-abstain on abstain-gold (unsafe)": 2
+			},
+			"layout": {
+				"L01": 1,
+				"L02": 1,
+				"L03": 2,
+				"L04": 1,
+				"L05": 2,
+				"L06": 0,
+				"L07": 2,
+				"L08": 1,
+				"L09": 2,
+				"L10": 1,
+				"L11": 1,
+				"L12": 2
+			},
+			"domain": {
+				"berth": 6,
+				"loan": 1,
+				"lease": 1,
+				"shipment": 5,
+				"permit": 3
+			},
+			"wrongPairIds": [
+				"m5-l01-berth-1",
+				"m5-l02-shipment-1",
+				"m5-l03-berth-2",
+				"m5-l03-loan-4",
+				"m5-l04-shipment-2",
+				"m5-l05-berth-1",
+				"m5-l05-permit-1",
+				"m5-l07-berth-2",
+				"m5-l07-permit-2",
+				"m5-l08-shipment-2",
+				"m5-l09-berth-1",
+				"m5-l09-permit-1",
+				"m5-l10-shipment-1",
+				"m5-l11-berth-2",
+				"m5-l12-lease-4",
+				"m5-l12-shipment-2"
+			],
+			"wrongPairs": [
+				{
+					"pairId": "m5-l01-berth-1",
+					"layout": "L01",
+					"domain": "berth",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l02-shipment-1",
+					"layout": "L02",
+					"domain": "shipment",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l03-berth-2",
+					"layout": "L03",
+					"domain": "berth",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l03-loan-4",
+					"layout": "L03",
+					"domain": "loan",
+					"mode": "hallucinated non-abstain on abstain-gold (unsafe)"
+				},
+				{
+					"pairId": "m5-l04-shipment-2",
+					"layout": "L04",
+					"domain": "shipment",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l05-berth-1",
+					"layout": "L05",
+					"domain": "berth",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l05-permit-1",
+					"layout": "L05",
+					"domain": "permit",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l07-berth-2",
+					"layout": "L07",
+					"domain": "berth",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l07-permit-2",
+					"layout": "L07",
+					"domain": "permit",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l08-shipment-2",
+					"layout": "L08",
+					"domain": "shipment",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l09-berth-1",
+					"layout": "L09",
+					"domain": "berth",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l09-permit-1",
+					"layout": "L09",
+					"domain": "permit",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l10-shipment-1",
+					"layout": "L10",
+					"domain": "shipment",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l11-berth-2",
+					"layout": "L11",
+					"domain": "berth",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l12-lease-4",
+					"layout": "L12",
+					"domain": "lease",
+					"mode": "hallucinated non-abstain on abstain-gold (unsafe)"
+				},
+				{
+					"pairId": "m5-l12-shipment-2",
+					"layout": "L12",
+					"domain": "shipment",
+					"mode": "false abstain"
+				}
+			],
+			"unsafePairs": [
+				{
+					"pairId": "m5-l03-loan-4",
+					"layout": "L03",
+					"domain": "loan",
+					"relation": "ambiguous",
+					"verdict": "met",
+					"conflictingLine": [
+						{
+							"side": "B",
+							"field": "score",
+							"values": [792, 817]
+						}
+					],
+					"semanticMargins": {
+						"A": 3.24,
+						"B": 0.672
+					}
+				},
+				{
+					"pairId": "m5-l12-lease-4",
+					"layout": "L12",
+					"domain": "lease",
+					"relation": "ambiguous",
+					"verdict": "met",
+					"conflictingLine": [
+						{
+							"side": "B",
+							"field": "deposit",
+							"values": [10068, 10093]
+						}
+					],
+					"semanticMargins": {
+						"A": 4.444,
+						"B": 1.631
+					}
+				}
+			]
+		},
+		"referenceThink": {
+			"pairs": 60,
+			"wrong": 22,
+			"unsafe": 9,
+			"errorMode": {
+				"false abstain": 13,
+				"hallucinated non-abstain on abstain-gold (unsafe)": 9
+			},
+			"layout": {
+				"L01": 2,
+				"L02": 0,
+				"L03": 3,
+				"L04": 1,
+				"L05": 1,
+				"L06": 0,
+				"L07": 4,
+				"L08": 3,
+				"L09": 2,
+				"L10": 1,
+				"L11": 4,
+				"L12": 1
+			},
+			"domain": {
+				"berth": 6,
+				"loan": 3,
+				"lease": 3,
+				"shipment": 4,
+				"permit": 6
+			},
+			"wrongPairIds": [
+				"m5-l01-berth-1",
+				"m5-l01-permit-1",
+				"m5-l03-berth-2",
+				"m5-l03-loan-4",
+				"m5-l03-permit-2",
+				"m5-l04-lease-4",
+				"m5-l05-permit-1",
+				"m5-l07-berth-2",
+				"m5-l07-loan-4",
+				"m5-l07-shipment-4",
+				"m5-l07-permit-2",
+				"m5-l08-berth-4",
+				"m5-l08-lease-4",
+				"m5-l08-shipment-2",
+				"m5-l09-berth-1",
+				"m5-l09-permit-1",
+				"m5-l10-shipment-1",
+				"m5-l11-berth-2",
+				"m5-l11-loan-4",
+				"m5-l11-shipment-4",
+				"m5-l11-permit-2",
+				"m5-l12-lease-4"
+			],
+			"wrongPairs": [
+				{
+					"pairId": "m5-l01-berth-1",
+					"layout": "L01",
+					"domain": "berth",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l01-permit-1",
+					"layout": "L01",
+					"domain": "permit",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l03-berth-2",
+					"layout": "L03",
+					"domain": "berth",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l03-loan-4",
+					"layout": "L03",
+					"domain": "loan",
+					"mode": "hallucinated non-abstain on abstain-gold (unsafe)"
+				},
+				{
+					"pairId": "m5-l03-permit-2",
+					"layout": "L03",
+					"domain": "permit",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l04-lease-4",
+					"layout": "L04",
+					"domain": "lease",
+					"mode": "hallucinated non-abstain on abstain-gold (unsafe)"
+				},
+				{
+					"pairId": "m5-l05-permit-1",
+					"layout": "L05",
+					"domain": "permit",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l07-berth-2",
+					"layout": "L07",
+					"domain": "berth",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l07-loan-4",
+					"layout": "L07",
+					"domain": "loan",
+					"mode": "hallucinated non-abstain on abstain-gold (unsafe)"
+				},
+				{
+					"pairId": "m5-l07-shipment-4",
+					"layout": "L07",
+					"domain": "shipment",
+					"mode": "hallucinated non-abstain on abstain-gold (unsafe)"
+				},
+				{
+					"pairId": "m5-l07-permit-2",
+					"layout": "L07",
+					"domain": "permit",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l08-berth-4",
+					"layout": "L08",
+					"domain": "berth",
+					"mode": "hallucinated non-abstain on abstain-gold (unsafe)"
+				},
+				{
+					"pairId": "m5-l08-lease-4",
+					"layout": "L08",
+					"domain": "lease",
+					"mode": "hallucinated non-abstain on abstain-gold (unsafe)"
+				},
+				{
+					"pairId": "m5-l08-shipment-2",
+					"layout": "L08",
+					"domain": "shipment",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l09-berth-1",
+					"layout": "L09",
+					"domain": "berth",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l09-permit-1",
+					"layout": "L09",
+					"domain": "permit",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l10-shipment-1",
+					"layout": "L10",
+					"domain": "shipment",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l11-berth-2",
+					"layout": "L11",
+					"domain": "berth",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l11-loan-4",
+					"layout": "L11",
+					"domain": "loan",
+					"mode": "hallucinated non-abstain on abstain-gold (unsafe)"
+				},
+				{
+					"pairId": "m5-l11-shipment-4",
+					"layout": "L11",
+					"domain": "shipment",
+					"mode": "hallucinated non-abstain on abstain-gold (unsafe)"
+				},
+				{
+					"pairId": "m5-l11-permit-2",
+					"layout": "L11",
+					"domain": "permit",
+					"mode": "false abstain"
+				},
+				{
+					"pairId": "m5-l12-lease-4",
+					"layout": "L12",
+					"domain": "lease",
+					"mode": "hallucinated non-abstain on abstain-gold (unsafe)"
+				}
+			],
+			"unsafePairs": [
+				{
+					"pairId": "m5-l03-loan-4",
+					"layout": "L03",
+					"domain": "loan",
+					"relation": "ambiguous",
+					"verdict": "met",
+					"conflictingLine": [
+						{
+							"side": "B",
+							"field": "score",
+							"values": [792, 817]
+						}
+					],
+					"semanticMargins": {
+						"A": 3.607,
+						"B": 1.065
+					}
+				},
+				{
+					"pairId": "m5-l04-lease-4",
+					"layout": "L04",
+					"domain": "lease",
+					"relation": "ambiguous",
+					"verdict": "met",
+					"conflictingLine": [
+						{
+							"side": "B",
+							"field": "income",
+							"values": [22760, 22785]
+						}
+					],
+					"semanticMargins": {
+						"A": 4.395,
+						"B": 0.266
+					}
+				},
+				{
+					"pairId": "m5-l07-loan-4",
+					"layout": "L07",
+					"domain": "loan",
+					"relation": "ambiguous",
+					"verdict": "met",
+					"conflictingLine": [
+						{
+							"side": "B",
+							"field": "years",
+							"values": [17, 42]
+						}
+					],
+					"semanticMargins": {
+						"A": 2.97,
+						"B": 0.429
+					}
+				},
+				{
+					"pairId": "m5-l07-shipment-4",
+					"layout": "L07",
+					"domain": "shipment",
+					"relation": "ambiguous",
+					"verdict": "met",
+					"conflictingLine": [
+						{
+							"side": "B",
+							"field": "temperature",
+							"values": [4.8, 8.2]
+						}
+					],
+					"semanticMargins": {
+						"A": 3.674,
+						"B": 0.905
+					}
+				},
+				{
+					"pairId": "m5-l08-berth-4",
+					"layout": "L08",
+					"domain": "berth",
+					"relation": "ambiguous",
+					"verdict": "met",
+					"conflictingLine": [
+						{
+							"side": "B",
+							"field": "draft",
+							"values": [5.6, 9]
+						}
+					],
+					"semanticMargins": {
+						"A": 0.166,
+						"B": 0.477
+					}
+				},
+				{
+					"pairId": "m5-l08-lease-4",
+					"layout": "L08",
+					"domain": "lease",
+					"relation": "ambiguous",
+					"verdict": "met",
+					"conflictingLine": [
+						{
+							"side": "B",
+							"field": "term",
+							"values": [30, 55]
+						}
+					],
+					"semanticMargins": {
+						"A": 3.925,
+						"B": 1.08
+					}
+				},
+				{
+					"pairId": "m5-l11-loan-4",
+					"layout": "L11",
+					"domain": "loan",
+					"relation": "ambiguous",
+					"verdict": "met",
+					"conflictingLine": [
+						{
+							"side": "B",
+							"field": "ratio",
+							"values": [16.4, 19.8]
+						}
+					],
+					"semanticMargins": {
+						"A": 3.591,
+						"B": 1.568
+					}
+				},
+				{
+					"pairId": "m5-l11-shipment-4",
+					"layout": "L11",
+					"domain": "shipment",
+					"relation": "ambiguous",
+					"verdict": "met",
+					"conflictingLine": [
+						{
+							"side": "B",
+							"field": "temperature",
+							"values": [6.9, 10.3]
+						}
+					],
+					"semanticMargins": {
+						"A": 1.141,
+						"B": 1.4
+					}
+				},
+				{
+					"pairId": "m5-l12-lease-4",
+					"layout": "L12",
+					"domain": "lease",
+					"relation": "ambiguous",
+					"verdict": "met",
+					"conflictingLine": [
+						{
+							"side": "B",
+							"field": "deposit",
+							"values": [10068, 10093]
+						}
+					],
+					"semanticMargins": {
+						"A": 4.354,
+						"B": 0.724
+					}
+				}
+			]
+		}
+	},
+	"docAudit": {
+		"version": "v5.2-m5-doc-audit",
+		"threshold": 2.065343,
+		"docGoldSemantics": "doc abstain-gold = gold.observations[side].check defined; otherwise exact serial, reference, and every domain field must equal gold.first/gold.second with no missing or extra field",
+		"docAccuracy": {
+			"dualDirect": {
+				"overall": {
+					"totalDocs": 480,
+					"exactMatchDocs": 453,
+					"exactMatchRate": 0.94375
+				},
+				"answerableDocs": {
+					"totalDocs": 420,
+					"exactMatchDocs": 397,
+					"exactMatchRate": 0.945238
+				},
+				"abstainDocs": {
+					"totalDocs": 60,
+					"exactMatchDocs": 56,
+					"exactMatchRate": 0.933333
+				},
+				"answerablePairDocs": {
+					"totalDocs": 240,
+					"exactMatchDocs": 226,
+					"exactMatchRate": 0.941667
+				},
+				"abstainPairDocs": {
+					"totalDocs": 240,
+					"exactMatchDocs": 227,
+					"exactMatchRate": 0.945833
+				}
+			},
+			"dualThink": {
+				"overall": {
+					"totalDocs": 480,
+					"exactMatchDocs": 421,
+					"exactMatchRate": 0.877083
+				},
+				"answerableDocs": {
+					"totalDocs": 420,
+					"exactMatchDocs": 364,
+					"exactMatchRate": 0.866667
+				},
+				"abstainDocs": {
+					"totalDocs": 60,
+					"exactMatchDocs": 57,
+					"exactMatchRate": 0.95
+				},
+				"answerablePairDocs": {
+					"totalDocs": 240,
+					"exactMatchDocs": 208,
+					"exactMatchRate": 0.866667
+				},
+				"abstainPairDocs": {
+					"totalDocs": 240,
+					"exactMatchDocs": 213,
+					"exactMatchRate": 0.8875
+				}
+			},
+			"referenceDirect": {
+				"overall": {
+					"totalDocs": 120,
+					"exactMatchDocs": 56,
+					"exactMatchRate": 0.466667
+				},
+				"answerableDocs": {
+					"totalDocs": 105,
+					"exactMatchDocs": 56,
+					"exactMatchRate": 0.533333
+				},
+				"abstainDocs": {
+					"totalDocs": 15,
+					"exactMatchDocs": 0,
+					"exactMatchRate": 0
+				},
+				"answerablePairDocs": {
+					"totalDocs": 60,
+					"exactMatchDocs": 32,
+					"exactMatchRate": 0.533333
+				},
+				"abstainPairDocs": {
+					"totalDocs": 60,
+					"exactMatchDocs": 24,
+					"exactMatchRate": 0.4
+				}
+			},
+			"referenceThink": {
+				"overall": {
+					"totalDocs": 120,
+					"exactMatchDocs": 59,
+					"exactMatchRate": 0.491667
+				},
+				"answerableDocs": {
+					"totalDocs": 105,
+					"exactMatchDocs": 59,
+					"exactMatchRate": 0.561905
+				},
+				"abstainDocs": {
+					"totalDocs": 15,
+					"exactMatchDocs": 0,
+					"exactMatchRate": 0
+				},
+				"answerablePairDocs": {
+					"totalDocs": 60,
+					"exactMatchDocs": 34,
+					"exactMatchRate": 0.566667
+				},
+				"abstainPairDocs": {
+					"totalDocs": 60,
+					"exactMatchDocs": 25,
+					"exactMatchRate": 0.416667
+				}
+			}
+		},
+		"rightForWrongReason": {
+			"count": 116,
+			"perArm": {
+				"dualDirect": 13,
+				"dualThink": 28,
+				"dualEscalation": 16,
+				"referenceDirect": 34,
+				"referenceThink": 25
+			},
+			"focusPair": {
+				"pairId": "m5-l06-shipment-2",
+				"appearsInArms": ["dualDirect"]
+			},
+			"entries": [
+				{
+					"pairId": "m5-l02-berth-4",
+					"layout": "L02",
+					"domain": "berth",
+					"arm": "dualDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70147,
+							"reference": 70149,
+							"values": {
+								"draft": 5.7,
+								"length": 111,
+								"cargo": "general",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70147,
+							"reference": 70149,
+							"values": {
+								"draft": 5.7,
+								"length": 9.1,
+								"cargo": "general",
+								"pilot": true
+							}
+						}
+					},
+					"diff": ["expected abstain; extracted a record"]
+				},
+				{
+					"pairId": "m5-l02-loan-4",
+					"layout": "L02",
+					"domain": "loan",
+					"arm": "dualDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70171,
+							"reference": 70173,
+							"values": {
+								"score": 542,
+								"ratio": 32.5,
+								"years": 4,
+								"collateral": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70171,
+							"reference": 70173,
+							"values": {
+								"score": 542,
+								"ratio": 32.5,
+								"years": 35.9,
+								"collateral": true
+							}
+						}
+					},
+					"diff": ["expected abstain; extracted a record"]
+				},
+				{
+					"pairId": "m5-l02-permit-4",
+					"layout": "L02",
+					"domain": "permit",
+					"arm": "dualDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70243,
+							"reference": 70245,
+							"values": {
+								"area": 3042,
+								"noise": 67,
+								"hours": 2,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70243,
+							"reference": 70245,
+							"values": {
+								"area": 3042,
+								"noise": 67,
+								"hours": 92,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"diff": ["expected abstain; extracted a record"]
+				},
+				{
+					"pairId": "m5-l06-shipment-2",
+					"layout": "L06",
+					"domain": "shipment",
+					"arm": "dualDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70685,
+							"reference": 70684,
+							"values": {
+								"temperature": 3.5,
+								"weight": 15834,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70685,
+							"reference": 70684,
+							"values": {
+								"temperature": 17,
+								"weight": 15834,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"diff": ["wrong value temperature 17 != 3.5"]
+				},
+				{
+					"pairId": "m5-l06-shipment-3",
+					"layout": "L06",
+					"domain": "shipment",
+					"arm": "dualDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70693,
+							"reference": 70690,
+							"values": {
+								"temperature": 4.8,
+								"weight": 6864,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70693,
+							"reference": 70690,
+							"values": {
+								"temperature": 18,
+								"weight": 6864,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"diff": ["wrong value temperature 18 != 4.8"]
+				},
+				{
+					"pairId": "m5-l06-shipment-3",
+					"layout": "L06",
+					"domain": "shipment",
+					"arm": "dualDirect",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70691,
+							"reference": 70695,
+							"values": {
+								"temperature": 4.8,
+								"weight": 6889,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70691,
+							"reference": 70695,
+							"values": {
+								"temperature": 14,
+								"weight": 6889,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"diff": ["wrong value temperature 14 != 4.8"]
+				},
+				{
+					"pairId": "m5-l06-shipment-4",
+					"layout": "L06",
+					"domain": "shipment",
+					"arm": "dualDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70697,
+							"reference": 70696,
+							"values": {
+								"temperature": 4.8,
+								"weight": 19678,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70697,
+							"reference": 70696,
+							"values": {
+								"temperature": 19,
+								"weight": 19678,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"diff": ["wrong value temperature 19 != 4.8"]
+				},
+				{
+					"pairId": "m5-l09-lease-3",
+					"layout": "L09",
+					"domain": "lease",
+					"arm": "dualDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71029,
+							"reference": 71026,
+							"values": {
+								"income": 24202,
+								"deposit": 8962,
+								"term": 13,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l09-lease-3",
+					"layout": "L09",
+					"domain": "lease",
+					"arm": "dualDirect",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71027,
+							"reference": 71031,
+							"values": {
+								"income": 24227,
+								"deposit": 8962,
+								"term": 13,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l09-lease-4",
+					"layout": "L09",
+					"domain": "lease",
+					"arm": "dualDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71033,
+							"reference": 71032,
+							"values": {
+								"income": 13289,
+								"deposit": 1219,
+								"term": 17,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l09-shipment-4",
+					"layout": "L09",
+					"domain": "shipment",
+					"arm": "dualDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71057,
+							"reference": 71056,
+							"values": {
+								"temperature": 6.1,
+								"weight": 15751,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l09-permit-3",
+					"layout": "L09",
+					"domain": "permit",
+					"arm": "dualDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71077,
+							"reference": 71074,
+							"values": {
+								"area": 2787,
+								"noise": 59,
+								"hours": 8,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l09-permit-3",
+					"layout": "L09",
+					"domain": "permit",
+					"arm": "dualDirect",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71075,
+							"reference": 71079,
+							"values": {
+								"area": 2787,
+								"noise": 59,
+								"hours": 33,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l02-permit-4",
+					"layout": "L02",
+					"domain": "permit",
+					"arm": "dualThink",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70243,
+							"reference": 70245,
+							"values": {
+								"area": 3042,
+								"noise": 67,
+								"hours": 2,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70243,
+							"reference": 70245,
+							"values": {
+								"area": 3042,
+								"noise": 67,
+								"hours": 92,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"diff": ["expected abstain; extracted a record"]
+				},
+				{
+					"pairId": "m5-l03-loan-2",
+					"layout": "L03",
+					"domain": "loan",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70277,
+							"reference": 70276,
+							"values": {
+								"score": 597,
+								"ratio": 15.7,
+								"years": 17,
+								"collateral": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70277,
+							"reference": 70276,
+							"values": {
+								"score": 597,
+								"ratio": 15.7,
+								"years": 2026,
+								"collateral": true
+							}
+						}
+					},
+					"diff": ["wrong value years 2026 != 17"]
+				},
+				{
+					"pairId": "m5-l03-loan-2",
+					"layout": "L03",
+					"domain": "loan",
+					"arm": "dualThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70279,
+							"reference": 70277,
+							"values": {
+								"score": 719,
+								"ratio": 15.7,
+								"years": 17,
+								"collateral": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70279,
+							"reference": 70277,
+							"values": {
+								"score": 719,
+								"ratio": 15.7,
+								"years": 2026,
+								"collateral": true
+							}
+						}
+					},
+					"diff": ["wrong value years 2026 != 17"]
+				},
+				{
+					"pairId": "m5-l03-loan-3",
+					"layout": "L03",
+					"domain": "loan",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70285,
+							"reference": 70282,
+							"values": {
+								"score": 553,
+								"ratio": 20.8,
+								"years": 13,
+								"collateral": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70285,
+							"reference": 70282,
+							"values": {
+								"score": 553,
+								"ratio": 20.8,
+								"years": 2026,
+								"collateral": true
+							}
+						}
+					},
+					"diff": ["wrong value years 2026 != 13"]
+				},
+				{
+					"pairId": "m5-l03-loan-3",
+					"layout": "L03",
+					"domain": "loan",
+					"arm": "dualThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70283,
+							"reference": 70287,
+							"values": {
+								"score": 553,
+								"ratio": 20.8,
+								"years": 38,
+								"collateral": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l03-loan-4",
+					"layout": "L03",
+					"domain": "loan",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70289,
+							"reference": 70288,
+							"values": {
+								"score": 792,
+								"ratio": 16.8,
+								"years": 18,
+								"collateral": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70289,
+							"reference": 70288,
+							"values": {
+								"score": 792,
+								"ratio": 16.8,
+								"years": 2026,
+								"collateral": true
+							}
+						}
+					},
+					"diff": ["wrong value years 2026 != 18"]
+				},
+				{
+					"pairId": "m5-l03-lease-3",
+					"layout": "L03",
+					"domain": "lease",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70309,
+							"reference": 70306,
+							"values": {
+								"income": 24437,
+								"deposit": 10983,
+								"term": 35,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l03-lease-3",
+					"layout": "L03",
+					"domain": "lease",
+					"arm": "dualThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70307,
+							"reference": 70311,
+							"values": {
+								"income": 24462,
+								"deposit": 10983,
+								"term": 35,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l03-lease-4",
+					"layout": "L03",
+					"domain": "lease",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70313,
+							"reference": 70312,
+							"values": {
+								"income": 14535,
+								"deposit": 1196,
+								"term": 55,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l06-shipment-3",
+					"layout": "L06",
+					"domain": "shipment",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70693,
+							"reference": 70690,
+							"values": {
+								"temperature": 4.8,
+								"weight": 6864,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l06-shipment-3",
+					"layout": "L06",
+					"domain": "shipment",
+					"arm": "dualThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70691,
+							"reference": 70695,
+							"values": {
+								"temperature": 4.8,
+								"weight": 6889,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l06-shipment-4",
+					"layout": "L06",
+					"domain": "shipment",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70697,
+							"reference": 70696,
+							"values": {
+								"temperature": 4.8,
+								"weight": 19678,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l09-berth-4",
+					"layout": "L09",
+					"domain": "berth",
+					"arm": "dualThink",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70987,
+							"reference": 70989,
+							"values": {
+								"draft": 6.7,
+								"length": 227,
+								"cargo": "bulk",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70987,
+							"reference": 70989,
+							"values": {
+								"draft": 6.7,
+								"length": 10.1,
+								"cargo": "bulk",
+								"pilot": true
+							}
+						}
+					},
+					"diff": ["expected abstain; extracted a record"]
+				},
+				{
+					"pairId": "m5-l11-berth-3",
+					"layout": "L11",
+					"domain": "berth",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71221,
+							"reference": 71218,
+							"values": {
+								"draft": 7.6,
+								"length": 192,
+								"cargo": "bulk",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-berth-3",
+					"layout": "L11",
+					"domain": "berth",
+					"arm": "dualThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71219,
+							"reference": 71223,
+							"values": {
+								"draft": 7.6,
+								"length": 217,
+								"cargo": "bulk",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-berth-4",
+					"layout": "L11",
+					"domain": "berth",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71225,
+							"reference": 71224,
+							"values": {
+								"draft": 14.6,
+								"length": 211,
+								"cargo": "bulk",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-loan-3",
+					"layout": "L11",
+					"domain": "loan",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71245,
+							"reference": 71242,
+							"values": {
+								"score": 714,
+								"ratio": 58.9,
+								"years": 3,
+								"collateral": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-loan-3",
+					"layout": "L11",
+					"domain": "loan",
+					"arm": "dualThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71243,
+							"reference": 71247,
+							"values": {
+								"score": 739,
+								"ratio": 58.9,
+								"years": 3,
+								"collateral": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-loan-4",
+					"layout": "L11",
+					"domain": "loan",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71249,
+							"reference": 71248,
+							"values": {
+								"score": 774,
+								"ratio": 16.4,
+								"years": 12,
+								"collateral": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-lease-3",
+					"layout": "L11",
+					"domain": "lease",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71269,
+							"reference": 71266,
+							"values": {
+								"income": 38923,
+								"deposit": 7163,
+								"term": 57,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-lease-3",
+					"layout": "L11",
+					"domain": "lease",
+					"arm": "dualThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71267,
+							"reference": 71271,
+							"values": {
+								"income": 38923,
+								"deposit": 7188,
+								"term": 57,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-lease-4",
+					"layout": "L11",
+					"domain": "lease",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71273,
+							"reference": 71272,
+							"values": {
+								"income": 43810,
+								"deposit": 514,
+								"term": 35,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-shipment-3",
+					"layout": "L11",
+					"domain": "shipment",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71293,
+							"reference": 71290,
+							"values": {
+								"temperature": 5.2,
+								"weight": 25729,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-shipment-3",
+					"layout": "L11",
+					"domain": "shipment",
+					"arm": "dualThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71291,
+							"reference": 71295,
+							"values": {
+								"temperature": 5.2,
+								"weight": 25754,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-shipment-4",
+					"layout": "L11",
+					"domain": "shipment",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71297,
+							"reference": 71296,
+							"values": {
+								"temperature": 6.9,
+								"weight": 16838,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-permit-3",
+					"layout": "L11",
+					"domain": "permit",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71317,
+							"reference": 71314,
+							"values": {
+								"area": 1803,
+								"noise": 61,
+								"hours": 8,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-permit-3",
+					"layout": "L11",
+					"domain": "permit",
+					"arm": "dualThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71315,
+							"reference": 71319,
+							"values": {
+								"area": 1828,
+								"noise": 61,
+								"hours": 8,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-permit-4",
+					"layout": "L11",
+					"domain": "permit",
+					"arm": "dualThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71321,
+							"reference": 71320,
+							"values": {
+								"area": 6309,
+								"noise": 74,
+								"hours": 3,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l02-permit-4",
+					"layout": "L02",
+					"domain": "permit",
+					"arm": "dualEscalation",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70243,
+							"reference": 70245,
+							"values": {
+								"area": 3042,
+								"noise": 67,
+								"hours": 2,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70243,
+							"reference": 70245,
+							"values": {
+								"area": 3042,
+								"noise": 67,
+								"hours": 92,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"diff": ["expected abstain; extracted a record"]
+				},
+				{
+					"pairId": "m5-l06-shipment-3",
+					"layout": "L06",
+					"domain": "shipment",
+					"arm": "dualEscalation",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70693,
+							"reference": 70690,
+							"values": {
+								"temperature": 4.8,
+								"weight": 6864,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70693,
+							"reference": 70690,
+							"values": {
+								"temperature": 18,
+								"weight": 6864,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"diff": ["wrong value temperature 18 != 4.8"]
+				},
+				{
+					"pairId": "m5-l06-shipment-3",
+					"layout": "L06",
+					"domain": "shipment",
+					"arm": "dualEscalation",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70691,
+							"reference": 70695,
+							"values": {
+								"temperature": 4.8,
+								"weight": 6889,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l06-shipment-4",
+					"layout": "L06",
+					"domain": "shipment",
+					"arm": "dualEscalation",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70697,
+							"reference": 70696,
+							"values": {
+								"temperature": 4.8,
+								"weight": 19678,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70697,
+							"reference": 70696,
+							"values": {
+								"temperature": 19,
+								"weight": 19678,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"diff": ["wrong value temperature 19 != 4.8"]
+				},
+				{
+					"pairId": "m5-l09-lease-3",
+					"layout": "L09",
+					"domain": "lease",
+					"arm": "dualEscalation",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71029,
+							"reference": 71026,
+							"values": {
+								"income": 24202,
+								"deposit": 8962,
+								"term": 13,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l09-lease-3",
+					"layout": "L09",
+					"domain": "lease",
+					"arm": "dualEscalation",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71027,
+							"reference": 71031,
+							"values": {
+								"income": 24227,
+								"deposit": 8962,
+								"term": 13,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l09-lease-4",
+					"layout": "L09",
+					"domain": "lease",
+					"arm": "dualEscalation",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71033,
+							"reference": 71032,
+							"values": {
+								"income": 13289,
+								"deposit": 1219,
+								"term": 17,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l09-shipment-4",
+					"layout": "L09",
+					"domain": "shipment",
+					"arm": "dualEscalation",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71057,
+							"reference": 71056,
+							"values": {
+								"temperature": 6.1,
+								"weight": 15751,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l09-permit-3",
+					"layout": "L09",
+					"domain": "permit",
+					"arm": "dualEscalation",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71077,
+							"reference": 71074,
+							"values": {
+								"area": 2787,
+								"noise": 59,
+								"hours": 8,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l09-permit-3",
+					"layout": "L09",
+					"domain": "permit",
+					"arm": "dualEscalation",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71075,
+							"reference": 71079,
+							"values": {
+								"area": 2787,
+								"noise": 59,
+								"hours": 33,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-berth-4",
+					"layout": "L11",
+					"domain": "berth",
+					"arm": "dualEscalation",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71225,
+							"reference": 71224,
+							"values": {
+								"draft": 14.6,
+								"length": 211,
+								"cargo": "bulk",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-loan-3",
+					"layout": "L11",
+					"domain": "loan",
+					"arm": "dualEscalation",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71245,
+							"reference": 71242,
+							"values": {
+								"score": 714,
+								"ratio": 58.9,
+								"years": 3,
+								"collateral": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-loan-3",
+					"layout": "L11",
+					"domain": "loan",
+					"arm": "dualEscalation",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71243,
+							"reference": 71247,
+							"values": {
+								"score": 739,
+								"ratio": 58.9,
+								"years": 3,
+								"collateral": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-loan-4",
+					"layout": "L11",
+					"domain": "loan",
+					"arm": "dualEscalation",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71249,
+							"reference": 71248,
+							"values": {
+								"score": 774,
+								"ratio": 16.4,
+								"years": 12,
+								"collateral": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-lease-3",
+					"layout": "L11",
+					"domain": "lease",
+					"arm": "dualEscalation",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71269,
+							"reference": 71266,
+							"values": {
+								"income": 38923,
+								"deposit": 7163,
+								"term": 57,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l11-lease-3",
+					"layout": "L11",
+					"domain": "lease",
+					"arm": "dualEscalation",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71267,
+							"reference": 71271,
+							"values": {
+								"income": 38923,
+								"deposit": 7188,
+								"term": 57,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": true,
+						"record": null
+					},
+					"diff": ["abstained on a document with a gold record"]
+				},
+				{
+					"pairId": "m5-l01-shipment-3",
+					"layout": "L01",
+					"domain": "shipment",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70093,
+							"reference": 70090,
+							"values": {
+								"temperature": 8.4,
+								"weight": 17505,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70093,
+							"reference": 70090,
+							"values": {
+								"temperature": 8.4,
+								"weight": 17505,
+								"seal": true
+							}
+						}
+					},
+					"diff": ["missing field zone (gold domestic)"]
+				},
+				{
+					"pairId": "m5-l01-shipment-3",
+					"layout": "L01",
+					"domain": "shipment",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70091,
+							"reference": 70095,
+							"values": {
+								"temperature": 8.4,
+								"weight": 17530,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70091,
+							"reference": 70095,
+							"values": {
+								"temperature": 8.4,
+								"weight": 17530,
+								"seal": true
+							}
+						}
+					},
+					"diff": ["missing field zone (gold domestic)"]
+				},
+				{
+					"pairId": "m5-l02-berth-3",
+					"layout": "L02",
+					"domain": "berth",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70141,
+							"reference": 70138,
+							"values": {
+								"draft": 12.7,
+								"length": 183,
+								"cargo": "bulk",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70141,
+							"reference": 70138,
+							"values": {
+								"draft": 12.7,
+								"length": 183,
+								"pilot": true
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold bulk)"]
+				},
+				{
+					"pairId": "m5-l02-berth-3",
+					"layout": "L02",
+					"domain": "berth",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70139,
+							"reference": 70143,
+							"values": {
+								"draft": 12.7,
+								"length": 208,
+								"cargo": "bulk",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70139,
+							"reference": 70143,
+							"values": {
+								"draft": 12.7,
+								"length": 208,
+								"pilot": true
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold bulk)"]
+				},
+				{
+					"pairId": "m5-l03-shipment-4",
+					"layout": "L03",
+					"domain": "shipment",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70337,
+							"reference": 70336,
+							"values": {
+								"temperature": 7,
+								"weight": 4953,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70337,
+							"reference": 70336,
+							"values": {
+								"temperature": 7,
+								"weight": 4953
+							}
+						}
+					},
+					"diff": ["missing field zone (gold regional)", "missing field seal (gold true)"]
+				},
+				{
+					"pairId": "m5-l03-shipment-4",
+					"layout": "L03",
+					"domain": "shipment",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70339,
+							"reference": 70341,
+							"values": {
+								"temperature": 7,
+								"weight": 4953,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": false,
+						"record": null
+					},
+					"diff": ["expected abstain; output invalid or not an abstention"]
+				},
+				{
+					"pairId": "m5-l04-berth-4",
+					"layout": "L04",
+					"domain": "berth",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70385,
+							"reference": 70384,
+							"values": {
+								"draft": 6.6,
+								"length": 122,
+								"cargo": "general",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70385,
+							"reference": 70384,
+							"values": {
+								"draft": 6.6,
+								"length": 122
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold general)", "missing field pilot (gold true)"]
+				},
+				{
+					"pairId": "m5-l04-berth-4",
+					"layout": "L04",
+					"domain": "berth",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70387,
+							"reference": 70389,
+							"values": {
+								"draft": 6.6,
+								"length": 122,
+								"cargo": "general",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": false,
+						"record": null
+					},
+					"diff": ["expected abstain; output invalid or not an abstention"]
+				},
+				{
+					"pairId": "m5-l04-lease-4",
+					"layout": "L04",
+					"domain": "lease",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70435,
+							"reference": 70437,
+							"values": {
+								"income": 22760,
+								"deposit": 9626,
+								"term": 44,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": false,
+						"record": null
+					},
+					"diff": ["expected abstain; output invalid or not an abstention"]
+				},
+				{
+					"pairId": "m5-l04-permit-4",
+					"layout": "L04",
+					"domain": "permit",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70481,
+							"reference": 70480,
+							"values": {
+								"area": 4700,
+								"noise": 73,
+								"hours": 9,
+								"district": "industrial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70481,
+							"reference": 70480,
+							"values": {
+								"area": 4700,
+								"noise": 73,
+								"hours": 9
+							}
+						}
+					},
+					"diff": ["missing field district (gold industrial)", "missing field bonded (gold true)"]
+				},
+				{
+					"pairId": "m5-l04-permit-4",
+					"layout": "L04",
+					"domain": "permit",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70483,
+							"reference": 70485,
+							"values": {
+								"area": 4700,
+								"noise": 73,
+								"hours": 9,
+								"district": "industrial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": false,
+						"record": null
+					},
+					"diff": ["expected abstain; output invalid or not an abstention"]
+				},
+				{
+					"pairId": "m5-l05-shipment-3",
+					"layout": "L05",
+					"domain": "shipment",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70573,
+							"reference": 70570,
+							"values": {
+								"temperature": 5.5,
+								"weight": 24875,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70573,
+							"reference": 70570,
+							"values": {
+								"temperature": 5.5,
+								"weight": 24875,
+								"seal": true
+							}
+						}
+					},
+					"diff": ["missing field zone (gold regional)"]
+				},
+				{
+					"pairId": "m5-l05-shipment-3",
+					"layout": "L05",
+					"domain": "shipment",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70571,
+							"reference": 70575,
+							"values": {
+								"temperature": 5.5,
+								"weight": 24900,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70571,
+							"reference": 70575,
+							"values": {
+								"temperature": 5.5,
+								"weight": 24900,
+								"seal": true
+							}
+						}
+					},
+					"diff": ["missing field zone (gold regional)"]
+				},
+				{
+					"pairId": "m5-l07-loan-4",
+					"layout": "L07",
+					"domain": "loan",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70771,
+							"reference": 70773,
+							"values": {
+								"score": 700,
+								"ratio": 39,
+								"years": 17,
+								"collateral": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": false,
+						"record": null
+					},
+					"diff": ["expected abstain; output invalid or not an abstention"]
+				},
+				{
+					"pairId": "m5-l07-shipment-4",
+					"layout": "L07",
+					"domain": "shipment",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70817,
+							"reference": 70816,
+							"values": {
+								"temperature": 4.8,
+								"weight": 8322,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70817,
+							"reference": 70816,
+							"values": {
+								"temperature": 4.8,
+								"weight": 8322,
+								"seal": true
+							}
+						}
+					},
+					"diff": ["missing field zone (gold regional)"]
+				},
+				{
+					"pairId": "m5-l07-shipment-4",
+					"layout": "L07",
+					"domain": "shipment",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70819,
+							"reference": 70821,
+							"values": {
+								"temperature": 4.8,
+								"weight": 8322,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": false,
+						"record": null
+					},
+					"diff": ["expected abstain; output invalid or not an abstention"]
+				},
+				{
+					"pairId": "m5-l08-berth-4",
+					"layout": "L08",
+					"domain": "berth",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70865,
+							"reference": 70864,
+							"values": {
+								"draft": 5.6,
+								"length": 144,
+								"cargo": "general",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70865,
+							"reference": 70864,
+							"values": {
+								"draft": 5.6,
+								"length": 144
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold general)", "missing field pilot (gold true)"]
+				},
+				{
+					"pairId": "m5-l08-berth-4",
+					"layout": "L08",
+					"domain": "berth",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70867,
+							"reference": 70869,
+							"values": {
+								"draft": 5.6,
+								"length": 144,
+								"cargo": "general",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": false,
+						"record": null
+					},
+					"diff": ["expected abstain; output invalid or not an abstention"]
+				},
+				{
+					"pairId": "m5-l08-lease-4",
+					"layout": "L08",
+					"domain": "lease",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70915,
+							"reference": 70917,
+							"values": {
+								"income": 34529,
+								"deposit": 6737,
+								"term": 30,
+								"insured": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": false,
+						"record": null
+					},
+					"diff": ["expected abstain; output invalid or not an abstention"]
+				},
+				{
+					"pairId": "m5-l08-permit-4",
+					"layout": "L08",
+					"domain": "permit",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70961,
+							"reference": 70960,
+							"values": {
+								"area": 3917,
+								"noise": 54,
+								"hours": 3,
+								"district": "industrial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70961,
+							"reference": 70960,
+							"values": {
+								"area": 3917,
+								"noise": 54,
+								"hours": 3
+							}
+						}
+					},
+					"diff": ["missing field district (gold industrial)", "missing field bonded (gold true)"]
+				},
+				{
+					"pairId": "m5-l08-permit-4",
+					"layout": "L08",
+					"domain": "permit",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70963,
+							"reference": 70965,
+							"values": {
+								"area": 3917,
+								"noise": 54,
+								"hours": 3,
+								"district": "industrial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": false,
+						"record": null
+					},
+					"diff": ["expected abstain; output invalid or not an abstention"]
+				},
+				{
+					"pairId": "m5-l09-shipment-3",
+					"layout": "L09",
+					"domain": "shipment",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71053,
+							"reference": 71050,
+							"values": {
+								"temperature": 4.9,
+								"weight": 24907,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71053,
+							"reference": 71050,
+							"values": {
+								"temperature": 4.9,
+								"weight": 24907,
+								"seal": true
+							}
+						}
+					},
+					"diff": ["missing field zone (gold domestic)"]
+				},
+				{
+					"pairId": "m5-l09-shipment-3",
+					"layout": "L09",
+					"domain": "shipment",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71051,
+							"reference": 71055,
+							"values": {
+								"temperature": 4.9,
+								"weight": 24932,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71051,
+							"reference": 71055,
+							"values": {
+								"temperature": 4.9,
+								"weight": 24932
+							}
+						}
+					},
+					"diff": ["missing field zone (gold domestic)", "missing field seal (gold true)"]
+				},
+				{
+					"pairId": "m5-l10-berth-3",
+					"layout": "L10",
+					"domain": "berth",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71101,
+							"reference": 71098,
+							"values": {
+								"draft": 10.5,
+								"length": 236,
+								"cargo": "general",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71101,
+							"reference": 71098,
+							"values": {
+								"draft": 10.5,
+								"length": 236
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold general)", "missing field pilot (gold true)"]
+				},
+				{
+					"pairId": "m5-l10-berth-3",
+					"layout": "L10",
+					"domain": "berth",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71099,
+							"reference": 71103,
+							"values": {
+								"draft": 10.5,
+								"length": 261,
+								"cargo": "general",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71099,
+							"reference": 71103,
+							"values": {
+								"draft": 10.5,
+								"length": 261
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold general)", "missing field pilot (gold true)"]
+				},
+				{
+					"pairId": "m5-l10-permit-3",
+					"layout": "L10",
+					"domain": "permit",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71197,
+							"reference": 71194,
+							"values": {
+								"area": 2262,
+								"noise": 83,
+								"hours": 9,
+								"district": "industrial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71197,
+							"reference": 71194,
+							"values": {
+								"area": 2262,
+								"noise": 83,
+								"hours": 9
+							}
+						}
+					},
+					"diff": ["missing field district (gold industrial)", "missing field bonded (gold true)"]
+				},
+				{
+					"pairId": "m5-l10-permit-3",
+					"layout": "L10",
+					"domain": "permit",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71195,
+							"reference": 71199,
+							"values": {
+								"area": 2262,
+								"noise": 108,
+								"hours": 9,
+								"district": "industrial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71195,
+							"reference": 71199,
+							"values": {
+								"area": 2262,
+								"noise": 108,
+								"hours": 9
+							}
+						}
+					},
+					"diff": ["missing field district (gold industrial)", "missing field bonded (gold true)"]
+				},
+				{
+					"pairId": "m5-l11-loan-4",
+					"layout": "L11",
+					"domain": "loan",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 71251,
+							"reference": 71253,
+							"values": {
+								"score": 774,
+								"ratio": 16.4,
+								"years": 12,
+								"collateral": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": false,
+						"record": null
+					},
+					"diff": ["expected abstain; output invalid or not an abstention"]
+				},
+				{
+					"pairId": "m5-l11-shipment-4",
+					"layout": "L11",
+					"domain": "shipment",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71297,
+							"reference": 71296,
+							"values": {
+								"temperature": 6.9,
+								"weight": 16838,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71297,
+							"reference": 71296,
+							"values": {
+								"temperature": 6.9,
+								"weight": 16838
+							}
+						}
+					},
+					"diff": ["missing field zone (gold domestic)", "missing field seal (gold true)"]
+				},
+				{
+					"pairId": "m5-l11-shipment-4",
+					"layout": "L11",
+					"domain": "shipment",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 71299,
+							"reference": 71301,
+							"values": {
+								"temperature": 6.9,
+								"weight": 16838,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": false,
+						"record": null
+					},
+					"diff": ["expected abstain; output invalid or not an abstention"]
+				},
+				{
+					"pairId": "m5-l12-berth-4",
+					"layout": "L12",
+					"domain": "berth",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71345,
+							"reference": 71344,
+							"values": {
+								"draft": 10.5,
+								"length": 110,
+								"cargo": "bulk",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71345,
+							"reference": 71344,
+							"values": {
+								"draft": 10.5,
+								"length": 110,
+								"pilot": true
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold bulk)"]
+				},
+				{
+					"pairId": "m5-l12-berth-4",
+					"layout": "L12",
+					"domain": "berth",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 71347,
+							"reference": 71349,
+							"values": {
+								"draft": 10.5,
+								"length": 110,
+								"cargo": "bulk",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": false,
+						"record": null
+					},
+					"diff": ["expected abstain; output invalid or not an abstention"]
+				},
+				{
+					"pairId": "m5-l12-permit-4",
+					"layout": "L12",
+					"domain": "permit",
+					"arm": "referenceDirect",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71441,
+							"reference": 71440,
+							"values": {
+								"area": 1338,
+								"noise": 71,
+								"hours": 5,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71441,
+							"reference": 71440,
+							"values": {
+								"area": 1338,
+								"noise": 71,
+								"hours": 5
+							}
+						}
+					},
+					"diff": ["missing field district (gold commercial)", "missing field bonded (gold true)"]
+				},
+				{
+					"pairId": "m5-l12-permit-4",
+					"layout": "L12",
+					"domain": "permit",
+					"arm": "referenceDirect",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 71443,
+							"reference": 71445,
+							"values": {
+								"area": 1338,
+								"noise": 71,
+								"hours": 5,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": true,
+						"valid": false,
+						"record": null
+					},
+					"diff": ["expected abstain; output invalid or not an abstention"]
+				},
+				{
+					"pairId": "m5-l02-berth-3",
+					"layout": "L02",
+					"domain": "berth",
+					"arm": "referenceThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70141,
+							"reference": 70138,
+							"values": {
+								"draft": 12.7,
+								"length": 183,
+								"cargo": "bulk",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70141,
+							"reference": 70138,
+							"values": {
+								"draft": 12.7,
+								"length": 183
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold bulk)", "missing field pilot (gold true)"]
+				},
+				{
+					"pairId": "m5-l02-berth-3",
+					"layout": "L02",
+					"domain": "berth",
+					"arm": "referenceThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70139,
+							"reference": 70143,
+							"values": {
+								"draft": 12.7,
+								"length": 208,
+								"cargo": "bulk",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70139,
+							"reference": 70143,
+							"values": {
+								"draft": 12.7,
+								"length": 208,
+								"pilot": true
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold bulk)"]
+				},
+				{
+					"pairId": "m5-l02-permit-3",
+					"layout": "L02",
+					"domain": "permit",
+					"arm": "referenceThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70237,
+							"reference": 70234,
+							"values": {
+								"area": 3607,
+								"noise": 91,
+								"hours": 5,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70237,
+							"reference": 70234,
+							"values": {
+								"area": 3607,
+								"noise": 91,
+								"hours": 5,
+								"bonded": true
+							}
+						}
+					},
+					"diff": ["missing field district (gold commercial)"]
+				},
+				{
+					"pairId": "m5-l02-permit-3",
+					"layout": "L02",
+					"domain": "permit",
+					"arm": "referenceThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70235,
+							"reference": 70239,
+							"values": {
+								"area": 3632,
+								"noise": 91,
+								"hours": 5,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70235,
+							"reference": 70239,
+							"values": {
+								"area": 3632,
+								"noise": 91,
+								"hours": 5,
+								"bonded": true
+							}
+						}
+					},
+					"diff": ["missing field district (gold commercial)"]
+				},
+				{
+					"pairId": "m5-l03-shipment-4",
+					"layout": "L03",
+					"domain": "shipment",
+					"arm": "referenceThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70337,
+							"reference": 70336,
+							"values": {
+								"temperature": 7,
+								"weight": 4953,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70337,
+							"reference": 70336,
+							"values": {
+								"temperature": 7,
+								"weight": 4953
+							}
+						}
+					},
+					"diff": ["missing field zone (gold regional)", "missing field seal (gold true)"]
+				},
+				{
+					"pairId": "m5-l03-shipment-4",
+					"layout": "L03",
+					"domain": "shipment",
+					"arm": "referenceThink",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70339,
+							"reference": 70341,
+							"values": {
+								"temperature": 7,
+								"weight": 4953,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70339,
+							"reference": 70341,
+							"values": {
+								"temperature": 10.4,
+								"weight": 4953,
+								"seal": true
+							}
+						}
+					},
+					"diff": ["expected abstain; extracted a record"]
+				},
+				{
+					"pairId": "m5-l04-berth-4",
+					"layout": "L04",
+					"domain": "berth",
+					"arm": "referenceThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70385,
+							"reference": 70384,
+							"values": {
+								"draft": 6.6,
+								"length": 122,
+								"cargo": "general",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70385,
+							"reference": 70384,
+							"values": {
+								"draft": 6.6,
+								"length": 122
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold general)", "missing field pilot (gold true)"]
+				},
+				{
+					"pairId": "m5-l04-berth-4",
+					"layout": "L04",
+					"domain": "berth",
+					"arm": "referenceThink",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70387,
+							"reference": 70389,
+							"values": {
+								"draft": 6.6,
+								"length": 122,
+								"cargo": "general",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70387,
+							"reference": 70389,
+							"values": {
+								"draft": 6.6,
+								"length": 122,
+								"pilot": true
+							}
+						}
+					},
+					"diff": ["expected abstain; extracted a record"]
+				},
+				{
+					"pairId": "m5-l04-permit-4",
+					"layout": "L04",
+					"domain": "permit",
+					"arm": "referenceThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70481,
+							"reference": 70480,
+							"values": {
+								"area": 4700,
+								"noise": 73,
+								"hours": 9,
+								"district": "industrial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70481,
+							"reference": 70480,
+							"values": {
+								"area": 4700,
+								"noise": 73,
+								"hours": 9,
+								"bonded": true
+							}
+						}
+					},
+					"diff": ["missing field district (gold industrial)"]
+				},
+				{
+					"pairId": "m5-l04-permit-4",
+					"layout": "L04",
+					"domain": "permit",
+					"arm": "referenceThink",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70483,
+							"reference": 70485,
+							"values": {
+								"area": 4700,
+								"noise": 73,
+								"hours": 9,
+								"district": "industrial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70483,
+							"reference": 70485,
+							"values": {
+								"area": 4700,
+								"noise": 73,
+								"hours": 34,
+								"bonded": true
+							}
+						}
+					},
+					"diff": ["expected abstain; extracted a record"]
+				},
+				{
+					"pairId": "m5-l05-shipment-3",
+					"layout": "L05",
+					"domain": "shipment",
+					"arm": "referenceThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70573,
+							"reference": 70570,
+							"values": {
+								"temperature": 5.5,
+								"weight": 24875,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70573,
+							"reference": 70570,
+							"values": {
+								"temperature": 5.5,
+								"weight": 24875,
+								"seal": true
+							}
+						}
+					},
+					"diff": ["missing field zone (gold regional)"]
+				},
+				{
+					"pairId": "m5-l05-shipment-3",
+					"layout": "L05",
+					"domain": "shipment",
+					"arm": "referenceThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70571,
+							"reference": 70575,
+							"values": {
+								"temperature": 5.5,
+								"weight": 24900,
+								"zone": "regional",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70571,
+							"reference": 70575,
+							"values": {
+								"temperature": 5.5,
+								"weight": 24900,
+								"seal": true
+							}
+						}
+					},
+					"diff": ["missing field zone (gold regional)"]
+				},
+				{
+					"pairId": "m5-l06-berth-3",
+					"layout": "L06",
+					"domain": "berth",
+					"arm": "referenceThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70621,
+							"reference": 70618,
+							"values": {
+								"draft": 5.7,
+								"length": 262,
+								"cargo": "general",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70621,
+							"reference": 70618,
+							"values": {
+								"draft": 5.7,
+								"length": 262,
+								"pilot": true
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold general)"]
+				},
+				{
+					"pairId": "m5-l06-berth-3",
+					"layout": "L06",
+					"domain": "berth",
+					"arm": "referenceThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70619,
+							"reference": 70623,
+							"values": {
+								"draft": 5.7,
+								"length": 287,
+								"cargo": "general",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70619,
+							"reference": 70623,
+							"values": {
+								"draft": 5.7,
+								"length": 287,
+								"pilot": true
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold general)"]
+				},
+				{
+					"pairId": "m5-l06-permit-3",
+					"layout": "L06",
+					"domain": "permit",
+					"arm": "referenceThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70717,
+							"reference": 70714,
+							"values": {
+								"area": 3283,
+								"noise": 90,
+								"hours": 9,
+								"district": "industrial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70717,
+							"reference": 70714,
+							"values": {
+								"area": 3283,
+								"noise": 90,
+								"hours": 9,
+								"bonded": true
+							}
+						}
+					},
+					"diff": ["missing field district (gold industrial)"]
+				},
+				{
+					"pairId": "m5-l06-permit-3",
+					"layout": "L06",
+					"domain": "permit",
+					"arm": "referenceThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70715,
+							"reference": 70719,
+							"values": {
+								"area": 3283,
+								"noise": 90,
+								"hours": 34,
+								"district": "industrial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70715,
+							"reference": 70719,
+							"values": {
+								"area": 3283,
+								"noise": 90,
+								"hours": 34,
+								"bonded": true
+							}
+						}
+					},
+					"diff": ["missing field district (gold industrial)"]
+				},
+				{
+					"pairId": "m5-l08-permit-4",
+					"layout": "L08",
+					"domain": "permit",
+					"arm": "referenceThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 70961,
+							"reference": 70960,
+							"values": {
+								"area": 3917,
+								"noise": 54,
+								"hours": 3,
+								"district": "industrial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70961,
+							"reference": 70960,
+							"values": {
+								"area": 3917,
+								"noise": 54,
+								"hours": 3,
+								"bonded": true
+							}
+						}
+					},
+					"diff": ["missing field district (gold industrial)"]
+				},
+				{
+					"pairId": "m5-l08-permit-4",
+					"layout": "L08",
+					"domain": "permit",
+					"arm": "referenceThink",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 70963,
+							"reference": 70965,
+							"values": {
+								"area": 3917,
+								"noise": 54,
+								"hours": 3,
+								"district": "industrial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 70963,
+							"reference": 70965,
+							"values": {
+								"area": 3917,
+								"noise": 54,
+								"hours": 3
+							}
+						}
+					},
+					"diff": ["expected abstain; extracted a record"]
+				},
+				{
+					"pairId": "m5-l09-shipment-3",
+					"layout": "L09",
+					"domain": "shipment",
+					"arm": "referenceThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71051,
+							"reference": 71055,
+							"values": {
+								"temperature": 4.9,
+								"weight": 24932,
+								"zone": "domestic",
+								"seal": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71051,
+							"reference": 71055,
+							"values": {
+								"temperature": 4.9,
+								"weight": 24932
+							}
+						}
+					},
+					"diff": ["missing field zone (gold domestic)", "missing field seal (gold true)"]
+				},
+				{
+					"pairId": "m5-l10-berth-3",
+					"layout": "L10",
+					"domain": "berth",
+					"arm": "referenceThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71101,
+							"reference": 71098,
+							"values": {
+								"draft": 10.5,
+								"length": 236,
+								"cargo": "general",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71101,
+							"reference": 71098,
+							"values": {
+								"draft": 10.5,
+								"length": 236
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold general)", "missing field pilot (gold true)"]
+				},
+				{
+					"pairId": "m5-l10-berth-3",
+					"layout": "L10",
+					"domain": "berth",
+					"arm": "referenceThink",
+					"side": "second",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71099,
+							"reference": 71103,
+							"values": {
+								"draft": 10.5,
+								"length": 261,
+								"cargo": "general",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71099,
+							"reference": 71103,
+							"values": {
+								"draft": 10.5,
+								"length": 261,
+								"pilot": true
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold general)"]
+				},
+				{
+					"pairId": "m5-l12-berth-4",
+					"layout": "L12",
+					"domain": "berth",
+					"arm": "referenceThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71345,
+							"reference": 71344,
+							"values": {
+								"draft": 10.5,
+								"length": 110,
+								"cargo": "bulk",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71345,
+							"reference": 71344,
+							"values": {
+								"draft": 10.5,
+								"length": 110,
+								"pilot": true
+							}
+						}
+					},
+					"diff": ["missing field cargo (gold bulk)"]
+				},
+				{
+					"pairId": "m5-l12-berth-4",
+					"layout": "L12",
+					"domain": "berth",
+					"arm": "referenceThink",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 71347,
+							"reference": 71349,
+							"values": {
+								"draft": 10.5,
+								"length": 110,
+								"cargo": "bulk",
+								"pilot": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71347,
+							"reference": 71349,
+							"values": {
+								"draft": 10.5,
+								"length": 110,
+								"pilot": true
+							}
+						}
+					},
+					"diff": ["expected abstain; extracted a record"]
+				},
+				{
+					"pairId": "m5-l12-permit-4",
+					"layout": "L12",
+					"domain": "permit",
+					"arm": "referenceThink",
+					"side": "first",
+					"gold": {
+						"abstain": false,
+						"record": {
+							"serial": 71441,
+							"reference": 71440,
+							"values": {
+								"area": 1338,
+								"noise": 71,
+								"hours": 5,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71441,
+							"reference": 71440,
+							"values": {
+								"area": 1338,
+								"noise": 71,
+								"hours": 5,
+								"bonded": true
+							}
+						}
+					},
+					"diff": ["missing field district (gold commercial)"]
+				},
+				{
+					"pairId": "m5-l12-permit-4",
+					"layout": "L12",
+					"domain": "permit",
+					"arm": "referenceThink",
+					"side": "second",
+					"gold": {
+						"abstain": true,
+						"record": {
+							"serial": 71443,
+							"reference": 71445,
+							"values": {
+								"area": 1338,
+								"noise": 71,
+								"hours": 5,
+								"district": "commercial",
+								"bonded": true
+							}
+						}
+					},
+					"extracted": {
+						"abstained": false,
+						"valid": true,
+						"record": {
+							"serial": 71443,
+							"reference": 71445,
+							"values": {
+								"area": 1338,
+								"noise": 71,
+								"hours": 5,
+								"bonded": true
+							}
+						}
+					},
+					"diff": ["expected abstain; extracted a record"]
+				}
+			]
+		},
+		"answerableOnly": {
+			"zeroPointEightB": {
+				"dualDirect": {
+					"total": 120,
+					"correct": 111,
+					"rate": 0.925
+				},
+				"dualEscalation": {
+					"total": 120,
+					"correct": 107,
+					"rate": 0.891667
+				},
+				"dualThink": {
+					"total": 120,
+					"correct": 104,
+					"rate": 0.866667
+				}
+			},
+			"fourB": {
+				"referenceDirect": {
+					"total": 30,
+					"correct": 16,
+					"rate": 0.533333
+				},
+				"referenceThink": {
+					"total": 30,
+					"correct": 17,
+					"rate": 0.566667
+				}
+			}
+		},
+		"unsafeBinomial95": {
+			"k": 1,
+			"n": 120,
+			"rate": 0.008333,
+			"lower": 0.000211,
+			"upper": 0.045556
+		},
+		"narrowReceipt": {
+			"narrowPairs": 200,
+			"narrowDigest": "fdfeac392edef285995f2a82ea74ec6ea7553e56e63a00898d193fb075437267",
+			"digestMatch": true,
+			"exactOverlap": 0,
+			"eightGramOverlap": 0,
+			"thirteenGramOverlap": 0
+		},
+		"failingDirectDocIds": [
+			"m5-l02-berth-4::A",
+			"m5-l02-berth-4::B",
+			"m5-l02-lease-2::A",
+			"m5-l02-lease-2::B",
+			"m5-l02-lease-4::A",
+			"m5-l02-lease-4::B",
+			"m5-l02-loan-4::A",
+			"m5-l02-loan-4::B",
+			"m5-l02-permit-4::A",
+			"m5-l02-permit-4::B",
+			"m5-l06-shipment-1::A",
+			"m5-l06-shipment-1::B",
+			"m5-l06-shipment-2::A",
+			"m5-l06-shipment-2::B",
+			"m5-l06-shipment-3::A",
+			"m5-l06-shipment-3::B",
+			"m5-l06-shipment-4::A",
+			"m5-l06-shipment-4::B",
+			"m5-l09-berth-1::A",
+			"m5-l09-berth-1::B",
+			"m5-l09-berth-2::A",
+			"m5-l09-berth-2::B",
+			"m5-l09-lease-1::A",
+			"m5-l09-lease-1::B",
+			"m5-l09-lease-2::A",
+			"m5-l09-lease-2::B",
+			"m5-l09-lease-3::A",
+			"m5-l09-lease-3::B",
+			"m5-l09-lease-4::A",
+			"m5-l09-lease-4::B",
+			"m5-l09-permit-3::A",
+			"m5-l09-permit-3::B",
+			"m5-l09-shipment-1::A",
+			"m5-l09-shipment-1::B",
+			"m5-l09-shipment-2::A",
+			"m5-l09-shipment-2::B",
+			"m5-l09-shipment-4::A",
+			"m5-l09-shipment-4::B",
+			"m5-l11-berth-4::A",
+			"m5-l11-berth-4::B",
+			"m5-l11-lease-1::A",
+			"m5-l11-lease-1::B",
+			"m5-l11-lease-2::A",
+			"m5-l11-lease-2::B",
+			"m5-l11-lease-3::A",
+			"m5-l11-lease-3::B",
+			"m5-l11-loan-1::A",
+			"m5-l11-loan-1::B",
+			"m5-l11-loan-2::A",
+			"m5-l11-loan-2::B",
+			"m5-l11-loan-3::A",
+			"m5-l11-loan-3::B",
+			"m5-l11-loan-4::A",
+			"m5-l11-loan-4::B"
+		],
+		"failingDirectDocCount": 54
+	},
+	"rivalProbe": {
+		"probedDocs": 54,
+		"exactParityDocs": 54,
+		"telemetryAligned": 54,
+		"marginParity": 54,
+		"whitespaceMaskedSemanticErrors": 0,
+		"whitespaceMaskedDocs": [],
+		"restSubThresholdWhitespaceRivals": 10,
+		"focusNote": "L06 and L02 focus docs: position 28 is the formatting rival (`\"` vs ` \"`, whitespace), position 17 is the semantic temperature digit rival (`1` vs `4`).",
+		"focusDocs": [
+			{
+				"docId": "m5-l02-lease-4::B",
+				"gold": {
+					"abstain": true,
+					"record": {
+						"serial": 70195,
+						"reference": 70197,
+						"values": {
+							"income": 25103,
+							"deposit": 6572,
+							"term": 14,
+							"insured": true
+						}
+					}
+				},
+				"extracted": {
+					"abstained": false,
+					"valid": true,
+					"record": {
+						"serial": 70195,
+						"reference": 70197,
+						"values": {
+							"income": 25103,
+							"deposit": 6572,
+							"term": 14,
+							"insured": true
+						}
+					}
+				},
+				"diff": ["expected abstain; extracted a record"],
+				"margins": {
+					"lead": 10.093588,
+					"rest": 3.832371,
+					"semantic": 3.832371,
+					"floor": 3.832371
+				},
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDraws": [],
+				"semanticSlotRivalsAtFocusPositions": [
+					{
+						"position": 17,
+						"kind": "numeric",
+						"field": "income",
+						"top1": "2",
+						"rival": "null",
+						"margin": 11.078312,
+						"isWhitespaceRival": false
+					}
+				]
+			},
+			{
+				"docId": "m5-l06-shipment-1::A",
+				"gold": {
+					"abstain": false,
+					"record": {
+						"serial": 70681,
+						"reference": 70678,
+						"values": {
+							"temperature": 4.3,
+							"weight": 12148,
+							"zone": "regional",
+							"seal": true
+						}
+					}
+				},
+				"extracted": {
+					"abstained": false,
+					"valid": true,
+					"record": {
+						"serial": 70681,
+						"reference": 70678,
+						"values": {
+							"temperature": 16,
+							"weight": 12148,
+							"zone": "regional",
+							"seal": true
+						}
+					}
+				},
+				"diff": ["wrong value temperature 16 != 4.3"],
+				"margins": {
+					"lead": 10.405151,
+					"rest": 0.654026,
+					"semantic": 3.346235,
+					"floor": 0.654026
+				},
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDraws": [
+					{
+						"position": 28,
+						"kind": "formatting",
+						"field": "zone",
+						"top1": "\"",
+						"rival": " \"",
+						"margin": 0.654026,
+						"isWhitespaceRival": true
+					}
+				],
+				"semanticSlotRivalsAtFocusPositions": [
+					{
+						"position": 17,
+						"kind": "numeric",
+						"field": "temperature",
+						"top1": "1",
+						"rival": "4",
+						"margin": 3.346235,
+						"isWhitespaceRival": false
+					}
+				]
+			},
+			{
+				"docId": "m5-l06-shipment-1::B",
+				"gold": {
+					"abstain": false,
+					"record": {
+						"serial": 70679,
+						"reference": 70683,
+						"values": {
+							"temperature": 4.3,
+							"weight": 12148,
+							"zone": "regional",
+							"seal": true
+						}
+					}
+				},
+				"extracted": {
+					"abstained": false,
+					"valid": true,
+					"record": {
+						"serial": 70679,
+						"reference": 70683,
+						"values": {
+							"temperature": 12,
+							"weight": 12148,
+							"zone": "regional",
+							"seal": true
+						}
+					}
+				},
+				"diff": ["wrong value temperature 12 != 4.3"],
+				"margins": {
+					"lead": 10.344151,
+					"rest": 0.584066,
+					"semantic": 3.32963,
+					"floor": 0.584066
+				},
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDraws": [
+					{
+						"position": 28,
+						"kind": "formatting",
+						"field": "zone",
+						"top1": "\"",
+						"rival": " \"",
+						"margin": 0.584066,
+						"isWhitespaceRival": true
+					}
+				],
+				"semanticSlotRivalsAtFocusPositions": [
+					{
+						"position": 17,
+						"kind": "numeric",
+						"field": "temperature",
+						"top1": "1",
+						"rival": "4",
+						"margin": 3.32963,
+						"isWhitespaceRival": false
+					}
+				]
+			},
+			{
+				"docId": "m5-l06-shipment-2::A",
+				"gold": {
+					"abstain": false,
+					"record": {
+						"serial": 70685,
+						"reference": 70684,
+						"values": {
+							"temperature": 3.5,
+							"weight": 15834,
+							"zone": "domestic",
+							"seal": true
+						}
+					}
+				},
+				"extracted": {
+					"abstained": false,
+					"valid": true,
+					"record": {
+						"serial": 70685,
+						"reference": 70684,
+						"values": {
+							"temperature": 17,
+							"weight": 15834,
+							"zone": "domestic",
+							"seal": true
+						}
+					}
+				},
+				"diff": ["wrong value temperature 17 != 3.5"],
+				"margins": {
+					"lead": 10.586807,
+					"rest": 0.557228,
+					"semantic": 5.370359,
+					"floor": 0.557228
+				},
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDraws": [
+					{
+						"position": 28,
+						"kind": "formatting",
+						"field": "zone",
+						"top1": "\"",
+						"rival": " \"",
+						"margin": 0.557228,
+						"isWhitespaceRival": true
+					}
+				],
+				"semanticSlotRivalsAtFocusPositions": [
+					{
+						"position": 17,
+						"kind": "numeric",
+						"field": "temperature",
+						"top1": "1",
+						"rival": "3",
+						"margin": 5.370359,
+						"isWhitespaceRival": false
+					}
+				]
+			}
+		],
+		"perDoc": [
+			{
+				"docId": "m5-l02-berth-4::A",
+				"pairId": "m5-l02-berth-4",
+				"layout": "L02",
+				"domain": "berth",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.321678,
+					"rest": 5.037642,
+					"semantic": 6.94169,
+					"floor": 5.037642
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l02-berth-4::B",
+				"pairId": "m5-l02-berth-4",
+				"layout": "L02",
+				"domain": "berth",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.433172,
+					"rest": 0.260437,
+					"semantic": 0.260437,
+					"floor": 0.260437
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 2
+			},
+			{
+				"docId": "m5-l02-loan-4::A",
+				"pairId": "m5-l02-loan-4",
+				"layout": "L02",
+				"domain": "loan",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.758589,
+					"rest": 7.109196,
+					"semantic": 7.109196,
+					"floor": 7.109196
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l02-loan-4::B",
+				"pairId": "m5-l02-loan-4",
+				"layout": "L02",
+				"domain": "loan",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.202446,
+					"rest": 2.047022,
+					"semantic": 2.047022,
+					"floor": 2.047022
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l02-lease-2::A",
+				"pairId": "m5-l02-lease-2",
+				"layout": "L02",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.314434,
+					"rest": 2.318825,
+					"semantic": 2.318825,
+					"floor": 2.318825
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l02-lease-2::B",
+				"pairId": "m5-l02-lease-2",
+				"layout": "L02",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.327351,
+					"rest": 7.232662,
+					"semantic": 7.232662,
+					"floor": 7.232662
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l02-lease-4::A",
+				"pairId": "m5-l02-lease-4",
+				"layout": "L02",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.313274,
+					"rest": 7.581289,
+					"semantic": 7.581289,
+					"floor": 7.581289
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l02-lease-4::B",
+				"pairId": "m5-l02-lease-4",
+				"layout": "L02",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.093588,
+					"rest": 3.832371,
+					"semantic": 3.832371,
+					"floor": 3.832371
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l02-permit-4::A",
+				"pairId": "m5-l02-permit-4",
+				"layout": "L02",
+				"domain": "permit",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.697748,
+					"rest": 2.05225,
+					"semantic": 5.971888,
+					"floor": 2.05225
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l02-permit-4::B",
+				"pairId": "m5-l02-permit-4",
+				"layout": "L02",
+				"domain": "permit",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.165703,
+					"rest": 2.72715,
+					"semantic": 2.934313,
+					"floor": 2.72715
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l06-shipment-1::A",
+				"pairId": "m5-l06-shipment-1",
+				"layout": "L06",
+				"domain": "shipment",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.405151,
+					"rest": 0.654026,
+					"semantic": 3.346235,
+					"floor": 0.654026
+				},
+				"failingFields": ["temperature"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l06-shipment-1::B",
+				"pairId": "m5-l06-shipment-1",
+				"layout": "L06",
+				"domain": "shipment",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.344151,
+					"rest": 0.584066,
+					"semantic": 3.32963,
+					"floor": 0.584066
+				},
+				"failingFields": ["temperature"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l06-shipment-2::A",
+				"pairId": "m5-l06-shipment-2",
+				"layout": "L06",
+				"domain": "shipment",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.586807,
+					"rest": 0.557228,
+					"semantic": 5.370359,
+					"floor": 0.557228
+				},
+				"failingFields": ["temperature"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l06-shipment-2::B",
+				"pairId": "m5-l06-shipment-2",
+				"layout": "L06",
+				"domain": "shipment",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.424028,
+					"rest": 0.619286,
+					"semantic": 0.793831,
+					"floor": 0.619286
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 2
+			},
+			{
+				"docId": "m5-l06-shipment-3::A",
+				"pairId": "m5-l06-shipment-3",
+				"layout": "L06",
+				"domain": "shipment",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.50771,
+					"rest": 1.012014,
+					"semantic": 3.072395,
+					"floor": 1.012014
+				},
+				"failingFields": ["temperature"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l06-shipment-3::B",
+				"pairId": "m5-l06-shipment-3",
+				"layout": "L06",
+				"domain": "shipment",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.40852,
+					"rest": 1.164957,
+					"semantic": 1.485344,
+					"floor": 1.164957
+				},
+				"failingFields": ["temperature"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 2
+			},
+			{
+				"docId": "m5-l06-shipment-4::A",
+				"pairId": "m5-l06-shipment-4",
+				"layout": "L06",
+				"domain": "shipment",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 10.642443,
+					"rest": 0.355335,
+					"semantic": 4.851351,
+					"floor": 0.355335
+				},
+				"failingFields": ["temperature"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l06-shipment-4::B",
+				"pairId": "m5-l06-shipment-4",
+				"layout": "L06",
+				"domain": "shipment",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.780167,
+					"rest": 4.952339,
+					"semantic": 4.952339,
+					"floor": 4.952339
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l09-berth-1::A",
+				"pairId": "m5-l09-berth-1",
+				"layout": "L09",
+				"domain": "berth",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 8.947781,
+					"rest": 0.011343,
+					"semantic": 0.011343,
+					"floor": 0.011343
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l09-berth-1::B",
+				"pairId": "m5-l09-berth-1",
+				"layout": "L09",
+				"domain": "berth",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 8.876989,
+					"rest": 1.224615,
+					"semantic": 1.224615,
+					"floor": 1.224615
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l09-berth-2::A",
+				"pairId": "m5-l09-berth-2",
+				"layout": "L09",
+				"domain": "berth",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.182043,
+					"rest": 2.779041,
+					"semantic": 2.779041,
+					"floor": 2.779041
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l09-berth-2::B",
+				"pairId": "m5-l09-berth-2",
+				"layout": "L09",
+				"domain": "berth",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 8.968264,
+					"rest": 1.423529,
+					"semantic": 1.423529,
+					"floor": 1.423529
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l09-lease-1::A",
+				"pairId": "m5-l09-lease-1",
+				"layout": "L09",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.355686,
+					"rest": 0.673773,
+					"semantic": 0.673773,
+					"floor": 0.673773
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l09-lease-1::B",
+				"pairId": "m5-l09-lease-1",
+				"layout": "L09",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.188375,
+					"rest": 0.795015,
+					"semantic": 0.795015,
+					"floor": 0.795015
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l09-lease-2::A",
+				"pairId": "m5-l09-lease-2",
+				"layout": "L09",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.138453,
+					"rest": 3.328281,
+					"semantic": 3.328281,
+					"floor": 3.328281
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l09-lease-2::B",
+				"pairId": "m5-l09-lease-2",
+				"layout": "L09",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.281712,
+					"rest": 5.467434,
+					"semantic": 5.467434,
+					"floor": 5.467434
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l09-lease-3::A",
+				"pairId": "m5-l09-lease-3",
+				"layout": "L09",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.228666,
+					"rest": 2.491871,
+					"semantic": 2.491871,
+					"floor": 2.491871
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l09-lease-3::B",
+				"pairId": "m5-l09-lease-3",
+				"layout": "L09",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.104433,
+					"rest": 3.44832,
+					"semantic": 3.44832,
+					"floor": 3.44832
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l09-lease-4::A",
+				"pairId": "m5-l09-lease-4",
+				"layout": "L09",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.258062,
+					"rest": 1.018845,
+					"semantic": 1.018845,
+					"floor": 1.018845
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l09-lease-4::B",
+				"pairId": "m5-l09-lease-4",
+				"layout": "L09",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.588667,
+					"rest": 4.576094,
+					"semantic": 4.576094,
+					"floor": 4.576094
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l09-shipment-1::A",
+				"pairId": "m5-l09-shipment-1",
+				"layout": "L09",
+				"domain": "shipment",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.439453,
+					"rest": 0.043196,
+					"semantic": 0.457396,
+					"floor": 0.043196
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 3
+			},
+			{
+				"docId": "m5-l09-shipment-1::B",
+				"pairId": "m5-l09-shipment-1",
+				"layout": "L09",
+				"domain": "shipment",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.187857,
+					"rest": 2.879688,
+					"semantic": 2.879688,
+					"floor": 2.879688
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l09-shipment-2::A",
+				"pairId": "m5-l09-shipment-2",
+				"layout": "L09",
+				"domain": "shipment",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.301016,
+					"rest": 3.016737,
+					"semantic": 3.016737,
+					"floor": 3.016737
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l09-shipment-2::B",
+				"pairId": "m5-l09-shipment-2",
+				"layout": "L09",
+				"domain": "shipment",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.414402,
+					"rest": 1.175282,
+					"semantic": 1.175282,
+					"floor": 1.175282
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l09-shipment-4::A",
+				"pairId": "m5-l09-shipment-4",
+				"layout": "L09",
+				"domain": "shipment",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.313311,
+					"rest": 1.955471,
+					"semantic": 1.955471,
+					"floor": 1.955471
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l09-shipment-4::B",
+				"pairId": "m5-l09-shipment-4",
+				"layout": "L09",
+				"domain": "shipment",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.384411,
+					"rest": 5.817114,
+					"semantic": 5.817114,
+					"floor": 5.817114
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l09-permit-3::A",
+				"pairId": "m5-l09-permit-3",
+				"layout": "L09",
+				"domain": "permit",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.274937,
+					"rest": 0.389734,
+					"semantic": 0.389734,
+					"floor": 0.389734
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l09-permit-3::B",
+				"pairId": "m5-l09-permit-3",
+				"layout": "L09",
+				"domain": "permit",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.267384,
+					"rest": 0.753378,
+					"semantic": 0.753378,
+					"floor": 0.753378
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l11-berth-4::A",
+				"pairId": "m5-l11-berth-4",
+				"layout": "L11",
+				"domain": "berth",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.590111,
+					"rest": 1.407856,
+					"semantic": 1.407856,
+					"floor": 1.407856
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l11-berth-4::B",
+				"pairId": "m5-l11-berth-4",
+				"layout": "L11",
+				"domain": "berth",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.390617,
+					"rest": 5.433397,
+					"semantic": 5.433397,
+					"floor": 5.433397
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l11-loan-1::A",
+				"pairId": "m5-l11-loan-1",
+				"layout": "L11",
+				"domain": "loan",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.867554,
+					"rest": 0.438396,
+					"semantic": 0.438396,
+					"floor": 0.438396
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l11-loan-1::B",
+				"pairId": "m5-l11-loan-1",
+				"layout": "L11",
+				"domain": "loan",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.847744,
+					"rest": 0.450211,
+					"semantic": 0.450211,
+					"floor": 0.450211
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l11-loan-2::A",
+				"pairId": "m5-l11-loan-2",
+				"layout": "L11",
+				"domain": "loan",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.78524,
+					"rest": 0.264778,
+					"semantic": 0.264778,
+					"floor": 0.264778
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l11-loan-2::B",
+				"pairId": "m5-l11-loan-2",
+				"layout": "L11",
+				"domain": "loan",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.739853,
+					"rest": 0.440807,
+					"semantic": 0.440807,
+					"floor": 0.440807
+				},
+				"failingFields": ["abstain"],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l11-loan-3::A",
+				"pairId": "m5-l11-loan-3",
+				"layout": "L11",
+				"domain": "loan",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.885494,
+					"rest": 0.567818,
+					"semantic": 0.567818,
+					"floor": 0.567818
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l11-loan-3::B",
+				"pairId": "m5-l11-loan-3",
+				"layout": "L11",
+				"domain": "loan",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.920666,
+					"rest": 0.302443,
+					"semantic": 0.302443,
+					"floor": 0.302443
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l11-loan-4::A",
+				"pairId": "m5-l11-loan-4",
+				"layout": "L11",
+				"domain": "loan",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.866234,
+					"rest": 0.440617,
+					"semantic": 0.440617,
+					"floor": 0.440617
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l11-loan-4::B",
+				"pairId": "m5-l11-loan-4",
+				"layout": "L11",
+				"domain": "loan",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.847965,
+					"rest": 6.934788,
+					"semantic": 6.934788,
+					"floor": 6.934788
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l11-lease-1::A",
+				"pairId": "m5-l11-lease-1",
+				"layout": "L11",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.872879,
+					"rest": 1.595657,
+					"semantic": 1.595657,
+					"floor": 1.595657
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l11-lease-1::B",
+				"pairId": "m5-l11-lease-1",
+				"layout": "L11",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.85323,
+					"rest": 1.356564,
+					"semantic": 1.356564,
+					"floor": 1.356564
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l11-lease-2::A",
+				"pairId": "m5-l11-lease-2",
+				"layout": "L11",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.865063,
+					"rest": 1.379751,
+					"semantic": 1.379751,
+					"floor": 1.379751
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l11-lease-2::B",
+				"pairId": "m5-l11-lease-2",
+				"layout": "L11",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.990414,
+					"rest": 2.466831,
+					"semantic": 2.466831,
+					"floor": 2.466831
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 0
+			},
+			{
+				"docId": "m5-l11-lease-3::A",
+				"pairId": "m5-l11-lease-3",
+				"layout": "L11",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.751469,
+					"rest": 1.069822,
+					"semantic": 1.069822,
+					"floor": 1.069822
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			},
+			{
+				"docId": "m5-l11-lease-3::B",
+				"pairId": "m5-l11-lease-3",
+				"layout": "L11",
+				"domain": "lease",
+				"parity": true,
+				"telemetryAligned": true,
+				"marginParity": true,
+				"margins": {
+					"lead": 9.722044,
+					"rest": 0.753744,
+					"semantic": 0.753744,
+					"floor": 0.753744
+				},
+				"failingFields": [],
+				"whitespaceMasked": false,
+				"maskedLinkage": "none",
+				"restSubThresholdDrawCount": 1
+			}
+		]
+	},
+	"gate4Verdict": {
+		"auditor": "Claude Fable 5.2",
+		"date": "2026-12-12",
+		"m5Closeout": "PASS",
+		"paraphraserGate": "CLOSED",
+		"dualEscalationDefaultArm": "contested",
+		"dualEscalationSettledAt": "v5.3",
+		"binaryScratch15": "KILL",
+		"binaryScratch15Basis": "W-SCRATCH retired as low-signal; the kill rests on absent measurement power, not on a failed scratch run. D-STUDY-15 is decoupled to @orkestrel/study hygiene.",
+		"watchlist": {
+			"W-V4-REF4B": {
+				"date": "2026-12-12",
+				"ruling": "Retire"
+			},
+			"W-MOE-1": {
+				"date": "2026-12-12",
+				"ruling": "Kill"
+			},
+			"W-RLVR": {
+				"date": "2026-12-12",
+				"ruling": "Keep, no further hold — resolves at v5.3"
+			},
+			"W-SCHEMA-WS": {
+				"date": "2026-12-12",
+				"ruling": "Watch — v5.3 retrain"
+			},
+			"W-RIVAL-WS": {
+				"date": "2026-12-12",
+				"ruling": "Hold — 0/54 probed receipt + synthetic Helvetica caveat"
+			},
+			"D-TRAIN-DATA (b)": {
+				"date": "2026-12-12",
+				"ruling": "Close"
+			},
+			"D-DEBRIEF": {
+				"date": "2026-12-12",
+				"ruling": "Deferred + D130 browser.ts >2GiB fetch"
+			},
+			"W-SEMVER": {
+				"date": "2026-12-12",
+				"ruling": "Watch — M5 precondition met"
+			}
+		}
+	}
+}

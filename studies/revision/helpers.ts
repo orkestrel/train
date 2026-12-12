@@ -81,8 +81,10 @@ import {
 	REVISION_FIELD_TOKENS,
 	REVISION_FIELD_UNITS,
 	REVISION_PERMUTATION_DRAWS,
+	REVISION_RANGE_CONNECTOR_PATTERN,
 	REVISION_SCHEMA_HINTS,
 	REVISION_SEMANTIC_CATEGORIES,
+	REVISION_SHARED_UNIT_CONNECTOR_PATTERN,
 	REVISION_SIGNIFICANCE_ALPHA,
 	REVISION_STUDY_SEED,
 	REVISION_SYNTAX_PATTERN,
@@ -637,9 +639,33 @@ export function sharesRevisionClauseUnit(
 	if (entry.unit !== undefined || entry.dimension !== undefined) return false
 	if (!hasRevisionFieldUnit(field, clause, matchedEntry)) return false
 	const between = clause.slice(entry.end, matchedEntry.start).toLowerCase()
-	return /^(?:\s*(?:and|or|vs\.?|versus|to|check|audit|tally|recount|gauge|figure|reading|count|second|paired|mirrored|duplicate|verified|mirror|of|is|at|gives|notes|shows|reads|lists|records|stands|totals|runs|:|-)\b)+\s*$/u.test(
-		between,
-	)
+	return REVISION_SHARED_UNIT_CONNECTOR_PATTERN.test(between)
+}
+
+/**
+ * Checks whether `entry` and `matchedEntry` are the two endpoints of one numeric range such as `8 hours to 33 hours`.
+ * The text between them must be at most one field unit word followed by a clean range connector.
+ */
+export function isRevisionRangeEndpoint(
+	field: string,
+	clause: string,
+	entry: ReadNumber,
+	matchedEntry: ReadNumber,
+): boolean {
+	const between =
+		entry.end <= matchedEntry.start
+			? clause.slice(entry.end, matchedEntry.start)
+			: matchedEntry.end <= entry.start
+				? clause.slice(matchedEntry.end, entry.start)
+				: undefined
+	if (between === undefined) return false
+	const trimmed = between.trimStart().toLowerCase()
+	const fieldUnits = REVISION_FIELD_UNITS[field] ?? []
+	const remainder =
+		fieldUnits.length === 0
+			? trimmed
+			: trimmed.replace(new RegExp(`^(?:${fieldUnits.join('|')})(?=[\\s\\-–—]|$)`, 'iu'), '')
+	return REVISION_RANGE_CONNECTOR_PATTERN.test(remainder)
 }
 
 /** Checks whether an unclaimed clause number reads as a plausible alternative slot value rather than incidental noise. */
@@ -649,6 +675,9 @@ export function isRevisionClauseConflictCandidate(
 	entry: ReadNumber,
 	matchedEntry?: ReadNumber,
 ): boolean {
+	if (matchedEntry !== undefined && isRevisionRangeEndpoint(field, clause, entry, matchedEntry)) {
+		return false
+	}
 	if (hasRevisionFieldUnit(field, clause, entry)) return true
 	const prefix = clause.slice(0, entry.start).toLowerCase()
 	if (

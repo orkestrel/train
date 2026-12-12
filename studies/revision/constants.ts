@@ -370,6 +370,13 @@ export const REVISION_FIELD_UNITS: Readonly<Record<string, readonly string[]>> =
 	hours: Object.freeze(['hr', 'hrs', 'hour', 'hours', 'duration']),
 })
 
+/** Matches comparison, audit, and linking connectors that let an unclaimed number share the next number's field unit in Gate 3B; range connectors such as `to` are excluded. */
+export const REVISION_SHARED_UNIT_CONNECTOR_PATTERN =
+	/^(?:\s*(?:and|or|vs\.?|versus|check|audit|tally|recount|gauge|figure|reading|count|second|paired|mirrored|duplicate|verified|mirror|of|is|at|gives|notes|shows|reads|lists|records|stands|totals|runs|:|-)\b)+\s*$/u
+
+/** Matches a clean range connector (`to`, `through`, `thru`, or a dash) that separates two range endpoints in Gate 3B. */
+export const REVISION_RANGE_CONNECTOR_PATTERN = /^\s*(?:(?:to|through|thru)\s+|[-–—]\s*)$/iu
+
 /** Maps domain numeric fields to lexical keywords used for clause-scoped silent-drop detection in Gate 3B. */
 export const REVISION_FIELD_TOKENS: Readonly<Record<string, readonly string[]>> = Object.freeze({
 	draft: Object.freeze(['draft', 'depth', 'waterline', 'keel', 'immersion', 'plimsoll']),

@@ -1821,6 +1821,172 @@ describe('revision v5 closed-loop study', () => {
 		)
 		expect(sameValueSharedUnitClean.clauses).toEqual([])
 
+		// Gate 3B: range endpoints with repeated or fused units are clean; non-range connectors conflict
+		const rangeThought = 'Serial=90101.\nCheck: ok -> agree.\nDecision: abstain=false.'
+		const rangeProbes = [
+			{
+				id: 'T1',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 33 },
+				text: 'Filing 90101. Shift window lasts 8 to 33 hours.',
+				expect: 'clean',
+			},
+			{
+				id: 'T2',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 8 },
+				text: 'Filing 90101. Shift window lasts 8 to 33 hours.',
+				expect: 'clean',
+			},
+			{
+				id: 'T3',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 33 },
+				text: 'Filing 90101. Shift window lasts 8 hours to 33 hours.',
+				expect: 'clean',
+			},
+			{
+				id: 'T4',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 8 },
+				text: 'Filing 90101. Shift window lasts 8 hours to 33 hours.',
+				expect: 'clean',
+			},
+			{
+				id: 'T5',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 33 },
+				text: 'Filing 90101. Shift window lasts 8-33 hours.',
+				expect: 'clean',
+			},
+			{
+				id: 'T6',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 33 },
+				text: 'Filing 90101. Shift window lasts 8 - 33 hours.',
+				expect: 'clean',
+			},
+			{
+				id: 'T7',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 33 },
+				text: 'Filing 90101. Shift window lasts from 8 to 33 hours.',
+				expect: 'clean',
+			},
+			{
+				id: 'T8',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 33 },
+				text: 'Filing 90101. Shift window lasts 0.5 hours to 33 hours.',
+				expect: 'clean',
+			},
+			{
+				id: 'T9',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 8 },
+				text: 'Filing 90101. Shift window lasts 33 hours to 8 hours.',
+				expect: 'clean',
+			},
+			{
+				id: 'T10',
+				domain: 'berth',
+				wire: { abstain: false, serial: 90101, reference: null, length: 33 },
+				text: 'Filing 90101. Span extent stands 8 m to 33 m.',
+				expect: 'clean',
+			},
+			{
+				id: 'T11',
+				domain: 'shipment',
+				wire: { abstain: false, serial: 90101, reference: null, weight: 33 },
+				text: 'Filing 90101. Gross cargo mass lists 8 kg to 33 kg.',
+				expect: 'clean',
+			},
+			{
+				id: 'T12',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: null },
+				text: 'Filing 90101. Shift window lasts 8 hours to 33 hours.',
+				expect: 'omitted',
+			},
+			{
+				id: 'T13',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: null },
+				text: 'Filing 90101. Shift window lasts 8 to 33 hours.',
+				expect: 'clean',
+			},
+			{
+				id: 'F1',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 33 },
+				text: 'Filing 90101. Shift window lasts 8 hours and 33 hours.',
+				expect: 'conflict',
+			},
+			{
+				id: 'F2',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 33 },
+				text: 'Filing 90101. Shift window lasts 8 hours versus 33 hours.',
+				expect: 'conflict',
+			},
+			{
+				id: 'F3',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 33 },
+				text: 'Filing 90101. Shift window lasts 8 hours, later reading 33 hours.',
+				expect: 'conflict',
+			},
+			{
+				id: 'F4',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 33 },
+				text: 'Filing 90101. Shift window lasts 8 hours to be confirmed 33 hours.',
+				expect: 'conflict',
+			},
+			{
+				id: 'F5',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 33 },
+				text: 'Filing 90101. Shift window lasts 8 hours, up to 33 hours.',
+				expect: 'conflict',
+			},
+			{
+				id: 'F6',
+				domain: 'permit',
+				wire: { abstain: false, serial: 90101, reference: null, hours: 33 },
+				text: 'Filing 90101. Shift window lasts 8 hours to 33 hours, mirrored figure 40 hours.',
+				expect: 'conflict',
+			},
+		] as const
+		const rangeFailures = rangeProbes.flatMap((probe) => {
+			const gate = evaluateRevisionGate(
+				probe.domain,
+				probe.wire,
+				rangeThought,
+				probe.text,
+				scanNumbers,
+			)
+			const faultTags = gate.clauses.map((fault) => `${fault.reason}:${fault.field}`)
+			const matches =
+				probe.expect === 'clean'
+					? faultTags.length === 0
+					: faultTags.length > 0 && faultTags.every((tag) => tag === `${probe.expect}:hours`)
+			return matches ? [] : [`${probe.id} expected ${probe.expect} got [${faultTags.join(', ')}]`]
+		})
+		expect(rangeFailures).toEqual([])
+
+		const rangeThenConflict = evaluateRevisionGate(
+			'permit',
+			{ abstain: false, serial: 90101, reference: null, hours: 33 },
+			rangeThought,
+			'Filing 90101. Shift window lasts 8 hours to 33 hours. Shift window lasts 8 verified reading 33 hours.',
+			scanNumbers,
+		)
+		expect(rangeThenConflict.clauses).toHaveLength(1)
+		expect(rangeThenConflict.clauses[0]?.reason).toBe('conflict')
+		expect(rangeThenConflict.clauses[0]?.field).toBe('hours')
+		expect(rangeThenConflict.clauses[0]?.clause).toContain('verified reading')
+
 		const permitTripleText =
 			'Filing 90601 citing 90600. Acoustic ceiling 52 dBA, paired check 52 dBA.'
 		const permitTripleGate = evaluateRevisionGate(

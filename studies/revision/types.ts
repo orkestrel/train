@@ -911,7 +911,7 @@ export interface RevisionLadderOptions {
 	readonly tiers?: readonly RevisionTier[]
 }
 
-/** Captures one generated length-ladder document with its tier, needle position, and conflict span. */
+/** Captures one generated length-ladder document with its tier, needle position, conflict span, and gold label. */
 export interface RevisionLadderDocument {
 	readonly id: string
 	readonly pair: string
@@ -921,6 +921,8 @@ export interface RevisionLadderDocument {
 	readonly position: RevisionNeedlePosition
 	readonly span: RevisionConflictSpan
 	readonly text: string
+	readonly verdict: RevisionVerdict
+	readonly record?: RevisionRecord
 	readonly provenance: RowProvenance
 }
 

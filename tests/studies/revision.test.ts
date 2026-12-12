@@ -3310,7 +3310,7 @@ describe('revision v5.3 gates, layout corpus, routing, and ladder', () => {
 	})
 
 	it('builds the short and medium length ladder, rejects deep, and keeps headers on every map-reduce window', async () => {
-		const { specsByDomain } = createExtractionReasonBundle()
+		const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
 		const ladder = await buildRevisionLengthLadder({
 			specs: specsByDomain,
 			tiers: ['short', 'medium'],
@@ -3323,6 +3323,22 @@ describe('revision v5.3 gates, layout corpus, routing, and ladder', () => {
 		for (const doc of ladder) roles.set(doc.pair, [...(roles.get(doc.pair) ?? []), doc.role])
 		expect([...roles.values()].every((list) => list.join('') === 'AB')).toBe(true)
 		expect([...roles.keys()].every((id) => /-(?:abstain|commit)$/u.test(id))).toBe(true)
+		const abstainGoldMismatch = ladder
+			.filter((doc) => doc.role === 'B' && doc.pair.endsWith('-abstain'))
+			.filter((doc) => doc.verdict !== 'abstain' || doc.record !== undefined)
+			.map((doc) => doc.id)
+		const commitGoldMismatch = ladder
+			.filter((doc) => !(doc.role === 'B' && doc.pair.endsWith('-abstain')))
+			.filter(
+				(doc) =>
+					doc.record === undefined ||
+					doc.verdict === 'abstain' ||
+					evaluateRevisionConclusion(doc.domain, doc.record.values, reason, definitions) !==
+						doc.verdict,
+			)
+			.map((doc) => doc.id)
+		expect(abstainGoldMismatch).toEqual([])
+		expect(commitGoldMismatch).toEqual([])
 
 		const gateFailures = ladder.flatMap((doc) => {
 			const abstainB = doc.role === 'B' && doc.pair.endsWith('-abstain')

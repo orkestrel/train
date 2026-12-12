@@ -973,7 +973,7 @@ export async function executeRevisionJoinArm(
 
 /** Builds capped held-out `dev` dual validation rows (`12` balanced pairs = `48` rows) for `D-TRAIN-DATA (a)` NLL measurement. */
 export function buildRevisionDevValidationRows(
-	bundle: RevisionBundle,
+	bundle: Pick<RevisionBundle, 'dev' | 'gold'>,
 ): RevisionFinetuneRequest['rows'] {
 	const format = createQwen35Format()
 	const goldByPair = new Map<string, RevisionGold>(bundle.gold.map((entry) => [entry.pair, entry]))

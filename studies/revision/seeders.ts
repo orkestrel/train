@@ -2384,7 +2384,7 @@ export function buildRevisionLadderPlans(
 	)
 }
 
-/** Generates the `v5.3` length-ladder break-test documents (default tiers `short`, `medium`, `long`, `haystack`); gold is encoded in each pair id as `-abstain` or `-commit`. */
+/** Generates the `v5.3` length-ladder break-test documents (default tiers `short`, `medium`, `long`, `haystack`), carrying exact gold `verdict` and optional `record`. */
 export async function buildRevisionLengthLadder(
 	options: RevisionLadderOptions,
 ): Promise<readonly RevisionLadderDocument[]> {
@@ -2407,11 +2407,8 @@ export async function buildRevisionLengthLadder(
 	for (const plan of buildRevisionLadderPlans(tiers)) {
 		const { tier, domain, kind, index } = plan
 		const meta = EXTRACTION_DOMAIN_SPECS[domain]
-		const subject = buildBalancedRevisionSubject(
-			domain,
-			plan.cell % 2 === 0 ? 'met' : 'unmet',
-			random,
-		)
+		const polarity: RevisionPolarity = plan.cell % 2 === 0 ? 'met' : 'unmet'
+		const subject = buildBalancedRevisionSubject(domain, polarity, random)
 		const values: Record<string, number | string | boolean> = {}
 		for (const [key, value] of Object.entries(subject)) {
 			if (isFiniteNumber(value) || isString(value) || isBoolean(value)) values[key] = value
@@ -2463,11 +2460,25 @@ export async function buildRevisionLengthLadder(
 			filler: buildRevisionFillerSentences(narrator, 'ladder', tier, random),
 			salt: index * 2 + 1,
 		})
-		const roles: ReadonlyArray<readonly [RevisionRole, RevisionDocument]> = [
-			['A', first.document],
-			['B', second.document],
+		const firstRecord: RevisionRecord = Object.freeze({
+			serial: serialBase + 1,
+			reference: serialBase + 2,
+			values: Object.freeze({ ...values }),
+		})
+		const secondRecord: RevisionRecord | undefined = abstain
+			? undefined
+			: Object.freeze({
+					serial: serialBase + 3,
+					reference: serialBase + 4,
+					values: Object.freeze({ ...values }),
+				})
+		const roles: ReadonlyArray<
+			readonly [RevisionRole, RevisionDocument, RevisionVerdict, RevisionRecord | undefined]
+		> = [
+			['A', first.document, polarity, firstRecord],
+			['B', second.document, abstain ? 'abstain' : polarity, secondRecord],
 		]
-		for (const [role, document] of roles) {
+		for (const [role, document, verdict, record] of roles) {
 			documents.push(
 				Object.freeze({
 					id: document.id,
@@ -2478,6 +2489,8 @@ export async function buildRevisionLengthLadder(
 					position: plan.position,
 					span: plan.span,
 					text: document.text,
+					verdict,
+					...(record === undefined ? {} : { record }),
 					provenance: document.provenance,
 				}),
 			)

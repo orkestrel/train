@@ -1,5 +1,11 @@
 import type { ExtractionDomain } from '../extraction/index.ts'
-import type { RevisionArm, RevisionQuota, RevisionRole, RevisionSplit } from './types.ts'
+import type {
+	RevisionArm,
+	RevisionQuota,
+	RevisionRole,
+	RevisionSplit,
+	RevisionTier,
+} from './types.ts'
 
 /** Identifies the fifth study iteration (`v5`) for Horizon 3 closed-loop belief revision. */
 export const REVISION_STUDY_VERSION = 5
@@ -95,6 +101,33 @@ export const REVISION_ESCALATION_TRIGGERS = Object.freeze([
 	'grounding',
 	'clause',
 	'margin',
+	'abstention',
+] as const)
+
+/** Lists document length tiers of the `v5.3` length ladder. */
+export const REVISION_TIERS = Object.freeze([
+	'short',
+	'medium',
+	'long',
+	'haystack',
+	'deep',
+] as const)
+
+/** Fixes the WebGPU KV-context limit per length tier (`1024`, `2048`, `4096`, and `8192` allocate on `infer@0.0.12`; `deep: 32_768` is unallocated and must not be used until an activation/KV decoupling probe passes). */
+export const REVISION_TIER_CONTEXT_LIMITS: Readonly<Record<RevisionTier, number>> = Object.freeze({
+	short: 1024,
+	medium: 2048,
+	long: 4096,
+	haystack: 8192,
+	deep: 32_768,
+})
+
+/** Lists non-target numeric distractor categories injected into length-ladder documents. */
+export const REVISION_DISTRACTOR_CATEGORIES = Object.freeze([
+	'date',
+	'range',
+	'ambient',
+	'identifier',
 ] as const)
 
 /** Lists paired metrics evaluated by the cluster-level sign-flip permutation test. */
@@ -376,6 +409,12 @@ export const REVISION_SHARED_UNIT_CONNECTOR_PATTERN =
 
 /** Matches a clean range connector (`to`, `through`, `thru`, or a dash) that separates two range endpoints in Gate 3B. */
 export const REVISION_RANGE_CONNECTOR_PATTERN = /^\s*(?:(?:to|through|thru)\s+|[-–—]\s*)$/iu
+
+/** Matches the text before a first endpoint that opens a `between X and Y` range in Gate 3B and Gate 3C. */
+export const REVISION_BETWEEN_OPENER_PATTERN = /\bbetween\s+$/iu
+
+/** Matches the connector joining the first endpoint to the second inside a `between X and Y` range. */
+export const REVISION_BETWEEN_CONNECTOR_PATTERN = /^\s*and\s+$/iu
 
 /** Maps domain numeric fields to lexical keywords used for clause-scoped silent-drop detection in Gate 3B. */
 export const REVISION_FIELD_TOKENS: Readonly<Record<string, readonly string[]>> = Object.freeze({

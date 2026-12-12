@@ -29,6 +29,7 @@ import type {
 	REVISION_ARMS,
 	REVISION_CLAUSE_REASONS,
 	REVISION_CURSOR_POSITIONS,
+	REVISION_DISTRACTOR_CATEGORIES,
 	REVISION_DRAW_CATEGORIES,
 	REVISION_ESCALATION_TRIGGERS,
 	REVISION_FAULTS,
@@ -37,6 +38,7 @@ import type {
 	REVISION_PHASES,
 	REVISION_RELATIONS,
 	REVISION_SPLITS,
+	REVISION_TIERS,
 	REVISION_VERDICTS,
 } from './constants.ts'
 
@@ -88,6 +90,12 @@ export interface RevisionDrawClassification {
 /** Names every experimental condition and control arm evaluated across `v4` and `v5`. */
 export type RevisionArm = (typeof REVISION_ARMS)[number]
 
+/** Names the document length tier of the `v5.3` length ladder. */
+export type RevisionTier = (typeof REVISION_TIERS)[number]
+
+/** Names the non-target numeric distractor categories injected into ladder documents. */
+export type RevisionDistractorCategory = (typeof REVISION_DISTRACTOR_CATEGORIES)[number]
+
 /** Names the execution scope for a study run (`smoke`, `pilot`, or `full`). */
 export type RevisionPhase = (typeof REVISION_PHASES)[number]
 
@@ -106,6 +114,8 @@ export interface RevisionPair {
 	readonly split: RevisionSplit
 	readonly skeleton: string
 	readonly decoy?: boolean
+	readonly layout?: string
+	readonly tier?: RevisionTier
 	readonly first: RevisionDocument
 	readonly second: RevisionDocument
 }
@@ -123,12 +133,20 @@ export interface RevisionFieldCheck {
 	readonly values: readonly [number, number]
 }
 
+/** Captures one non-target numeric distractor injected into a training or evaluation document. */
+export interface RevisionDistractor {
+	readonly category: RevisionDistractorCategory
+	readonly value: number
+	readonly text: string
+}
+
 /** Captures exact ground-truth numeric readings per domain slot for Template v3 trace generation. */
 export interface RevisionDocumentObservation {
 	readonly serial: number
 	readonly reference?: number
 	readonly slots: Readonly<Record<string, readonly number[]>>
 	readonly check?: RevisionFieldCheck
+	readonly ignored?: readonly RevisionDistractor[]
 }
 
 /** Holds offline ground truth read solely by scorers and never exposed to extractors. */
@@ -178,10 +196,26 @@ export interface RevisionClauseFault {
 	readonly clause: string
 }
 
-/** Summarizes combined Gate 3A and Gate 3B grounding faults for one document extraction. */
+/** Captures one label-bound numeric declaration scanned for duplicate-label conflict detection (Gate 3C). */
+export interface RevisionDeclaration {
+	readonly field: string
+	readonly label: string
+	readonly value: number
+	readonly index: number
+}
+
+/** Records one Gate 3C same-label duplicate-declaration conflict inside a single document. */
+export interface RevisionDuplicateFault {
+	readonly field: string
+	readonly label: string
+	readonly values: readonly number[]
+}
+
+/** Summarizes combined Gate 3A, Gate 3B, and Gate 3C grounding faults for one document extraction. */
 export interface RevisionGateResult {
 	readonly trace: readonly RevisionTraceFault[]
 	readonly clauses: readonly RevisionClauseFault[]
+	readonly duplicates?: readonly RevisionDuplicateFault[]
 }
 
 /** Records one conditional log-probability margin and entropy sample at a free draw (recorded only when `width > 1`, so `margin` and `rival` are always present), with its rival token and inline wire classification. */
@@ -561,8 +595,12 @@ export interface RevisionTraceConsistency {
 	readonly mismatchRate: number
 }
 
-/** Captures one cluster-level sign-flip permutation test result (`dualEscalation` vs `dualThink`). */
+/** Captures one cluster-level sign-flip permutation test result. */
 export interface RevisionPermutationResult {
+	/** Names the candidate arm; tightened to required in Wave 2 alongside three-way permutation builders. */
+	readonly candidate?: RevisionArm
+	/** Names the baseline arm; tightened to required in Wave 2 alongside three-way permutation builders. */
+	readonly baseline?: RevisionArm
 	readonly metric: RevisionPermutationMetric
 	readonly clusters: number
 	readonly observed: number
@@ -579,13 +617,72 @@ export interface RevisionMetricDelta {
 	readonly probability?: number
 }
 
-/** Captures the pre-registered default-mode promotion verdict (`dualEscalation` vs `dualThink`). */
-export interface RevisionDefaultDecision {
-	readonly passed: boolean
+/** Groups the four paired metric deltas of one default-promotion comparison. */
+export interface RevisionDefaultMatchup {
 	readonly accuracy: RevisionMetricDelta
 	readonly unsafe: RevisionMetricDelta
 	readonly latency: RevisionMetricDelta
 	readonly cost: RevisionMetricDelta
+}
+
+/** Captures the pre-registered default-mode promotion verdict across active dual arms. */
+export interface RevisionDefaultDecision {
+	readonly passed: boolean
+	/** Holds legacy accuracy delta until Wave 2 switches `decideRevisionDefaultArm` to three-way `matchups`. */
+	readonly accuracy?: RevisionMetricDelta
+	/** Holds legacy unsafe delta until Wave 2 switches `decideRevisionDefaultArm` to three-way `matchups`. */
+	readonly unsafe?: RevisionMetricDelta
+	/** Holds legacy latency delta until Wave 2 switches `decideRevisionDefaultArm` to three-way `matchups`. */
+	readonly latency?: RevisionMetricDelta
+	/** Holds legacy cost delta until Wave 2 switches `decideRevisionDefaultArm` to three-way `matchups`. */
+	readonly cost?: RevisionMetricDelta
+	/** Names the selected default arm; tightened to required in Wave 2 alongside `matchups`. */
+	readonly selected?: RevisionArm
+	/** Holds per-arm comparisons of the selected arm against each other arm evaluated; tightened to required in Wave 2. */
+	readonly matchups?: Partial<Readonly<Record<RevisionArm, RevisionDefaultMatchup>>>
+}
+
+/** Pairs direct-mode and think-mode trace lists for selective escalation or calibration. */
+export interface RevisionTracePair {
+	readonly direct: readonly RevisionTrace[]
+	readonly think: readonly RevisionTrace[]
+}
+
+/** Configures live per-document selective escalation across paired direct and think traces. */
+export interface RevisionEscalationOptions {
+	readonly pairs: readonly RevisionPair[]
+	readonly traces: RevisionTracePair
+	readonly threshold: number
+	readonly create: () => MemoryInterface
+	readonly reason: ReasonInterface
+	readonly definitions: ReadonlyMap<ExtractionDomain, LogicalDefinition>
+	readonly scan: ExtractionNumberScanner
+	readonly arm?: RevisionArm
+	readonly semantic?: boolean
+	/** Lists enabled escalation triggers (defaults to calibrated `v5` triggers when omitted). */
+	readonly triggers?: readonly RevisionEscalationTrigger[]
+}
+
+/** Configures `dev` margin-floor calibration for per-document escalation. */
+export interface RevisionThresholdOptions {
+	readonly pairs: readonly RevisionPair[]
+	readonly traces: RevisionTracePair
+	readonly gold: readonly RevisionGold[]
+	readonly create: () => MemoryInterface
+	readonly reason: ReasonInterface
+	readonly definitions: ReadonlyMap<ExtractionDomain, LogicalDefinition>
+	readonly scan: ExtractionNumberScanner
+	readonly semantic?: boolean
+	/** Lists enabled escalation triggers while candidate thresholds are replayed. */
+	readonly triggers?: readonly RevisionEscalationTrigger[]
+}
+
+/** Configures the pre-registered three-way default-mode promotion rule. */
+export interface RevisionDecisionOptions {
+	readonly arms: Partial<Readonly<Record<RevisionArm, RevisionArmSummary>>>
+	/** Holds the count of abstain-gold pairs evaluated across the shared corpus. */
+	readonly abstentions: number
+	readonly permutations: readonly RevisionPermutationResult[]
 }
 
 /** Captures the sealed or smoke WebGPU experiment report across evaluated arms and comparisons. */

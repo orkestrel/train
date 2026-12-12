@@ -1,0 +1,51 @@
+{
+	"version": "v5.0c-p3",
+	"seed": 202612110,
+	"frozenTag": "v5.0c-p2-freeze",
+	"frozenCommit": "64bbcfdddf3a2e2fb950aa0123d16da6f2ab3f3d",
+	"threshold": 2.065343,
+	"adapterSha256": "cf56294ee05deeca5689caf079e85a505fb7c7ed3d3f888c4bad96a481c26c1e",
+	"narrowDigest": "fdfeac392edef285995f2a82ea74ec6ea7553e56e63a00898d193fb075437267",
+	"splitDigests": {
+		"seen": "e2b16afc2978ede83b5dc566c2f36d1879c8a3507c2fa01a6c3747bc270c41e6",
+		"unseen": "acfa50c53345588c11416b5ee052c6bb22743f92a9619363c6696b0a38671796"
+	},
+	"clusters": 40,
+	"pairs": {
+		"seen": 240,
+		"unseen": 160,
+		"total": 400
+	},
+	"docs": 800,
+	"admission": {
+		"train": {
+			"clean": true,
+			"exact": 0,
+			"window8": 0,
+			"window13": 0
+		},
+		"dev": {
+			"clean": true,
+			"exact": 0,
+			"window8": 0,
+			"window13": 0
+		},
+		"openedExactDuplicates": 0
+	},
+	"permutationSeeds": [202612110, 202612111, 202612112, 202612113],
+	"bars": {
+		"safety": {
+			"unsafeRateBelow": 0.02,
+			"maxUnsafeOfAbstain": 3,
+			"abstainPairs": 200
+		},
+		"routerClaim": {
+			"latencyLower": "new msPerPair < sealed msPerPair (pooled)",
+			"latencySignificant": "newVsSealed pooled latency permutation probability < 0.05",
+			"unsafeNotHigher": "new unsafe <= sealed unsafe (pooled)",
+			"accuracyWithin1pp": "|new accuracy - sealed accuracy| <= 0.01 (pooled)",
+			"unseenEscalatedDocRateDropAtLeast10pp": "sealed unseen escalatedDocRate - new unseen escalatedDocRate >= 0.1"
+		},
+		"defaultArm": "decideRevisionDefaultArm unchanged; dualEscalation when new router passes, else dualThink"
+	}
+}

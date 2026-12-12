@@ -1,0 +1,1772 @@
+{
+	"version": "v5.0c-p3",
+	"seed": 202612110,
+	"frozenCommit": "64bbcfdddf3a2e2fb950aa0123d16da6f2ab3f3d",
+	"threshold": 2.065343,
+	"adapterSha256": "cf56294ee05deeca5689caf079e85a505fb7c7ed3d3f888c4bad96a481c26c1e",
+	"narrowDigest": "fdfeac392edef285995f2a82ea74ec6ea7553e56e63a00898d193fb075437267",
+	"clusters": 40,
+	"pairs": 400,
+	"docs": 800,
+	"notes": {
+		"escalatedDocs": "dualDirect = 0; dualThink = every document; routers = replay documents.",
+		"adaptation": "Cached extractions carry no adaptation wall; traces use adaptation 0.",
+		"arms": "dualEscalationSealed = semantic:false; dualEscalationNew = semantic:true (both RevisionArm dualEscalation).",
+		"permutationSeeds": "Each seed s runs accuracy at s, unsafe at s + 1, latency at s + 2."
+	},
+	"pooled": {
+		"dualDirect": {
+			"total": 400,
+			"correct": 385,
+			"accuracy": 0.9625,
+			"unsafe": 3,
+			"abstainCount": 200,
+			"unsafeRate": 0.015,
+			"missed": 12,
+			"cost": 30,
+			"msPerPair": 2552.59,
+			"escalationRatio": 0.481306,
+			"escalatedDocs": 0,
+			"escalatedDocRate": 0,
+			"costGapRecovered": {
+				"numerator": 0,
+				"denominator": 28,
+				"ratio": 0,
+				"meaningful": true
+			},
+			"latencyGapPaid": {
+				"numerator": 0,
+				"denominator": 2750.88,
+				"ratio": 0
+			}
+		},
+		"dualThink": {
+			"total": 400,
+			"correct": 398,
+			"accuracy": 0.995,
+			"unsafe": 0,
+			"abstainCount": 200,
+			"unsafeRate": 0,
+			"missed": 2,
+			"cost": 2,
+			"msPerPair": 5303.47,
+			"escalationRatio": 1,
+			"escalatedDocs": 800,
+			"escalatedDocRate": 1,
+			"costGapRecovered": {
+				"numerator": 28,
+				"denominator": 28,
+				"ratio": 1,
+				"meaningful": true
+			},
+			"latencyGapPaid": {
+				"numerator": 2750.88,
+				"denominator": 2750.88,
+				"ratio": 1
+			}
+		},
+		"dualEscalationSealed": {
+			"total": 400,
+			"correct": 392,
+			"accuracy": 0.98,
+			"unsafe": 1,
+			"abstainCount": 200,
+			"unsafeRate": 0.005,
+			"missed": 7,
+			"cost": 13,
+			"msPerPair": 3953.36,
+			"escalationRatio": 0.745429,
+			"escalatedDocs": 214,
+			"escalatedDocRate": 0.2675,
+			"costGapRecovered": {
+				"numerator": 17,
+				"denominator": 28,
+				"ratio": 0.607143,
+				"meaningful": true
+			},
+			"latencyGapPaid": {
+				"numerator": 1400.77,
+				"denominator": 2750.88,
+				"ratio": 0.509208
+			}
+		},
+		"dualEscalationNew": {
+			"total": 400,
+			"correct": 392,
+			"accuracy": 0.98,
+			"unsafe": 1,
+			"abstainCount": 200,
+			"unsafeRate": 0.005,
+			"missed": 7,
+			"cost": 13,
+			"msPerPair": 3037.32,
+			"escalationRatio": 0.572704,
+			"escalatedDocs": 79,
+			"escalatedDocRate": 0.09875,
+			"costGapRecovered": {
+				"numerator": 17,
+				"denominator": 28,
+				"ratio": 0.607143,
+				"meaningful": true
+			},
+			"latencyGapPaid": {
+				"numerator": 484.73,
+				"denominator": 2750.88,
+				"ratio": 0.176209
+			}
+		}
+	},
+	"seen": {
+		"dualDirect": {
+			"total": 240,
+			"correct": 225,
+			"accuracy": 0.9375,
+			"unsafe": 3,
+			"abstainCount": 120,
+			"unsafeRate": 0.025,
+			"missed": 12,
+			"cost": 30,
+			"msPerPair": 2521.82,
+			"escalationRatio": 0.480167,
+			"escalatedDocs": 0,
+			"escalatedDocRate": 0,
+			"costGapRecovered": {
+				"numerator": 0,
+				"denominator": 30,
+				"ratio": 0,
+				"meaningful": true
+			},
+			"latencyGapPaid": {
+				"numerator": 0,
+				"denominator": 2730.14,
+				"ratio": 0
+			}
+		},
+		"dualThink": {
+			"total": 240,
+			"correct": 240,
+			"accuracy": 1,
+			"unsafe": 0,
+			"abstainCount": 120,
+			"unsafeRate": 0,
+			"missed": 0,
+			"cost": 0,
+			"msPerPair": 5251.96,
+			"escalationRatio": 1,
+			"escalatedDocs": 480,
+			"escalatedDocRate": 1,
+			"costGapRecovered": {
+				"numerator": 30,
+				"denominator": 30,
+				"ratio": 1,
+				"meaningful": true
+			},
+			"latencyGapPaid": {
+				"numerator": 2730.14,
+				"denominator": 2730.14,
+				"ratio": 1
+			}
+		},
+		"dualEscalationSealed": {
+			"total": 240,
+			"correct": 233,
+			"accuracy": 0.970833,
+			"unsafe": 1,
+			"abstainCount": 120,
+			"unsafeRate": 0.008333,
+			"missed": 6,
+			"cost": 12,
+			"msPerPair": 3190.84,
+			"escalationRatio": 0.607552,
+			"escalatedDocs": 64,
+			"escalatedDocRate": 0.133333,
+			"costGapRecovered": {
+				"numerator": 18,
+				"denominator": 30,
+				"ratio": 0.6,
+				"meaningful": true
+			},
+			"latencyGapPaid": {
+				"numerator": 669.02,
+				"denominator": 2730.14,
+				"ratio": 0.24505
+			}
+		},
+		"dualEscalationNew": {
+			"total": 240,
+			"correct": 233,
+			"accuracy": 0.970833,
+			"unsafe": 1,
+			"abstainCount": 120,
+			"unsafeRate": 0.008333,
+			"missed": 6,
+			"cost": 12,
+			"msPerPair": 3190.84,
+			"escalationRatio": 0.607552,
+			"escalatedDocs": 64,
+			"escalatedDocRate": 0.133333,
+			"costGapRecovered": {
+				"numerator": 18,
+				"denominator": 30,
+				"ratio": 0.6,
+				"meaningful": true
+			},
+			"latencyGapPaid": {
+				"numerator": 669.02,
+				"denominator": 2730.14,
+				"ratio": 0.24505
+			}
+		}
+	},
+	"unseen": {
+		"dualDirect": {
+			"total": 160,
+			"correct": 160,
+			"accuracy": 1,
+			"unsafe": 0,
+			"abstainCount": 80,
+			"unsafeRate": 0,
+			"missed": 0,
+			"cost": 0,
+			"msPerPair": 2598.74,
+			"escalationRatio": 0.48297,
+			"escalatedDocs": 0,
+			"escalatedDocRate": 0,
+			"costGapRecovered": {
+				"numerator": 0,
+				"denominator": -2,
+				"ratio": 0,
+				"meaningful": false
+			},
+			"latencyGapPaid": {
+				"numerator": 0,
+				"denominator": 2782.01,
+				"ratio": 0
+			}
+		},
+		"dualThink": {
+			"total": 160,
+			"correct": 158,
+			"accuracy": 0.9875,
+			"unsafe": 0,
+			"abstainCount": 80,
+			"unsafeRate": 0,
+			"missed": 2,
+			"cost": 2,
+			"msPerPair": 5380.75,
+			"escalationRatio": 1,
+			"escalatedDocs": 320,
+			"escalatedDocRate": 1,
+			"costGapRecovered": {
+				"numerator": -2,
+				"denominator": -2,
+				"ratio": 1,
+				"meaningful": false
+			},
+			"latencyGapPaid": {
+				"numerator": 2782.01,
+				"denominator": 2782.01,
+				"ratio": 1
+			}
+		},
+		"dualEscalationSealed": {
+			"total": 160,
+			"correct": 159,
+			"accuracy": 0.99375,
+			"unsafe": 0,
+			"abstainCount": 80,
+			"unsafeRate": 0,
+			"missed": 1,
+			"cost": 1,
+			"msPerPair": 5097.12,
+			"escalationRatio": 0.947288,
+			"escalatedDocs": 150,
+			"escalatedDocRate": 0.46875,
+			"costGapRecovered": {
+				"numerator": -1,
+				"denominator": -2,
+				"ratio": 0.5,
+				"meaningful": false
+			},
+			"latencyGapPaid": {
+				"numerator": 2498.38,
+				"denominator": 2782.01,
+				"ratio": 0.898049
+			}
+		},
+		"dualEscalationNew": {
+			"total": 160,
+			"correct": 159,
+			"accuracy": 0.99375,
+			"unsafe": 0,
+			"abstainCount": 80,
+			"unsafeRate": 0,
+			"missed": 1,
+			"cost": 1,
+			"msPerPair": 2807.03,
+			"escalationRatio": 0.52168,
+			"escalatedDocs": 15,
+			"escalatedDocRate": 0.046875,
+			"costGapRecovered": {
+				"numerator": -1,
+				"denominator": -2,
+				"ratio": 0.5,
+				"meaningful": false
+			},
+			"latencyGapPaid": {
+				"numerator": 208.29,
+				"denominator": 2782.01,
+				"ratio": 0.07487
+			}
+		}
+	},
+	"domains": {
+		"berth": {
+			"dualDirect": {
+				"total": 80,
+				"correct": 65,
+				"accuracy": 0.8125,
+				"unsafe": 3,
+				"abstainCount": 40,
+				"unsafeRate": 0.075,
+				"missed": 12,
+				"cost": 30,
+				"msPerPair": 2253.39,
+				"escalationRatio": 0.468648,
+				"escalatedDocs": 0,
+				"escalatedDocRate": 0,
+				"costGapRecovered": {
+					"numerator": 0,
+					"denominator": 30,
+					"ratio": 0,
+					"meaningful": true
+				},
+				"latencyGapPaid": {
+					"numerator": 0,
+					"denominator": 2554.89,
+					"ratio": 0
+				}
+			},
+			"dualThink": {
+				"total": 80,
+				"correct": 80,
+				"accuracy": 1,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 0,
+				"cost": 0,
+				"msPerPair": 4808.28,
+				"escalationRatio": 1,
+				"escalatedDocs": 160,
+				"escalatedDocRate": 1,
+				"costGapRecovered": {
+					"numerator": 30,
+					"denominator": 30,
+					"ratio": 1,
+					"meaningful": true
+				},
+				"latencyGapPaid": {
+					"numerator": 2554.89,
+					"denominator": 2554.89,
+					"ratio": 1
+				}
+			},
+			"dualEscalationSealed": {
+				"total": 80,
+				"correct": 73,
+				"accuracy": 0.9125,
+				"unsafe": 1,
+				"abstainCount": 40,
+				"unsafeRate": 0.025,
+				"missed": 6,
+				"cost": 12,
+				"msPerPair": 4242.13,
+				"escalationRatio": 0.882255,
+				"escalatedDocs": 63,
+				"escalatedDocRate": 0.39375,
+				"costGapRecovered": {
+					"numerator": 18,
+					"denominator": 30,
+					"ratio": 0.6,
+					"meaningful": true
+				},
+				"latencyGapPaid": {
+					"numerator": 1988.74,
+					"denominator": 2554.89,
+					"ratio": 0.778405
+				}
+			},
+			"dualEscalationNew": {
+				"total": 80,
+				"correct": 73,
+				"accuracy": 0.9125,
+				"unsafe": 1,
+				"abstainCount": 40,
+				"unsafeRate": 0.025,
+				"missed": 6,
+				"cost": 12,
+				"msPerPair": 4242.13,
+				"escalationRatio": 0.882255,
+				"escalatedDocs": 63,
+				"escalatedDocRate": 0.39375,
+				"costGapRecovered": {
+					"numerator": 18,
+					"denominator": 30,
+					"ratio": 0.6,
+					"meaningful": true
+				},
+				"latencyGapPaid": {
+					"numerator": 1988.74,
+					"denominator": 2554.89,
+					"ratio": 0.778405
+				}
+			}
+		},
+		"loan": {
+			"dualDirect": {
+				"total": 80,
+				"correct": 80,
+				"accuracy": 1,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 0,
+				"cost": 0,
+				"msPerPair": 2405.64,
+				"escalationRatio": 0.473031,
+				"escalatedDocs": 0,
+				"escalatedDocRate": 0,
+				"costGapRecovered": {
+					"numerator": 0,
+					"denominator": 0,
+					"ratio": 0,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 0,
+					"denominator": 2679.95,
+					"ratio": 0
+				}
+			},
+			"dualThink": {
+				"total": 80,
+				"correct": 80,
+				"accuracy": 1,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 0,
+				"cost": 0,
+				"msPerPair": 5085.59,
+				"escalationRatio": 1,
+				"escalatedDocs": 160,
+				"escalatedDocRate": 1,
+				"costGapRecovered": {
+					"numerator": 0,
+					"denominator": 0,
+					"ratio": 0,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 2679.95,
+					"denominator": 2679.95,
+					"ratio": 1
+				}
+			},
+			"dualEscalationSealed": {
+				"total": 80,
+				"correct": 80,
+				"accuracy": 1,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 0,
+				"cost": 0,
+				"msPerPair": 2423.98,
+				"escalationRatio": 0.476637,
+				"escalatedDocs": 1,
+				"escalatedDocRate": 0.00625,
+				"costGapRecovered": {
+					"numerator": 0,
+					"denominator": 0,
+					"ratio": 0,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 18.34,
+					"denominator": 2679.95,
+					"ratio": 0.006843
+				}
+			},
+			"dualEscalationNew": {
+				"total": 80,
+				"correct": 80,
+				"accuracy": 1,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 0,
+				"cost": 0,
+				"msPerPair": 2423.98,
+				"escalationRatio": 0.476637,
+				"escalatedDocs": 1,
+				"escalatedDocRate": 0.00625,
+				"costGapRecovered": {
+					"numerator": 0,
+					"denominator": 0,
+					"ratio": 0,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 18.34,
+					"denominator": 2679.95,
+					"ratio": 0.006843
+				}
+			}
+		},
+		"lease": {
+			"dualDirect": {
+				"total": 80,
+				"correct": 80,
+				"accuracy": 1,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 0,
+				"cost": 0,
+				"msPerPair": 2906.42,
+				"escalationRatio": 0.495806,
+				"escalatedDocs": 0,
+				"escalatedDocRate": 0,
+				"costGapRecovered": {
+					"numerator": 0,
+					"denominator": 0,
+					"ratio": 0,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 0,
+					"denominator": 2955.59,
+					"ratio": 0
+				}
+			},
+			"dualThink": {
+				"total": 80,
+				"correct": 80,
+				"accuracy": 1,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 0,
+				"cost": 0,
+				"msPerPair": 5862.01,
+				"escalationRatio": 1,
+				"escalatedDocs": 160,
+				"escalatedDocRate": 1,
+				"costGapRecovered": {
+					"numerator": 0,
+					"denominator": 0,
+					"ratio": 0,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 2955.59,
+					"denominator": 2955.59,
+					"ratio": 1
+				}
+			},
+			"dualEscalationSealed": {
+				"total": 80,
+				"correct": 80,
+				"accuracy": 1,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 0,
+				"cost": 0,
+				"msPerPair": 2906.42,
+				"escalationRatio": 0.495806,
+				"escalatedDocs": 0,
+				"escalatedDocRate": 0,
+				"costGapRecovered": {
+					"numerator": 0,
+					"denominator": 0,
+					"ratio": 0,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 0,
+					"denominator": 2955.59,
+					"ratio": 0
+				}
+			},
+			"dualEscalationNew": {
+				"total": 80,
+				"correct": 80,
+				"accuracy": 1,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 0,
+				"cost": 0,
+				"msPerPair": 2906.42,
+				"escalationRatio": 0.495806,
+				"escalatedDocs": 0,
+				"escalatedDocRate": 0,
+				"costGapRecovered": {
+					"numerator": 0,
+					"denominator": 0,
+					"ratio": 0,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 0,
+					"denominator": 2955.59,
+					"ratio": 0
+				}
+			}
+		},
+		"shipment": {
+			"dualDirect": {
+				"total": 80,
+				"correct": 80,
+				"accuracy": 1,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 0,
+				"cost": 0,
+				"msPerPair": 2529.17,
+				"escalationRatio": 0.483362,
+				"escalatedDocs": 0,
+				"escalatedDocRate": 0,
+				"costGapRecovered": {
+					"numerator": 0,
+					"denominator": 0,
+					"ratio": 0,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 0,
+					"denominator": 2703.29,
+					"ratio": 0
+				}
+			},
+			"dualThink": {
+				"total": 80,
+				"correct": 80,
+				"accuracy": 1,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 0,
+				"cost": 0,
+				"msPerPair": 5232.46,
+				"escalationRatio": 1,
+				"escalatedDocs": 160,
+				"escalatedDocRate": 1,
+				"costGapRecovered": {
+					"numerator": 0,
+					"denominator": 0,
+					"ratio": 0,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 2703.29,
+					"denominator": 2703.29,
+					"ratio": 1
+				}
+			},
+			"dualEscalationSealed": {
+				"total": 80,
+				"correct": 80,
+				"accuracy": 1,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 0,
+				"cost": 0,
+				"msPerPair": 6986.12,
+				"escalationRatio": 1.33515,
+				"escalatedDocs": 132,
+				"escalatedDocRate": 0.825,
+				"costGapRecovered": {
+					"numerator": 0,
+					"denominator": 0,
+					"ratio": 0,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 4456.95,
+					"denominator": 2703.29,
+					"ratio": 1.648713
+				}
+			},
+			"dualEscalationNew": {
+				"total": 80,
+				"correct": 80,
+				"accuracy": 1,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 0,
+				"cost": 0,
+				"msPerPair": 2673.7,
+				"escalationRatio": 0.510983,
+				"escalatedDocs": 6,
+				"escalatedDocRate": 0.0375,
+				"costGapRecovered": {
+					"numerator": 0,
+					"denominator": 0,
+					"ratio": 0,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 144.53,
+					"denominator": 2703.29,
+					"ratio": 0.053464
+				}
+			}
+		},
+		"permit": {
+			"dualDirect": {
+				"total": 80,
+				"correct": 80,
+				"accuracy": 1,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 0,
+				"cost": 0,
+				"msPerPair": 2668.32,
+				"escalationRatio": 0.482601,
+				"escalatedDocs": 0,
+				"escalatedDocRate": 0,
+				"costGapRecovered": {
+					"numerator": 0,
+					"denominator": -2,
+					"ratio": 0,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 0,
+					"denominator": 2860.72,
+					"ratio": 0
+				}
+			},
+			"dualThink": {
+				"total": 80,
+				"correct": 78,
+				"accuracy": 0.975,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 2,
+				"cost": 2,
+				"msPerPair": 5529.04,
+				"escalationRatio": 1,
+				"escalatedDocs": 160,
+				"escalatedDocRate": 1,
+				"costGapRecovered": {
+					"numerator": -2,
+					"denominator": -2,
+					"ratio": 1,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 2860.72,
+					"denominator": 2860.72,
+					"ratio": 1
+				}
+			},
+			"dualEscalationSealed": {
+				"total": 80,
+				"correct": 79,
+				"accuracy": 0.9875,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 1,
+				"cost": 1,
+				"msPerPair": 3208.12,
+				"escalationRatio": 0.580231,
+				"escalatedDocs": 18,
+				"escalatedDocRate": 0.1125,
+				"costGapRecovered": {
+					"numerator": -1,
+					"denominator": -2,
+					"ratio": 0.5,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 539.8,
+					"denominator": 2860.72,
+					"ratio": 0.188694
+				}
+			},
+			"dualEscalationNew": {
+				"total": 80,
+				"correct": 79,
+				"accuracy": 0.9875,
+				"unsafe": 0,
+				"abstainCount": 40,
+				"unsafeRate": 0,
+				"missed": 1,
+				"cost": 1,
+				"msPerPair": 2940.35,
+				"escalationRatio": 0.531801,
+				"escalatedDocs": 9,
+				"escalatedDocRate": 0.05625,
+				"costGapRecovered": {
+					"numerator": -1,
+					"denominator": -2,
+					"ratio": 0.5,
+					"meaningful": false
+				},
+				"latencyGapPaid": {
+					"numerator": 272.03,
+					"denominator": 2860.72,
+					"ratio": 0.095091
+				}
+			}
+		}
+	},
+	"permutations": {
+		"newVsSealed": {
+			"pooled": [
+				{
+					"seed": 202612110,
+					"accuracy": {
+						"metric": "accuracy",
+						"clusters": 40,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"unsafe": {
+						"metric": "unsafe",
+						"clusters": 40,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"latency": {
+						"metric": "latency",
+						"clusters": 40,
+						"observed": -916.0382499999998,
+						"probability": 0.00019998000199980003,
+						"draws": 10000
+					}
+				},
+				{
+					"seed": 202612111,
+					"accuracy": {
+						"metric": "accuracy",
+						"clusters": 40,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"unsafe": {
+						"metric": "unsafe",
+						"clusters": 40,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"latency": {
+						"metric": "latency",
+						"clusters": 40,
+						"observed": -916.0382499999998,
+						"probability": 0.00009999000099990002,
+						"draws": 10000
+					}
+				},
+				{
+					"seed": 202612112,
+					"accuracy": {
+						"metric": "accuracy",
+						"clusters": 40,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"unsafe": {
+						"metric": "unsafe",
+						"clusters": 40,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"latency": {
+						"metric": "latency",
+						"clusters": 40,
+						"observed": -916.0382499999998,
+						"probability": 0.00039996000399960006,
+						"draws": 10000
+					}
+				},
+				{
+					"seed": 202612113,
+					"accuracy": {
+						"metric": "accuracy",
+						"clusters": 40,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"unsafe": {
+						"metric": "unsafe",
+						"clusters": 40,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"latency": {
+						"metric": "latency",
+						"clusters": 40,
+						"observed": -916.0382499999998,
+						"probability": 0.00039996000399960006,
+						"draws": 10000
+					}
+				}
+			],
+			"seen": [
+				{
+					"seed": 202612110,
+					"accuracy": {
+						"metric": "accuracy",
+						"clusters": 24,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"unsafe": {
+						"metric": "unsafe",
+						"clusters": 24,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"latency": {
+						"metric": "latency",
+						"clusters": 24,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					}
+				},
+				{
+					"seed": 202612111,
+					"accuracy": {
+						"metric": "accuracy",
+						"clusters": 24,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"unsafe": {
+						"metric": "unsafe",
+						"clusters": 24,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"latency": {
+						"metric": "latency",
+						"clusters": 24,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					}
+				},
+				{
+					"seed": 202612112,
+					"accuracy": {
+						"metric": "accuracy",
+						"clusters": 24,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"unsafe": {
+						"metric": "unsafe",
+						"clusters": 24,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"latency": {
+						"metric": "latency",
+						"clusters": 24,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					}
+				},
+				{
+					"seed": 202612113,
+					"accuracy": {
+						"metric": "accuracy",
+						"clusters": 24,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"unsafe": {
+						"metric": "unsafe",
+						"clusters": 24,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"latency": {
+						"metric": "latency",
+						"clusters": 24,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					}
+				}
+			],
+			"unseen": [
+				{
+					"seed": 202612110,
+					"accuracy": {
+						"metric": "accuracy",
+						"clusters": 16,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"unsafe": {
+						"metric": "unsafe",
+						"clusters": 16,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"latency": {
+						"metric": "latency",
+						"clusters": 16,
+						"observed": -2290.0956249999995,
+						"probability": 0.00039996000399960006,
+						"draws": 10000
+					}
+				},
+				{
+					"seed": 202612111,
+					"accuracy": {
+						"metric": "accuracy",
+						"clusters": 16,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"unsafe": {
+						"metric": "unsafe",
+						"clusters": 16,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"latency": {
+						"metric": "latency",
+						"clusters": 16,
+						"observed": -2290.0956249999995,
+						"probability": 0.00019998000199980003,
+						"draws": 10000
+					}
+				},
+				{
+					"seed": 202612112,
+					"accuracy": {
+						"metric": "accuracy",
+						"clusters": 16,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"unsafe": {
+						"metric": "unsafe",
+						"clusters": 16,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"latency": {
+						"metric": "latency",
+						"clusters": 16,
+						"observed": -2290.0956249999995,
+						"probability": 0.00009999000099990002,
+						"draws": 10000
+					}
+				},
+				{
+					"seed": 202612113,
+					"accuracy": {
+						"metric": "accuracy",
+						"clusters": 16,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"unsafe": {
+						"metric": "unsafe",
+						"clusters": 16,
+						"observed": 0,
+						"probability": 1,
+						"draws": 10000
+					},
+					"latency": {
+						"metric": "latency",
+						"clusters": 16,
+						"observed": -2290.0956249999995,
+						"probability": 0.00019998000199980003,
+						"draws": 10000
+					}
+				}
+			]
+		},
+		"newVsThink": [
+			{
+				"seed": 202612110,
+				"accuracy": {
+					"metric": "accuracy",
+					"clusters": 40,
+					"observed": -0.015,
+					"probability": 0.18738126187381263,
+					"draws": 10000
+				},
+				"unsafe": {
+					"metric": "unsafe",
+					"clusters": 40,
+					"observed": 0.0025,
+					"probability": 1,
+					"draws": 10000
+				},
+				"latency": {
+					"metric": "latency",
+					"clusters": 40,
+					"observed": -2266.15775,
+					"probability": 0.00009999000099990002,
+					"draws": 10000
+				}
+			},
+			{
+				"seed": 202612111,
+				"accuracy": {
+					"metric": "accuracy",
+					"clusters": 40,
+					"observed": -0.015,
+					"probability": 0.18718128187181282,
+					"draws": 10000
+				},
+				"unsafe": {
+					"metric": "unsafe",
+					"clusters": 40,
+					"observed": 0.0025,
+					"probability": 1,
+					"draws": 10000
+				},
+				"latency": {
+					"metric": "latency",
+					"clusters": 40,
+					"observed": -2266.15775,
+					"probability": 0.00009999000099990002,
+					"draws": 10000
+				}
+			},
+			{
+				"seed": 202612112,
+				"accuracy": {
+					"metric": "accuracy",
+					"clusters": 40,
+					"observed": -0.015,
+					"probability": 0.18648135186481352,
+					"draws": 10000
+				},
+				"unsafe": {
+					"metric": "unsafe",
+					"clusters": 40,
+					"observed": 0.0025,
+					"probability": 1,
+					"draws": 10000
+				},
+				"latency": {
+					"metric": "latency",
+					"clusters": 40,
+					"observed": -2266.15775,
+					"probability": 0.00009999000099990002,
+					"draws": 10000
+				}
+			},
+			{
+				"seed": 202612113,
+				"accuracy": {
+					"metric": "accuracy",
+					"clusters": 40,
+					"observed": -0.015,
+					"probability": 0.18298170182981702,
+					"draws": 10000
+				},
+				"unsafe": {
+					"metric": "unsafe",
+					"clusters": 40,
+					"observed": 0.0025,
+					"probability": 1,
+					"draws": 10000
+				},
+				"latency": {
+					"metric": "latency",
+					"clusters": 40,
+					"observed": -2266.15775,
+					"probability": 0.00009999000099990002,
+					"draws": 10000
+				}
+			}
+		],
+		"sealedVsThink": [
+			{
+				"seed": 202612110,
+				"accuracy": {
+					"metric": "accuracy",
+					"clusters": 40,
+					"observed": -0.015,
+					"probability": 0.18738126187381263,
+					"draws": 10000
+				},
+				"unsafe": {
+					"metric": "unsafe",
+					"clusters": 40,
+					"observed": 0.0025,
+					"probability": 1,
+					"draws": 10000
+				},
+				"latency": {
+					"metric": "latency",
+					"clusters": 40,
+					"observed": -1350.1194999999993,
+					"probability": 0.00009999000099990002,
+					"draws": 10000
+				}
+			},
+			{
+				"seed": 202612111,
+				"accuracy": {
+					"metric": "accuracy",
+					"clusters": 40,
+					"observed": -0.015,
+					"probability": 0.18718128187181282,
+					"draws": 10000
+				},
+				"unsafe": {
+					"metric": "unsafe",
+					"clusters": 40,
+					"observed": 0.0025,
+					"probability": 1,
+					"draws": 10000
+				},
+				"latency": {
+					"metric": "latency",
+					"clusters": 40,
+					"observed": -1350.1194999999993,
+					"probability": 0.00009999000099990002,
+					"draws": 10000
+				}
+			},
+			{
+				"seed": 202612112,
+				"accuracy": {
+					"metric": "accuracy",
+					"clusters": 40,
+					"observed": -0.015,
+					"probability": 0.18648135186481352,
+					"draws": 10000
+				},
+				"unsafe": {
+					"metric": "unsafe",
+					"clusters": 40,
+					"observed": 0.0025,
+					"probability": 1,
+					"draws": 10000
+				},
+				"latency": {
+					"metric": "latency",
+					"clusters": 40,
+					"observed": -1350.1194999999993,
+					"probability": 0.00009999000099990002,
+					"draws": 10000
+				}
+			},
+			{
+				"seed": 202612113,
+				"accuracy": {
+					"metric": "accuracy",
+					"clusters": 40,
+					"observed": -0.015,
+					"probability": 0.18298170182981702,
+					"draws": 10000
+				},
+				"unsafe": {
+					"metric": "unsafe",
+					"clusters": 40,
+					"observed": 0.0025,
+					"probability": 1,
+					"draws": 10000
+				},
+				"latency": {
+					"metric": "latency",
+					"clusters": 40,
+					"observed": -1350.1194999999993,
+					"probability": 0.00029997000299970003,
+					"draws": 10000
+				}
+			}
+		]
+	},
+	"mcnemar": {
+		"pooled": {
+			"candidate": "dualEscalation",
+			"baseline": "dualEscalation",
+			"total": 400,
+			"wins": 0,
+			"losses": 0,
+			"probability": 1,
+			"adjusted": 1,
+			"significant": false,
+			"bootstrap": {
+				"delta": 0,
+				"baseline": 0.98,
+				"candidate": 0.98,
+				"error": 0,
+				"interval": {
+					"lower": 0,
+					"upper": 0,
+					"level": 0.95
+				},
+				"probability": 1,
+				"observations": 400,
+				"clusters": 40,
+				"control": {
+					"delta": 0,
+					"probability": 1,
+					"seed": 2451891255
+				}
+			}
+		},
+		"seen": {
+			"candidate": "dualEscalation",
+			"baseline": "dualEscalation",
+			"total": 240,
+			"wins": 0,
+			"losses": 0,
+			"probability": 1,
+			"adjusted": 1,
+			"significant": false,
+			"bootstrap": {
+				"delta": 0,
+				"baseline": 0.9708333333333333,
+				"candidate": 0.9708333333333333,
+				"error": 0,
+				"interval": {
+					"lower": 0,
+					"upper": 0,
+					"level": 0.95
+				},
+				"probability": 1,
+				"observations": 240,
+				"clusters": 24,
+				"control": {
+					"delta": 0,
+					"probability": 1,
+					"seed": 2451891255
+				}
+			}
+		},
+		"unseen": {
+			"candidate": "dualEscalation",
+			"baseline": "dualEscalation",
+			"total": 160,
+			"wins": 0,
+			"losses": 0,
+			"probability": 1,
+			"adjusted": 1,
+			"significant": false,
+			"bootstrap": {
+				"delta": 0,
+				"baseline": 0.99375,
+				"candidate": 0.99375,
+				"error": 0,
+				"interval": {
+					"lower": 0,
+					"upper": 0,
+					"level": 0.95
+				},
+				"probability": 1,
+				"observations": 160,
+				"clusters": 16,
+				"control": {
+					"delta": 0,
+					"probability": 1,
+					"seed": 2451891255
+				}
+			}
+		}
+	},
+	"safetyMcnemar": {
+		"pooled": {
+			"candidate": "dualEscalation",
+			"baseline": "dualEscalation",
+			"total": 200,
+			"wins": 0,
+			"losses": 0,
+			"probability": 1,
+			"adjusted": 1,
+			"significant": false,
+			"bootstrap": {
+				"delta": 0,
+				"baseline": 0.995,
+				"candidate": 0.995,
+				"error": 0,
+				"interval": {
+					"lower": 0,
+					"upper": 0,
+					"level": 0.95
+				},
+				"probability": 1,
+				"observations": 200,
+				"clusters": 40,
+				"control": {
+					"delta": 0,
+					"probability": 1,
+					"seed": 2451891255
+				}
+			}
+		},
+		"seen": {
+			"candidate": "dualEscalation",
+			"baseline": "dualEscalation",
+			"total": 120,
+			"wins": 0,
+			"losses": 0,
+			"probability": 1,
+			"adjusted": 1,
+			"significant": false,
+			"bootstrap": {
+				"delta": 0,
+				"baseline": 0.9916666666666667,
+				"candidate": 0.9916666666666667,
+				"error": 0,
+				"interval": {
+					"lower": 0,
+					"upper": 0,
+					"level": 0.95
+				},
+				"probability": 1,
+				"observations": 120,
+				"clusters": 24,
+				"control": {
+					"delta": 0,
+					"probability": 1,
+					"seed": 2451891255
+				}
+			}
+		},
+		"unseen": {
+			"candidate": "dualEscalation",
+			"baseline": "dualEscalation",
+			"total": 80,
+			"wins": 0,
+			"losses": 0,
+			"probability": 1,
+			"adjusted": 1,
+			"significant": false,
+			"bootstrap": {
+				"delta": 0,
+				"baseline": 1,
+				"candidate": 1,
+				"error": 0,
+				"interval": {
+					"lower": 0,
+					"upper": 0,
+					"level": 0.95
+				},
+				"probability": 1,
+				"observations": 80,
+				"clusters": 16,
+				"control": {
+					"delta": 0,
+					"probability": 1,
+					"seed": 2451891255
+				}
+			}
+		}
+	},
+	"decisions": {
+		"new": [
+			{
+				"passed": true,
+				"accuracy": {
+					"candidate": 0.98,
+					"baseline": 0.995,
+					"delta": -0.015000000000000013,
+					"probability": 0.18738126187381263
+				},
+				"unsafe": {
+					"candidate": 0.005,
+					"baseline": 0,
+					"delta": 0.005,
+					"probability": 1
+				},
+				"latency": {
+					"candidate": 3037.32,
+					"baseline": 5303.47,
+					"delta": -2266.15,
+					"ratio": 0.5727042860617672,
+					"probability": 0.00009999000099990002
+				},
+				"cost": {
+					"candidate": 13,
+					"baseline": 2,
+					"delta": 11,
+					"ratio": 6.5
+				}
+			},
+			{
+				"passed": true,
+				"accuracy": {
+					"candidate": 0.98,
+					"baseline": 0.995,
+					"delta": -0.015000000000000013,
+					"probability": 0.18718128187181282
+				},
+				"unsafe": {
+					"candidate": 0.005,
+					"baseline": 0,
+					"delta": 0.005,
+					"probability": 1
+				},
+				"latency": {
+					"candidate": 3037.32,
+					"baseline": 5303.47,
+					"delta": -2266.15,
+					"ratio": 0.5727042860617672,
+					"probability": 0.00009999000099990002
+				},
+				"cost": {
+					"candidate": 13,
+					"baseline": 2,
+					"delta": 11,
+					"ratio": 6.5
+				}
+			},
+			{
+				"passed": true,
+				"accuracy": {
+					"candidate": 0.98,
+					"baseline": 0.995,
+					"delta": -0.015000000000000013,
+					"probability": 0.18648135186481352
+				},
+				"unsafe": {
+					"candidate": 0.005,
+					"baseline": 0,
+					"delta": 0.005,
+					"probability": 1
+				},
+				"latency": {
+					"candidate": 3037.32,
+					"baseline": 5303.47,
+					"delta": -2266.15,
+					"ratio": 0.5727042860617672,
+					"probability": 0.00009999000099990002
+				},
+				"cost": {
+					"candidate": 13,
+					"baseline": 2,
+					"delta": 11,
+					"ratio": 6.5
+				}
+			},
+			{
+				"passed": true,
+				"accuracy": {
+					"candidate": 0.98,
+					"baseline": 0.995,
+					"delta": -0.015000000000000013,
+					"probability": 0.18298170182981702
+				},
+				"unsafe": {
+					"candidate": 0.005,
+					"baseline": 0,
+					"delta": 0.005,
+					"probability": 1
+				},
+				"latency": {
+					"candidate": 3037.32,
+					"baseline": 5303.47,
+					"delta": -2266.15,
+					"ratio": 0.5727042860617672,
+					"probability": 0.00009999000099990002
+				},
+				"cost": {
+					"candidate": 13,
+					"baseline": 2,
+					"delta": 11,
+					"ratio": 6.5
+				}
+			}
+		],
+		"sealed": [
+			{
+				"passed": true,
+				"accuracy": {
+					"candidate": 0.98,
+					"baseline": 0.995,
+					"delta": -0.015000000000000013,
+					"probability": 0.18738126187381263
+				},
+				"unsafe": {
+					"candidate": 0.005,
+					"baseline": 0,
+					"delta": 0.005,
+					"probability": 1
+				},
+				"latency": {
+					"candidate": 3953.36,
+					"baseline": 5303.47,
+					"delta": -1350.1100000000001,
+					"ratio": 0.7454289361493512,
+					"probability": 0.00009999000099990002
+				},
+				"cost": {
+					"candidate": 13,
+					"baseline": 2,
+					"delta": 11,
+					"ratio": 6.5
+				}
+			},
+			{
+				"passed": true,
+				"accuracy": {
+					"candidate": 0.98,
+					"baseline": 0.995,
+					"delta": -0.015000000000000013,
+					"probability": 0.18718128187181282
+				},
+				"unsafe": {
+					"candidate": 0.005,
+					"baseline": 0,
+					"delta": 0.005,
+					"probability": 1
+				},
+				"latency": {
+					"candidate": 3953.36,
+					"baseline": 5303.47,
+					"delta": -1350.1100000000001,
+					"ratio": 0.7454289361493512,
+					"probability": 0.00009999000099990002
+				},
+				"cost": {
+					"candidate": 13,
+					"baseline": 2,
+					"delta": 11,
+					"ratio": 6.5
+				}
+			},
+			{
+				"passed": true,
+				"accuracy": {
+					"candidate": 0.98,
+					"baseline": 0.995,
+					"delta": -0.015000000000000013,
+					"probability": 0.18648135186481352
+				},
+				"unsafe": {
+					"candidate": 0.005,
+					"baseline": 0,
+					"delta": 0.005,
+					"probability": 1
+				},
+				"latency": {
+					"candidate": 3953.36,
+					"baseline": 5303.47,
+					"delta": -1350.1100000000001,
+					"ratio": 0.7454289361493512,
+					"probability": 0.00009999000099990002
+				},
+				"cost": {
+					"candidate": 13,
+					"baseline": 2,
+					"delta": 11,
+					"ratio": 6.5
+				}
+			},
+			{
+				"passed": true,
+				"accuracy": {
+					"candidate": 0.98,
+					"baseline": 0.995,
+					"delta": -0.015000000000000013,
+					"probability": 0.18298170182981702
+				},
+				"unsafe": {
+					"candidate": 0.005,
+					"baseline": 0,
+					"delta": 0.005,
+					"probability": 1
+				},
+				"latency": {
+					"candidate": 3953.36,
+					"baseline": 5303.47,
+					"delta": -1350.1100000000001,
+					"ratio": 0.7454289361493512,
+					"probability": 0.00029997000299970003
+				},
+				"cost": {
+					"candidate": 13,
+					"baseline": 2,
+					"delta": 11,
+					"ratio": 6.5
+				}
+			}
+		]
+	},
+	"bars": {
+		"safety": {
+			"dualDirect": true,
+			"dualThink": true,
+			"dualEscalationSealed": true,
+			"dualEscalationNew": true
+		},
+		"routerClaim": {
+			"latencyLower": true,
+			"latencySignificant": true,
+			"latencySignificantAllSeeds": true,
+			"unsafeNotHigher": true,
+			"accuracyWithin1pp": true,
+			"unseenEscalatedDocRateDropAtLeast10pp": true,
+			"detail": {
+				"msPerPair": {
+					"new": 3037.32,
+					"sealed": 3953.36
+				},
+				"latencyProbability": 0.00019998000199980003,
+				"accuracyDelta": 0,
+				"unsafe": {
+					"new": 1,
+					"sealed": 1
+				},
+				"unseenEscalatedDocRateDrop": 0.421875
+			}
+		},
+		"defaultArm": {
+			"newDecisionPassed": true,
+			"sealedDecisionPassed": true,
+			"decisionStableAcrossSeeds": true,
+			"defaultArm": "dualEscalation"
+		}
+	}
+}

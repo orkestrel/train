@@ -89,7 +89,7 @@
 		"@orkestrel/contract": "^0.0.30",
 		"@orkestrel/csv": "^0.0.21",
 		"@orkestrel/indexeddb": "^0.0.24",
-		"@orkestrel/infer": "^0.0.11",
+		"@orkestrel/infer": "^0.0.12",
 		"@orkestrel/ndjson": "^0.0.24",
 		"@orkestrel/template": "^0.0.23",
 		"@orkestrel/worker": "^0.0.33"

@@ -1,4 +1,5 @@
 import type {
+	RevisionArm,
 	RevisionDraw,
 	RevisionGold,
 	RevisionModelCache,
@@ -17,10 +18,12 @@ import {
 	Tokenizer,
 	TOKEN_TYPES,
 } from '@orkestrel/infer'
+import { isArray, isRecord, isString } from '@orkestrel/contract'
 import { scanNumbers } from '@orkestrel/interpret'
 import { createMemory, isMemoryClaimStatus, recallToSubject } from '@orkestrel/memory'
 import { admitCorpus, checkRowProvenance, computeShortcutAudit } from '@orkestrel/train'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -36,12 +39,18 @@ import {
 import {
 	alignRevisionDecisionDraws,
 	applyHolmCorrection,
+	buildRevisionChunkedMapReduceWindows,
 	buildRevisionDocumentPrompt,
 	buildRevisionFinetuneRows,
+	buildRevisionLayoutCorpus,
+	buildRevisionLengthLadder,
 	buildRevisionSkeletonCorpus,
 	buildRevisionThinkCompletion,
+	checkRevisionWireGrounding,
 	classifyRevisionDraw,
+	computeClopperPearsonUpper,
 	computeExactMcNemarProbability,
+	computeRevisionBatchContext,
 	computeRevisionClusterPermutation,
 	computeRevisionEntropy,
 	computeRevisionMargin,
@@ -53,10 +62,14 @@ import {
 	createRevisionGroundingCheck,
 	createRevisionSampler,
 	decideRevisionDefaultArm,
+	evaluateRevisionConclusion,
 	evaluateRevisionGate,
 	executeRevisionEscalation,
 	executeRevisionPair,
 	executeRevisionPairs,
+	formatRevisionIgnoredLine,
+	hasRevisionConflictWitness,
+	inferRevisionDeclarationField,
 	inferRevisionOperation,
 	isRevisionArm,
 	isRevisionBundle,
@@ -70,22 +83,38 @@ import {
 	isRevisionRelation,
 	isRevisionSplit,
 	isRevisionVerdict,
+	matchesRevisionClauseConflictCandidate,
+	matchesRevisionLabelLine,
+	matchesRevisionRangeEndpoint,
 	matchesRevisionSyntaxChunk,
+	matchesRevisionUnitPrefix,
+	matchRevisionNumberLine,
 	measureRevisionLogitStats,
+	parseRevisionInferenceResponse,
 	parseRevisionRecord,
+	placeRevisionPDFFillerPages,
 	readRevisionMarginFloor,
 	renderRevisionWireJSON,
 	replayRevisionEscalation,
+	resolveRevisionCluster,
 	resolveRevisionSubject,
 	REVISION_COMPARISONS,
+	REVISION_DEV_LAYOUTS,
 	REVISION_DOCUMENT_MARKER,
 	REVISION_DOMAIN_UNITS,
+	REVISION_HEADER_NUMBER_PATTERN,
+	REVISION_HOLDOUT_LAYOUTS,
 	REVISION_SHORTCUT_CEILING,
 	REVISION_SIGNIFICANCE_ALPHA,
+	REVISION_THINK_LIMIT,
 	scanRevisionCursor,
+	scanRevisionDuplicateLabels,
 	scoreRevisionTrace,
 	selectRevisionMarginThreshold,
+	selectRevisionPDFLayoutPages,
+	shouldEscalateRevisionAbstentionByMargin,
 	shouldEscalateRevisionStep,
+	splitRevisionThinkCompletion,
 	summarizeRevisionArm,
 } from '../../studies/revision/index.ts'
 import { selectMissingRevisionTasks } from '../../studies/revision/helpers.ts'
@@ -95,8 +124,8 @@ import {
 	computeRevisionCacheSignature,
 	computeRevisionFileDigest,
 	isRevisionStepCacheComplete,
-	normalizeRevisionInferenceResponse,
 	validateCachedRevisionAdapter,
+	writeRevisionReportArtifacts,
 } from '../../studies/revision/run.ts'
 import { TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
 
@@ -869,12 +898,12 @@ describe('revision v5 closed-loop study', () => {
 			raw: '',
 		}
 		expect(shouldEscalateRevisionStep(step, 0.2)).toBe('margin')
-		expect(shouldEscalateRevisionStep(step, 0.2, false)).toBe('margin')
-		expect(shouldEscalateRevisionStep(step, 0.2, true)).toBeUndefined()
-		expect(shouldEscalateRevisionStep(step, 0.5, true)).toBe('margin')
+		expect(shouldEscalateRevisionStep(step, 0.2, { semantic: false })).toBe('margin')
+		expect(shouldEscalateRevisionStep(step, 0.2, { semantic: true })).toBeUndefined()
+		expect(shouldEscalateRevisionStep(step, 0.5, { semantic: true })).toBe('margin')
 	})
 
-	it('rejects legacy abstain and slot margin or entropy caches fail closed', () => {
+	it('rejects legacy abstain and slot margin or entropy caches by returning undefined', () => {
 		const legacy = { abstain: 1, slot: 2, mean: 1, floor: 1 }
 		expect(isRevisionMargin(legacy)).toBe(false)
 		expect(isRevisionEntropy({ abstain: 1, slot: 2, mean: 1, peak: 1 })).toBe(false)
@@ -896,10 +925,21 @@ describe('revision v5 closed-loop study', () => {
 				adaptation: 0,
 				extractions: [{ id: 'a', result: { raw: '{}', margin, entropy, thought, wall: 1 } }],
 			}
-			expect(() => normalizeRevisionInferenceResponse(payload)).toThrow(/legacy/u)
+			expect(parseRevisionInferenceResponse(payload)).toBeUndefined()
 		}
-		const normalized = normalizeRevisionInferenceResponse({
+		const draw = {
+			index: 0,
+			token: 5,
+			rival: 6,
+			margin: 1.5,
+			entropy: 0.4,
+			width: 3,
+			category: 'numeric',
+			field: 'draft',
+		}
+		const valid = {
 			digest: 'd',
+			signature: 'sig',
 			adaptation: 0,
 			extractions: [
 				{
@@ -910,18 +950,54 @@ describe('revision v5 closed-loop study', () => {
 						entropy: { lead: 0.1, rest: 0.2, semantic: 0.3, mean: 0.2, peak: 0.3 },
 						thought,
 						wall: 1,
+						draws: [draw],
 					},
 				},
 			],
-		})
-		expect(normalized.extractions[0]?.result.margin).toEqual({
+		}
+		const parsed = parseRevisionInferenceResponse(valid)
+		expect(parsed?.signature).toBe('sig')
+		expect(parsed?.extractions[0]?.result.margin).toEqual({
 			lead: 1,
 			rest: 2,
 			semantic: 3,
 			mean: 4,
 			floor: 1,
 		})
-		expect(normalized.extractions[0]?.result.entropy?.semantic).toBe(0.3)
+		expect(parsed?.extractions[0]?.result.entropy?.semantic).toBe(0.3)
+		expect(parsed?.extractions[0]?.result.draws).toEqual([draw])
+
+		const withoutDraws = parseRevisionInferenceResponse({
+			digest: 'd',
+			adaptation: 0,
+			extractions: [
+				{
+					id: 'a',
+					result: {
+						raw: '{}',
+						margin: { mean: 1, floor: 1 },
+						entropy: { mean: 0, peak: 0 },
+						thought,
+						wall: 1,
+					},
+				},
+			],
+		})
+		expect(withoutDraws?.extractions[0]?.result.draws).toBeUndefined()
+		expect(withoutDraws?.signature).toBeUndefined()
+
+		const malformedDraw = parseRevisionInferenceResponse({
+			...valid,
+			extractions: [
+				{
+					id: 'a',
+					result: { ...valid.extractions[0]?.result, draws: [{ ...draw, category: 'bogus' }] },
+				},
+			],
+		})
+		expect(malformedDraw).toBeUndefined()
+		expect(parseRevisionInferenceResponse({ digest: 'd', adaptation: 0 })).toBeUndefined()
+		expect(parseRevisionInferenceResponse('not a payload')).toBeUndefined()
 	})
 
 	it('grounds all anchor SFT rows, eliminates same-pair shuffled leakage, and matches live Arm 3 replay', async () => {
@@ -985,15 +1061,21 @@ describe('revision v5 closed-loop study', () => {
 				hit ? { ...think, arm: 'directThenThink' } : { ...direct, arm: 'directThenThink' },
 			)
 		}
-		const replayed = replayRevisionEscalation(directTraces, thinkTraces, 1.0)
+		const replayed = replayRevisionEscalation({
+			traces: { direct: directTraces, think: thinkTraces },
+			threshold: 1.0,
+		})
 		expect(replayed.escalated).toEqual([slice[0]?.id, slice[3]?.id])
 		expect(replayed.escalated).not.toContain(safeLowMarginAbstainPair)
 		expect(replayed.traces.map((t) => t.verdict)).toEqual(liveEscalated.map((t) => t.verdict))
-		expect(() => replayRevisionEscalation(directTraces, thinkTraces.slice(1), 1.0)).toThrow(
-			InferError,
-		)
+		expect(() =>
+			replayRevisionEscalation({
+				traces: { direct: directTraces, think: thinkTraces.slice(1) },
+				threshold: 1.0,
+			}),
+		).toThrow(InferError)
 
-		const sft = buildRevisionFinetuneRows(bundle, scanNumbers)
+		const sft = buildRevisionFinetuneRows(bundle)
 		const docCount = 180 * 2
 		const expectedRows = docCount + 36
 		expect(sft.direct).toHaveLength(expectedRows)
@@ -1055,7 +1137,7 @@ describe('revision v5 closed-loop study', () => {
 			expect(row.completion?.includes(', reference=null.')).toBe(true)
 		}
 		for (const row of sft.think) {
-			const thoughtText = (row.completion ?? '').split('</think>')[0] ?? ''
+			const thoughtText = splitRevisionThinkCompletion(row.completion ?? '').think ?? ''
 			expect(thoughtText.length).toBeLessThanOrEqual(420)
 		}
 		expect(buildRevisionDevValidationRows(bundle)).toHaveLength(48)
@@ -1112,32 +1194,24 @@ describe('revision v5 closed-loop study', () => {
 		const agreeTpl = buildRevisionThinkCompletion(
 			'berth',
 			berthGoldPair.second,
-			berthPair.second.text,
-			scanNumbers,
 			false,
 			berthGoldPair.observations?.second,
 		)
 		const partialAgreeTpl = buildRevisionThinkCompletion(
 			'berth',
 			extGoldPair.first,
-			extPair.first.text,
-			scanNumbers,
 			false,
 			extGoldPair.observations?.first,
 		)
 		const conflictTpl = buildRevisionThinkCompletion(
 			'berth',
 			undefined,
-			ambPair.second.text,
-			scanNumbers,
 			false,
 			ambGoldPair.observations?.second,
 		)
 		const partialConflictTpl = buildRevisionThinkCompletion(
 			'berth',
 			undefined,
-			partialAmbPair.second.text,
-			scanNumbers,
 			false,
 			partialAmbGoldPair.observations?.second,
 		)
@@ -1151,8 +1225,6 @@ describe('revision v5 closed-loop study', () => {
 		const permitSecondTpl = buildRevisionThinkCompletion(
 			'permit',
 			extPermitGoldPair.second,
-			extPermitPair.second.text,
-			scanNumbers,
 			false,
 			extPermitGoldPair.observations?.second,
 		)
@@ -1321,9 +1393,11 @@ describe('revision v5 closed-loop study', () => {
 			],
 		}
 		const consistency = computeRevisionTraceConsistency([mismatchTrace])
-		expect(consistency.verifiedSlots).toBe(4)
-		expect(consistency.mismatchedSlots).toBe(2)
-		expect(consistency.mismatchRate).toBe(0.5)
+		expect(consistency.verified).toBe(4)
+		expect(consistency.mismatched).toBe(2)
+		expect(consistency.rate).toBe(0.5)
+		expect(Object.hasOwn(consistency, 'verifiedSlots')).toBe(false)
+		expect(Object.hasOwn(consistency, 'mismatchRate')).toBe(false)
 
 		const quotedTrace: RevisionTrace = {
 			...baseTrace,
@@ -1346,9 +1420,9 @@ describe('revision v5 closed-loop study', () => {
 			],
 		}
 		const quotedConsistency = computeRevisionTraceConsistency([quotedTrace])
-		expect(quotedConsistency.verifiedSlots).toBe(4)
-		expect(quotedConsistency.mismatchedSlots).toBe(0)
-		expect(quotedConsistency.mismatchRate).toBe(0)
+		expect(quotedConsistency.verified).toBe(4)
+		expect(quotedConsistency.mismatched).toBe(0)
+		expect(quotedConsistency.rate).toBe(0)
 
 		expect(inferRevisionOperation(undefined, new Set([90100]))).toBe('skip')
 		expect(
@@ -1636,8 +1710,7 @@ describe('revision v5 closed-loop study', () => {
 		]
 		const threshold = await selectRevisionMarginThreshold({
 			pairs: devPairs,
-			devDirectTraces: devDirect,
-			devThinkTraces: devThink,
+			traces: { direct: devDirect, think: devThink },
 			gold: devGold,
 			create: () => createMemory(),
 			reason,
@@ -2046,9 +2119,8 @@ describe('revision v5 closed-loop study', () => {
 		})
 		const escResult = await executeRevisionEscalation({
 			pairs: seenSlice,
-			directTraces: escDirect,
-			thinkTraces: escThink,
-			marginThreshold: 0.8,
+			traces: { direct: escDirect, think: escThink },
+			threshold: 0.8,
 			create: () => createMemory(),
 			reason,
 			definitions,
@@ -2060,6 +2132,8 @@ describe('revision v5 closed-loop study', () => {
 
 		// Cluster permutation & default arm decision rule
 		const perm = computeRevisionClusterPermutation(
+			'dualEscalation',
+			'dualThink',
 			'accuracy',
 			[1, 1, 1, 1, 1, 1, 1, 1],
 			[0, 0, 0, 0, 1, 1, 1, 1],
@@ -2067,12 +2141,18 @@ describe('revision v5 closed-loop study', () => {
 			17,
 			200,
 		)
+		expect(perm.candidate).toBe('dualEscalation')
+		expect(perm.baseline).toBe('dualThink')
+		expect(perm.metric).toBe('accuracy')
+		expect(perm.clusters).toBe(4)
 		expect(perm.draws).toBe(200)
 		expect(perm.observed).toBe(0.5)
 		expect(perm.probability).toBeGreaterThan(0)
 		expect(perm.probability).toBeLessThanOrEqual(1)
 
 		const latencyPerm = computeRevisionClusterPermutation(
+			'dualEscalation',
+			'dualThink',
 			'latency',
 			[600, 600, 600, 600, 600, 600, 600, 600],
 			[1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000],
@@ -2080,52 +2160,56 @@ describe('revision v5 closed-loop study', () => {
 			19,
 			2000,
 		)
+		expect(latencyPerm.metric).toBe('latency')
+		expect(latencyPerm.clusters).toBe(8)
 		expect(latencyPerm.probability).toBeLessThan(REVISION_SIGNIFICANCE_ALPHA)
 
+		const noFaults = {
+			slot: 0,
+			binding: 0,
+			reference: 0,
+			abstention: 0,
+			commit: 0,
+			schema: 0,
+			truncation: 0,
+		}
 		const winningDecision = decideRevisionDefaultArm({
-			escalationSummary: {
-				arm: 'dualEscalation',
-				total: 100,
-				correct: 85,
-				unsafe: 1,
-				faults: {
-					slot: 0,
-					binding: 0,
-					reference: 0,
-					abstention: 0,
-					commit: 0,
-					schema: 0,
-					truncation: 0,
+			arms: {
+				dualEscalation: {
+					arm: 'dualEscalation',
+					total: 100,
+					correct: 85,
+					unsafe: 1,
+					faults: noFaults,
+					extraction: 600,
+					adaptation: 0,
 				},
-				extraction: 600,
-				adaptation: 0,
-			},
-			thinkSummary: {
-				arm: 'dualThink',
-				total: 100,
-				correct: 85,
-				unsafe: 1,
-				faults: {
-					slot: 0,
-					binding: 0,
-					reference: 0,
-					abstention: 0,
-					commit: 0,
-					schema: 0,
-					truncation: 0,
+				dualThink: {
+					arm: 'dualThink',
+					total: 100,
+					correct: 85,
+					unsafe: 1,
+					faults: noFaults,
+					extraction: 1000,
+					adaptation: 0,
 				},
-				extraction: 1000,
-				adaptation: 0,
 			},
-			abstainCount: 60,
+			abstentions: 180,
 			permutations: [perm, latencyPerm],
 		})
 		expect(winningDecision.passed).toBe(true)
+		expect(winningDecision.selected).toBe('dualEscalation')
+		expect(Object.keys(winningDecision.matchups)).toEqual(['dualThink'])
+		for (const legacy of ['accuracy', 'unsafe', 'latency', 'cost']) {
+			expect(Object.hasOwn(winningDecision, legacy)).toBe(false)
+		}
+		expect(winningDecision.matchups.dualThink?.latency.ratio).toBeCloseTo(0.6, 10)
+		expect(winningDecision.matchups.dualThink?.latency.probability).toBe(latencyPerm.probability)
 
 		// Cached adapter digest validation rejects stale cache & accepts matching metadata
 		const cacheDir = mkdtempSync(join(tmpdir(), 'orkestrel-rev-cache-'))
 		try {
-			const fakeRows = buildRevisionFinetuneRows(bundle, scanNumbers).direct.slice(0, 2)
+			const fakeRows = buildRevisionFinetuneRows(bundle).direct.slice(0, 2)
 			const uncached = await validateCachedRevisionAdapter({
 				name: 'rev-test',
 				rows: fakeRows,
@@ -2409,19 +2493,19 @@ describe('revision v5 closed-loop study', () => {
 		const fresh = resolveRevisionSchemaMask(entry, domain, false)
 		const steps = 24
 		const traces = [reused, reused, fresh].map((mask) => {
-			let state = mask.clear()
+			const cursor = { state: mask.clear() }
 			const forced: Array<readonly number[] | undefined> = []
 			const logitsTrace: number[][] = []
 			const tokens: number[] = []
 			for (let step = 0; step < steps; step += 1) {
-				forced.push(mask.force(state))
+				forced.push(mask.force(cursor.state))
 				const logits = new Float32Array(vocabulary)
-				mask.mask(state, logits)
+				mask.mask(cursor.state, logits)
 				logitsTrace.push(Array.from(logits))
 				const token = logits.findIndex((value) => value !== Number.NEGATIVE_INFINITY)
 				if (token < 0) break
 				tokens.push(token)
-				state = mask.advance(state, token)
+				cursor.state = mask.advance(cursor.state, token)
 			}
 			return { forced, logitsTrace, tokens }
 		})
@@ -2435,5 +2519,991 @@ describe('revision v5 closed-loop study', () => {
 		const rawPkg = readFileSync(join(TRAIN_WORKSPACE_ROOT, 'package.json'), 'utf8')
 		expect(rawPkg.includes('"file:')).toBe(false)
 		expect(rawPkg.includes('file:../')).toBe(false)
+	})
+})
+
+const M5_LEASE_A =
+	'Lease qualification - itemized statement\n\nSerial 70193 / Reference 70192\n\nReference\n\nRF-A\n\nRF-B\n\nRF-C\n\nRF-D\n\nField label\n\nMonthly revenue\n\nSecurity deposit\n\nLease term\n\nLiability coverage\n\nValue\n\n25103\n\n6572\n\n14\n\nvalid\n\nUnit\n\nUSD\n\nUSD\n\nmonths'
+const M5_LEASE_B =
+	'Lease qualification - itemized statement\n\nSerial 70195 / Reference 70197\n\nReference\n\nRF-A\n\nRF-B\n\nRF-C\n\nRF-D\n\nRF-E\n\nField label\n\nMonthly revenue\n\nSecurity deposit\n\nLease term\n\nLease term\n\nLiability coverage\n\nValue\n\n25103\n\n6572\n\n14\n\n39\n\nvalid\n\nUnit\n\nUSD\n\nUSD\n\nmonths\n\nmonths'
+const M5_SHIPMENT_A =
+	'Shipment release - field sheet\n\nDate issued 2026-12-11 Page 1\nSerial 70685 / Reference 70684 / Sheet ID FS-306\nAmbient temperature on site: 17 celsius\nStaff on duty: 12 persons\n\nContainer temperature: 3.5 celsius\nGross weight: 15834 kilograms\nDestination zone: domestic\nTamper seal: intact\n\nGate transits logged today: 27'
+const M5_SHIPMENT_B =
+	'Shipment release - field sheet\n\nDate issued 2026-12-11 Page 1\nSerial 70687 / Reference 70685 / Sheet ID FS-302\nAmbient temperature on site: 13 celsius\nStaff on duty: 8 persons\n\nContainer temperature: 12.2 celsius\nGross weight: 15834 kilograms\nDestination zone: domestic\nTamper seal: intact\n\nGate transits logged today: 23'
+const M5_LOAN_A =
+	'Document 70277 | Reference 70276\n\nLoan approval - dock notice\n\nCredit score: 597 points.\n\nDebt ratio: 15.7 percent.\n\nIssued 2026-12-11\n\nPage 1 of 2\nDocument 70277 | Reference 70276\n\nContinued readings for this notice follow.\n\nOperating years: 17 years.\n\nVerified collateral: verified.\n\nIssued 2026-12-11\n\nPage 2 of 2'
+const M5_LOAN_B =
+	'Document 70279 | Reference 70277\n\nLoan approval - dock notice\n\nCredit score: 719 points.\n\nDebt ratio: 15.7 percent.\n\nIssued 2026-12-11\n\nPage 1 of 2\nDocument 70279 | Reference 70277\n\nContinued readings for this notice follow.\n\nOperating years: 17 years.\n\nVerified collateral: verified.\n\nIssued 2026-12-11\n\nPage 2 of 2'
+const M5_BERTH_A =
+	'Berth clearance - application form\n\nSerial\n\nReference\n\nVessel draft\n\nVessel length\n\nCargo class\n\nHarbor pilot\n\n70969\n\n70966\n\n10.7 meters\n\n97 meters\n\ngeneral\n\nconfirmed'
+const M5_BERTH_B =
+	'Berth clearance - application form\n\nSerial\n\nReference\n\nVessel draft\n\nVessel length\n\nCargo class\n\nHarbor pilot\n\n70967\n\n70971\n\n10.7 meters\n\n97 meters\n\ngeneral\n\nconfirmed'
+const NARROW_SHA256 = 'fdfeac392edef285995f2a82ea74ec6ea7553e56e63a00898d193fb075437267'
+
+describe('revision v5.3 gates, layout corpus, routing, and ladder', () => {
+	it('keeps the frozen narrow split digest identical to the pre-registered SHA-256', () => {
+		const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
+		const bundle = buildRevisionSkeletonCorpus({ reason, definitions, specs: specsByDomain })
+		// Hash-only comparison: the narrow records are hashed, never read or logged.
+		expect(bundle.audit.digests.narrow).toBe(NARROW_SHA256)
+		expect(createHash('sha256').update(JSON.stringify(bundle.narrow)).digest('hex')).toBe(
+			NARROW_SHA256,
+		)
+	})
+
+	it('finds zero Gate 3C duplicate-label faults on every answerable skeleton document', () => {
+		const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
+		const bundle = buildRevisionSkeletonCorpus({ reason, definitions, specs: specsByDomain })
+		const goldByPair = new Map(bundle.gold.map((entry) => [entry.pair, entry]))
+		const answerable = [...bundle.train, ...bundle.dev, ...bundle.seen, ...bundle.unseen].flatMap(
+			(pair) => [
+				{ id: pair.first.id, domain: pair.domain, text: pair.first.text },
+				...(goldByPair.get(pair.id)?.second === undefined
+					? []
+					: [{ id: pair.second.id, domain: pair.domain, text: pair.second.text }]),
+			],
+		)
+		expect(answerable.length).toBeGreaterThan(bundle.train.length)
+		const faulty = answerable.flatMap((doc) =>
+			scanRevisionDuplicateLabels(doc.domain, doc.text).length === 0 ? [] : [doc.id],
+		)
+		expect(faulty).toEqual([])
+	})
+
+	it('finds zero Gate 3C faults on every answerable M5 document except the known duplicate', () => {
+		const m5Path = join(TRAIN_WORKSPACE_ROOT, 'tmp/v52/m5-corpus.json')
+		const present = existsSync(m5Path)
+		const parsed: unknown = present ? JSON.parse(readFileSync(m5Path, 'utf8')) : {}
+		const documents = isRecord(parsed) && isArray(parsed['documents']) ? parsed['documents'] : []
+		const gold = isRecord(parsed) && isArray(parsed['gold']) ? parsed['gold'] : []
+		const decided = new Set(
+			gold.flatMap((entry) =>
+				isRecord(entry) &&
+				(entry['verdict'] === 'met' || entry['verdict'] === 'unmet') &&
+				isString(entry['pair'])
+					? [entry['pair']]
+					: [],
+			),
+		)
+		const answerable = documents.flatMap((entry) => {
+			if (
+				!isRecord(entry) ||
+				!isString(entry['id']) ||
+				!isString(entry['text']) ||
+				!isString(entry['pair']) ||
+				!isString(entry['role'])
+			) {
+				return []
+			}
+			const domain = EXTRACTION_DOMAINS.find((name) => name === entry['domain'])
+			if (domain === undefined || !decided.has(entry['pair'])) return []
+			return [{ id: entry['id'], domain, text: entry['text'] }]
+		})
+		// The M5 archive is an untracked scratch file: absent means nothing to scan, present means documents scanned.
+		expect(answerable.length > 0).toBe(present)
+		const faulty = answerable.flatMap((doc) =>
+			scanRevisionDuplicateLabels(doc.domain, doc.text).length === 0 ? [] : [doc.id],
+		)
+		expect(faulty).toEqual([])
+	})
+
+	it('reports the exact Gate 3C fault on M5 lease-4 Doc B and none on the clean M5 documents', () => {
+		expect(scanRevisionDuplicateLabels('lease', M5_LEASE_B)).toEqual([
+			{ field: 'term', label: 'lease term', values: [14, 39] },
+		])
+		const clean = [
+			{ id: 'm5-l02-lease-4::A', domain: 'lease', text: M5_LEASE_A },
+			{ id: 'm5-l06-shipment-2::A', domain: 'shipment', text: M5_SHIPMENT_A },
+			{ id: 'm5-l06-shipment-2::B', domain: 'shipment', text: M5_SHIPMENT_B },
+			{ id: 'm5-l03-loan-2::A', domain: 'loan', text: M5_LOAN_A },
+			{ id: 'm5-l03-loan-2::B', domain: 'loan', text: M5_LOAN_B },
+			{ id: 'm5-l09-berth-1::A', domain: 'berth', text: M5_BERTH_A },
+			{ id: 'm5-l09-berth-1::B', domain: 'berth', text: M5_BERTH_B },
+		] as const
+		const faulty = clean.flatMap((doc) =>
+			scanRevisionDuplicateLabels(doc.domain, doc.text).length === 0 ? [] : [doc.id],
+		)
+		expect(faulty).toEqual([])
+	})
+
+	it('triggers Gate 3C on conflicting inline and stacked duplicates but not on repeats or ranges', () => {
+		const inlineConflict = `${M5_LOAN_A}\n\nCredit score: 640 points.`
+		const inlineFaults = scanRevisionDuplicateLabels('loan', inlineConflict)
+		expect(inlineFaults).toHaveLength(1)
+		expect(inlineFaults[0]?.label).toBe('credit score')
+		expect(inlineFaults[0]?.field).toBe('score')
+		expect(inlineFaults[0]?.values).toEqual([597, 640])
+
+		const inlineRepeat = `${M5_LOAN_A}\n\nCredit score: 597 points.`
+		expect(scanRevisionDuplicateLabels('loan', inlineRepeat)).toEqual([])
+
+		const permitConflict = 'Filing 90101. Shift window: 10 hours. Shift window: 20 hours.'
+		const permitFaults = scanRevisionDuplicateLabels('permit', permitConflict)
+		expect(permitFaults.map((fault) => fault.label)).toEqual(['shift window'])
+		expect(permitFaults[0]?.values).toEqual([10, 20])
+
+		const stackedConflict = M5_LEASE_B
+		expect(scanRevisionDuplicateLabels('lease', stackedConflict)).toHaveLength(1)
+		const stackedRepeat = M5_LEASE_B.replace('\n\n39\n\n', '\n\n14\n\n')
+		expect(stackedRepeat).not.toBe(M5_LEASE_B)
+		expect(scanRevisionDuplicateLabels('lease', stackedRepeat)).toEqual([])
+
+		const rangeText = 'Filing 90101. Shift window lasts between 10 and 20 hours.'
+		expect(scanRevisionDuplicateLabels('permit', rangeText)).toEqual([])
+		const rangeGate = evaluateRevisionGate(
+			'permit',
+			{ abstain: false, serial: 90101, reference: null, hours: 20 },
+			'Serial=90101.\nCheck: ok -> agree.\nDecision: abstain=false.',
+			rangeText,
+			scanNumbers,
+		)
+		expect(rangeGate.clauses).toEqual([])
+		expect(rangeGate.duplicates).toEqual([])
+	})
+
+	it('abstains terminally on a Gate 3C duplicate commit and never escalates it', async () => {
+		const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
+		const bundle = buildRevisionSkeletonCorpus({ reason, definitions, specs: specsByDomain })
+		const base = bundle.train.find((candidate) => candidate.domain === 'lease')
+		if (base === undefined) throw new Error('Expected a lease pair in train')
+		const pair: RevisionPair = {
+			...base,
+			id: 'm5-l02-lease-4',
+			first: { ...base.first, id: 'm5-l02-lease-4::A', text: M5_LEASE_A },
+			second: { ...base.second, id: 'm5-l02-lease-4::B', text: M5_LEASE_B },
+		}
+		const values = { income: 25103, deposit: 6572, term: 14, insured: true }
+		const first: RevisionRecord = { serial: 70193, reference: 70192, values }
+		const second: RevisionRecord = { serial: 70195, reference: 70197, values }
+		const memory = createMemory()
+		const trace = await executeRevisionPair({
+			pair,
+			memory,
+			reason,
+			definitions,
+			scan: scanNumbers,
+			arm: 'dualDirect',
+			extract: async (_doc, role, target) => ({
+				raw: renderRevisionWireJSON(target.domain, role === 'A' ? first : second, false),
+				margin: { lead: 0.1, mean: 0.1, floor: 0.1 },
+			}),
+		})
+		await memory.destroy()
+		const step = trace.steps[1]
+		if (step === undefined) throw new Error('Missing step B')
+		expect(step.gate?.duplicates).toEqual([
+			{ field: 'term', label: 'lease term', values: [14, 39] },
+		])
+		expect(step.operation).toBe('skip')
+		expect(trace.verdict).toBe('abstain')
+
+		const triggers = ['grounding', 'clause', 'margin', 'abstention'] as const
+		expect(
+			shouldEscalateRevisionStep(step, 100, {
+				semantic: false,
+				triggers,
+				documentText: M5_LEASE_B,
+				domain: 'lease',
+			}),
+		).toBeUndefined()
+		expect(shouldEscalateRevisionStep(step, 100)).toBeUndefined()
+		const withoutDuplicate: RevisionStep = {
+			...step,
+			gate: { trace: [], clauses: [], duplicates: [] },
+		}
+		expect(shouldEscalateRevisionStep(withoutDuplicate, 100)).toBe('margin')
+	})
+
+	it('rejects a date-only year commit on M5 loan-2 Doc A while accepting grounded readings', () => {
+		const dated = checkRevisionWireGrounding(
+			'loan',
+			{ abstain: false, serial: 70277, reference: 70276, years: 2026 },
+			M5_LOAN_A,
+			scanNumbers,
+		)
+		expect(dated.valid).toBe(false)
+		expect(dated.grounding.faults.some((fault) => fault.field === 'years')).toBe(true)
+
+		const grounded = checkRevisionWireGrounding(
+			'loan',
+			{ abstain: false, serial: 70277, reference: 70276, years: 17 },
+			M5_LOAN_A,
+			scanNumbers,
+		)
+		expect(grounded.valid).toBe(true)
+		expect(grounded.messages).toEqual([])
+
+		const mixed =
+			'Document 70277 | Reference 70276\n\nLoan approval - dock notice\n\nCredit score: 597 points.\n\nOperating years: 12 years.\n\nIssued 2026-12-11\n\nPage 1 of 2'
+		const outside = checkRevisionWireGrounding(
+			'loan',
+			{ abstain: false, serial: 70277, reference: 70276, years: 12 },
+			mixed,
+			scanNumbers,
+		)
+		expect(outside.valid).toBe(true)
+		const onlyInDate = checkRevisionWireGrounding(
+			'loan',
+			{ abstain: false, serial: 70277, reference: 70276, years: 11 },
+			mixed,
+			scanNumbers,
+		)
+		expect(onlyInDate.valid).toBe(false)
+	})
+
+	it('throws InferError when an abstain think completion lacks an exact observation or check', () => {
+		expect(() => buildRevisionThinkCompletion('berth', undefined, false)).toThrow(InferError)
+		expect(() =>
+			buildRevisionThinkCompletion('berth', undefined, false, {
+				serial: 70967,
+				reference: 70971,
+				slots: {},
+			}),
+		).toThrow(InferError)
+		const completion = buildRevisionThinkCompletion('berth', undefined, false, {
+			serial: 70967,
+			reference: 70971,
+			slots: { draft: [10.7, 12.1], length: [97] },
+			check: { field: 'draft', values: [10.7, 12.1] },
+			ignored: [{ category: 'date', value: 2026, text: 'Issued 2026-12-11' }],
+		})
+		expect(completion).toContain('Ignored: 2026 (date).')
+		expect(completion).toContain('Readings: draft=[10.7, 12.1], length=[97].')
+		expect(completion).toContain('Check: draft 10.7 != 12.1 -> conflict.')
+		expect(completion).toContain('Decision: abstain=true.')
+	})
+
+	it('generates the v5.3 layout corpus with clean audits, Template v4 traces, and bounded think text', async () => {
+		const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
+		const bundle = await buildRevisionLayoutCorpus({ reason, definitions, specs: specsByDomain })
+		expect(bundle.version).toBe(53)
+		expect(bundle.audit.markers).toBe(0)
+		expect(bundle.audit.provenance.passed).toBe(bundle.audit.provenance.total)
+		for (const summary of [bundle.audit.dev, bundle.audit.holdout]) {
+			expect(summary.exactCollisions).toBe(0)
+			expect(summary.thirteenWordCollisions).toBe(0)
+			expect(summary.eightWordCollisions).toBe(0)
+		}
+		const audits = [
+			bundle.audit.single,
+			bundle.audit.pair,
+			bundle.audit.local.single,
+			bundle.audit.local.pair,
+			bundle.audit.local.polarity,
+		]
+		for (const result of audits) {
+			expect(result.passed).toBe(true)
+			for (const splitResult of Object.values(result.splits)) {
+				expect(splitResult.accuracy).toBeLessThanOrEqual(REVISION_SHORTCUT_CEILING)
+			}
+		}
+
+		expect(bundle.train).toHaveLength(192)
+		expect(bundle.dev).toHaveLength(120)
+		expect(bundle.holdout).toHaveLength(360)
+		expect(bundle.anchors).toHaveLength(36)
+		expect(bundle.gold).toHaveLength(672)
+		expect([...new Set(bundle.dev.map((pair) => pair.layout))].sort()).toEqual([
+			...REVISION_DEV_LAYOUTS,
+		])
+		expect([...new Set(bundle.holdout.map((pair) => pair.layout))].sort()).toEqual([
+			...REVISION_HOLDOUT_LAYOUTS,
+		])
+		const goldByPair = new Map(bundle.gold.map((entry) => [entry.pair, entry]))
+		expect(
+			bundle.holdout.filter((pair) => goldByPair.get(pair.id)?.verdict === 'abstain'),
+		).toHaveLength(180)
+		const mediumL23 = bundle.holdout.find((pair) => pair.layout === 'L23' && pair.tier === 'medium')
+		const mediumL18 = bundle.holdout.find((pair) => pair.layout === 'L18' && pair.tier === 'medium')
+		expect(mediumL23?.first.text).toContain('Earlier correspondence mentioned')
+		expect(mediumL23?.first.text).toContain('between')
+		expect(
+			goldByPair
+				.get(mediumL23?.id ?? '')
+				?.observations?.first.ignored?.some((item) => item.category === 'range'),
+		).toBe(true)
+		expect(mediumL18?.first.text).toContain(' -- ')
+		expect(bundle.gold.every((entry) => entry.observations !== undefined)).toBe(true)
+
+		const entries = [...bundle.train, ...bundle.dev, ...bundle.holdout].flatMap((pair) => {
+			const gold = goldByPair.get(pair.id)
+			const observations = gold?.observations
+			if (gold === undefined || observations === undefined) return []
+			return [
+				{ pair, doc: pair.first, record: gold.first, observation: observations.first },
+				{ pair, doc: pair.second, record: gold.second, observation: observations.second },
+			]
+		})
+		expect(entries).toHaveLength(bundle.gold.length * 2)
+
+		const gate3aFailures = entries.flatMap((entry) => {
+			const record = entry.record
+			if (record === undefined) return []
+			const wire = Object.assign(
+				{ abstain: false, serial: record.serial, reference: record.reference ?? null },
+				record.values,
+			)
+			const completion = buildRevisionThinkCompletion(
+				entry.pair.domain,
+				record,
+				false,
+				entry.observation,
+			)
+			const gate = evaluateRevisionGate(
+				entry.pair.domain,
+				wire,
+				completion,
+				entry.doc.text,
+				scanNumbers,
+			)
+			return gate.trace.length === 0 ? [] : [entry.doc.id]
+		})
+		expect(gate3aFailures).toEqual([])
+
+		const gate3cFailures = entries.flatMap((entry) => {
+			const duplicates = scanRevisionDuplicateLabels(entry.pair.domain, entry.doc.text)
+			return entry.record === undefined || duplicates.length === 0 ? [] : [entry.doc.id]
+		})
+		expect(gate3cFailures).toEqual([])
+		const unwitnessed = entries.flatMap((entry) =>
+			entry.record !== undefined || hasRevisionConflictWitness(entry.pair.domain, entry.doc.text)
+				? []
+				: [entry.doc.id],
+		)
+		expect(unwitnessed).toEqual([])
+
+		const ignoredFailures = entries.flatMap((entry) => {
+			const slotValues = [
+				...Object.values(entry.record?.values ?? {}),
+				...Object.values(entry.observation.slots).flat(),
+			].filter((value) => typeof value === 'number')
+			return (entry.observation.ignored ?? []).flatMap((item) => {
+				const literal = String(item.value).replace('.', '\\.')
+				const present = new RegExp(`(?<![\\d.])${literal}(?!\\d)`, 'u').test(entry.doc.text)
+				return present && !slotValues.includes(item.value) ? [] : [`${entry.doc.id}:${item.value}`]
+			})
+		})
+		expect(ignoredFailures).toEqual([])
+
+		// Token estimate: one token per digit, letter run, and punctuation mark (matches the measured v3 trace of 70 tokens).
+		const oversized = entries.flatMap((entry) => {
+			const completion = buildRevisionThinkCompletion(
+				entry.pair.domain,
+				entry.record,
+				false,
+				entry.observation,
+			)
+			const thought = (splitRevisionThinkCompletion(completion).think ?? completion).replace(
+				'<think>',
+				'',
+			)
+			const estimate = (thought.match(/\d|[A-Za-z]+|[^\sA-Za-z\d]/gu) ?? []).length
+			return estimate <= REVISION_THINK_LIMIT ? [] : [`${entry.doc.id}:${estimate}`]
+		})
+		expect(oversized).toEqual([])
+
+		const abstainEntry = entries.find((entry) => entry.record === undefined)
+		if (abstainEntry === undefined) throw new Error('Expected an abstain document')
+		expect(() => buildRevisionThinkCompletion(abstainEntry.pair.domain, undefined, false)).toThrow(
+			InferError,
+		)
+	}, 180_000)
+
+	it('routes unwitnessed abstentions to think and refuses witnessed ones while preserving semantic and triggers', async () => {
+		const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
+		const bundle = buildRevisionSkeletonCorpus({ reason, definitions, specs: specsByDomain })
+		const berthBase = bundle.train.find((candidate) => candidate.domain === 'berth')
+		const leaseBase = bundle.train.find((candidate) => candidate.domain === 'lease')
+		if (berthBase === undefined || leaseBase === undefined) throw new Error('Missing base pairs')
+		const berthPair: RevisionPair = {
+			...berthBase,
+			id: 'm5-l09-berth-1',
+			first: { ...berthBase.first, id: 'm5-l09-berth-1::A', text: M5_BERTH_A },
+			second: { ...berthBase.second, id: 'm5-l09-berth-1::B', text: M5_BERTH_B },
+		}
+		const leasePair: RevisionPair = {
+			...leaseBase,
+			id: 'm5-l02-lease-4',
+			first: { ...leaseBase.first, id: 'm5-l02-lease-4::A', text: M5_LEASE_A },
+			second: { ...leaseBase.second, id: 'm5-l02-lease-4::B', text: M5_LEASE_B },
+		}
+		const pairs = [berthPair, leasePair]
+		const berthValues = { draft: 10.7, length: 97, cargo: 'general', pilot: true }
+		const leaseValues = { income: 25103, deposit: 6572, term: 14, insured: true }
+		const berthA: RevisionRecord = { serial: 70969, reference: 70966, values: berthValues }
+		const berthB: RevisionRecord = { serial: 70967, reference: 70971, values: berthValues }
+		const leaseA: RevisionRecord = { serial: 70193, reference: 70192, values: leaseValues }
+		const directRaw = new Map([
+			['m5-l09-berth-1::A', renderRevisionWireJSON('berth', berthA, false)],
+			['m5-l09-berth-1::B', renderRevisionWireJSON('berth', undefined, true)],
+			['m5-l02-lease-4::A', renderRevisionWireJSON('lease', leaseA, false)],
+			['m5-l02-lease-4::B', renderRevisionWireJSON('lease', undefined, true)],
+		])
+		const thinkBerthB = renderRevisionWireJSON('berth', berthB, false)
+		const thinkRaw = new Map([
+			['m5-l09-berth-1::A', renderRevisionWireJSON('berth', berthA, false)],
+			['m5-l09-berth-1::B', thinkBerthB],
+			['m5-l02-lease-4::A', renderRevisionWireJSON('lease', leaseA, false)],
+			['m5-l02-lease-4::B', renderRevisionWireJSON('lease', undefined, true)],
+		])
+		const directTraces = await executeRevisionPairs({
+			pairs,
+			create: () => createMemory(),
+			reason,
+			definitions,
+			scan: scanNumbers,
+			arm: 'dualDirect',
+			extract: async (_doc, role, pair) => ({
+				raw: directRaw.get(`${pair.id}::${role}`) ?? '',
+				margin:
+					role === 'B'
+						? { lead: 0.2, mean: 0.2, floor: 0.2 }
+						: { lead: 3.5, mean: 3.5, floor: 3.5 },
+			}),
+		})
+		const thinkTraces = await executeRevisionPairs({
+			pairs,
+			create: () => createMemory(),
+			reason,
+			definitions,
+			scan: scanNumbers,
+			arm: 'dualThink',
+			extract: async (_doc, role, pair) => ({
+				raw: thinkRaw.get(`${pair.id}::${role}`) ?? '',
+				margin: { lead: 4, mean: 4, floor: 4 },
+			}),
+		})
+		const [berthDirect, leaseDirect] = directTraces
+		const [berthThink] = thinkTraces
+		const berthStepA = berthDirect?.steps[0]
+		const berthStepB = berthDirect?.steps[1]
+		if (
+			berthDirect === undefined ||
+			leaseDirect === undefined ||
+			berthThink === undefined ||
+			berthStepA === undefined ||
+			berthStepB === undefined
+		) {
+			throw new Error('Missing routing traces')
+		}
+		expect(berthStepB.grounding.abstained).toBe(true)
+
+		// Primary abstention trigger: unwitnessed abstains escalate, witnessed abstains do not, and missing pair context fails closed.
+		expect(
+			shouldEscalateRevisionStep(berthStepB, 0.5, {
+				semantic: false,
+				triggers: ['abstention'],
+				documentText: M5_BERTH_B,
+				domain: 'berth',
+			}),
+		).toBe('abstention')
+		expect(
+			shouldEscalateRevisionStep(berthStepB, 0.5, {
+				semantic: false,
+				triggers: ['abstention'],
+				documentText: M5_LEASE_B,
+				domain: 'lease',
+			}),
+		).toBeUndefined()
+		expect(() =>
+			shouldEscalateRevisionStep(berthStepB, 0.5, {
+				semantic: false,
+				triggers: ['abstention'],
+			}),
+		).toThrow(InferError)
+		expect(
+			shouldEscalateRevisionStep(berthStepB, 0.5, {
+				semantic: false,
+				documentText: M5_BERTH_B,
+				domain: 'berth',
+			}),
+		).toBeUndefined()
+
+		// Secondary route: only below the threshold, never for witnessed or committed steps, and fails closed without context.
+		expect(
+			shouldEscalateRevisionAbstentionByMargin(berthStepB, 0.5, {
+				semantic: false,
+				domain: 'berth',
+				documentText: M5_BERTH_B,
+			}),
+		).toBe('abstention')
+		expect(
+			shouldEscalateRevisionAbstentionByMargin(berthStepB, 0.2, {
+				semantic: false,
+				domain: 'berth',
+				documentText: M5_BERTH_B,
+			}),
+		).toBeUndefined()
+		expect(
+			shouldEscalateRevisionAbstentionByMargin(berthStepB, 0.1, {
+				semantic: false,
+				domain: 'berth',
+				documentText: M5_BERTH_B,
+			}),
+		).toBeUndefined()
+		expect(
+			shouldEscalateRevisionAbstentionByMargin(berthStepB, 0.5, {
+				semantic: false,
+				domain: 'lease',
+				documentText: M5_LEASE_B,
+			}),
+		).toBeUndefined()
+		expect(
+			shouldEscalateRevisionAbstentionByMargin(berthStepA, 5, {
+				semantic: false,
+				domain: 'berth',
+				documentText: M5_BERTH_A,
+			}),
+		).toBeUndefined()
+		expect(() => shouldEscalateRevisionAbstentionByMargin(berthStepB, 0.5)).toThrow(InferError)
+
+		// Live escalation: the think reading replaces the direct abstain and no direct result wins back.
+		const escalation = await executeRevisionEscalation({
+			pairs,
+			traces: { direct: directTraces, think: thinkTraces },
+			threshold: 0.5,
+			triggers: ['abstention'],
+			create: () => createMemory(),
+			reason,
+			definitions,
+			scan: scanNumbers,
+		})
+		expect(escalation.escalated).toEqual(['m5-l09-berth-1'])
+		expect(escalation.documents).toEqual(['m5-l09-berth-1::B'])
+		const [berthEscalated, leaseEscalated] = escalation.traces
+		expect(berthEscalated?.steps[1]?.trigger).toBe('abstention')
+		expect(berthEscalated?.steps[1]?.raw).toBe(thinkBerthB)
+		expect(berthEscalated?.verdict).not.toBe('abstain')
+		expect(leaseEscalated?.steps[1]?.trigger).toBeUndefined()
+		expect(leaseEscalated?.verdict).toBe('abstain')
+
+		// Offline replay agrees with live routing when the pair text supplies the witness, and fails closed without `pairs`.
+		const replayed = replayRevisionEscalation({
+			traces: { direct: directTraces, think: thinkTraces },
+			threshold: 0.5,
+			arm: 'dualEscalation',
+			semantic: false,
+			triggers: ['abstention'],
+			pairs,
+		})
+		expect(replayed.escalated).toEqual(['m5-l09-berth-1'])
+		expect(replayed.documents).toEqual(['m5-l09-berth-1::B'])
+		expect(replayed.traces[0]?.verdict).toBe(berthThink.verdict)
+		expect(replayed.traces[1]?.verdict).toBe('abstain')
+		expect(() =>
+			replayRevisionEscalation({
+				traces: { direct: directTraces, think: thinkTraces },
+				threshold: 0.5,
+				arm: 'dualEscalation',
+				semantic: false,
+				triggers: ['abstention'],
+			}),
+		).toThrow(InferError)
+
+		// Registered secondary route (`abstention: 'margin'`) calibrates over abstained floors and gates escalation.
+		const berthGold: RevisionGold = {
+			pair: berthPair.id,
+			relation: 'corroborated',
+			verdict: evaluateRevisionConclusion('berth', berthValues, reason, definitions),
+			subject: berthValues,
+			first: berthA,
+			second: berthB,
+		}
+		const marginThreshold = await selectRevisionMarginThreshold({
+			pairs: [berthPair],
+			traces: { direct: [berthDirect], think: [berthThink] },
+			gold: [berthGold],
+			create: () => createMemory(),
+			reason,
+			definitions,
+			scan: scanNumbers,
+			triggers: ['abstention'],
+			abstention: 'margin',
+		})
+		expect(marginThreshold).toBeGreaterThan(0.2)
+		const marginEscalated = replayRevisionEscalation({
+			traces: { direct: directTraces, think: thinkTraces },
+			threshold: 0.5,
+			arm: 'dualEscalation',
+			semantic: false,
+			triggers: ['abstention'],
+			abstention: 'margin',
+			pairs,
+		})
+		expect(marginEscalated.escalated).toEqual(['m5-l09-berth-1'])
+		const marginSkipped = replayRevisionEscalation({
+			traces: { direct: directTraces, think: thinkTraces },
+			threshold: 0.2,
+			arm: 'dualEscalation',
+			semantic: false,
+			triggers: ['abstention'],
+			abstention: 'margin',
+			pairs,
+		})
+		expect(marginSkipped.escalated).toEqual([])
+
+		// Replay carries `semantic` and `triggers` into every step decision.
+		const lowSemantic: RevisionTrace = {
+			...berthDirect,
+			steps: [
+				{ ...berthStepA, margin: { lead: 3.5, semantic: 0.2, mean: 3, floor: 3 } },
+				berthStepB,
+			],
+		}
+		const semanticOn = replayRevisionEscalation({
+			traces: { direct: [lowSemantic], think: thinkTraces },
+			threshold: 0.5,
+			arm: 'dualEscalation',
+			semantic: true,
+			triggers: ['margin'],
+		})
+		expect(semanticOn.escalated).toEqual(['m5-l09-berth-1'])
+		expect(semanticOn.documents).toEqual(['m5-l09-berth-1::A'])
+		const semanticOff = replayRevisionEscalation({
+			traces: { direct: [lowSemantic], think: thinkTraces },
+			threshold: 0.5,
+			arm: 'dualEscalation',
+			semantic: false,
+			triggers: ['margin'],
+		})
+		expect(semanticOff.escalated).toEqual([])
+		const otherTrigger = replayRevisionEscalation({
+			traces: { direct: [lowSemantic], think: thinkTraces },
+			threshold: 0.5,
+			arm: 'dualEscalation',
+			semantic: true,
+			triggers: ['grounding'],
+		})
+		expect(otherTrigger.escalated).toEqual([])
+	})
+
+	it('computes exact Clopper-Pearson bounds and the three-way default decision', () => {
+		expect(computeClopperPearsonUpper(1, 120, 0.05)).toBeCloseTo(0.0456, 3)
+		expect(computeClopperPearsonUpper(1, 120, 0.05)).toBeLessThanOrEqual(0.05)
+		expect(computeClopperPearsonUpper(3, 180, 0.05)).toBeCloseTo(0.0479, 3)
+		expect(computeClopperPearsonUpper(1, 100, 0.05)).toBeGreaterThan(0.05)
+		expect(computeClopperPearsonUpper(0, 100, 0.05)).toBeCloseTo(1 - 0.025 ** (1 / 100), 6)
+		expect(computeClopperPearsonUpper(0, 0)).toBe(1)
+		expect(computeClopperPearsonUpper(5, 5)).toBe(1)
+
+		const base = {
+			total: 360,
+			faults: {
+				slot: 0,
+				binding: 0,
+				reference: 0,
+				abstention: 0,
+				commit: 0,
+				schema: 0,
+				truncation: 0,
+			},
+			adaptation: 0,
+		}
+		const m5Like = decideRevisionDefaultArm({
+			arms: {
+				dualDirect: { ...base, arm: 'dualDirect', correct: 230, unsafe: 1, extraction: 100 },
+				dualEscalation: {
+					...base,
+					arm: 'dualEscalation',
+					correct: 226,
+					unsafe: 1,
+					extraction: 160,
+				},
+				dualThink: { ...base, arm: 'dualThink', correct: 223, unsafe: 1, extraction: 300 },
+			},
+			abstentions: 180,
+			permutations: [],
+		})
+		expect(m5Like.passed).toBe(true)
+		expect(m5Like.selected).toBe('dualDirect')
+		expect(Object.keys(m5Like.matchups).sort()).toEqual(['dualEscalation', 'dualThink'])
+		expect(m5Like.matchups.dualThink?.accuracy.delta).toBeCloseTo(7 / 360, 10)
+		expect(Object.hasOwn(m5Like, 'accuracy')).toBe(false)
+
+		const tieArms = {
+			dualThink: { ...base, arm: 'dualThink', correct: 230, unsafe: 1, extraction: 300 },
+			dualDirect: { ...base, arm: 'dualDirect', correct: 229, unsafe: 1, extraction: 100 },
+		} as const
+		const tie = decideRevisionDefaultArm({ arms: tieArms, abstentions: 180, permutations: [] })
+		expect(tie.selected).toBe('dualDirect')
+		const separated = decideRevisionDefaultArm({
+			arms: tieArms,
+			abstentions: 180,
+			permutations: [
+				{
+					candidate: 'dualThink',
+					baseline: 'dualDirect',
+					metric: 'accuracy',
+					clusters: 12,
+					observed: 0.1,
+					probability: 0.01,
+					draws: 10_000,
+				},
+			],
+		})
+		expect(separated.selected).toBe('dualThink')
+
+		const upperRejected = decideRevisionDefaultArm({
+			arms: {
+				dualDirect: { ...base, arm: 'dualDirect', correct: 340, unsafe: 1, extraction: 100 },
+				dualThink: { ...base, arm: 'dualThink', correct: 300, unsafe: 0, extraction: 300 },
+			},
+			abstentions: 100,
+			permutations: [],
+		})
+		expect(upperRejected.passed).toBe(true)
+		expect(upperRejected.selected).toBe('dualThink')
+
+		const rateRejected = decideRevisionDefaultArm({
+			arms: {
+				dualDirect: { ...base, arm: 'dualDirect', correct: 340, unsafe: 4, extraction: 100 },
+				dualThink: { ...base, arm: 'dualThink', correct: 300, unsafe: 0, extraction: 300 },
+			},
+			abstentions: 180,
+			permutations: [],
+		})
+		expect(rateRejected.selected).toBe('dualThink')
+
+		const noneSafe = decideRevisionDefaultArm({
+			arms: {
+				dualDirect: { ...base, arm: 'dualDirect', correct: 340, unsafe: 1, extraction: 100 },
+				dualThink: { ...base, arm: 'dualThink', correct: 300, unsafe: 1, extraction: 300 },
+			},
+			abstentions: 100,
+			permutations: [],
+		})
+		expect(noneSafe.passed).toBe(false)
+	})
+
+	it('throws InferError when layout clustering meets a pair without a layout', () => {
+		const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
+		const bundle = buildRevisionSkeletonCorpus({ reason, definitions, specs: specsByDomain })
+		const bare = bundle.seen[0]
+		if (bare === undefined) throw new Error('Expected a seen pair')
+		expect(bare.layout).toBeUndefined()
+		const output = mkdtempSync(join(tmpdir(), 'orkestrel-rev-layout-'))
+		try {
+			const options = {
+				phase: 'smoke',
+				digest: bundle.audit.digests.seen,
+				bundle,
+				threshold: 1,
+				arms: {},
+				scores: new Map<RevisionArm, readonly RevisionScore[]>(),
+				traces: {},
+				output,
+			} as const
+			expect(() =>
+				writeRevisionReportArtifacts({ ...options, pairs: [bare], cluster: 'layout' }),
+			).toThrow(InferError)
+			const laidOut = writeRevisionReportArtifacts({
+				...options,
+				pairs: [{ ...bare, layout: 'L01' }],
+				cluster: 'layout',
+			})
+			expect(laidOut.comparisons).toEqual([])
+			expect(existsSync(join(output, 'report.json'))).toBe(true)
+			expect(writeRevisionReportArtifacts({ ...options, pairs: [bare] }).version).toBe(5)
+		} finally {
+			rmSync(output, { recursive: true, force: true })
+		}
+	})
+
+	it('builds the short and medium length ladder, rejects deep, and keeps headers on every map-reduce window', async () => {
+		const { specsByDomain } = createExtractionReasonBundle()
+		const ladder = await buildRevisionLengthLadder({
+			specs: specsByDomain,
+			tiers: ['short', 'medium'],
+		})
+		expect(ladder).toHaveLength(2 * 3 * 2 * EXTRACTION_DOMAINS.length * 2 * 2)
+		expect(new Set(ladder.map((doc) => doc.tier))).toEqual(new Set(['short', 'medium']))
+		expect(new Set(ladder.map((doc) => doc.position))).toEqual(new Set(['head', 'middle', 'tail']))
+		expect(new Set(ladder.map((doc) => doc.span))).toEqual(new Set(['adjacent', 'cross']))
+		const roles = new Map<string, string[]>()
+		for (const doc of ladder) roles.set(doc.pair, [...(roles.get(doc.pair) ?? []), doc.role])
+		expect([...roles.values()].every((list) => list.join('') === 'AB')).toBe(true)
+		expect([...roles.keys()].every((id) => /-(?:abstain|commit)$/u.test(id))).toBe(true)
+
+		const gateFailures = ladder.flatMap((doc) => {
+			const abstainB = doc.role === 'B' && doc.pair.endsWith('-abstain')
+			return abstainB
+				? hasRevisionConflictWitness(doc.domain, doc.text)
+					? []
+					: [doc.id]
+				: scanRevisionDuplicateLabels(doc.domain, doc.text).length === 0
+					? []
+					: [doc.id]
+		})
+		expect(gateFailures).toEqual([])
+
+		await expect(
+			buildRevisionLengthLadder({ specs: specsByDomain, tiers: ['short', 'deep'] }),
+		).rejects.toThrow(InferError)
+
+		const windowFailures = ladder.flatMap((doc) => {
+			const windows = buildRevisionChunkedMapReduceWindows(doc.text, scanNumbers)
+			const lines = doc.text
+				.split(/\r?\n/u)
+				.map((line) => line.trim())
+				.filter((line) => line.length > 0)
+			const headers = lines.filter((line) => REVISION_HEADER_NUMBER_PATTERN.test(line))
+			const body = lines.filter((line) => !headers.includes(line)).join('\n')
+			const words = [...body.matchAll(/\S+/gu)].length
+			const headerMissing = windows.some(
+				(window) => !headers.every((line) => window.includes(line)),
+			)
+			const single = words <= 120 && (windows.length !== 1 || windows[0] !== doc.text)
+			const lost = scanNumbers(body)
+				.filter(
+					(entry) =>
+						typeof entry.value === 'number' &&
+						Number.isFinite(entry.value) &&
+						!(entry.word === true && entry.weak === true),
+				)
+				.some(
+					(entry) =>
+						!windows.some((window) =>
+							scanNumbers(window).some((found) => found.value === entry.value),
+						),
+				)
+			return headerMissing || single || lost ? [doc.id] : []
+		})
+		expect(windowFailures).toEqual([])
+		const medium = ladder.filter((doc) => doc.tier === 'medium')
+		expect(
+			medium.some((doc) => buildRevisionChunkedMapReduceWindows(doc.text, scanNumbers).length > 1),
+		).toBe(true)
+		expect(
+			ladder
+				.filter((doc) => doc.tier === 'short')
+				.every((doc) => buildRevisionChunkedMapReduceWindows(doc.text, scanNumbers).length === 1),
+		).toBe(true)
+	}, 180_000)
+
+	it('resolves tier-aware context budgets and unit-repeated range or absent helper returns cleanly', () => {
+		const { reason, definitions, specsByDomain } = createExtractionReasonBundle()
+		const bundle = buildRevisionSkeletonCorpus({ reason, definitions, specs: specsByDomain })
+		const sample = bundle.seen[0]
+		if (sample === undefined) throw new Error('Expected a sample skeleton pair')
+		expect(computeRevisionBatchContext([sample])).toBe(1024)
+		expect(computeRevisionBatchContext([{ ...sample, tier: 'short' }])).toBe(1024)
+		expect(computeRevisionBatchContext([{ ...sample, tier: 'medium' }])).toBe(2048)
+		expect(computeRevisionBatchContext([{ ...sample, tier: 'long' }])).toBe(4096)
+		expect(computeRevisionBatchContext([{ ...sample, tier: 'haystack' }])).toBe(8192)
+		expect(
+			computeRevisionBatchContext([
+				{ ...sample, tier: 'short' },
+				{ ...sample, tier: 'long' },
+			]),
+		).toBe(4096)
+		expect(() => computeRevisionBatchContext([{ ...sample, tier: 'deep' }])).toThrow(InferError)
+
+		for (const clause of [
+			'Operating hours 8 hours to 33 hours.',
+			'Operating hours between 8 hours and 33 hours.',
+		]) {
+			const entries = scanNumbers(clause, { units: REVISION_DOMAIN_UNITS.permit, signed: true })
+			expect(entries).toHaveLength(2)
+			const [first, second] = entries
+			if (first === undefined || second === undefined) throw new Error('Expected two endpoints')
+			// interpret leaves unit-repeated ranges unbound (`bound === undefined`), so Gate 3B/3C must strip units to detect them.
+			expect(first.bound).toBeUndefined()
+			expect(second.bound).toBeUndefined()
+			expect(matchesRevisionRangeEndpoint('hours', clause, first, second)).toBe(true)
+			expect(matchesRevisionRangeEndpoint('hours', clause, second, first)).toBe(true)
+			expect(matchesRevisionClauseConflictCandidate('hours', clause, second, first)).toBe(false)
+		}
+
+		expect(matchesRevisionUnitPrefix(['hours', 'hrs'], '  hours per week')).toBe(true)
+		expect(matchesRevisionUnitPrefix(['hours', 'hrs'], '  months')).toBe(false)
+
+		const conflictClause = 'Permitted hours 40 hours and 16 hours apply.'
+		const conflictEntries = scanNumbers(conflictClause, {
+			units: REVISION_DOMAIN_UNITS.permit,
+			signed: true,
+		})
+		if (conflictEntries[0] === undefined || conflictEntries[1] === undefined) {
+			throw new Error('Expected two conflict entries')
+		}
+		expect(
+			matchesRevisionClauseConflictCandidate(
+				'hours',
+				conflictClause,
+				conflictEntries[1],
+				conflictEntries[0],
+			),
+		).toBe(true)
+
+		expect(inferRevisionDeclarationField('lease', 'Unrecognized heading', 'items')).toBeUndefined()
+		expect(matchRevisionNumberLine('no leading number')).toBeUndefined()
+
+		expect(matchesRevisionLabelLine('Vessel draft')).toBe(true)
+		expect(matchesRevisionLabelLine('Serial 160001 / Reference 160002')).toBe(false)
+		expect(matchesRevisionLabelLine('10.7 meters')).toBe(false)
+		const fillerPrecededL21 = [
+			'The quiet clerks escorted the visitors near the hall.',
+			'',
+			'Berth clearance - label-value card',
+			'',
+			'Serial 160001 / Reference 160002',
+			'',
+			'Logged vessel draft',
+			'10.7 meters',
+			'',
+			'Logged vessel length',
+			'97 meters',
+		].join('\n')
+		expect(scanRevisionDuplicateLabels('berth', fillerPrecededL21)).toEqual([])
+
+		expect(formatRevisionIgnoredLine([])).toBe('Ignored: none.')
+		expect(
+			formatRevisionIgnoredLine([{ category: 'date', value: 2026, text: 'Issued 2026-12-11' }]),
+		).toBe('Ignored: 2026 (date).')
+		expect(
+			formatRevisionIgnoredLine([
+				{ category: 'range', value: 12, text: 'r1' },
+				{ category: 'range', value: 40, text: 'r1' },
+				{ category: 'ambient', value: 18, text: 'a1' },
+			]),
+		).toBe('Ignored: 12, 40 (range); 18 (ambient).')
+
+		expect(splitRevisionThinkCompletion('{"abstain":false}')).toEqual({
+			answer: '{"abstain":false}',
+		})
+		expect(splitRevisionThinkCompletion('Readings.\n</think>\n{"abstain":false}')).toEqual({
+			think: 'Readings.',
+			answer: '{"abstain":false}',
+		})
+		expect(splitRevisionThinkCompletion('First\n</think>\nSecond\n</think>\n{"ok":1}')).toEqual({
+			think: 'First\n</think>\nSecond',
+			answer: '{"ok":1}',
+		})
+
+		const cardContent = {
+			id: 'probe-card',
+			title: 'Berth clearance',
+			serial: 1,
+			reference: 2,
+			facts: [
+				{ field: 'draft', label: 'Vessel draft', value: '10.7', unit: 'meters', numeric: true },
+			],
+			taken: [1, 2],
+			salt: 1,
+			filler: [
+				'The quiet clerks escorted the cheerful visitors near the corridor during the morning.',
+				'The sturdy wardens assisted the patient drivers near the landing during the afternoon.',
+			],
+		} as const
+		const basePages = selectRevisionPDFLayoutPages('L21', cardContent)
+		expect(basePages.length).toBeGreaterThan(0)
+		const headPages = placeRevisionPDFFillerPages(basePages, { ...cardContent, position: 'head' })
+		const tailPages = placeRevisionPDFFillerPages(basePages, { ...cardContent, position: 'tail' })
+		const midPages = placeRevisionPDFFillerPages(basePages, { ...cardContent, position: 'middle' })
+		expect(headPages[0]).toEqual(basePages[0])
+		expect(tailPages.at(-1)).toEqual(basePages.at(-1))
+		expect(midPages.length).toBeGreaterThanOrEqual(basePages.length + 2)
+
+		expect(resolveRevisionCluster(sample, 'skeleton')).toBe(`${sample.domain}:${sample.skeleton}`)
+		expect(resolveRevisionCluster({ ...sample, layout: 'L13' }, 'layout')).toBe('L13')
 	})
 })

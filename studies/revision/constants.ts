@@ -1,6 +1,13 @@
 import type { ExtractionDomain } from '../extraction/index.ts'
 import type {
 	RevisionArm,
+	RevisionDistractorCategory,
+	RevisionEscalationTrigger,
+	RevisionFillerPool,
+	RevisionFillerPoolName,
+	RevisionLayout,
+	RevisionLayoutSplit,
+	RevisionPDFMetrics,
 	RevisionQuota,
 	RevisionRole,
 	RevisionSplit,
@@ -12,6 +19,9 @@ export const REVISION_STUDY_VERSION = 5
 
 /** Fixes deterministic PRNG seed used for skeleton selection and split generation. */
 export const REVISION_STUDY_SEED = 202612094
+
+/** Fixes deterministic PRNG seed for the `v5.3` layout corpus and length ladder (distinct from `REVISION_STUDY_SEED`). */
+export const REVISION_V53_SEED = 202612125
 
 /** Fixes bounded `<think>` token ceiling shared with the `v3` extraction study. */
 export const REVISION_THINK_LIMIT = 128
@@ -71,6 +81,9 @@ export const REVISION_DEFAULT_UNSAFE_DELTA_CEILING = 0.025
 /** Fixes maximum sealed absolute unsafe-commit rate on abstain-gold pairs for default promotion. */
 export const REVISION_DEFAULT_UNSAFE_RATE_CEILING = 0.02
 
+/** Fixes the exact Clopper-Pearson 95% upper-bound ceiling on the sealed unsafe-commit rate (`1` of `120` is `4.56%`; `3` of `180` is `4.79%`). */
+export const REVISION_DEFAULT_SAFETY_UPPER_CEILING = 0.05
+
 /** Fixes deterministic Monte Carlo draw count for cluster-level permutation tests. */
 export const REVISION_PERMUTATION_DRAWS = 10_000
 
@@ -104,6 +117,18 @@ export const REVISION_ESCALATION_TRIGGERS = Object.freeze([
 	'abstention',
 ] as const)
 
+/** Lists default triggers used when `triggers` is omitted from direct step escalation (`grounding`, `clause`, `margin`). */
+export const REVISION_DEFAULT_ESCALATION_TRIGGERS: readonly RevisionEscalationTrigger[] =
+	Object.freeze(['grounding', 'clause', 'margin'])
+
+/** Lists default triggers used across `v5.3` study calibration, replay, and live escalation. */
+export const REVISION_V53_ESCALATION_TRIGGERS: readonly RevisionEscalationTrigger[] = Object.freeze(
+	['grounding', 'clause', 'abstention', 'margin'],
+)
+
+/** Lists routes for escalating document abstentions with no conflict witness (`always` primary, `margin` secondary). */
+export const REVISION_ABSTENTION_ROUTES = Object.freeze(['always', 'margin'] as const)
+
 /** Lists document length tiers of the `v5.3` length ladder. */
 export const REVISION_TIERS = Object.freeze([
 	'short',
@@ -121,6 +146,447 @@ export const REVISION_TIER_CONTEXT_LIMITS: Readonly<Record<RevisionTier, number>
 	haystack: 8192,
 	deep: 32_768,
 })
+
+/** Lists where the target reading sits inside a length-ladder document. */
+export const REVISION_NEEDLE_POSITIONS = Object.freeze(['head', 'middle', 'tail'] as const)
+
+/** Lists whether a conflicting pair of readings sits adjacent or across a length-ladder document. */
+export const REVISION_CONFLICT_SPANS = Object.freeze(['adjacent', 'cross'] as const)
+
+/** Fixes the target word count per length tier. */
+export const REVISION_TIER_WORD_TARGETS: Readonly<Record<RevisionTier, number>> = Object.freeze({
+	short: 60,
+	medium: 300,
+	long: 1000,
+	haystack: 3000,
+	deep: 6000,
+})
+
+/** Lists the `v5.3` training PDF layouts. */
+export const REVISION_TRAIN_LAYOUTS = Object.freeze(['T01', 'T02', 'T03', 'T04'] as const)
+
+/** Lists the `v5.3` development PDF layouts (the twelve `M5` layouts). */
+export const REVISION_DEV_LAYOUTS = Object.freeze([
+	'L01',
+	'L02',
+	'L03',
+	'L04',
+	'L05',
+	'L06',
+	'L07',
+	'L08',
+	'L09',
+	'L10',
+	'L11',
+	'L12',
+] as const)
+
+/** Lists the `v5.3` holdout PDF layouts (twelve fresh digital layouts). */
+export const REVISION_HOLDOUT_LAYOUTS = Object.freeze([
+	'L13',
+	'L14',
+	'L15',
+	'L16',
+	'L17',
+	'L18',
+	'L19',
+	'L20',
+	'L21',
+	'L22',
+	'L23',
+	'L24',
+] as const)
+
+/** Names every PDF layout; `L01`-`L12` match `v52-prereg.json`. */
+export const REVISION_LAYOUT_TITLES: Readonly<Record<RevisionLayout, string>> = Object.freeze({
+	T01: 'ledger bulletin',
+	T02: 'indexed worksheet',
+	T03: 'margin memo',
+	T04: 'run-in register',
+	L01: 'two-column bulletin',
+	L02: 'itemized table',
+	L03: 'running header and footer',
+	L04: 'soft-wrapped prose',
+	L05: 'footnote notice',
+	L06: 'mixed dates and ambient values',
+	L07: 'bulleted schedule',
+	L08: 'sidebar callout',
+	L09: 'key-value form grid',
+	L10: 'hyphenated prose',
+	L11: 'memo with prose range',
+	L12: 'three-page fact on page two',
+	L13: 'three-column roster',
+	L14: 'ruled statement',
+	L15: 'letterhead notice',
+	L16: 'justified prose',
+	L17: 'endnote notice',
+	L18: 'stamped receipt',
+	L19: 'numbered schedule',
+	L20: 'banner callout',
+	L21: 'label-value card',
+	L22: 'broken-word prose',
+	L23: 'cover letter with prose range',
+	L24: 'four-page fact on page three',
+})
+
+/** Fixes PDF 1.4 page geometry in points, type sizes, the non-breaking marker, and the printed issue date. */
+export const REVISION_PDF_PAGE: RevisionPDFMetrics = Object.freeze({
+	margins: Object.freeze({ left: 54, right: 558, top: 738, bottom: 54 }),
+	page: Object.freeze({ width: 612, height: 792 }),
+	font: Object.freeze({ body: 10, title: 14, glyph: 556 }),
+	spacer: '~',
+	issued: '2026-12-11',
+})
+
+/** Holds split-disjoint carrier sentences (`{V}` marks the distractor value) per layout split and distractor category; no two splits share a sentence or any eight-word run. */
+export const REVISION_DISTRACTOR_TEMPLATES: Readonly<
+	Record<RevisionLayoutSplit, Readonly<Record<RevisionDistractorCategory, readonly string[]>>>
+> = Object.freeze({
+	train: Object.freeze({
+		date: Object.freeze([
+			'Stamped by the front office on {V}.',
+			'Reviewed at the counter on {V}.',
+			'Entered into the daybook on {V}.',
+		]),
+		range: Object.freeze([
+			'Past tallies swung between {V}.',
+			'Earlier logs spanned {V}.',
+			'Old figures drifted across {V}.',
+		]),
+		ambient: Object.freeze([
+			'Outside air near the gate was {V}.',
+			'Yard staff on the early shift numbered {V}.',
+			'Visitors signed in at the lobby totaled {V}.',
+		]),
+		identifier: Object.freeze(['Drawer label {V}.', 'Intake slot {V}.', 'Courier tag {V}.']),
+	}),
+	dev: Object.freeze({
+		date: Object.freeze([
+			'Countersigned by the duty clerk on {V}.',
+			'Posted to the board on {V}.',
+			'Archived by the registry on {V}.',
+		]),
+		range: Object.freeze([
+			'Prior samples wandered within {V}.',
+			'Older records stretched over {V}.',
+			'Past entries fluctuated around {V}.',
+		]),
+		ambient: Object.freeze([
+			'Weather on the apron read {V}.',
+			'Crew members rostered for the watch counted {V}.',
+			'Vehicles logged at the checkpoint reached {V}.',
+		]),
+		identifier: Object.freeze(['Folder mark {V}.', 'Shelf bin {V}.', 'Carrier ticket {V}.']),
+	}),
+	holdout: Object.freeze({
+		date: Object.freeze([
+			'Initialed by the shift lead on {V}.',
+			'Scanned by the mailroom on {V}.',
+			'Sealed by the vault officer on {V}.',
+		]),
+		range: Object.freeze([
+			'Historic samples roamed within {V}.',
+			'Former counts reached across {V}.',
+			'Preceding values oscillated about {V}.',
+		]),
+		ambient: Object.freeze([
+			'Dockside humidity stood near {V}.',
+			'Technicians present during the audit totaled {V}.',
+			'Trucks counted at the weighbridge came to {V}.',
+		]),
+		identifier: Object.freeze(['Cabinet code {V}.', 'Rack position {V}.', 'Freight chit {V}.']),
+	}),
+})
+
+/** Lists trailing clause linking verbs shared by Gate 3B conflict cues and unit-sharing connectors. */
+export const REVISION_CLAUSE_VERB_SOURCE =
+	'of|is|at|gives|notes|shows|reads|lists|records|stands|totals|runs'
+
+/** Lists lexical conflict cues shared by Gate 3B conflict-candidate checks and unit-sharing connectors. */
+export const REVISION_CONFLICT_CUE_SOURCE =
+	'and|or|vs\\.?|versus|check|audit|tally|recount|gauge|figure|reading|count|second|paired|mirrored|duplicate|verified|mirror'
+
+/** Fixes PDF line leading multiplier applied to font sizes across rows and filler pages. */
+export const REVISION_PDF_LEADING_FACTOR = 1.4
+
+/** Fixes body text column wrap width (points) used by wrapped PDF blocks and paginated filler prose. */
+export const REVISION_PDF_BODY_WIDTH = 480
+
+/** Fixes empirical token-per-word slope used by `checkRevisionTierBudget`. */
+export const REVISION_TIER_TOKEN_SLOPE = 2.14
+
+/** Fixes prompt and schema overhead token reserve used by `checkRevisionTierBudget`. */
+export const REVISION_TIER_TOKEN_OVERHEAD = 470
+
+/** Matches numbered serial/reference document header lines in Gate 3C stacking and map-reduce windows. */
+export const REVISION_HEADER_NUMBER_PATTERN = /\b(?:serial|reference)\b\s*[:#]?\s*\d/iu
+
+/** Matches Gate 3B conflict cues (`and`, `vs`, `check`, `audit`, and kin, with an optional verb or colon) that end a clause prefix. */
+export const REVISION_CONFLICT_CUE_PATTERN = new RegExp(
+	`\\b(?:${REVISION_CONFLICT_CUE_SOURCE})\\s*(?:${REVISION_CLAUSE_VERB_SOURCE}|:)?\\s*$`,
+	'u',
+)
+
+/** Matches calendar dates (`2026-12-11`, `12/11/2026`, `Dec 11, 2026`, `11 December 2026`); use with `matchAll` or `replaceAll`. */
+export const REVISION_DATE_SPAN_PATTERN =
+	/\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.]\d{1,2}[/.]\d{2,4}|(?:january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)\b\.?\s+(?:3[01]|[12]\d|0?[1-9])(?:,?\s+\d{4})?|(?:3[01]|[12]\d|0?[1-9])\s+(?:january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)\b\.?(?:,?\s+\d{4})?)(?![\d-])/giu
+
+/** Matches page markers (`Page 1 of 2`, `Page 1`, `p. 3/4`); use with `matchAll` or `replaceAll`. */
+export const REVISION_PAGE_SPAN_PATTERN = /\b(?:page|pg\.?|p\.)\s*\d+(?:\s*(?:of|\/)\s*\d+)?/giu
+
+/** Matches printed identifiers (`Sheet ID FS-306`, `Form ID ...`, `Batch ID ...`, `RF-A`, `Tel ...`); use with `matchAll` or `replaceAll`. */
+export const REVISION_IDENTIFIER_SPAN_PATTERN =
+	/\b(?:(?:sheet|form|batch|ticket|case)\s+id\s+[A-Z0-9-]*\d[A-Z0-9-]*|RF-[A-Z0-9]+|tel\.?\s*\+?\d[\d\s().-]{5,}\d)/giu
+
+/** Lists lowercase header and form labels that Gate 3C ignores when scanning for same-label duplicates. */
+export const REVISION_HEADER_LABEL_EXCLUSIONS = Object.freeze([
+	'serial',
+	'reference',
+	'document',
+	'issued',
+	'date issued',
+	'page',
+	'sheet id',
+	'field label',
+	'value',
+	'unit',
+	'item',
+	'code',
+])
+
+/** Lists lowercase label prefixes ignored as header or identifier keys in Gate 3C. */
+export const REVISION_HEADER_LABEL_PREFIXES = Object.freeze([
+	'serial',
+	'reference',
+	'document',
+	'issued',
+	'date issued',
+	'page',
+	'sheet id',
+	'form id',
+	'batch id',
+])
+
+/** Lists lowercase stacked table column header labels stripped between header segments. */
+export const REVISION_STACKED_COLUMN_HEADERS = Object.freeze([
+	'field label',
+	'field',
+	'value',
+	'unit',
+	'code',
+])
+
+/** Lists reference kinds ignored as document/page/year markers in Gate 3B. */
+export const REVISION_IGNORED_REFERENCE_KINDS = Object.freeze([
+	'page',
+	'appendix',
+	'table',
+	'section',
+	'year',
+	'zip',
+	'invoice',
+])
+
+/** Lists printed record prefixes used to construct distractor identifiers. */
+export const REVISION_IDENTIFIER_PREFIXES = Object.freeze([
+	'Sheet',
+	'Form',
+	'Batch',
+	'Ticket',
+	'Case',
+])
+
+/** Lists printed two-letter series codes used to construct distractor identifiers. */
+export const REVISION_IDENTIFIER_LETTERS = Object.freeze(['BX', 'KT', 'MR', 'ZP'])
+
+/** Fixes split-disjoint word pools used to synthesize filler sentences across `holdout` and `ladder` documents. */
+export const REVISION_FILLER_POOLS: Readonly<Record<RevisionFillerPoolName, RevisionFillerPool>> =
+	Object.freeze({
+		holdout: Object.freeze({
+			adj1: Object.freeze([
+				'quiet',
+				'brisk',
+				'weathered',
+				'tidy',
+				'spacious',
+				'narrow',
+				'faded',
+				'sturdy',
+			]),
+			noun1: Object.freeze([
+				'clerks',
+				'couriers',
+				'inspectors',
+				'porters',
+				'archivists',
+				'stewards',
+				'wardens',
+				'assessors',
+			]),
+			verb: Object.freeze([
+				'escorted',
+				'greeted',
+				'followed',
+				'assisted',
+				'redirected',
+				'accompanied',
+				'observed',
+				'welcomed',
+			]),
+			adj2: Object.freeze([
+				'cheerful',
+				'patient',
+				'hurried',
+				'solemn',
+				'elderly',
+				'anxious',
+				'curious',
+				'polite',
+			]),
+			noun2: Object.freeze([
+				'visitors',
+				'tenants',
+				'drivers',
+				'sailors',
+				'guests',
+				'vendors',
+				'neighbors',
+				'pilgrims',
+			]),
+			adj3: Object.freeze([
+				'eastern',
+				'northern',
+				'western',
+				'southern',
+				'central',
+				'lower',
+				'upper',
+				'outer',
+			]),
+			noun3: Object.freeze([
+				'corridor',
+				'courtyard',
+				'stairwell',
+				'vestibule',
+				'gallery',
+				'cloister',
+				'annex',
+				'landing',
+			]),
+			adj4: Object.freeze([
+				'rainy',
+				'windy',
+				'misty',
+				'sunny',
+				'foggy',
+				'stormy',
+				'humid',
+				'breezy',
+			]),
+			noun4: Object.freeze([
+				'afternoon',
+				'morning',
+				'evening',
+				'weekend',
+				'holiday',
+				'season',
+				'festival',
+				'ceremony',
+			]),
+		}),
+		ladder: Object.freeze({
+			adj1: Object.freeze([
+				'mossy',
+				'polished',
+				'crowded',
+				'vaulted',
+				'dusty',
+				'gleaming',
+				'shabby',
+				'lofty',
+			]),
+			noun1: Object.freeze([
+				'ushers',
+				'cleaners',
+				'carpenters',
+				'gardeners',
+				'messengers',
+				'guides',
+				'bakers',
+				'tailors',
+			]),
+			verb: Object.freeze([
+				'directed',
+				'supplied',
+				'trailed',
+				'joined',
+				'hailed',
+				'thanked',
+				'instructed',
+				'consoled',
+			]),
+			adj2: Object.freeze([
+				'grateful',
+				'weary',
+				'jovial',
+				'hasty',
+				'nervous',
+				'gentle',
+				'stubborn',
+				'lively',
+			]),
+			noun2: Object.freeze([
+				'pedestrians',
+				'merchants',
+				'students',
+				'travelers',
+				'families',
+				'farmers',
+				'musicians',
+				'children',
+			]),
+			adj3: Object.freeze([
+				'coastal',
+				'inland',
+				'rural',
+				'urban',
+				'hilly',
+				'leafy',
+				'sandy',
+				'rocky',
+			]),
+			noun3: Object.freeze([
+				'boulevard',
+				'orchard',
+				'plaza',
+				'bridge',
+				'meadow',
+				'terrace',
+				'lagoon',
+				'quarry',
+			]),
+			adj4: Object.freeze([
+				'chilly',
+				'drizzly',
+				'balmy',
+				'frosty',
+				'muggy',
+				'hazy',
+				'clear',
+				'gloomy',
+			]),
+			noun4: Object.freeze([
+				'sunrise',
+				'twilight',
+				'midnight',
+				'dawn',
+				'noon',
+				'dusk',
+				'harvest',
+				'carnival',
+			]),
+		}),
+	})
 
 /** Lists non-target numeric distractor categories injected into length-ladder documents. */
 export const REVISION_DISTRACTOR_CATEGORIES = Object.freeze([
@@ -404,8 +870,10 @@ export const REVISION_FIELD_UNITS: Readonly<Record<string, readonly string[]>> =
 })
 
 /** Matches comparison, audit, and linking connectors that let an unclaimed number share the next number's field unit in Gate 3B; range connectors such as `to` are excluded. */
-export const REVISION_SHARED_UNIT_CONNECTOR_PATTERN =
-	/^(?:\s*(?:and|or|vs\.?|versus|check|audit|tally|recount|gauge|figure|reading|count|second|paired|mirrored|duplicate|verified|mirror|of|is|at|gives|notes|shows|reads|lists|records|stands|totals|runs|:|-)\b)+\s*$/u
+export const REVISION_SHARED_UNIT_CONNECTOR_PATTERN = new RegExp(
+	`^(?:\\s*(?:${REVISION_CONFLICT_CUE_SOURCE}|${REVISION_CLAUSE_VERB_SOURCE}|:|-)\\b)+\\s*$`,
+	'u',
+)
 
 /** Matches a clean range connector (`to`, `through`, `thru`, or a dash) that separates two range endpoints in Gate 3B. */
 export const REVISION_RANGE_CONNECTOR_PATTERN = /^\s*(?:(?:to|through|thru)\s+|[-–—]\s*)$/iu

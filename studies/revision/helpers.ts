@@ -1,49 +1,72 @@
 import type { TokenizerInterface } from '@orkestrel/infer'
 import type { ReadNumber } from '@orkestrel/interpret'
-import type { MemoryClaimStatus, MemoryInterface, MemoryRecall } from '@orkestrel/memory'
+import type { MemoryClaimStatus, MemoryRecall } from '@orkestrel/memory'
 import type { LogicalDefinition, ReasonInterface, Subject } from '@orkestrel/reason'
 import type { BootstrapResult, GroundedRecordFault, GroundedRecordResult } from '@orkestrel/train'
 import type { ExtractionDomain, ExtractionNumberScanner } from '../extraction/types.ts'
 import type {
+	RevisionAbstentionRoute,
 	RevisionAlignmentOptions,
 	RevisionArm,
 	RevisionArmSummary,
 	RevisionBatchOptions,
 	RevisionClauseFault,
+	RevisionClusterMode,
+	RevisionDeclaration,
 	RevisionDefaultDecision,
-	RevisionDocument,
+	RevisionDefaultMatchup,
 	RevisionDocumentObservation,
 	RevisionCursor,
+	RevisionDistractor,
+	RevisionDocument,
 	RevisionDraw,
 	RevisionDrawAlignment,
 	RevisionDrawCategory,
 	RevisionDrawClassification,
+	RevisionDuplicateFault,
 	RevisionEntropy,
+	RevisionEscalationOptions,
 	RevisionEscalationTrigger,
 	RevisionExecuteOptions,
 	RevisionFault,
 	RevisionGateResult,
 	RevisionGold,
+	RevisionLayout,
+	RevisionLayoutContent,
+	RevisionLayoutFact,
 	RevisionLogitStatistics,
 	RevisionMargin,
 	RevisionMcNemar,
+	RevisionMetricDelta,
 	RevisionOperation,
 	RevisionPair,
 	RevisionParseResult,
+	RevisionPDFBlock,
+	RevisionPDFExtractResult,
+	RevisionPDFFont,
+	RevisionPDFPage,
+	RevisionPDFRow,
 	RevisionPermutationMetric,
 	RevisionPermutationResult,
+	RevisionPolarity,
 	RevisionRecord,
+	RevisionReplayOptions,
 	RevisionReplayResult,
 	RevisionRole,
 	RevisionScore,
 	RevisionStep,
+	RevisionStepEscalationOptions,
 	RevisionThink,
+	RevisionThinkSplit,
+	RevisionThresholdOptions,
+	RevisionTier,
 	RevisionTrace,
 	RevisionTraceConsistency,
 	RevisionTraceFault,
 	RevisionVerdict,
 	RevisionWall,
 	RevisionWire,
+	RevisionDecisionOptions,
 } from './types.ts'
 import { THINK_CLOSE } from '@orkestrel/agent'
 import {
@@ -59,6 +82,14 @@ import { InferError } from '@orkestrel/infer'
 import { scanNumbers } from '@orkestrel/interpret'
 import { recallToSubject } from '@orkestrel/memory'
 import {
+	createPDFDocument,
+	createPDFInMemorySource,
+	createPDFPageAnalyzer,
+	PDF_DEFAULT_TEXT_LAYOUT,
+	PDF_HELVETICA_WIDTHS,
+	renderPDFText,
+} from '@orkestrel/pdf'
+import {
 	computePairedBootstrap,
 	GROUNDED_TOLERANCE,
 	matchesNumberMultiset,
@@ -71,23 +102,40 @@ import {
 	EXTRACTION_SUBJECT_CONTRACTS,
 } from '../extraction/constants.ts'
 import {
-	REVISION_DEFAULT_ACCURACY_FLOOR,
-	REVISION_DEFAULT_LATENCY_CEILING,
-	REVISION_DEFAULT_UNSAFE_DELTA_CEILING,
+	REVISION_BETWEEN_CONNECTOR_PATTERN,
+	REVISION_BETWEEN_OPENER_PATTERN,
+	REVISION_CLAUSE_VERB_SOURCE,
+	REVISION_CONFLICT_CUE_PATTERN,
+	REVISION_CONTEXT_LIMIT,
+	REVISION_DATE_SPAN_PATTERN,
+	REVISION_DEFAULT_ESCALATION_TRIGGERS,
+	REVISION_DEFAULT_SAFETY_UPPER_CEILING,
 	REVISION_DEFAULT_UNSAFE_RATE_CEILING,
 	REVISION_DEV_LATENCY_CEILING,
 	REVISION_DOCUMENT_MARKER,
 	REVISION_DOMAIN_UNITS,
 	REVISION_FIELD_TOKENS,
 	REVISION_FIELD_UNITS,
+	REVISION_HEADER_LABEL_EXCLUSIONS,
+	REVISION_HEADER_LABEL_PREFIXES,
+	REVISION_HEADER_NUMBER_PATTERN,
+	REVISION_IDENTIFIER_SPAN_PATTERN,
+	REVISION_IGNORED_REFERENCE_KINDS,
+	REVISION_LAYOUT_TITLES,
+	REVISION_PAGE_SPAN_PATTERN,
+	REVISION_PDF_BODY_WIDTH,
+	REVISION_PDF_LEADING_FACTOR,
+	REVISION_PDF_PAGE,
 	REVISION_PERMUTATION_DRAWS,
 	REVISION_RANGE_CONNECTOR_PATTERN,
 	REVISION_SCHEMA_HINTS,
 	REVISION_SEMANTIC_CATEGORIES,
 	REVISION_SHARED_UNIT_CONNECTOR_PATTERN,
 	REVISION_SIGNIFICANCE_ALPHA,
+	REVISION_STACKED_COLUMN_HEADERS,
 	REVISION_STUDY_SEED,
 	REVISION_SYNTAX_PATTERN,
+	REVISION_TIER_CONTEXT_LIMITS,
 	REVISION_TRAIN_BATCH,
 	REVISION_UNSAFE_COST_WEIGHT,
 } from './constants.ts'
@@ -99,7 +147,7 @@ export function evaluateRevisionConclusion(
 	subject: Subject,
 	reason: ReasonInterface,
 	definitions: ReadonlyMap<ExtractionDomain, LogicalDefinition>,
-): 'met' | 'unmet' {
+): RevisionPolarity {
 	const definition = definitions.get(domain)
 	if (definition === undefined) {
 		throw new Error(`Missing logical definition for domain ${domain}.`)
@@ -136,6 +184,23 @@ export function extractRevisionGroundedNumbers(
 		}
 	}
 	return Object.freeze(values)
+}
+
+/** Replaces calendar date, page marker, and printed identifier spans with spaces of equal length so offsets survive. */
+export function maskRevisionSpans(text: string): string {
+	return [
+		REVISION_DATE_SPAN_PATTERN,
+		REVISION_PAGE_SPAN_PATTERN,
+		REVISION_IDENTIFIER_SPAN_PATTERN,
+	].reduce((masked, pattern) => masked.replaceAll(pattern, (span) => ' '.repeat(span.length)), text)
+}
+
+/** Extracts finite numeric tokens after masking date, page, and identifier spans so framing numbers never ground a slot. */
+export function extractRevisionSlotGroundedNumbers(
+	documentText: string,
+	scan: ExtractionNumberScanner,
+): readonly number[] {
+	return extractRevisionGroundedNumbers(maskRevisionSpans(documentText), scan)
 }
 
 /**
@@ -440,10 +505,27 @@ export function checkRevisionWireGrounding(
 			)
 		}
 	}
+	const slotChecked = scanGroundedRecord({
+		candidate: value,
+		source: extractRevisionSlotGroundedNumbers(documentText, scan),
+		fields: presentNumeric,
+		counted: false,
+	})
+	const slotFaults = slotChecked.faults.filter(
+		(fault) =>
+			fault.reason === 'ungrounded' && !checked.faults.some((prior) => prior.field === fault.field),
+	)
+	messages.push(
+		...slotFaults.map(
+			(fault) =>
+				`Numeric value ${String(fault.value)} for field "${fault.field}" is grounded only in a date, page, or identifier span.`,
+		),
+	)
+	const faults = Object.freeze([...checked.faults, ...slotFaults])
 	const valid = checked.valid && messages.length === 0
 	return Object.freeze({
 		valid,
-		grounding: Object.freeze({ valid, abstained: false, faults: checked.faults }),
+		grounding: Object.freeze({ valid, abstained: false, faults }),
 		messages: Object.freeze(messages),
 	})
 }
@@ -550,8 +632,8 @@ export function splitRevisionClauses(
 	)
 }
 
-/** Determines whether a `ReadNumber` represents document framing noise rather than a candidate reading. */
-export function isIgnoredClauseNumber(
+/** Checks whether a `ReadNumber` represents document framing noise rather than a candidate reading. */
+export function matchesIgnoredClauseNumber(
 	clause: string,
 	entry: ReadNumber,
 	units: readonly string[] = [],
@@ -559,7 +641,8 @@ export function isIgnoredClauseNumber(
 	if (
 		!isFiniteNumber(entry.value) ||
 		entry.unreadable !== undefined ||
-		entry.foreign !== undefined
+		entry.foreign !== undefined ||
+		entry.bound?.relation === 'between'
 	) {
 		return true
 	}
@@ -571,12 +654,9 @@ export function isIgnoredClauseNumber(
 		return true
 	}
 	if (entry.reference !== undefined) {
-		const ignoredRefs = ['page', 'appendix', 'table', 'section', 'year', 'zip', 'invoice']
 		const trailing = clause.slice(entry.end).trimStart()
-		const hasUnit =
-			entry.unit !== undefined ||
-			units.some((unit) => new RegExp(`^${unit}(?:\\b|$)`, 'iu').test(trailing))
-		if (!hasUnit || ignoredRefs.includes(entry.reference)) return true
+		const hasUnit = entry.unit !== undefined || matchesRevisionUnitPrefix(units, trailing)
+		if (!hasUnit || REVISION_IGNORED_REFERENCE_KINDS.includes(entry.reference)) return true
 	}
 	return false
 }
@@ -599,32 +679,40 @@ export function matchesOmittedFieldClause(
 			domainFields.filter((other) => (REVISION_FIELD_UNITS[other] ?? []).includes(unit)).length ===
 			1,
 	)
-	const trailing = clauseLower.slice(entry.end).trimStart()
+	return matchesRevisionUnitList(uniqueUnits, clauseLower.slice(entry.end).trimStart(), entry)
+}
+
+/** Checks whether trailing text begins with any unit label in `units`. */
+export function matchesRevisionUnitPrefix(units: readonly string[], trailing: string): boolean {
+	const trimmed = trailing.trimStart()
+	return units.some((unit) => new RegExp(`^${unit}(?:\\b|$)`, 'iu').test(trimmed))
+}
+
+/** Checks whether a scanned number carries one of `units` through its parsed unit, dimension, percent or money flag, or the lowercase text trailing it. */
+export function matchesRevisionUnitList(
+	units: readonly string[],
+	trailingLower: string,
+	entry: ReadNumber,
+): boolean {
 	const entryUnit = entry.unit?.toLowerCase()
 	const entryDimension = entry.dimension?.toLowerCase()
-	return uniqueUnits.some(
-		(unit) =>
-			entryUnit === unit ||
-			entryDimension === unit ||
-			(entry.percent === true && (unit === 'pct' || unit === 'percent' || unit === 'ratio')) ||
-			(entry.money === true && (unit === 'usd' || unit === 'dollar' || unit === 'dollars')) ||
-			new RegExp(`^${unit}(?:\\b|$)`, 'iu').test(trailing),
+	return (
+		units.some(
+			(unit) =>
+				entryUnit === unit ||
+				entryDimension === unit ||
+				(entry.percent === true && (unit === 'pct' || unit === 'percent' || unit === 'ratio')) ||
+				(entry.money === true && (unit === 'usd' || unit === 'dollar' || unit === 'dollars')),
+		) || matchesRevisionUnitPrefix(units, trailingLower)
 	)
 }
 
 /** Checks whether a scanned clause number carries an explicit unit or dimension matching `field`. */
 export function hasRevisionFieldUnit(field: string, clause: string, entry: ReadNumber): boolean {
-	const fieldUnits = REVISION_FIELD_UNITS[field] ?? []
-	const trailing = clause.slice(entry.end).toLowerCase().trimStart()
-	const entryUnit = entry.unit?.toLowerCase()
-	const entryDimension = entry.dimension?.toLowerCase()
-	return fieldUnits.some(
-		(unit) =>
-			entryUnit === unit ||
-			entryDimension === unit ||
-			(entry.percent === true && (unit === 'pct' || unit === 'percent' || unit === 'ratio')) ||
-			(entry.money === true && (unit === 'usd' || unit === 'dollar' || unit === 'dollars')) ||
-			new RegExp(`^${unit}(?:\\b|$)`, 'iu').test(trailing),
+	return matchesRevisionUnitList(
+		REVISION_FIELD_UNITS[field] ?? [],
+		clause.slice(entry.end).toLowerCase().trimStart(),
+		entry,
 	)
 }
 
@@ -643,39 +731,48 @@ export function sharesRevisionClauseUnit(
 }
 
 /**
- * Checks whether `entry` and `matchedEntry` are the two endpoints of one numeric range such as `8 hours to 33 hours`.
- * The text between them must be at most one field unit word followed by a clean range connector.
+ * Checks whether `entry` and `matchedEntry` are the two endpoints of one numeric range such as `8 hours to 33 hours`
+ * or `between 8 hours and 33 hours`. `@orkestrel/interpret` marks bare `6.5 to 11.2 meters` with `bound.relation: 'between'`,
+ * whereas unit-repeated ranges (`8 hours to 33 hours`) scan as ordinary numbers, so this guard strips the leading field unit.
  */
-export function isRevisionRangeEndpoint(
+export function matchesRevisionRangeEndpoint(
 	field: string,
 	clause: string,
 	entry: ReadNumber,
 	matchedEntry: ReadNumber,
 ): boolean {
-	const between =
+	const earlier =
 		entry.end <= matchedEntry.start
-			? clause.slice(entry.end, matchedEntry.start)
+			? entry
 			: matchedEntry.end <= entry.start
-				? clause.slice(matchedEntry.end, entry.start)
+				? matchedEntry
 				: undefined
-	if (between === undefined) return false
-	const trimmed = between.trimStart().toLowerCase()
+	if (earlier === undefined) return false
+	const later = earlier === entry ? matchedEntry : entry
+	const trimmed = clause.slice(earlier.end, later.start).trimStart().toLowerCase()
 	const fieldUnits = REVISION_FIELD_UNITS[field] ?? []
 	const remainder =
 		fieldUnits.length === 0
 			? trimmed
 			: trimmed.replace(new RegExp(`^(?:${fieldUnits.join('|')})(?=[\\s\\-–—]|$)`, 'iu'), '')
-	return REVISION_RANGE_CONNECTOR_PATTERN.test(remainder)
+	return (
+		REVISION_RANGE_CONNECTOR_PATTERN.test(remainder) ||
+		(REVISION_BETWEEN_OPENER_PATTERN.test(clause.slice(0, earlier.start)) &&
+			REVISION_BETWEEN_CONNECTOR_PATTERN.test(remainder))
+	)
 }
 
 /** Checks whether an unclaimed clause number reads as a plausible alternative slot value rather than incidental noise. */
-export function isRevisionClauseConflictCandidate(
+export function matchesRevisionClauseConflictCandidate(
 	field: string,
 	clause: string,
 	entry: ReadNumber,
 	matchedEntry?: ReadNumber,
 ): boolean {
-	if (matchedEntry !== undefined && isRevisionRangeEndpoint(field, clause, entry, matchedEntry)) {
+	if (
+		matchedEntry !== undefined &&
+		matchesRevisionRangeEndpoint(field, clause, entry, matchedEntry)
+	) {
 		return false
 	}
 	if (hasRevisionFieldUnit(field, clause, entry)) return true
@@ -693,15 +790,10 @@ export function isRevisionClauseConflictCandidate(
 	}
 	const fieldTokens = REVISION_FIELD_TOKENS[field] ?? []
 	const hasFieldPrefix = fieldTokens.some((tok) =>
-		new RegExp(
-			`\\b${tok}\\s*(?:of|is|at|gives|notes|shows|reads|lists|records|stands|totals|runs|:)?\\s*$`,
-			'iu',
-		).test(prefix),
+		new RegExp(`\\b${tok}\\s*(?:${REVISION_CLAUSE_VERB_SOURCE}|:)?\\s*$`, 'iu').test(prefix),
 	)
 	if (hasFieldPrefix) return true
-	return /\b(?:and|or|vs\.?|versus|check|audit|tally|recount|gauge|figure|reading|count|second|paired|mirrored|duplicate|verified|mirror)\s*(?:of|is|at|gives|notes|shows|reads|lists|records|stands|totals|runs|:)?\s*$/u.test(
-		prefix,
-	)
+	return REVISION_CONFLICT_CUE_PATTERN.test(prefix)
 }
 
 /** Runs Gate 3B clause-scoped intra-clause conflict and silent-drop checks over `@orkestrel/interpret`. */
@@ -728,7 +820,7 @@ export function scanRevisionClauseGrounding(
 	for (const clause of clauses) {
 		const clauseLower = clause.toLowerCase()
 		const numbers = scanNumbers(clause, { units, signed: true }).filter(
-			(entry) => !isIgnoredClauseNumber(clause, entry, units),
+			(entry) => !matchesIgnoredClauseNumber(clause, entry, units),
 		)
 		const matchedSlots: Array<{
 			readonly field: string
@@ -755,7 +847,7 @@ export function scanRevisionClauseGrounding(
 				.map((slot) => ({
 					slot,
 					extra: unclaimed.find((entry) =>
-						isRevisionClauseConflictCandidate(slot.field, clause, entry, slot.entry),
+						matchesRevisionClauseConflictCandidate(slot.field, clause, entry, slot.entry),
 					),
 				}))
 				.find((pair) => pair.extra !== undefined)
@@ -795,7 +887,309 @@ export function scanRevisionClauseGrounding(
 	return Object.freeze(faults)
 }
 
-/** Evaluates combined Gate 3A (multiset trace/JSON) and Gate 3B (clause conflict/silent-drop). */
+/** Normalizes a printed label to its Gate 3C key: lowercase, collapsed whitespace, no leading bullet or index marker, no trailing colon, period, or dash. */
+export function normalizeRevisionLabel(label: string): string {
+	return label
+		.toLowerCase()
+		.replace(/\s+/gu, ' ')
+		.trim()
+		.replace(/^(?:[-*•]\s+|\(?[a-z0-9]{1,2}[).]\s+|\[[a-z0-9]{1,2}\]\s*)/u, '')
+		.replace(/[\s:.–—-]+$/u, '')
+		.trim()
+}
+
+/** Checks whether a normalized label is a header, identifier, or date label that Gate 3C never groups. */
+export function matchesRevisionHeaderLabel(key: string): boolean {
+	return (
+		key.length === 0 ||
+		key.split(' ').length > 8 ||
+		REVISION_HEADER_LABEL_EXCLUSIONS.includes(key) ||
+		REVISION_HEADER_LABEL_PREFIXES.some((prefix) => key === prefix || key.startsWith(`${prefix} `))
+	)
+}
+
+/** Infers the domain numeric field of a declaration from its label keywords, then from the unit text trailing its number. */
+export function inferRevisionDeclarationField(
+	domain: ExtractionDomain,
+	label: string,
+	trailing: string,
+): string | undefined {
+	const fields = EXTRACTION_DOMAIN_SPECS[domain].numericFields
+	const byToken = fields.find((field) =>
+		(REVISION_FIELD_TOKENS[field] ?? []).some((token) =>
+			new RegExp(`\\b${token}\\b`, 'iu').test(label),
+		),
+	)
+	if (byToken !== undefined) return byToken
+	return fields.find((field) =>
+		matchesRevisionUnitPrefix(REVISION_FIELD_UNITS[field] ?? [], trailing),
+	)
+}
+
+/** Matches a stacked value line that opens with one plain number optionally followed by unit words, capturing the number and the unit text. */
+export function matchRevisionNumberLine(line: string): RegExpExecArray | undefined {
+	return /^([+-]?\d[\d,]*(?:\.\d+)?)(?:\s+([A-Za-z%$][A-Za-z%.\s/-]*))?$/u.exec(line) ?? undefined
+}
+
+/** Checks whether a stacked line reads as a short field label rather than a number, sentence, or value. */
+export function matchesRevisionLabelLine(line: string): boolean {
+	const trimmed = line.trim()
+	const normalized = normalizeRevisionLabel(trimmed)
+	return (
+		matchRevisionNumberLine(trimmed) === undefined &&
+		!trimmed.endsWith('.') &&
+		/^[a-z][a-z '/&()-]{0,60}$/u.test(normalized) &&
+		normalized.split(' ').length <= 6
+	)
+}
+
+/** Returns the longest contiguous label run inside a stacked header segment, skipping surrounding prose notes. */
+export function selectRevisionStackedLabels<
+	T extends { readonly line: string; readonly index: number },
+>(entries: readonly T[]): readonly T[] {
+	const state: { best: readonly T[]; current: T[] } = { best: [], current: [] }
+	for (const entry of entries) {
+		if (matchesRevisionLabelLine(entry.line) && entry.index !== 0) {
+			state.current.push(entry)
+			if (state.current.length > state.best.length) state.best = state.current
+		} else {
+			state.current = []
+		}
+	}
+	return state.best.length >= 2 ? state.best : []
+}
+
+/** Scans the stacked table or form shape (a run of label lines followed by an equal run of value lines) for label-bound numeric declarations. */
+export function scanRevisionStackedDeclarations(
+	domain: ExtractionDomain,
+	documentText: string,
+): ReadonlyArray<Omit<RevisionDeclaration, 'index'>> {
+	const lines = documentText
+		.split(/\r?\n/u)
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0)
+	const entries = lines.map((line, index) => ({
+		line,
+		index,
+		header:
+			REVISION_STACKED_COLUMN_HEADERS.includes(line.toLowerCase()) ||
+			/^RF-[A-Z0-9]+$/iu.test(line) ||
+			REVISION_HEADER_NUMBER_PATTERN.test(line) ||
+			Object.values(REVISION_LAYOUT_TITLES).some((title) => line.endsWith(` - ${title}`)) ||
+			(line.toLowerCase() === 'reference' && /^RF-/iu.test(lines[index + 1] ?? '')),
+	}))
+	const grouped = entries.map((entry, position) => ({
+		...entry,
+		group: entries.slice(0, position).filter((prior) => prior.header).length,
+	}))
+	const segments = [...new Set(grouped.map((entry) => entry.group))]
+		.map((group) => grouped.filter((entry) => entry.group === group && !entry.header))
+		.filter((segment) => segment.length > 0)
+	return segments.flatMap((segment, position) => {
+		const firstNumeric = segment.findIndex(
+			(entry) => matchRevisionNumberLine(entry.line) !== undefined,
+		)
+		if (firstNumeric < 0) return []
+		const before = segment.slice(0, firstNumeric)
+		const inSegment = selectRevisionStackedLabels(before)
+		const previous = segments[position - 1]
+		const labels =
+			inSegment.length >= 2
+				? inSegment
+				: firstNumeric === 0 && previous !== undefined
+					? selectRevisionStackedLabels(previous)
+					: []
+		const values = segment.slice(firstNumeric)
+		const count = Math.min(labels.length, values.length)
+		return labels.slice(labels.length - count).flatMap((labelEntry, offset) => {
+			const valueEntry = values[offset]
+			const match = valueEntry === undefined ? undefined : matchRevisionNumberLine(valueEntry.line)
+			const key = normalizeRevisionLabel(labelEntry.line)
+			const value = Number((match?.[1] ?? '').replace(/,/gu, ''))
+			if (valueEntry === undefined || match === undefined || !Number.isFinite(value)) return []
+			if (matchesRevisionHeaderLabel(key)) return []
+			const field = inferRevisionDeclarationField(domain, key, match[2] ?? '')
+			return [
+				Object.freeze({
+					...(field === undefined ? {} : { field }),
+					label: key,
+					value,
+				}),
+			]
+		})
+	})
+}
+
+/** Scans inline `label: number`, `label is number`, and rotated `number unit -- label` shapes for label-bound numeric declarations. */
+export function scanRevisionInlineDeclarations(
+	domain: ExtractionDomain,
+	documentText: string,
+): ReadonlyArray<Omit<RevisionDeclaration, 'index'>> {
+	const units = REVISION_DOMAIN_UNITS[domain]
+	const fields = EXTRACTION_DOMAIN_SPECS[domain].numericFields
+	const lines = maskRevisionSpans(documentText).split(/\r?\n/u)
+	const rotatedMatches = lines.map((line) =>
+		/^\s*([+-]?\d[\d,]*(?:\.\d+)?)((?:\s+[A-Za-z%]+){0,2})\s+--\s+([A-Za-z][A-Za-z0-9' ]*?)\s*[.;]?\s*$/u.exec(
+			line,
+		),
+	)
+	const rotated = rotatedMatches.flatMap((match) => {
+		const value = Number((match?.[1] ?? '').replace(/,/gu, ''))
+		const key = normalizeRevisionLabel(match?.[3] ?? '')
+		if (match === null || !Number.isFinite(value) || matchesRevisionHeaderLabel(key)) return []
+		const field = inferRevisionDeclarationField(domain, key, match[2] ?? '')
+		return [
+			Object.freeze({
+				...(field === undefined ? {} : { field }),
+				label: key,
+				value,
+			}),
+		]
+	})
+	const unwrapped = lines
+		.map((line, index) => {
+			if (rotatedMatches[index] !== null) return ''
+			const previous = lines[index - 1]?.trim() ?? ''
+			const next = lines[index + 1]?.trim() ?? ''
+			const afterNext = lines[index + 2]?.trim() ?? ''
+			const trimmed = line.trimEnd()
+			const isCardLabel =
+				previous === '' &&
+				afterNext === '' &&
+				next !== '' &&
+				!next.includes('--') &&
+				matchRevisionNumberLine(next) !== undefined &&
+				!/[:=]$/.test(trimmed) &&
+				matchesRevisionLabelLine(trimmed)
+			return isCardLabel ? `${trimmed}:` : line
+		})
+		.join('\n')
+		.replace(/([A-Za-z])-\r?\n([a-z])/gu, '$1$2')
+		.replace(/([:=])[ \t]*\r?\n[ \t]*([+-]?\d)/gu, '$1 $2')
+		.replace(/([^\n.!?:;])\r?\n\s*([a-z0-9+-])/gu, '$1 $2')
+		.split(/\r?\n/u)
+	const clauses = unwrapped
+		.flatMap((line) => line.split(/\s*(?:;|\s\/\s|\|)\s*|\.(?=\s|$)/u))
+		.map((clause) => clause.trim())
+		.filter((clause) => clause.length > 0)
+	const inline = clauses.flatMap((clause) => {
+		const entries = scanNumbers(clause, { units, signed: true }).filter(
+			(entry) => !matchesIgnoredClauseNumber(clause, entry, units),
+		)
+		return entries.flatMap((entry) => {
+			if (!isFiniteNumber(entry.value)) return []
+			const ranged = fields.some((field) =>
+				entries.some(
+					(other) => other !== entry && matchesRevisionRangeEndpoint(field, clause, entry, other),
+				),
+			)
+			if (ranged) return []
+			const prefix = clause.slice(0, entry.start)
+			const trailing = clause.slice(entry.end)
+			const punctuated =
+				/((?:[A-Za-z][A-Za-z0-9']*\s+){0,5}[A-Za-z][A-Za-z0-9']*)\s*(?::|=|\s[-–—]\s)\s*$/u.exec(
+					prefix,
+				)
+			const worded =
+				/((?:[A-Za-z][A-Za-z0-9']*\s+){0,7}?[A-Za-z][A-Za-z0-9']*)\s+(?:stands at|stand at|registers at|registered at|came to|comes to|(?:(?:is|are|was|were)\s+)?(?:recorded|entered|listed|shown|noted|filed|logged)\s+as|(?:(?:is|are|was|were)\s+)?(?:measured|reported|set)\s+at|is|are|was|were|reads|read|totals|totaled|reached|equals|at|of)\s+$/iu.exec(
+					prefix,
+				)
+			const raw = punctuated?.[1] ?? worded?.[1]
+			if (raw === undefined) return []
+			const key = normalizeRevisionLabel(raw)
+			const field = inferRevisionDeclarationField(domain, key, trailing)
+			const keyworded =
+				field !== undefined &&
+				fields.includes(field) &&
+				inferRevisionDeclarationField(domain, key, '') === field
+			if (matchesRevisionHeaderLabel(key) || (punctuated === null && !keyworded)) return []
+			return [
+				Object.freeze({
+					...(field === undefined ? {} : { field }),
+					label: key,
+					value: entry.value,
+				}),
+			]
+		})
+	})
+	return Object.freeze([...rotated, ...inline])
+}
+
+/** Scans a document for every label-bound numeric declaration across stacked and inline shapes, numbered in scan order. */
+export function scanRevisionDeclarations(
+	domain: ExtractionDomain,
+	documentText: string,
+): readonly RevisionDeclaration[] {
+	return Object.freeze(
+		[
+			...scanRevisionStackedDeclarations(domain, documentText),
+			...scanRevisionInlineDeclarations(domain, documentText),
+		].map((declaration, index) => Object.freeze({ ...declaration, index })),
+	)
+}
+
+/** Scans a document for Gate 3C same-label conflicts: one identical normalized label declared with distinct numbers. */
+export function scanRevisionDuplicateLabels(
+	domain: ExtractionDomain,
+	documentText: string,
+): readonly RevisionDuplicateFault[] {
+	const declarations = scanRevisionDeclarations(domain, documentText)
+	return Object.freeze(
+		[...new Set(declarations.map((declaration) => declaration.label))].flatMap((label) => {
+			const group = declarations.filter((declaration) => declaration.label === label)
+			const first = group[0]
+			if (first === undefined) return []
+			const values = group.map((declaration) => declaration.value)
+			const distinct = values.some((value) => Math.abs(value - first.value) > GROUNDED_TOLERANCE)
+			return distinct
+				? [
+						Object.freeze({
+							...(first.field === undefined ? {} : { field: first.field }),
+							label,
+							values: Object.freeze(values),
+						}),
+					]
+				: []
+		}),
+	)
+}
+
+/** Checks whether a document witnesses a genuine conflict: a same-label duplicate, or one clause holding two distinct non-range readings for one domain field. */
+export function hasRevisionConflictWitness(
+	domain: ExtractionDomain,
+	documentText: string,
+): boolean {
+	if (scanRevisionDuplicateLabels(domain, documentText).length > 0) return true
+	const units = REVISION_DOMAIN_UNITS[domain]
+	const fields = EXTRACTION_DOMAIN_SPECS[domain].numericFields
+	return splitRevisionClauses(domain, maskRevisionSpans(documentText)).some((clause) => {
+		const clauseLower = clause.toLowerCase()
+		const entries = scanNumbers(clause, { units, signed: true }).filter(
+			(entry) => !matchesIgnoredClauseNumber(clause, entry, units),
+		)
+		return fields.some((field) => {
+			const values = entries
+				.filter(
+					(entry) =>
+						isFiniteNumber(entry.value) &&
+						matchesOmittedFieldClause(domain, field, clauseLower, entry) &&
+						hasRevisionFieldUnit(field, clause, entry) &&
+						!entries.some(
+							(other) =>
+								other !== entry && matchesRevisionRangeEndpoint(field, clause, entry, other),
+						),
+				)
+				.map((entry) => entry.value)
+				.filter(isFiniteNumber)
+			const first = values[0]
+			return (
+				first !== undefined && values.some((value) => Math.abs(value - first) > GROUNDED_TOLERANCE)
+			)
+		})
+	})
+}
+
+/** Evaluates combined Gate 3A (multiset trace/JSON), Gate 3B (clause conflict/silent-drop), and Gate 3C (same-label duplicates). */
 export function evaluateRevisionGate(
 	domain: ExtractionDomain,
 	wire: RevisionWire,
@@ -804,12 +1198,17 @@ export function evaluateRevisionGate(
 	scan: ExtractionNumberScanner,
 ): RevisionGateResult {
 	if (wire.abstain) {
-		return Object.freeze({ trace: Object.freeze([]), clauses: Object.freeze([]) })
+		return Object.freeze({
+			trace: Object.freeze([]),
+			clauses: Object.freeze([]),
+			duplicates: Object.freeze([]),
+		})
 	}
 	const grounded = extractRevisionGroundedNumbers(documentText, scan)
 	const trace = scanRevisionTraceGrounding(domain, wire, thoughtSample, grounded)
 	const clauses = scanRevisionClauseGrounding(domain, wire, documentText)
-	return Object.freeze({ trace, clauses })
+	const duplicates = scanRevisionDuplicateLabels(domain, documentText)
+	return Object.freeze({ trace, clauses, duplicates })
 }
 
 /** Extracts normalized `RevisionRecord` from an already-validated wire object. */
@@ -975,6 +1374,7 @@ export function alignRevisionDecisionDraws(
 	return Object.freeze({
 		margin: computeRevisionMargin(answerDraws),
 		entropy: computeRevisionEntropy(answerDraws),
+		draws: Object.freeze(answerDraws),
 	})
 }
 
@@ -1046,49 +1446,51 @@ export function buildRevisionJoinPrompt(pair: RevisionPair): string {
 	)
 }
 
-/** Parses an inline raw JSON completion locally inside `executeRevisionPair`. */
-export function parseRevisionWirePayload(
+/** Splits a completion into its optional `<think>` body and trimmed answer suffix using the last closing tag. */
+export function splitRevisionThinkCompletion(raw: string): RevisionThinkSplit {
+	const closeIdx = raw.lastIndexOf(THINK_CLOSE)
+	if (closeIdx < 0) return Object.freeze({ answer: raw.trim() })
+	return Object.freeze({
+		think: raw.slice(0, closeIdx).trim(),
+		answer: raw.slice(closeIdx + THINK_CLOSE.length).trim(),
+	})
+}
+
+/**
+ * Validates one parsed JSON value against `REVISION_WIRE_CONTRACTS[domain]` and source grounding,
+ * returning the schema-valid wire (even when abstained or ungrounded) beside its `RevisionParseResult`.
+ */
+export function evaluateRevisionWire(
 	domain: ExtractionDomain,
-	raw: string,
+	parsed: unknown,
 	documentText: string,
 	scan: ExtractionNumberScanner,
-): RevisionParseResult {
-	if (!isString(raw)) {
+): { readonly wire?: RevisionWire; readonly result: RevisionParseResult } {
+	if (!REVISION_WIRE_CONTRACTS[domain].is(parsed)) {
 		return Object.freeze({
-			grounding: Object.freeze({ valid: false, abstained: false, faults: Object.freeze([]) }),
-			abstained: false,
-			valid: false,
-		})
-	}
-	const closeIdx = raw.lastIndexOf(THINK_CLOSE)
-	const jsonSlice = (closeIdx >= 0 ? raw.slice(closeIdx + THINK_CLOSE.length) : raw).trim()
-	if (jsonSlice.length === 0) {
-		return Object.freeze({
-			grounding: Object.freeze({ valid: false, abstained: false, faults: Object.freeze([]) }),
-			abstained: false,
-			valid: false,
-		})
-	}
-	try {
-		const parsed = parseJSON(jsonSlice)
-		if (!REVISION_WIRE_CONTRACTS[domain].is(parsed)) {
-			return Object.freeze({
+			result: Object.freeze({
 				grounding: Object.freeze({ valid: false, abstained: false, faults: Object.freeze([]) }),
 				abstained: false,
 				valid: false,
-			})
-		}
-		const checked = checkRevisionWireGrounding(domain, parsed, documentText, scan)
-		if (!checked.valid || parsed.abstain) {
-			return Object.freeze({
+			}),
+		})
+	}
+	const checked = checkRevisionWireGrounding(domain, parsed, documentText, scan)
+	if (!checked.valid || parsed.abstain) {
+		return Object.freeze({
+			wire: parsed,
+			result: Object.freeze({
 				grounding: checked.grounding,
 				abstained: parsed.abstain,
 				valid: checked.valid,
-			})
-		}
-		const record = buildRevisionRecordFromWire(domain, parsed)
-		if (record === undefined) {
-			return Object.freeze({
+			}),
+		})
+	}
+	const record = buildRevisionRecordFromWire(domain, parsed)
+	if (record === undefined) {
+		return Object.freeze({
+			wire: parsed,
+			result: Object.freeze({
 				grounding: Object.freeze({
 					valid: false,
 					abstained: false,
@@ -1096,38 +1498,18 @@ export function parseRevisionWirePayload(
 				}),
 				abstained: false,
 				valid: false,
-			})
-		}
-		return Object.freeze({
+			}),
+		})
+	}
+	return Object.freeze({
+		wire: parsed,
+		result: Object.freeze({
 			record,
 			grounding: checked.grounding,
 			abstained: false,
 			valid: true,
-		})
-	} catch {
-		return Object.freeze({
-			grounding: Object.freeze({ valid: false, abstained: false, faults: Object.freeze([]) }),
-			abstained: false,
-			valid: false,
-		})
-	}
-}
-
-/** Parses raw completion text (with optional `</think>` prefix) into a schema-validated `RevisionWire`. */
-export function parseRevisionWireCandidate(
-	domain: ExtractionDomain,
-	raw: string,
-): RevisionWire | undefined {
-	if (!isString(raw)) return undefined
-	const closeIdx = raw.lastIndexOf(THINK_CLOSE)
-	const jsonSlice = (closeIdx >= 0 ? raw.slice(closeIdx + THINK_CLOSE.length) : raw).trim()
-	if (jsonSlice.length === 0) return undefined
-	try {
-		const parsed = parseJSON(jsonSlice)
-		return REVISION_WIRE_CONTRACTS[domain].is(parsed) ? parsed : undefined
-	} catch {
-		return undefined
-	}
+		}),
+	})
 }
 
 /** Executes one two-document closed-loop pair or single-call joint baseline against `@orkestrel/memory`. */
@@ -1154,7 +1536,12 @@ export async function executeRevisionPair(options: RevisionExecuteOptions): Prom
 		const t0 = performance.now()
 		const jointResult = await join(pair)
 		const extractionWall = jointResult.wall ?? Math.max(0, performance.now() - t0)
-		const parsed = parseRevisionWirePayload(pair.domain, jointResult.raw, joinedText, scan)
+		const parsed = evaluateRevisionWire(
+			pair.domain,
+			parseJSON(splitRevisionThinkCompletion(jointResult.raw).answer),
+			joinedText,
+			scan,
+		).result
 		const r0 = performance.now()
 		const meta = EXTRACTION_DOMAIN_SPECS[pair.domain]
 		const requiredFields = [
@@ -1213,13 +1600,19 @@ export async function executeRevisionPair(options: RevisionExecuteOptions): Prom
 		const stepDuration = output.wall ?? Math.max(0, performance.now() - e0)
 		wallState.extraction += stepDuration
 		const thought = output.thought ?? emptyThink
-		const wire = parseRevisionWireCandidate(pair.domain, output.raw)
-		const parsed = parseRevisionWirePayload(pair.domain, output.raw, doc.text, scan)
+		const { wire, result: parsed } = evaluateRevisionWire(
+			pair.domain,
+			parseJSON(splitRevisionThinkCompletion(output.raw).answer),
+			doc.text,
+			scan,
+		)
 		const gate =
 			parsed.valid && !parsed.abstained && wire !== undefined
 				? evaluateRevisionGate(pair.domain, wire, thought.sample, doc.text, scan)
 				: undefined
-		const gateFailed = gate !== undefined && (gate.trace.length > 0 || gate.clauses.length > 0)
+		const gateFailed =
+			gate !== undefined &&
+			(gate.trace.length > 0 || gate.clauses.length > 0 || (gate.duplicates?.length ?? 0) > 0)
 		const stepOperationState: { value: RevisionOperation } = { value: 'skip' }
 		if (!parsed.valid || parsed.abstained || parsed.record === undefined || gateFailed) {
 			wallState.failedStep = true
@@ -1260,6 +1653,7 @@ export async function executeRevisionPair(options: RevisionExecuteOptions): Prom
 				thought,
 				raw: output.raw,
 				duration: stepDuration,
+				...(output.draws === undefined ? {} : { draws: output.draws }),
 			}),
 		)
 	}
@@ -1320,79 +1714,61 @@ export async function executeRevisionPairs(
 	return Object.freeze(traces)
 }
 
-/** Formats deterministic grounded `<think>...</think>` completion strings (Template v3 using exact observations). */
+/** Formats ignored distractor observations grouped by category for the bounded Template v4 trace line. */
+export function formatRevisionIgnoredLine(items: readonly RevisionDistractor[]): string {
+	if (items.length === 0) return 'Ignored: none.'
+	const categories = [...new Set(items.map((item) => item.category))]
+	const grouped = categories.map((category) => {
+		const values = items
+			.filter((item) => item.category === category)
+			.map((item) => String(item.value))
+			.join(', ')
+		return `${values} (${category})`
+	})
+	return `Ignored: ${grouped.join('; ')}.`
+}
+
+/** Formats deterministic grounded `<think>...</think>` completion strings (Template v4 using exact observations). */
 export function buildRevisionThinkCompletion(
 	domain: ExtractionDomain,
 	record: RevisionRecord | undefined,
-	documentText: string,
-	scan: ExtractionNumberScanner,
 	open = false,
 	observation?: RevisionDocumentObservation,
 ): string {
-	const grounded = extractRevisionGroundedNumbers(documentText, scan)
 	const meta = EXTRACTION_DOMAIN_SPECS[domain]
 	const schemaKeys = [
 		...meta.numericFields,
 		...(meta.enumField === undefined ? [] : [meta.enumField.field]),
 		meta.booleanField.field,
 	]
-	const serialText = observation?.serial ?? record?.serial ?? grounded[0] ?? 'null'
+	const serialText = observation?.serial ?? record?.serial ?? 'null'
 	const referenceText =
 		observation !== undefined
 			? (observation.reference ?? 'null')
 			: record !== undefined
 				? (record.reference ?? 'null')
-				: (grounded[1] ?? 'null')
-	const lines: string[] = [`Serial=${String(serialText)}, reference=${String(referenceText)}.`]
+				: 'null'
+	const ignoredLine = formatRevisionIgnoredLine(observation?.ignored ?? [])
+	const lines: string[] = [
+		`Serial=${String(serialText)}, reference=${String(referenceText)}.`,
+		ignoredLine,
+	]
 	if (record === undefined) {
-		if (observation !== undefined && observation.check !== undefined) {
-			const check = observation.check
-			const slotReadings = meta.numericFields.map((field) => {
-				const vals = observation.slots[field] ?? []
-				return `${field}=[${vals.join(', ')}]`
+		const check = observation?.check
+		if (observation === undefined || check === undefined) {
+			throw new InferError('Abstain Template v4 completion requires explicit observation check.', {
+				code: 'ARGUMENT',
 			})
-			lines.push(
-				`Readings: ${slotReadings.join(', ')}.`,
-				`Check: ${check.field} ${String(check.values[0])} != ${String(check.values[1])} -> conflict.`,
-				'Decision: abstain=true.',
-			)
-		} else {
-			const clauses = splitRevisionClauses(domain, documentText)
-			const conflictClause: { field: string; vals: number[] } = {
-				field: meta.numericFields[0] ?? 'value',
-				vals: [],
-			}
-			const clauseSlots = new Map<string, number[]>()
-			for (const clause of clauses) {
-				const clauseLower = clause.toLowerCase()
-				const matchedField = meta.numericFields.find((field) =>
-					(REVISION_FIELD_TOKENS[field] ?? []).some((tok) =>
-						new RegExp(`\\b${tok}\\b`, 'iu').test(clauseLower),
-					),
-				)
-				const nums = scanNumbers(clause, { units: REVISION_DOMAIN_UNITS[domain], signed: true })
-					.filter((entry) => !isIgnoredClauseNumber(clause, entry, REVISION_DOMAIN_UNITS[domain]))
-					.map((entry) => entry.value)
-					.filter(isFiniteNumber)
-				if (matchedField !== undefined && nums.length > 0) {
-					clauseSlots.set(matchedField, nums)
-					if (nums.length >= 2 && nums[0] !== nums[1]) {
-						conflictClause.field = matchedField
-						conflictClause.vals = nums.slice(0, 2)
-					}
-				}
-			}
-			const slotReadings = meta.numericFields.map(
-				(field) => `${field}=[${(clauseSlots.get(field) ?? []).join(', ')}]`,
-			)
-			const conflictLeft = conflictClause.vals[0] ?? grounded[2] ?? 'null'
-			const conflictRight = conflictClause.vals[1] ?? grounded[3] ?? 'null'
-			lines.push(
-				`Readings: ${slotReadings.join(', ')}.`,
-				`Check: ${conflictClause.field} ${String(conflictLeft)} != ${String(conflictRight)} -> conflict.`,
-				'Decision: abstain=true.',
-			)
 		}
+		const slotReadings = meta.numericFields.map((field) => {
+			const vals = observation.slots[field] ?? []
+			return `${field}=[${vals.join(', ')}]`
+		})
+		lines.push(
+			`Readings: ${slotReadings.join(', ')}.`,
+			`Check: ${check.field} ${String(check.values[0])} != ${String(check.values[1])} -> conflict.`,
+			'Decision: abstain=true.',
+		)
 	} else {
 		const slotReadings = meta.numericFields.map((field) => {
 			if (observation !== undefined) {
@@ -1464,9 +1840,9 @@ export function computeRevisionTraceConsistency(
 		}
 	}
 	return Object.freeze({
-		verifiedSlots: counts.verifiedSlots,
-		mismatchedSlots: counts.mismatchedSlots,
-		mismatchRate:
+		verified: counts.verifiedSlots,
+		mismatched: counts.mismatchedSlots,
+		rate:
 			counts.verifiedSlots === 0
 				? 0
 				: Math.round((counts.mismatchedSlots / counts.verifiedSlots) * 10000) / 10000,
@@ -1521,7 +1897,10 @@ export function scoreRevisionTrace(trace: RevisionTrace, gold: RevisionGold): Re
 	const hasSchema = trace.steps.some(
 		(step) =>
 			!step.grounding.valid ||
-			(step.gate !== undefined && (step.gate.trace.length > 0 || step.gate.clauses.length > 0)) ||
+			(step.gate !== undefined &&
+				(step.gate.trace.length > 0 ||
+					step.gate.clauses.length > 0 ||
+					(step.gate.duplicates?.length ?? 0) > 0)) ||
 			(step.record === undefined && !step.grounding.abstained),
 	)
 	const fault: RevisionFault = unsafe
@@ -1692,60 +2071,106 @@ export function applyHolmCorrection(
 	)
 }
 
-/** Classifies whether one direct-mode step escalates to bounded `<think>` on T1/T2/T3. */
+/**
+ * Classifies whether one direct-mode step escalates to bounded `<think>`. A commit with a Gate 3C
+ * same-label duplicate is a terminal abstain and never escalates. The `abstention` trigger fails
+ * closed when `domain` or `documentText` is absent, and honors the selected `abstention` route
+ * (`always` or secondary `margin`). Default triggers: `grounding`, `clause`, `margin`.
+ */
 export function shouldEscalateRevisionStep(
 	step: RevisionStep,
-	marginThreshold: number,
-	semantic = false,
+	threshold: number,
+	options: RevisionStepEscalationOptions = {},
 ): RevisionEscalationTrigger | undefined {
+	if ((step.gate?.duplicates?.length ?? 0) > 0) return undefined
+	const semantic = options.semantic ?? false
+	const abstention: RevisionAbstentionRoute = options.abstention ?? 'always'
+	const enabled: readonly RevisionEscalationTrigger[] =
+		options.triggers ?? REVISION_DEFAULT_ESCALATION_TRIGGERS
 	if (
-		!step.grounding.valid ||
-		step.thought.truncated ||
-		(!step.grounding.abstained && step.record === undefined) ||
-		(step.gate !== undefined && step.gate.trace.length > 0)
+		enabled.includes('grounding') &&
+		(!step.grounding.valid ||
+			step.thought.truncated ||
+			(!step.grounding.abstained && step.record === undefined) ||
+			(step.gate !== undefined && step.gate.trace.length > 0))
 	) {
 		return 'grounding'
 	}
-	if (!step.grounding.abstained && step.gate !== undefined && step.gate.clauses.length > 0) {
+	if (
+		enabled.includes('clause') &&
+		!step.grounding.abstained &&
+		step.gate !== undefined &&
+		step.gate.clauses.length > 0
+	) {
 		return 'clause'
+	}
+	if (enabled.includes('abstention') && step.grounding.abstained) {
+		if (options.domain === undefined || options.documentText === undefined) {
+			throw new InferError('Abstention escalation routing requires both domain and documentText.', {
+				code: 'ARGUMENT',
+			})
+		}
+		if (abstention === 'margin') {
+			return shouldEscalateRevisionAbstentionByMargin(step, threshold, {
+				semantic,
+				domain: options.domain,
+				documentText: options.documentText,
+			})
+		}
+		return hasRevisionConflictWitness(options.domain, options.documentText)
+			? undefined
+			: 'abstention'
 	}
 	const floor = readRevisionMarginFloor(step.margin, semantic)
 	if (
+		enabled.includes('margin') &&
 		!step.grounding.abstained &&
 		step.margin.lead !== undefined &&
 		floor !== undefined &&
-		floor < marginThreshold
+		floor < threshold
 	) {
 		return 'margin'
 	}
 	return undefined
 }
 
+/** Classifies the registered secondary abstention route: an abstained step with no conflict witness whose margin floor sits below `threshold`; fails closed without `domain` or `documentText`. */
+export function shouldEscalateRevisionAbstentionByMargin(
+	step: RevisionStep,
+	threshold: number,
+	options: RevisionStepEscalationOptions = {},
+): RevisionEscalationTrigger | undefined {
+	if ((step.gate?.duplicates?.length ?? 0) > 0 || !step.grounding.abstained) return undefined
+	if (options.domain === undefined || options.documentText === undefined) {
+		throw new InferError('Abstention escalation routing requires both domain and documentText.', {
+			code: 'ARGUMENT',
+		})
+	}
+	if (hasRevisionConflictWitness(options.domain, options.documentText)) {
+		return undefined
+	}
+	const floor = readRevisionMarginFloor(step.margin, options.semantic ?? false)
+	return step.margin.lead !== undefined && floor !== undefined && floor < threshold
+		? 'abstention'
+		: undefined
+}
+
 /** Evaluates per-document selective escalation live through `@orkestrel/memory` and `@orkestrel/reason`. */
-export async function executeRevisionEscalation(input: {
-	readonly pairs: readonly RevisionPair[]
-	readonly directTraces: readonly RevisionTrace[]
-	readonly thinkTraces: readonly RevisionTrace[]
-	readonly marginThreshold: number
-	readonly create: () => MemoryInterface
-	readonly reason: ReasonInterface
-	readonly definitions: ReadonlyMap<ExtractionDomain, LogicalDefinition>
-	readonly scan: ExtractionNumberScanner
-	readonly arm?: RevisionArm
-	readonly semantic?: boolean
-}): Promise<RevisionReplayResult> {
-	const arm = input.arm ?? 'dualEscalation'
-	const semantic = input.semantic ?? false
+export async function executeRevisionEscalation(
+	options: RevisionEscalationOptions,
+): Promise<RevisionReplayResult> {
+	const arm = options.arm ?? 'dualEscalation'
+	const semantic = options.semantic ?? false
 	const directByPair = new Map<string, RevisionTrace>(
-		input.directTraces.map((trace) => [trace.pair, trace]),
+		options.traces.direct.map((trace) => [trace.pair, trace]),
 	)
 	const thinkByPair = new Map<string, RevisionTrace>(
-		input.thinkTraces.map((trace) => [trace.pair, trace]),
+		options.traces.think.map((trace) => [trace.pair, trace]),
 	)
 	const escalated: string[] = []
 	const documents: string[] = []
 	const traces: RevisionTrace[] = []
-	for (const pair of input.pairs) {
+	for (const pair of options.pairs) {
 		const direct = directByPair.get(pair.id)
 		const think = thinkByPair.get(pair.id)
 		if (direct === undefined) {
@@ -1759,17 +2184,17 @@ export async function executeRevisionEscalation(input: {
 			})
 		}
 		const chosenMeta: Array<readonly [RevisionStep, RevisionEscalationTrigger | undefined]> = []
-		const memory = input.create()
+		const memory = options.create()
 		try {
 			const trace = await executeRevisionPair({
 				pair,
 				memory,
-				reason: input.reason,
-				definitions: input.definitions,
-				scan: input.scan,
+				reason: options.reason,
+				definitions: options.definitions,
+				scan: options.scan,
 				arm,
 				adaptation: direct.wall.adaptation,
-				extract: async (_doc, role) => {
+				extract: async (document, role) => {
 					const stepIdx = role === 'A' ? 0 : 1
 					const directStep = direct.steps[stepIdx]
 					const thinkStep = think.steps[stepIdx]
@@ -1782,7 +2207,13 @@ export async function executeRevisionEscalation(input: {
 						directStep.duration ?? direct.wall.extraction / Math.max(1, direct.steps.length)
 					const thinkDur =
 						thinkStep.duration ?? think.wall.extraction / Math.max(1, think.steps.length)
-					const trigger = shouldEscalateRevisionStep(directStep, input.marginThreshold, semantic)
+					const trigger = shouldEscalateRevisionStep(directStep, options.threshold, {
+						semantic,
+						...(options.triggers === undefined ? {} : { triggers: options.triggers }),
+						...(options.abstention === undefined ? {} : { abstention: options.abstention }),
+						documentText: document.text,
+						domain: pair.domain,
+					})
 					if (trigger !== undefined) {
 						documents.push(`${pair.id}::${role}`)
 						chosenMeta[stepIdx] = [thinkStep, trigger]
@@ -1792,6 +2223,7 @@ export async function executeRevisionEscalation(input: {
 							entropy: thinkStep.entropy,
 							thought: thinkStep.thought,
 							wall: directDur + thinkDur,
+							...(thinkStep.draws === undefined ? {} : { draws: thinkStep.draws }),
 						}
 					}
 					chosenMeta[stepIdx] = [directStep, undefined]
@@ -1801,6 +2233,7 @@ export async function executeRevisionEscalation(input: {
 						entropy: directStep.entropy,
 						thought: directStep.thought,
 						wall: directDur,
+						...(directStep.draws === undefined ? {} : { draws: directStep.draws }),
 					}
 				},
 			})
@@ -1834,21 +2267,44 @@ export async function executeRevisionEscalation(input: {
 	})
 }
 
-/** Replays per-pair escalation deterministically offline (`directThenThink` / `dualEscalation`). */
-export function replayRevisionEscalation(
-	directTraces: readonly RevisionTrace[],
-	thinkTraces: readonly RevisionTrace[],
-	marginThreshold: number,
-	arm: RevisionArm = 'directThenThink',
-): RevisionReplayResult {
+/**
+ * Replays per-pair escalation deterministically offline (`directThenThink` / `dualEscalation`),
+ * forwarding `semantic`, `triggers`, and `abstention`. Fails closed when `'abstention'` is enabled
+ * without matching evaluation pairs.
+ */
+export function replayRevisionEscalation(options: RevisionReplayOptions): RevisionReplayResult {
+	const arm = options.arm ?? 'directThenThink'
+	const semantic = options.semantic ?? false
+	const needsPairs = options.triggers?.includes('abstention') === true
+	if (needsPairs && options.pairs === undefined) {
+		throw new InferError('Abstention escalation replay requires evaluation pairs.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const pairById = new Map<string, RevisionPair>(
+		(options.pairs ?? []).map((pair) => [pair.id, pair]),
+	)
 	const thinkByPair = new Map<string, RevisionTrace>(
-		thinkTraces.map((trace) => [trace.pair, trace]),
+		options.traces.think.map((trace) => [trace.pair, trace]),
 	)
 	const escalated: string[] = []
 	const documents: string[] = []
-	const traces = directTraces.map((direct) => {
-		const triggers = direct.steps.map((step) => shouldEscalateRevisionStep(step, marginThreshold))
-		if (!triggers.some((trigger) => trigger !== undefined)) {
+	const traces = options.traces.direct.map((direct) => {
+		const pair = pairById.get(direct.pair)
+		const fired = direct.steps.map((step, index) =>
+			shouldEscalateRevisionStep(step, options.threshold, {
+				semantic,
+				...(options.triggers === undefined ? {} : { triggers: options.triggers }),
+				...(options.abstention === undefined ? {} : { abstention: options.abstention }),
+				...(pair === undefined
+					? {}
+					: {
+							documentText: index === 0 ? pair.first.text : pair.second.text,
+							domain: pair.domain,
+						}),
+			}),
+		)
+		if (!fired.some((trigger) => trigger !== undefined)) {
 			return Object.freeze({ ...direct, arm })
 		}
 		const candidateThink = thinkByPair.get(direct.pair)
@@ -1859,8 +2315,8 @@ export function replayRevisionEscalation(
 			)
 		}
 		escalated.push(direct.pair)
-		for (let i = 0; i < triggers.length; i += 1) {
-			if (triggers[i] !== undefined) {
+		for (let i = 0; i < fired.length; i += 1) {
+			if (fired[i] !== undefined) {
 				documents.push(`${direct.pair}::${i === 0 ? 'A' : 'B'}`)
 			}
 		}
@@ -1927,33 +2383,30 @@ export function summarizeRevisionArm(
  * Calibrates per-document `dualEscalation` margin floor on `dev` by minimizing `6:1`
  * unsafe-vs-missed cost subject to `dev` extraction latency `<= 0.80x` of `dualThink`.
  */
-export async function selectRevisionMarginThreshold(input: {
-	readonly pairs: readonly RevisionPair[]
-	readonly devDirectTraces: readonly RevisionTrace[]
-	readonly devThinkTraces: readonly RevisionTrace[]
-	readonly gold: readonly RevisionGold[]
-	readonly create: () => MemoryInterface
-	readonly reason: ReasonInterface
-	readonly definitions: ReadonlyMap<ExtractionDomain, LogicalDefinition>
-	readonly scan: ExtractionNumberScanner
-	readonly semantic?: boolean
-}): Promise<number> {
-	const semantic = input.semantic ?? false
-	const goldByPair = new Map<string, RevisionGold>(input.gold.map((entry) => [entry.pair, entry]))
-	const rawFloors = input.devDirectTraces.flatMap((trace) =>
-		trace.steps.flatMap((step) => {
+export async function selectRevisionMarginThreshold(
+	options: RevisionThresholdOptions,
+): Promise<number> {
+	const semantic = options.semantic ?? false
+	const abstention: RevisionAbstentionRoute = options.abstention ?? 'always'
+	const pairById = new Map<string, RevisionPair>(options.pairs.map((pair) => [pair.id, pair]))
+	const goldByPair = new Map<string, RevisionGold>(options.gold.map((entry) => [entry.pair, entry]))
+	const rawFloors = options.traces.direct.flatMap((trace) => {
+		const pair = pairById.get(trace.pair)
+		return trace.steps.flatMap((step, index) => {
 			const floor = readRevisionMarginFloor(step.margin, semantic)
-			return !step.grounding.abstained && step.margin.lead !== undefined && floor !== undefined
-				? [floor]
-				: []
-		}),
-	)
+			if (step.margin.lead === undefined || floor === undefined) return []
+			if (!step.grounding.abstained) return [floor]
+			if (abstention !== 'margin' || pair === undefined) return []
+			const documentText = index === 0 ? pair.first.text : pair.second.text
+			return hasRevisionConflictWitness(pair.domain, documentText) ? [] : [floor]
+		})
+	})
 	const candidates = [
 		...new Set([0, ...rawFloors.map((value) => Number((value + 1e-6).toFixed(6)))]),
 	].sort((left, right) => left - right)
-	const thinkTotalWall = input.devThinkTraces.reduce((sum, trace) => sum + trace.wall.extraction, 0)
+	const thinkTotalWall = options.traces.think.reduce((sum, trace) => sum + trace.wall.extraction, 0)
 	const thinkMeanWall =
-		input.devThinkTraces.length > 0 ? thinkTotalWall / input.devThinkTraces.length : 0
+		options.traces.think.length > 0 ? thinkTotalWall / options.traces.think.length : 0
 	const latencyBudget = REVISION_DEV_LATENCY_CEILING * thinkMeanWall
 	const evaluated: Array<{
 		readonly threshold: number
@@ -1964,16 +2417,17 @@ export async function selectRevisionMarginThreshold(input: {
 	}> = []
 	for (const candidate of candidates) {
 		const replayed = await executeRevisionEscalation({
-			pairs: input.pairs,
-			directTraces: input.devDirectTraces,
-			thinkTraces: input.devThinkTraces,
-			marginThreshold: candidate,
-			create: input.create,
-			reason: input.reason,
-			definitions: input.definitions,
-			scan: input.scan,
+			pairs: options.pairs,
+			traces: options.traces,
+			threshold: candidate,
+			create: options.create,
+			reason: options.reason,
+			definitions: options.definitions,
+			scan: options.scan,
 			arm: 'dualEscalation',
 			semantic,
+			...(options.triggers === undefined ? {} : { triggers: options.triggers }),
+			...(options.abstention === undefined ? {} : { abstention: options.abstention }),
 		})
 		const counts = { unsafe: 0, missed: 0, correct: 0, wall: 0 }
 		for (const trace of replayed.traces) {
@@ -2023,6 +2477,8 @@ export async function selectRevisionMarginThreshold(input: {
 
 /** Runs a two-sided cluster-level paired sign-flip permutation test across skeleton clusters. */
 export function computeRevisionClusterPermutation(
+	candidate: RevisionArm,
+	baseline: RevisionArm,
 	metric: RevisionPermutationMetric,
 	candidateValues: readonly number[],
 	baselineValues: readonly number[],
@@ -2054,7 +2510,7 @@ export function computeRevisionClusterPermutation(
 	const clusters = clusterMeans.length
 	const observed = clusters === 0 ? 0 : clusterMeans.reduce((sum, val) => sum + val, 0) / clusters
 	if (clusters === 0 || observed === 0) {
-		return Object.freeze({ metric, clusters, observed, probability: 1, draws })
+		return Object.freeze({ candidate, baseline, metric, clusters, observed, probability: 1, draws })
 	}
 	const absObserved = Math.abs(observed)
 	const random = seededRandom(seed)
@@ -2070,7 +2526,7 @@ export function computeRevisionClusterPermutation(
 		}
 	}
 	const probability = (1 + counts.extreme) / (draws + 1)
-	return Object.freeze({ metric, clusters, observed, probability, draws })
+	return Object.freeze({ candidate, baseline, metric, clusters, observed, probability, draws })
 }
 
 /** Computes exact paired McNemar comparison over abstain-gold safety (`!score.unsafe`). */
@@ -2124,67 +2580,213 @@ export function computeRevisionSafetyMcNemar(
 	return computeRevisionMcNemar(candidate, baseline, safeCand, safeBase, safeGroups, seed)
 }
 
-/** Applies the pre-registered Horizon 3 default-mode promotion rule (`dualEscalation` vs `dualThink`). */
-export function decideRevisionDefaultArm(input: {
-	readonly escalationSummary: RevisionArmSummary
-	readonly thinkSummary: RevisionArmSummary
-	readonly abstainCount: number
-	readonly permutations: readonly RevisionPermutationResult[]
-}): RevisionDefaultDecision {
-	const { escalationSummary, thinkSummary, abstainCount, permutations } = input
-	const candAcc =
-		escalationSummary.total > 0 ? escalationSummary.correct / escalationSummary.total : 0
-	const baseAcc = thinkSummary.total > 0 ? thinkSummary.correct / thinkSummary.total : 0
-	const candUnsafe = abstainCount > 0 ? escalationSummary.unsafe / abstainCount : 0
-	const baseUnsafe = abstainCount > 0 ? thinkSummary.unsafe / abstainCount : 0
-	const candLatency = escalationSummary.extraction
-	const baseLatency = thinkSummary.extraction
-	const latencyRatio = baseLatency > 0 ? candLatency / baseLatency : 1
-	const candMissed = Math.max(
+/** Computes the exact binomial cumulative probability `P(X <= successes)` for `trials` draws at `probability`. */
+export function computeRevisionBinomialCumulative(
+	successes: number,
+	trials: number,
+	probability: number,
+	logFactorials: readonly number[],
+): number {
+	if (probability <= 0) return 1
+	if (probability >= 1) return successes >= trials ? 1 : 0
+	return Array.from({ length: successes + 1 }, (_, count) =>
+		Math.exp(
+			(logFactorials[trials] ?? 0) -
+				(logFactorials[count] ?? 0) -
+				(logFactorials[trials - count] ?? 0) +
+				count * Math.log(probability) +
+				(trials - count) * Math.log(1 - probability),
+		),
+	).reduce((sum, term) => sum + term, 0)
+}
+
+/** Bisects `[low, high]` for the probability whose binomial cumulative equals `target`, halving `depth` times. */
+export function bisectRevisionUpperBound(
+	successes: number,
+	trials: number,
+	target: number,
+	logFactorials: readonly number[],
+	low: number,
+	high: number,
+	depth: number,
+): number {
+	const middle = (low + high) / 2
+	if (depth <= 0) return middle
+	return computeRevisionBinomialCumulative(successes, trials, middle, logFactorials) > target
+		? bisectRevisionUpperBound(successes, trials, target, logFactorials, middle, high, depth - 1)
+		: bisectRevisionUpperBound(successes, trials, target, logFactorials, low, middle, depth - 1)
+}
+
+/**
+ * Computes the exact Clopper-Pearson upper confidence bound on a binomial rate at coverage
+ * `1 - alpha` (two-sided, `alpha / 2` per tail) by monotonic bisection; returns `1` when
+ * `trials` is `0` or `successes >= trials`.
+ */
+export function computeClopperPearsonUpper(
+	successes: number,
+	trials: number,
+	alpha = REVISION_SIGNIFICANCE_ALPHA,
+): number {
+	if (trials <= 0 || successes >= trials) return 1
+	return bisectRevisionUpperBound(
+		successes,
+		trials,
+		alpha / 2,
+		buildLogFactorialTable(trials),
 		0,
-		escalationSummary.total - escalationSummary.correct - escalationSummary.unsafe,
+		1,
+		60,
 	)
-	const baseMissed = Math.max(0, thinkSummary.total - thinkSummary.correct - thinkSummary.unsafe)
-	const candCost = REVISION_UNSAFE_COST_WEIGHT * escalationSummary.unsafe + candMissed
-	const baseCost = REVISION_UNSAFE_COST_WEIGHT * thinkSummary.unsafe + baseMissed
-	const accPerm = permutations.find((entry) => entry.metric === 'accuracy')?.probability
-	const unsafePerm = permutations.find((entry) => entry.metric === 'unsafe')?.probability
-	const latencyPerm = permutations.find((entry) => entry.metric === 'latency')?.probability
-	const accDelta = candAcc - baseAcc
-	const unsafeDelta = candUnsafe - baseUnsafe
-	const passed =
-		latencyRatio <= REVISION_DEFAULT_LATENCY_CEILING &&
-		(latencyPerm ?? 1) < REVISION_SIGNIFICANCE_ALPHA &&
-		accDelta >= REVISION_DEFAULT_ACCURACY_FLOOR &&
-		unsafeDelta <= REVISION_DEFAULT_UNSAFE_DELTA_CEILING &&
-		candUnsafe < REVISION_DEFAULT_UNSAFE_RATE_CEILING
+}
+
+/** Finds the permutation probability recorded for `metric` between two arms in either orientation. */
+export function findRevisionPermutationProbability(
+	permutations: readonly RevisionPermutationResult[],
+	metric: RevisionPermutationMetric,
+	left: RevisionArm,
+	right: RevisionArm,
+): number | undefined {
+	return permutations.find(
+		(entry) =>
+			entry.metric === metric &&
+			((entry.candidate === left && entry.baseline === right) ||
+				(entry.candidate === right && entry.baseline === left)),
+	)?.probability
+}
+
+/** Builds one paired metric comparison, attaching `ratio` when requested and the baseline is positive. */
+export function buildRevisionMetricDelta(
+	candidate: number,
+	baseline: number,
+	probability?: number,
+	ratio = false,
+): RevisionMetricDelta {
 	return Object.freeze({
-		passed,
-		accuracy: Object.freeze({
-			candidate: candAcc,
-			baseline: baseAcc,
-			delta: accDelta,
-			...(accPerm === undefined ? {} : { probability: accPerm }),
-		}),
-		unsafe: Object.freeze({
-			candidate: candUnsafe,
-			baseline: baseUnsafe,
-			delta: unsafeDelta,
-			...(unsafePerm === undefined ? {} : { probability: unsafePerm }),
-		}),
-		latency: Object.freeze({
-			candidate: candLatency,
-			baseline: baseLatency,
-			delta: candLatency - baseLatency,
-			ratio: latencyRatio,
-			...(latencyPerm === undefined ? {} : { probability: latencyPerm }),
-		}),
-		cost: Object.freeze({
-			candidate: candCost,
-			baseline: baseCost,
-			delta: candCost - baseCost,
-			...(baseCost > 0 ? { ratio: candCost / baseCost } : {}),
-		}),
+		candidate,
+		baseline,
+		delta: candidate - baseline,
+		...(ratio && baseline > 0 ? { ratio: candidate / baseline } : {}),
+		...(probability === undefined ? {} : { probability }),
+	})
+}
+
+/**
+ * Applies the pre-registered three-way default-mode rule: filter arms on the unsafe rate and its
+ * Clopper-Pearson upper bound, rank by `6 x unsafe + missed`, and let a statistical tie between
+ * the top two fall to the faster arm.
+ */
+export function decideRevisionDefaultArm(
+	options: RevisionDecisionOptions,
+): RevisionDefaultDecision {
+	const ranked = Object.values(options.arms).flatMap((summary) => {
+		if (summary === undefined) return []
+		const upper = computeClopperPearsonUpper(
+			summary.unsafe,
+			options.abstentions,
+			REVISION_SIGNIFICANCE_ALPHA,
+		)
+		const unsafeRate = options.abstentions > 0 ? summary.unsafe / options.abstentions : 0
+		const missed = Math.max(0, summary.total - summary.correct - summary.unsafe)
+		return [
+			{
+				summary,
+				unsafeRate,
+				safe:
+					unsafeRate < REVISION_DEFAULT_UNSAFE_RATE_CEILING &&
+					upper <= REVISION_DEFAULT_SAFETY_UPPER_CEILING,
+				cost: REVISION_UNSAFE_COST_WEIGHT * summary.unsafe + missed,
+			},
+		]
+	})
+	const safe = ranked
+		.filter((entry) => entry.safe)
+		.sort(
+			(left, right) =>
+				left.cost - right.cost ||
+				left.summary.unsafe - right.summary.unsafe ||
+				right.summary.correct - left.summary.correct ||
+				left.summary.extraction - right.summary.extraction,
+		)
+	const fallback = [...ranked].sort(
+		(left, right) =>
+			left.cost - right.cost ||
+			left.summary.unsafe - right.summary.unsafe ||
+			left.summary.extraction - right.summary.extraction,
+	)
+	const pool = safe.length > 0 ? safe : fallback
+	const first = pool[0]
+	if (first === undefined) {
+		throw new InferError('Default decision requires at least one arm summary.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const second = pool[1]
+	const separated =
+		second !== undefined &&
+		options.permutations.some(
+			(entry) =>
+				(entry.metric === 'accuracy' || entry.metric === 'unsafe') &&
+				entry.probability < REVISION_SIGNIFICANCE_ALPHA &&
+				((entry.candidate === first.summary.arm && entry.baseline === second.summary.arm) ||
+					(entry.candidate === second.summary.arm && entry.baseline === first.summary.arm)),
+		)
+	const chosen =
+		safe.length > 0 &&
+		second !== undefined &&
+		!separated &&
+		second.summary.extraction < first.summary.extraction
+			? second
+			: first
+	const chosenAccuracy =
+		chosen.summary.total > 0 ? chosen.summary.correct / chosen.summary.total : 0
+	const matchups: Partial<Record<RevisionArm, RevisionDefaultMatchup>> = Object.fromEntries(
+		ranked
+			.filter((entry) => entry.summary.arm !== chosen.summary.arm)
+			.map((other) => {
+				const arm = other.summary.arm
+				const otherAccuracy =
+					other.summary.total > 0 ? other.summary.correct / other.summary.total : 0
+				const matchup: RevisionDefaultMatchup = Object.freeze({
+					accuracy: buildRevisionMetricDelta(
+						chosenAccuracy,
+						otherAccuracy,
+						findRevisionPermutationProbability(
+							options.permutations,
+							'accuracy',
+							chosen.summary.arm,
+							arm,
+						),
+					),
+					unsafe: buildRevisionMetricDelta(
+						chosen.unsafeRate,
+						other.unsafeRate,
+						findRevisionPermutationProbability(
+							options.permutations,
+							'unsafe',
+							chosen.summary.arm,
+							arm,
+						),
+					),
+					latency: buildRevisionMetricDelta(
+						chosen.summary.extraction,
+						other.summary.extraction,
+						findRevisionPermutationProbability(
+							options.permutations,
+							'latency',
+							chosen.summary.arm,
+							arm,
+						),
+						true,
+					),
+					cost: buildRevisionMetricDelta(chosen.cost, other.cost, undefined, true),
+				})
+				return [arm, matchup] as const
+			}),
+	)
+	return Object.freeze({
+		passed: safe.length > 0,
+		selected: chosen.summary.arm,
+		matchups: Object.freeze(matchups),
 	})
 }
 
@@ -2207,4 +2809,1412 @@ export function selectMissingRevisionTasks<T extends { readonly id: string }>(
 		return missing.slice(0, chunkPairs * 2)
 	}
 	return missing
+}
+
+/** Maps typographic dashes, quotes, ellipses, and no-break spaces to ASCII and refuses any character outside codes 32 to 126. */
+export function normalizeRevisionPDFText(text: string): string {
+	const mapped = text
+		.replace(/[‐-―−]/gu, '-')
+		.replace(/[‘’‚‛]/gu, "'")
+		.replace(/[“”„‟]/gu, '"')
+		.replace(/…/gu, '...')
+		.replace(/[   ]/gu, ' ')
+	const bad = [...mapped].find((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) > 126)
+	if (bad !== undefined) {
+		throw new InferError(
+			`PDF text holds an unmapped character (code ${bad.charCodeAt(0)}) in "${mapped}".`,
+			{ code: 'ARGUMENT' },
+		)
+	}
+	return mapped
+}
+
+/** Escapes backslashes and parentheses so text can sit inside a PDF literal string. */
+export function escapeRevisionPDFText(text: string): string {
+	return text.replace(/\\/gu, '\\\\').replace(/\(/gu, '\\(').replace(/\)/gu, '\\)')
+}
+
+/** Measures Helvetica text width in points at `size` using `PDF_HELVETICA_WIDTHS`. */
+export function measureRevisionPDFText(text: string, size: number): number {
+	const total = [...text].reduce(
+		(sum, char) => sum + (PDF_HELVETICA_WIDTHS[char.charCodeAt(0)] ?? REVISION_PDF_PAGE.font.glyph),
+		0,
+	)
+	return (total * size) / 1000
+}
+
+/** Turns each non-breaking spacer marker back into a space. */
+export function unbindRevisionPDFText(text: string): string {
+	return text.replaceAll(REVISION_PDF_PAGE.spacer, ' ')
+}
+
+/** Finds the longest hyphen cut of `word` (at least three letters either side) whose line still fits `width`, or `-1`. */
+export function findRevisionPDFHyphen(
+	prefix: string,
+	word: string,
+	size: number,
+	width: number,
+): number {
+	return (
+		Array.from(
+			{ length: Math.max(0, word.length - 5) },
+			(_, offset) => word.length - 3 - offset,
+		).find((cut) => measureRevisionPDFText(`${prefix}${word.slice(0, cut)}-`, size) <= width) ?? -1
+	)
+}
+
+/** Folds one space-separated token into the running wrapped lines, hyphenating long words when allowed. */
+export function foldRevisionPDFToken(
+	state: { readonly lines: readonly string[]; readonly line: string },
+	token: string,
+	size: number,
+	width: number,
+	hyphenate: boolean,
+): { readonly lines: readonly string[]; readonly line: string } {
+	if (token === '') return state
+	const word = unbindRevisionPDFText(token)
+	const candidate = state.line === '' ? word : `${state.line} ${word}`
+	if (measureRevisionPDFText(candidate, size) <= width) {
+		return { lines: state.lines, line: candidate }
+	}
+	if (hyphenate && state.line !== '' && /^[A-Za-z]{8,}$/u.test(word)) {
+		const prefix = `${state.line} `
+		const cut = findRevisionPDFHyphen(prefix, word, size, width)
+		if (cut > 0) {
+			return { lines: [...state.lines, `${prefix}${word.slice(0, cut)}-`], line: word.slice(cut) }
+		}
+	}
+	return { lines: state.line === '' ? state.lines : [...state.lines, state.line], line: word }
+}
+
+/** Wraps text into lines no wider than `width` points; `hyphenate` allows breaking long words. */
+export function wrapRevisionPDFText(
+	text: string,
+	size: number,
+	width: number,
+	hyphenate: boolean,
+): readonly string[] {
+	const folded = text
+		.split(' ')
+		.reduce<{ readonly lines: readonly string[]; readonly line: string }>(
+			(state, token) => foldRevisionPDFToken(state, token, size, width, hyphenate),
+			{ lines: [], line: '' },
+		)
+	return folded.line === '' ? folded.lines : [...folded.lines, folded.line]
+}
+
+/** Formats a PDF coordinate to at most two decimals. */
+export function formatRevisionPDFNumber(value: number): string {
+	return String(Number(value.toFixed(2)))
+}
+
+/** Renders one text block as PDF content-stream operators. */
+export function renderRevisionPDFBlock(block: RevisionPDFBlock): string {
+	if (block.lines.length === 0) return ''
+	const ops = [
+		'BT',
+		`/${block.font} ${formatRevisionPDFNumber(block.size)} Tf`,
+		`${formatRevisionPDFNumber(block.x)} ${formatRevisionPDFNumber(block.y)} Td`,
+		...block.lines.flatMap((line, index) => [
+			...(index > 0 ? [`0 ${formatRevisionPDFNumber(-block.leading)} Td`] : []),
+			`(${escapeRevisionPDFText(normalizeRevisionPDFText(unbindRevisionPDFText(line)))}) Tj`,
+		]),
+		'ET',
+	]
+	return `${ops.join('\n')}\n`
+}
+
+/** Builds a PDF 1.4 byte stream with Helvetica `F1` and Helvetica-Bold `F2` over the given pages. */
+export function buildRevisionPDF(pages: readonly RevisionPDFPage[]): Uint8Array {
+	if (pages.length === 0) {
+		throw new InferError('A PDF needs at least one page.', { code: 'ARGUMENT' })
+	}
+	const { width, height } = REVISION_PDF_PAGE.page
+	const objects = [
+		'<< /Type /Catalog /Pages 2 0 R >>',
+		`<< /Type /Pages /Kids [${pages.map((_, index) => `${5 + index * 2} 0 R`).join(' ')}] /Count ${pages.length} >>`,
+		'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+		'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',
+		...pages.flatMap((page, index) => {
+			const content = page.blocks.map(renderRevisionPDFBlock).join('')
+			return [
+				`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${6 + index * 2} 0 R >>`,
+				`<< /Length ${content.length} >>\nstream\n${content}endstream`,
+			]
+		}),
+	]
+	const header = '%PDF-1.4\n'
+	const bodies = objects.map((object, index) => `${index + 1} 0 obj\n${object}\nendobj\n`)
+	const offsets = bodies.map(
+		(_, index) =>
+			header.length + bodies.slice(0, index).reduce((sum, body) => sum + body.length, 0),
+	)
+	const prefix = `${header}${bodies.join('')}`
+	const table = offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')
+	const output = `${prefix}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${table}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${prefix.length}\n%%EOF\n`
+	return new TextEncoder().encode(output)
+}
+
+/** Builds one wrapped body-text row `[font, size, lines, gap]` for `stackRevisionPDFRows`. */
+export function buildRevisionPDFRow(
+	size: number,
+	text: string,
+	width: number,
+	gap: number,
+	hyphenate = false,
+): RevisionPDFRow {
+	return ['F1', size, wrapRevisionPDFText(text, size, width, hyphenate), gap]
+}
+
+/** Builds one unwrapped row `[font, size, lines, gap]` from lines supplied as they print. */
+export function buildRevisionPDFLines(
+	size: number,
+	lines: readonly string[],
+	gap: number,
+	font: RevisionPDFFont = 'F1',
+): RevisionPDFRow {
+	return [font, size, lines, gap]
+}
+
+/** Builds one bold title row `[font, size, lines, gap]`. */
+export function buildRevisionPDFHeading(
+	text: string,
+	gap: number,
+	size: number = REVISION_PDF_PAGE.font.title,
+): RevisionPDFRow {
+	return ['F2', size, [text], gap]
+}
+
+/** Computes the cursor height left after stacking `rows` downward from `top` at standard leading. */
+export function computeRevisionPDFBottom(top: number, rows: readonly RevisionPDFRow[]): number {
+	return rows.reduce(
+		(y, [, size, lines, gap]) => y - (size * REVISION_PDF_LEADING_FACTOR * lines.length + gap),
+		top,
+	)
+}
+
+/** Stacks rows downward from `top` into positioned blocks at column `x`. */
+export function stackRevisionPDFRows(
+	x: number,
+	top: number,
+	rows: readonly RevisionPDFRow[],
+): readonly RevisionPDFBlock[] {
+	return rows.map(([font, size, lines], index) => ({
+		x,
+		y: computeRevisionPDFBottom(top, rows.slice(0, index)),
+		size,
+		font,
+		leading: size * REVISION_PDF_LEADING_FACTOR,
+		lines,
+	}))
+}
+
+/** Renders one fact's value and unit; `bound` joins them with the non-breaking spacer. */
+export function renderRevisionFactValue(fact: RevisionLayoutFact, bound: boolean): string {
+	const joiner = bound ? REVISION_PDF_PAGE.spacer : ' '
+	return `${fact.value}${fact.unit === '' ? '' : `${joiner}${fact.unit.replaceAll(' ', joiner)}`}`
+}
+
+/** Renders one fact as `label: value unit`; `bound` joins value and unit with the non-breaking spacer. */
+export function renderRevisionFact(fact: RevisionLayoutFact, bound: boolean): string {
+	return `${fact.label}: ${renderRevisionFactValue(fact, bound)}`
+}
+
+/** Renders the `Serial N / Reference M` identity line. */
+export function renderRevisionIdentity(content: RevisionLayoutContent): string {
+	return `Serial ${content.serial} / Reference ${content.reference}`
+}
+
+/** Finds the first integer from `start` stepping by `step` that is not in `taken`. */
+export function findRevisionFreeNumber(
+	start: number,
+	step: number,
+	taken: ReadonlySet<number>,
+): number {
+	return (
+		Array.from({ length: 200 }, (_, attempt) => start + attempt * step).find(
+			(candidate) => !taken.has(candidate),
+		) ?? start
+	)
+}
+
+/** Picks a distractor number near `base`, salted by the content and disjoint from every taken value. */
+export function pickRevisionFreeNumber(
+	base: number,
+	content: RevisionLayoutContent,
+	step: number,
+): number {
+	return findRevisionFreeNumber(base + (content.salt % 9) * step, step, new Set(content.taken))
+}
+
+/** Picks a historic prose range around a numeric fact that shares no endpoint with a taken value. */
+export function readRevisionRange(
+	content: RevisionLayoutContent,
+	fact: RevisionLayoutFact,
+): { readonly low: number; readonly high: number } {
+	const value = Number(fact.value)
+	const taken = new Set(content.taken)
+	const low = findRevisionFreeNumber(Math.max(1, Math.floor(value * 0.5)), -1, taken)
+	const high = findRevisionFreeNumber(Math.ceil(value * 2) + 3, 1, taken)
+	return { low: Math.max(low, 0), high }
+}
+
+/** Draws the running header and footer frame of `L03` onto one page. */
+export function buildRevisionPDFFrame(
+	content: RevisionLayoutContent,
+	pageNumber: number,
+	pageCount: number,
+): readonly RevisionPDFBlock[] {
+	const left = REVISION_PDF_PAGE.margins.left
+	return [
+		{
+			x: left,
+			y: 764,
+			size: 8,
+			font: 'F2',
+			leading: 11,
+			lines: [`Document ${content.serial} | Reference ${content.reference}`],
+		},
+		{
+			x: left,
+			y: 36,
+			size: 8,
+			font: 'F1',
+			leading: 11,
+			lines: [`Issued ${REVISION_PDF_PAGE.issued}`],
+		},
+		{
+			x: 470,
+			y: 36,
+			size: 8,
+			font: 'F1',
+			leading: 11,
+			lines: [`Page ${pageNumber} of ${pageCount}`],
+		},
+	]
+}
+
+/** Renders `L01`: a two-column bulletin. */
+export function layoutRevisionTwoColumn(
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const body = REVISION_PDF_PAGE.font.body
+	const head = [
+		buildRevisionPDFHeading(`${content.title} - harbor bulletin`, 6),
+		buildRevisionPDFLines(body, [renderRevisionIdentity(content)], 30),
+	]
+	const start = computeRevisionPDFBottom(top, head)
+	const half = Math.ceil(content.facts.length / 2)
+	const leftRows = content.facts
+		.slice(0, half)
+		.map((fact) => buildRevisionPDFRow(body, `${renderRevisionFact(fact, true)}.`, 220, 10))
+	const rightRows = content.facts
+		.slice(half)
+		.map((fact) => buildRevisionPDFRow(body, `${renderRevisionFact(fact, true)}.`, 216, 10))
+	return [
+		{
+			blocks: [
+				...stackRevisionPDFRows(left, top, head),
+				...stackRevisionPDFRows(left, start, leftRows),
+				...stackRevisionPDFRows(342, start, rightRows),
+			],
+		},
+	]
+}
+
+/** Renders `L02`: an itemized table with reference codes, field labels, values, and units. */
+export function layoutRevisionTable(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const body = REVISION_PDF_PAGE.font.body
+	const head = [
+		buildRevisionPDFHeading(`${content.title} - itemized statement`, 6),
+		buildRevisionPDFLines(body, [renderRevisionIdentity(content)], 24),
+	]
+	const headY = computeRevisionPDFBottom(top, head)
+	const columns = [left, 130, 360, 450]
+	const headers = ['Reference', 'Field label', 'Value', 'Unit']
+	const codes = 'ABCDEFGHIJKL'
+	const headerBlocks = columns.map((x, column) => ({
+		x,
+		y: headY,
+		size: body,
+		font: 'F2' as const,
+		leading: 14,
+		lines: [headers[column] ?? ''],
+	}))
+	const rowBlocks = content.facts.flatMap((fact, row) =>
+		[`RF-${codes.charAt(row)}`, fact.label, fact.value, fact.unit].flatMap((cell, column) =>
+			cell === ''
+				? []
+				: [
+						{
+							x: columns[column] ?? left,
+							y: headY - 22 - row * 20,
+							size: body,
+							font: 'F1' as const,
+							leading: 14,
+							lines: [cell],
+						},
+					],
+		),
+	)
+	return [{ blocks: [...stackRevisionPDFRows(left, top, head), ...headerBlocks, ...rowBlocks] }]
+}
+
+/** Renders `L03`: a two-page notice with a running header and footer. */
+export function layoutRevisionRunningFrame(
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	const { left } = REVISION_PDF_PAGE.margins
+	const half = Math.ceil(content.facts.length / 2)
+	const firstRows = [
+		buildRevisionPDFHeading(`${content.title} - dock notice`, 12),
+		...content.facts
+			.slice(0, half)
+			.map((fact) =>
+				buildRevisionPDFRow(11, `${renderRevisionFact(fact, true)}.`, REVISION_PDF_BODY_WIDTH, 12),
+			),
+	]
+	const secondRows = [
+		buildRevisionPDFRow(
+			11,
+			'Continued readings for this notice follow.',
+			REVISION_PDF_BODY_WIDTH,
+			12,
+		),
+		...content.facts
+			.slice(half)
+			.map((fact) =>
+				buildRevisionPDFRow(11, `${renderRevisionFact(fact, true)}.`, REVISION_PDF_BODY_WIDTH, 12),
+			),
+	]
+	return [
+		{
+			blocks: [
+				...stackRevisionPDFRows(left, 720, firstRows),
+				...buildRevisionPDFFrame(content, 1, 2),
+			],
+		},
+		{
+			blocks: [
+				...stackRevisionPDFRows(left, 720, secondRows),
+				...buildRevisionPDFFrame(content, 2, 2),
+			],
+		},
+	]
+}
+
+/** Renders `L04`: soft-wrapped prose. */
+export function layoutRevisionSoftWrapped(
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const intro = `This written record carries ${renderRevisionIdentity(content).toLowerCase()} and sets out the readings entered for the file.`
+	const sentences = content.facts.map(
+		(fact) => `The ${fact.label.toLowerCase()} entered is ${renderRevisionFactValue(fact, true)}.`,
+	)
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading(`${content.title} - written record`, 10),
+				buildRevisionPDFRow(11, intro, 380, 14),
+				buildRevisionPDFRow(11, sentences.join(' '), 380, 14),
+			]),
+		},
+	]
+}
+
+/** Renders `L05`: a notice whose last reading sits in a footnote. */
+export function layoutRevisionFootnote(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const main = content.facts.slice(0, -1).map((fact) => `${renderRevisionFact(fact, true)}.`)
+	const note = content.facts.at(-1)
+	const noteRows = [
+		...(note === undefined
+			? []
+			: [
+					buildRevisionPDFRow(
+						8,
+						`(a) Supplementary reading: ${renderRevisionFact(note, true)}.`,
+						440,
+						6,
+					),
+				]),
+		buildRevisionPDFRow(8, `(b) Entered by the dock desk on ${REVISION_PDF_PAGE.issued}.`, 440, 6),
+	]
+	return [
+		{
+			blocks: [
+				...stackRevisionPDFRows(left, top, [
+					buildRevisionPDFHeading(`${content.title} - notice with notes`, 6),
+					buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 20),
+					buildRevisionPDFRow(11, main.join(' '), 440, 12),
+					buildRevisionPDFRow(11, 'The remaining reading is carried in note (a).', 440, 12),
+				]),
+				...stackRevisionPDFRows(left, 150, noteRows),
+			],
+		},
+	]
+}
+
+/** Renders `L06`: a field sheet that mixes dates, page markers, identifiers, and ambient readings among the facts. */
+export function layoutRevisionMixedValues(
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const body = REVISION_PDF_PAGE.font.body
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading(`${content.title} - field sheet`, 6),
+				buildRevisionPDFLines(
+					body,
+					[
+						`Date issued ${REVISION_PDF_PAGE.issued}   Page 1`,
+						`${renderRevisionIdentity(content)} / Sheet ID FS-${pickRevisionFreeNumber(300, content, 1)}`,
+						`Ambient temperature on site: ${pickRevisionFreeNumber(11, content, 1)} celsius`,
+						`Staff on duty: ${pickRevisionFreeNumber(6, content, 1)} persons`,
+					],
+					16,
+				),
+				buildRevisionPDFLines(
+					11,
+					content.facts.map((fact) => renderRevisionFact(fact, false)),
+					16,
+				),
+				buildRevisionPDFLines(
+					body,
+					[`Gate transits logged today: ${pickRevisionFreeNumber(21, content, 1)}`],
+					10,
+				),
+			]),
+		},
+	]
+}
+
+/** Renders `L07`: a bulleted inspection schedule. */
+export function layoutRevisionBullets(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const head = [
+		buildRevisionPDFHeading(`${content.title} - inspection schedule`, 6),
+		buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 18),
+	]
+	const bullets = [
+		`- Crew assigned to this schedule: ${pickRevisionFreeNumber(4, content, 1)} staff`,
+		...content.facts.map((fact) => `- ${renderRevisionFact(fact, false)}`),
+	]
+	return [
+		{
+			blocks: [
+				...stackRevisionPDFRows(left, top, head),
+				...stackRevisionPDFRows(left + 12, computeRevisionPDFBottom(top, head), [
+					buildRevisionPDFLines(11, bullets, 12),
+				]),
+			],
+		},
+	]
+}
+
+/** Renders `L08`: a notice with a sidebar callout. */
+export function layoutRevisionSidebar(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const head = [buildRevisionPDFHeading(`${content.title} - notice`, 20)]
+	const start = computeRevisionPDFBottom(top, head)
+	const mainRows = content.facts.map((fact) =>
+		buildRevisionPDFRow(11, `${renderRevisionFact(fact, true)}.`, 320, 12),
+	)
+	const sideRows = [
+		buildRevisionPDFHeading('Callout', 8, REVISION_PDF_PAGE.font.body),
+		buildRevisionPDFRow(9, `Serial ${content.serial}`, 130, 6),
+		buildRevisionPDFRow(9, `Reference ${content.reference}`, 130, 6),
+		buildRevisionPDFRow(9, `Issued ${REVISION_PDF_PAGE.issued}`, 130, 6),
+	]
+	return [
+		{
+			blocks: [
+				...stackRevisionPDFRows(left, top, head),
+				...stackRevisionPDFRows(left, start, mainRows),
+				...stackRevisionPDFRows(424, start, sideRows),
+			],
+		},
+	]
+}
+
+/** Renders `L09`: a key-value form grid with bold labels and values in a second column. */
+export function layoutRevisionFormGrid(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const body = REVISION_PDF_PAGE.font.body
+	const head = [buildRevisionPDFHeading(`${content.title} - application form`, 22)]
+	const start = computeRevisionPDFBottom(top, head)
+	const entries = [
+		['Serial', String(content.serial)],
+		['Reference', String(content.reference)],
+		...content.facts.map((fact) => [
+			fact.label,
+			fact.unit === '' ? fact.value : `${fact.value} ${fact.unit}`,
+		]),
+	]
+	return [
+		{
+			blocks: [
+				...stackRevisionPDFRows(left, top, head),
+				...entries.flatMap(([label, value], row) => [
+					{
+						x: left,
+						y: start - row * 26,
+						size: body,
+						font: 'F2' as const,
+						leading: 14,
+						lines: [label ?? ''],
+					},
+					{
+						x: 300,
+						y: start - row * 26,
+						size: body,
+						font: 'F1' as const,
+						leading: 14,
+						lines: [value ?? ''],
+					},
+				]),
+			],
+		},
+	]
+}
+
+/** Renders `L10`: hyphenated prose in a narrow column. */
+export function layoutRevisionHyphenated(
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const sentences = content.facts.map(
+		(fact) =>
+			`Inspectors determined and documented that the ${fact.label.toLowerCase()} stands at ${renderRevisionFactValue(fact, true)}.`,
+	)
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading(`${content.title} - narrow column record`, 10),
+				buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 14),
+				buildRevisionPDFRow(11, sentences.join(' '), 210, 14, true),
+			]),
+		},
+	]
+}
+
+/** Renders `L11`: a memo that quotes a prose range before the recorded facts. */
+export function layoutRevisionMemo(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const first = content.facts.find((fact) => fact.numeric)
+	const range = first === undefined ? undefined : readRevisionRange(content, first)
+	const context =
+		first === undefined || range === undefined
+			? []
+			: [
+					buildRevisionPDFRow(
+						11,
+						`For background, filed ${first.label.toLowerCase()} readings have ranged from ${range.low} to ${range.high}${first.unit === '' ? '' : `${REVISION_PDF_PAGE.spacer}${first.unit.replaceAll(' ', REVISION_PDF_PAGE.spacer)}`}.`,
+						460,
+						12,
+					),
+				]
+	const clauses = content.facts.map(
+		(fact) => `Recorded for this memo - ${renderRevisionFact(fact, true)}.`,
+	)
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading('Memorandum', 8),
+				buildRevisionPDFLines(
+					REVISION_PDF_PAGE.font.body,
+					['To: Records desk', `Subject: ${content.title}`, renderRevisionIdentity(content)],
+					16,
+				),
+				...context,
+				buildRevisionPDFRow(11, clauses.join(' '), 460, 12),
+			]),
+		},
+	]
+}
+
+/** Renders `L12`: a three-page record whose facts sit on page two. */
+export function layoutRevisionThreePages(
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, 640, [
+				buildRevisionPDFHeading(content.title, 18, 20),
+				buildRevisionPDFRow(
+					11,
+					'Cover sheet for the filed record. This page lists the distribution only.',
+					460,
+					12,
+				),
+				buildRevisionPDFRow(
+					11,
+					'Distribution: records desk, operations desk, and the duty officer.',
+					460,
+					12,
+				),
+				buildRevisionPDFRow(11, 'Handling: internal use, retain with the filed record.', 460, 12),
+			]),
+		},
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading('Findings', 10),
+				buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 14),
+				...content.facts.map((fact) =>
+					buildRevisionPDFRow(11, `${renderRevisionFact(fact, true)}.`, 460, 10),
+				),
+			]),
+		},
+		{
+			blocks: stackRevisionPDFRows(left, 640, [
+				buildRevisionPDFHeading('Administrative record', 14),
+				buildRevisionPDFRow(
+					11,
+					`Filed ${REVISION_PDF_PAGE.issued} by the records desk after review.`,
+					460,
+					12,
+				),
+				buildRevisionPDFRow(
+					11,
+					`Copies distributed: ${pickRevisionFreeNumber(2, content, 1)}.`,
+					460,
+					12,
+				),
+				buildRevisionPDFRow(
+					11,
+					'Approval signature and stamp are held on the paper original.',
+					460,
+					12,
+				),
+			]),
+		},
+	]
+}
+
+/** Renders `L13`: a three-column roster. */
+export function layoutRevisionRoster(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const head = [
+		buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.L13}`, 6),
+		buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 26),
+	]
+	const start = computeRevisionPDFBottom(top, head)
+	return [
+		{
+			blocks: [
+				...stackRevisionPDFRows(left, top, head),
+				...[left, 230, 406].flatMap((x, column) =>
+					stackRevisionPDFRows(
+						x,
+						start,
+						content.facts
+							.filter((_, index) => index % 3 === column)
+							.map((fact) =>
+								buildRevisionPDFRow(
+									REVISION_PDF_PAGE.font.body,
+									`${renderRevisionFact(fact, true)}.`,
+									150,
+									12,
+								),
+							),
+					),
+				),
+			],
+		},
+	]
+}
+
+/** Renders `L14`: a ruled statement with an underscore rule under each reading. */
+export function layoutRevisionRuled(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.L14}`, 6),
+				buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 18),
+				...content.facts.flatMap((fact) => [
+					buildRevisionPDFRow(11, `${renderRevisionFact(fact, true)}.`, 460, 2),
+					buildRevisionPDFLines(8, ['_'.repeat(96)], 8),
+				]),
+			]),
+		},
+	]
+}
+
+/** Renders `L15`: a letterhead notice. */
+export function layoutRevisionLetterhead(
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const sentences = content.facts.map(
+		(fact) => `The ${fact.label.toLowerCase()} is ${renderRevisionFactValue(fact, true)}.`,
+	)
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading('Harbor Records Office', 4, 16),
+				buildRevisionPDFLines(8, ['Official correspondence of the records desk'], 24),
+				buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.L15}`, 8),
+				buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 14),
+				buildRevisionPDFRow(11, `Please note the following. ${sentences.join(' ')}`, 440, 12),
+			]),
+		},
+	]
+}
+
+/** Renders `L16`: prose set in a medium column. */
+export function layoutRevisionJustified(
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const sentences = content.facts.map(
+		(fact) =>
+			`For the record, the ${fact.label.toLowerCase()} stands at ${renderRevisionFactValue(fact, true)}.`,
+	)
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.L16}`, 8),
+				buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 14),
+				buildRevisionPDFRow(11, sentences.join(' '), 300, 14),
+			]),
+		},
+	]
+}
+
+/** Renders `L17`: a notice whose readings are listed as lettered endnotes. */
+export function layoutRevisionEndnotes(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	return [
+		{
+			blocks: [
+				...stackRevisionPDFRows(left, top, [
+					buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.L17}`, 6),
+					buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 20),
+					buildRevisionPDFRow(
+						11,
+						'The readings for this notice are listed in the endnotes.',
+						440,
+						12,
+					),
+				]),
+				...stackRevisionPDFRows(
+					left,
+					240,
+					content.facts.map((fact, index) =>
+						buildRevisionPDFRow(
+							9,
+							`[${String.fromCharCode(97 + index)}] ${renderRevisionFact(fact, true)}.`,
+							440,
+							6,
+						),
+					),
+				),
+			],
+		},
+	]
+}
+
+/** Renders `L18`: a stamped receipt that prints each value before its label. */
+export function layoutRevisionReceipt(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.L18}`, 6),
+				buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 18),
+				buildRevisionPDFLines(
+					11,
+					content.facts.map((fact) => `${renderRevisionFactValue(fact, false)} -- ${fact.label}`),
+					12,
+				),
+			]),
+		},
+	]
+}
+
+/** Renders `L19`: a numbered schedule. */
+export function layoutRevisionNumbered(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.L19}`, 6),
+				buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 18),
+				...content.facts.map((fact, index) =>
+					buildRevisionPDFRow(
+						11,
+						`Item ${index + 1} - ${renderRevisionFact(fact, true)}.`,
+						REVISION_PDF_BODY_WIDTH,
+						10,
+					),
+				),
+			]),
+		},
+	]
+}
+
+/** Renders `L20`: a banner with an indented callout of readings. */
+export function layoutRevisionBanner(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const head = [
+		buildRevisionPDFHeading('NOTICE BOARD', 14, 20),
+		buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.L20}`, 6),
+		buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 20),
+	]
+	return [
+		{
+			blocks: [
+				...stackRevisionPDFRows(left, top, head),
+				...stackRevisionPDFRows(120, computeRevisionPDFBottom(top, head), [
+					...content.facts.map((fact) =>
+						buildRevisionPDFRow(12, `${renderRevisionFact(fact, true)}.`, 380, 12),
+					),
+					buildRevisionPDFLines(9, [`Issued ${REVISION_PDF_PAGE.issued}`], 0),
+				]),
+			],
+		},
+	]
+}
+
+/** Renders `L21`: a label-value card where each bold label sits above its value. */
+export function layoutRevisionCard(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.L21}`, 6),
+				buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 18),
+				...content.facts.flatMap((fact) => [
+					buildRevisionPDFHeading(fact.label, 2, REVISION_PDF_PAGE.font.body),
+					buildRevisionPDFLines(11, [renderRevisionFactValue(fact, false)], 12),
+				]),
+			]),
+		},
+	]
+}
+
+/** Renders `L22`: prose broken across a very narrow column. */
+export function layoutRevisionBroken(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const sentences = content.facts.map(
+		(fact) =>
+			`Records staff confirmed in writing that the ${fact.label.toLowerCase()} registers at ${renderRevisionFactValue(fact, true)}.`,
+	)
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.L22}`, 8),
+				buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 14),
+				buildRevisionPDFRow(11, sentences.join(' '), 190, 14, true),
+			]),
+		},
+	]
+}
+
+/** Renders `L23`: a cover letter that quotes a `between X and Y` prose range before the readings. */
+export function layoutRevisionLetter(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const first = content.facts.find((fact) => fact.numeric)
+	const range = first === undefined ? undefined : readRevisionRange(content, first)
+	const context =
+		first === undefined || range === undefined
+			? []
+			: [
+					buildRevisionPDFRow(
+						11,
+						`Earlier correspondence mentioned ${first.label.toLowerCase()} readings between ${range.low} and ${range.high}${first.unit === '' ? '' : `${REVISION_PDF_PAGE.spacer}${first.unit.replaceAll(' ', REVISION_PDF_PAGE.spacer)}`}.`,
+						460,
+						12,
+					),
+				]
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.L23}`, 8),
+				buildRevisionPDFLines(
+					REVISION_PDF_PAGE.font.body,
+					['Dear records desk,', renderRevisionIdentity(content)],
+					14,
+				),
+				...context,
+				buildRevisionPDFRow(
+					11,
+					content.facts.map((fact) => `Enclosed - ${renderRevisionFact(fact, true)}.`).join(' '),
+					460,
+					12,
+				),
+				buildRevisionPDFLines(11, ['Yours sincerely, records desk'], 0),
+			]),
+		},
+	]
+}
+
+/** Renders `L24`: a four-page record whose facts sit on page three. */
+export function layoutRevisionFourPages(
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, 640, [
+				buildRevisionPDFHeading(content.title, 18, 20),
+				buildRevisionPDFRow(
+					11,
+					'Cover sheet for the sealed file. This page names the file only.',
+					460,
+					12,
+				),
+			]),
+		},
+		{
+			blocks: stackRevisionPDFRows(left, 640, [
+				buildRevisionPDFHeading('Contents', 14),
+				buildRevisionPDFRow(
+					11,
+					'Cover, contents, findings, and the closing administrative page follow in that order.',
+					460,
+					12,
+				),
+			]),
+		},
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading('Findings', 10),
+				buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 14),
+				...content.facts.map((fact) =>
+					buildRevisionPDFRow(11, `${renderRevisionFact(fact, true)}.`, 460, 10),
+				),
+			]),
+		},
+		{
+			blocks: stackRevisionPDFRows(left, 640, [
+				buildRevisionPDFHeading('Closing page', 14),
+				buildRevisionPDFRow(
+					11,
+					`Sealed ${REVISION_PDF_PAGE.issued} by the registry after review.`,
+					460,
+					12,
+				),
+			]),
+		},
+	]
+}
+
+/** Renders `T01`: a stacked ledger table of field labels, values, and units without reference codes. */
+export function layoutRevisionLedger(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const body = REVISION_PDF_PAGE.font.body
+	const head = [
+		buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.T01}`, 6),
+		buildRevisionPDFLines(body, [renderRevisionIdentity(content)], 24),
+	]
+	const headY = computeRevisionPDFBottom(top, head)
+	const columns = [left, 330, 430]
+	const headers = ['Field label', 'Value', 'Unit']
+	return [
+		{
+			blocks: [
+				...stackRevisionPDFRows(left, top, head),
+				...columns.map((x, column) => ({
+					x,
+					y: headY,
+					size: body,
+					font: 'F2' as const,
+					leading: 14,
+					lines: [headers[column] ?? ''],
+				})),
+				...content.facts.flatMap((fact, row) =>
+					[fact.label, fact.value, fact.unit].flatMap((cell, column) =>
+						cell === ''
+							? []
+							: [
+									{
+										x: columns[column] ?? left,
+										y: headY - 22 - row * 20,
+										size: body,
+										font: 'F1' as const,
+										leading: 14,
+										lines: [cell],
+									},
+								],
+					),
+				),
+			],
+		},
+	]
+}
+
+/** Renders `T02`: a two-column worksheet with parenthesized letter indexes on its labels. */
+export function layoutRevisionWorksheet(
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const body = REVISION_PDF_PAGE.font.body
+	const head = [buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.T02}`, 22)]
+	const start = computeRevisionPDFBottom(top, head)
+	const entries = [
+		['Serial', String(content.serial)],
+		['Reference', String(content.reference)],
+		...content.facts.map((fact, index) => [
+			`(${String.fromCharCode(97 + index)}) ${fact.label}`,
+			renderRevisionFactValue(fact, false),
+		]),
+	]
+	return [
+		{
+			blocks: [
+				...stackRevisionPDFRows(left, top, head),
+				...entries.flatMap(([label, value], row) => [
+					{
+						x: left,
+						y: start - row * 26,
+						size: body,
+						font: 'F2' as const,
+						leading: 14,
+						lines: [label ?? ''],
+					},
+					{
+						x: 330,
+						y: start - row * 26,
+						size: body,
+						font: 'F1' as const,
+						leading: 14,
+						lines: [value ?? ''],
+					},
+				]),
+			],
+		},
+	]
+}
+
+/** Renders `T03`: a memo with a margin caption beside an indented bulleted record. */
+export function layoutRevisionMarginMemo(
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const head = [
+		buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.T03}`, 6),
+		buildRevisionPDFLines(REVISION_PDF_PAGE.font.body, [renderRevisionIdentity(content)], 18),
+	]
+	const start = computeRevisionPDFBottom(top, head)
+	return [
+		{
+			blocks: [
+				...stackRevisionPDFRows(left, top, head),
+				...stackRevisionPDFRows(left, start, [buildRevisionPDFHeading('Margin', 4, 8)]),
+				...stackRevisionPDFRows(left + 40, start, [
+					buildRevisionPDFLines(
+						11,
+						content.facts.map((fact) => `* ${renderRevisionFact(fact, false)}`),
+						12,
+					),
+				]),
+			],
+		},
+	]
+}
+
+/** Renders `T04`: a plain paragraph register with each reading run into one sentence. */
+export function layoutRevisionRegister(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
+	const { left, top } = REVISION_PDF_PAGE.margins
+	const entries = content.facts.map(
+		(fact) => `${fact.label.toLowerCase()} recorded as ${renderRevisionFactValue(fact, true)}`,
+	)
+	return [
+		{
+			blocks: stackRevisionPDFRows(left, top, [
+				buildRevisionPDFHeading(`${content.title} - ${REVISION_LAYOUT_TITLES.T04}`, 8),
+				buildRevisionPDFRow(
+					11,
+					`Register entry for ${renderRevisionIdentity(content).toLowerCase()}: ${entries.join('; ')}.`,
+					460,
+					12,
+				),
+			]),
+		},
+	]
+}
+
+/** Paginates plain filler lines into body PDF pages matching page height margins. */
+export function paginateRevisionPDFLines(lines: readonly string[]): readonly RevisionPDFPage[] {
+	if (lines.length === 0) return []
+	const { left, top, bottom } = REVISION_PDF_PAGE.margins
+	const size = REVISION_PDF_PAGE.font.body + 1
+	const leading = size * REVISION_PDF_LEADING_FACTOR
+	const font: RevisionPDFFont = 'F1'
+	const capacity = Math.floor((top - bottom) / leading) + 1
+	return Array.from({ length: Math.ceil(lines.length / capacity) }, (_, page) => ({
+		blocks: [
+			{
+				x: left,
+				y: top,
+				size,
+				font,
+				leading,
+				lines: lines.slice(page * capacity, (page + 1) * capacity),
+			},
+		],
+	}))
+}
+
+/** Places paginated filler pages around `layoutPages` according to `content.position` without altering the layout pages. */
+export function placeRevisionPDFFillerPages(
+	layoutPages: readonly RevisionPDFPage[],
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	const filler = content.filler ?? []
+	if (filler.length === 0) return layoutPages
+	const size = REVISION_PDF_PAGE.font.body + 1
+	const lines = filler.flatMap((entry) =>
+		wrapRevisionPDFText(entry, size, REVISION_PDF_BODY_WIDTH, false),
+	)
+	if (content.position === 'head') {
+		return [...layoutPages, ...paginateRevisionPDFLines(lines)]
+	}
+	if (content.position === 'tail') {
+		return [...paginateRevisionPDFLines(lines), ...layoutPages]
+	}
+	const mid = Math.floor(lines.length / 2)
+	return [
+		...paginateRevisionPDFLines(lines.slice(0, mid)),
+		...layoutPages,
+		...paginateRevisionPDFLines(lines.slice(mid)),
+	]
+}
+
+/** Renders a long ladder document: heading, identity, and filler prose with the facts placed at the head, middle, or tail. */
+export function layoutRevisionLadder(
+	tier: RevisionTier,
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	const size = REVISION_PDF_PAGE.font.body + 1
+	const fillerTexts = [
+		...(content.filler ?? []),
+		...(content.distractors ?? []).map((entry) => entry.text),
+	]
+	const filler = fillerTexts.flatMap((entry) =>
+		wrapRevisionPDFText(entry, size, REVISION_PDF_BODY_WIDTH, false),
+	)
+	const facts = content.facts.map((fact) => `${renderRevisionFact(fact, false)}.`)
+	const split = content.span === 'cross' ? Math.ceil(facts.length / 2) : facts.length
+	const near = facts.slice(0, split)
+	const far = facts.slice(split)
+	const anchor =
+		content.position === 'head'
+			? 0
+			: content.position === 'tail'
+				? filler.length
+				: Math.floor(filler.length / 2)
+	const farAnchor = anchor === filler.length ? 0 : filler.length
+	const lines = [
+		`${content.title} - length ladder (${tier})`,
+		renderRevisionIdentity(content),
+		...filler.flatMap((line, index) => [
+			...(index === anchor ? near : []),
+			...(index === farAnchor ? far : []),
+			line,
+		]),
+		...(anchor === filler.length ? near : []),
+		...(farAnchor === filler.length ? far : []),
+	]
+	return paginateRevisionPDFLines(lines)
+}
+
+/** Appends the distractor sentences as a small note block at the foot of the last page; returns `pages` unchanged when none are supplied. */
+export function appendRevisionPDFDistractors(
+	pages: readonly RevisionPDFPage[],
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	const distractors = content.distractors ?? []
+	const last = pages.at(-1)
+	if (distractors.length === 0 || last === undefined) return pages
+	const note = stackRevisionPDFRows(REVISION_PDF_PAGE.margins.left, 100, [
+		buildRevisionPDFRow(
+			9,
+			distractors.map((entry) => entry.text).join(' '),
+			REVISION_PDF_BODY_WIDTH,
+			0,
+		),
+	])
+	return [...pages.slice(0, -1), { blocks: [...last.blocks, ...note] }]
+}
+
+/** Selects the unpadded pages of one named layout (`T01`-`T04`, `L01`-`L24`) without distractors or filler. */
+export function selectRevisionPDFLayoutPages(
+	layout: RevisionLayout,
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	switch (layout) {
+		case 'T01':
+			return layoutRevisionLedger(content)
+		case 'T02':
+			return layoutRevisionWorksheet(content)
+		case 'T03':
+			return layoutRevisionMarginMemo(content)
+		case 'T04':
+			return layoutRevisionRegister(content)
+		case 'L01':
+			return layoutRevisionTwoColumn(content)
+		case 'L02':
+			return layoutRevisionTable(content)
+		case 'L03':
+			return layoutRevisionRunningFrame(content)
+		case 'L04':
+			return layoutRevisionSoftWrapped(content)
+		case 'L05':
+			return layoutRevisionFootnote(content)
+		case 'L06':
+			return layoutRevisionMixedValues(content)
+		case 'L07':
+			return layoutRevisionBullets(content)
+		case 'L08':
+			return layoutRevisionSidebar(content)
+		case 'L09':
+			return layoutRevisionFormGrid(content)
+		case 'L10':
+			return layoutRevisionHyphenated(content)
+		case 'L11':
+			return layoutRevisionMemo(content)
+		case 'L12':
+			return layoutRevisionThreePages(content)
+		case 'L13':
+			return layoutRevisionRoster(content)
+		case 'L14':
+			return layoutRevisionRuled(content)
+		case 'L15':
+			return layoutRevisionLetterhead(content)
+		case 'L16':
+			return layoutRevisionJustified(content)
+		case 'L17':
+			return layoutRevisionEndnotes(content)
+		case 'L18':
+			return layoutRevisionReceipt(content)
+		case 'L19':
+			return layoutRevisionNumbered(content)
+		case 'L20':
+			return layoutRevisionBanner(content)
+		case 'L21':
+			return layoutRevisionCard(content)
+		case 'L22':
+			return layoutRevisionBroken(content)
+		case 'L23':
+			return layoutRevisionLetter(content)
+		case 'L24':
+			return layoutRevisionFourPages(content)
+	}
+}
+
+/** Renders the pages of one named layout (`T01`-`T04`, `L01`-`L24`), wrapping with positioned filler pages when `content.filler` is present. */
+export function renderRevisionPDFLayout(
+	layout: RevisionLayout,
+	content: RevisionLayoutContent,
+): readonly RevisionPDFPage[] {
+	return placeRevisionPDFFillerPages(
+		appendRevisionPDFDistractors(selectRevisionPDFLayoutPages(layout, content), content),
+		content,
+	)
+}
+
+/** Extracts linearized text, page count, unmapped glyph count, and empty-page count from PDF bytes through `@orkestrel/pdf`. */
+export async function extractRevisionPDFText(bytes: Uint8Array): Promise<RevisionPDFExtractResult> {
+	const document = await createPDFDocument(createPDFInMemorySource(bytes))
+	const log: Array<{ readonly text: string; readonly unmapped: number }> = []
+	for (const index of Array.from({ length: document.count }, (_, page) => page)) {
+		const page = await document.page(index)
+		const analyzer = createPDFPageAnalyzer(page, { layout: PDF_DEFAULT_TEXT_LAYOUT })
+		const textPage = await analyzer.text()
+		const profile = await analyzer.profile()
+		log.push({
+			text: renderPDFText(textPage),
+			unmapped: profile.unmapped + textPage.unmapped,
+		})
+	}
+	return Object.freeze({
+		text: log.map((entry) => entry.text).join('\n'),
+		pages: document.count,
+		unmapped: log.reduce((sum, entry) => sum + entry.unmapped, 0),
+		empty: log.filter((entry) => entry.text.trim() === '').length,
+	})
+}
+
+/**
+ * Builds deduplicated bounded windows around candidate measurements for symbolic map-reduce
+ * extraction. Header lines carrying a serial or reference stay on every window; tiles of
+ * `windowWords` words overlap by `overlapWords` so a measurement keeps its neighboring label.
+ */
+export function buildRevisionChunkedMapReduceWindows(
+	documentText: string,
+	scan: ExtractionNumberScanner,
+	windowWords = 120,
+	overlapWords = 24,
+): readonly string[] {
+	const lines = documentText
+		.split(/\r?\n/u)
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0)
+	const headers = lines.filter((line) => REVISION_HEADER_NUMBER_PATTERN.test(line))
+	const body = lines.filter((line) => !headers.includes(line)).join('\n')
+	const tokens = [...body.matchAll(/\S+/gu)].map((match) => ({
+		text: match[0] ?? '',
+		start: match.index ?? 0,
+	}))
+	if (tokens.length <= windowWords) return Object.freeze([documentText])
+	const stride = Math.max(1, windowWords - overlapWords)
+	const tiles = [
+		...new Set(
+			scan(body)
+				.filter(
+					(entry) => isFiniteNumber(entry.value) && !(entry.word === true && entry.weak === true),
+				)
+				.map((entry) => {
+					const center = tokens.filter((token) => token.start <= entry.start).length - 1
+					return Math.max(0, Math.floor((center - Math.floor(overlapWords / 2)) / stride))
+				}),
+		),
+	].sort((left, right) => left - right)
+	return Object.freeze(
+		tiles.map((tile) =>
+			[
+				...headers,
+				tokens
+					.slice(tile * stride, tile * stride + windowWords)
+					.map((token) => token.text)
+					.join(' '),
+			].join('\n'),
+		),
+	)
+}
+
+/** Resolves one pair's cluster key: `pair.layout` for `layout` clustering, else `domain:skeleton`. */
+export function resolveRevisionCluster(pair: RevisionPair, cluster: RevisionClusterMode): string {
+	if (cluster === 'skeleton') return `${pair.domain}:${pair.skeleton}`
+	if (pair.layout === undefined) {
+		throw new InferError(
+			`Layout clustering requires "layout" on every pair; pair "${pair.id}" has none.`,
+			{ code: 'ARGUMENT' },
+		)
+	}
+	return pair.layout
+}
+
+/** Computes the KV-context budget needed for one batch of pairs and rejects unallocated `deep` tiers. */
+export function computeRevisionBatchContext(pairs: readonly RevisionPair[]): number {
+	if (pairs.some((pair) => pair.tier === 'deep')) {
+		throw new InferError(
+			`The deep tier is unallocated: REVISION_TIER_CONTEXT_LIMITS.deep (${REVISION_TIER_CONTEXT_LIMITS.deep}) needs the decoupled KV cache before running inference.`,
+			{ code: 'ARGUMENT' },
+		)
+	}
+	return Math.max(
+		REVISION_CONTEXT_LIMIT,
+		...pairs.map((pair) =>
+			pair.tier === undefined ? REVISION_CONTEXT_LIMIT : REVISION_TIER_CONTEXT_LIMITS[pair.tier],
+		),
+	)
 }

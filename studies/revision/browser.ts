@@ -7,6 +7,7 @@ import type {
 	RevisionFinetuneRequest,
 	RevisionFinetuneResponse,
 	RevisionInferenceRequest,
+	RevisionBackboneCache,
 	RevisionInferenceResponse,
 	RevisionModelCache,
 } from './types.ts'
@@ -18,6 +19,7 @@ import {
 	createBackbone,
 	createGraphicsBackward,
 	createGraphicsForward,
+	createHTTPSource,
 	createQwen35Format,
 	createSampler,
 	createSchemaMask,
@@ -46,9 +48,14 @@ import {
 	alignRevisionDecisionDraws,
 	classifyRevisionDraw,
 	computeRevisionPrefixBoundary,
+	splitRevisionThinkCompletion,
 } from './helpers.ts'
 
 const REVISION_MODEL_CACHE_STATE: { entry: RevisionModelCache | undefined } = {
+	entry: undefined,
+}
+
+const REVISION_BACKBONE_CACHE_STATE: { entry: RevisionBackboneCache | undefined } = {
 	entry: undefined,
 }
 
@@ -104,8 +111,31 @@ export function resolveRevisionSchemaMask(
 	})
 }
 
-/** Releases any active WebGPU forward backbone held inside the browser module cache. */
+/** Returns the cached domain `SchemaMask` for `backbone` when `cached` is true and present, otherwise compiles a fresh one. */
+export function resolveRevisionBackboneMask(
+	backbone: BackboneInterface,
+	domain: ExtractionDomain,
+	cached: boolean,
+): SchemaMaskInterface {
+	const entry = REVISION_BACKBONE_CACHE_STATE.entry
+	if (cached && entry?.backbone === backbone) {
+		const existing = entry.masks.get(domain)
+		if (existing !== undefined) return existing
+	}
+	return createSchemaMask({
+		grammar: compileSchemaGrammar(REVISION_WIRE_CONTRACTS[domain].schema),
+		tokenizer: backbone.tokenizer,
+		vocabulary: backbone.architecture.vocabulary,
+	})
+}
+
+/** Releases every active WebGPU forward backbone held inside the browser module caches. */
 export async function releaseRevisionBackbone(): Promise<void> {
+	const resident = REVISION_BACKBONE_CACHE_STATE.entry
+	REVISION_BACKBONE_CACHE_STATE.entry = undefined
+	if (resident !== undefined) {
+		await resident.backbone.destroy()
+	}
 	const current = REVISION_MODEL_CACHE_STATE.entry
 	if (current?.backbone !== undefined) {
 		const active = current.backbone
@@ -156,22 +186,30 @@ export async function ensureRevisionModel(url: string, limit: number): Promise<R
 	return loaded
 }
 
-/** Ensures an active WebGPU forward backbone is initialized for inference batches. */
+/** Ensures an active WebGPU forward backbone streams from `url` by range reads, never buffering the full file. */
 export async function ensureRevisionBackbone(
 	url: string,
 	limit: number,
 ): Promise<BackboneInterface> {
-	const entry = await ensureRevisionModel(url, limit)
-	if (entry.backbone !== undefined) return entry.backbone
-	const backbone = await createBackbone(new MemorySource(entry.bytes), {
+	const existing = REVISION_BACKBONE_CACHE_STATE.entry
+	if (existing !== undefined && existing.url === url && existing.limit >= limit) {
+		return existing.backbone
+	}
+	await releaseRevisionBackbone()
+	const backbone = await createBackbone(await createHTTPSource(url), {
 		executor: createSerialExecutor(),
 		forward: (opts, signal) =>
 			createGraphicsForward({ ...opts, request: { powerPreference: 'high-performance' } }, signal),
 		strict: false,
-		limit: entry.limit,
+		limit,
 		prefixes: REVISION_PREFIX_SNAPSHOTS,
 	})
-	REVISION_MODEL_CACHE_STATE.entry = { ...entry, backbone }
+	REVISION_BACKBONE_CACHE_STATE.entry = {
+		url,
+		limit,
+		backbone,
+		masks: buildRevisionSchemaMasks(backbone.tokenizer, backbone.architecture.vocabulary),
+	}
 	return backbone
 }
 
@@ -301,21 +339,13 @@ export async function executeRevisionInferenceBatch(
 	const useThink = request.mode === 'think'
 	const extractions: RevisionExtraction[] = []
 	const cached = request.cached === true
-	const loadedEntry = await ensureRevisionModel(request.model, request.budget.context)
-	if (cached && loadedEntry.masks.size === 0) {
-		REVISION_MODEL_CACHE_STATE.entry = {
-			...loadedEntry,
-			masks: buildRevisionSchemaMasks(loadedEntry.tokenizer, loadedEntry.architecture.vocabulary),
-		}
-	}
-	const activeEntry = REVISION_MODEL_CACHE_STATE.entry ?? loadedEntry
 
 	for (const task of request.tasks) {
 		const messages = [{ id: task.id, role: 'user' as const, content: task.prompt }]
 		const rendered = format.render(messages, { think: useThink })
 		const promptIds = backbone.tokenizer.encode(rendered)
 		const parser = format.parse(messages, { think: useThink })
-		const schemaMask = resolveRevisionSchemaMask(activeEntry, task.domain, cached)
+		const schemaMask = resolveRevisionBackboneMask(backbone, task.domain, cached)
 		const prefix = cached
 			? computeRevisionPrefixBoundary(rendered, promptIds, backbone.tokenizer)
 			: 0
@@ -383,9 +413,7 @@ export async function executeRevisionInferenceBatch(
 					if (!useThink || wasClosed) {
 						streamState.answerSoFar += chunk
 					} else if (streamState.closedThink) {
-						streamState.answerSoFar = streamState.rawSoFar.slice(
-							streamState.rawSoFar.indexOf(THINK_CLOSE) + THINK_CLOSE.length,
-						)
+						streamState.answerSoFar = splitRevisionThinkCompletion(streamState.rawSoFar).answer
 					}
 					if (chunk.length > 0) parser.read(chunk)
 				} else {
@@ -433,6 +461,7 @@ export async function executeRevisionInferenceBatch(
 					sample: thinking.slice(0, 1024),
 				},
 				wall,
+				draws: aligned.draws,
 			},
 		})
 	}

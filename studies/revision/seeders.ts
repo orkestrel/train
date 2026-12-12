@@ -1,5 +1,6 @@
 import type { JSONValue, RandomFunction } from '@orkestrel/contract'
-import type { Digest } from '@orkestrel/infer'
+import type { ChatFormatInterface, Digest } from '@orkestrel/infer'
+import type { NarratorInterface } from '@orkestrel/interpret'
 import type { Subject } from '@orkestrel/reason'
 import type { FinetuneRow, RowProvenance, ShortcutRow } from '@orkestrel/train'
 import type {
@@ -12,21 +13,47 @@ import type {
 	RevisionAudit,
 	RevisionBundle,
 	RevisionCorpusOptions,
+	RevisionDistractor,
+	RevisionDistractorCategory,
+	RevisionDistractorResult,
 	RevisionDocument,
 	RevisionDocumentInput,
 	RevisionDocumentObservation,
+	RevisionDocumentRowsResult,
+	RevisionFillerPoolName,
 	RevisionFinetuneSet,
 	RevisionGold,
+	RevisionLadderDocument,
+	RevisionLadderOptions,
+	RevisionLadderPlan,
+	RevisionLayout,
+	RevisionLayoutAudit,
+	RevisionLayoutBundle,
+	RevisionLayoutContent,
+	RevisionLayoutCorpusOptions,
+	RevisionLayoutDocumentInput,
+	RevisionLayoutDocumentResult,
+	RevisionLayoutFact,
+	RevisionLayoutPairResult,
+	RevisionLayoutPlan,
+	RevisionLayoutSplit,
+	RevisionOverlapEntry,
 	RevisionPair,
+	RevisionPlanKind,
+	RevisionPolarity,
 	RevisionRecord,
 	RevisionRole,
+	RevisionShortcutMode,
+	RevisionShuffledThinkSeed,
 	RevisionSplit,
+	RevisionTier,
 	RevisionVerdict,
+	RevisionWire,
 } from './types.ts'
-import { THINK_CLOSE, THINK_OPEN } from '@orkestrel/agent'
+import { THINK_OPEN } from '@orkestrel/agent'
 import { isBoolean, isFiniteNumber, isString, seededRandom } from '@orkestrel/contract'
 import { createQwen35Format, InferError } from '@orkestrel/infer'
-import { createNarrator, renderSubject } from '@orkestrel/interpret'
+import { createNarrator, renderSubject, scanNumbers } from '@orkestrel/interpret'
 import {
 	admitCorpus,
 	checkRowProvenance,
@@ -44,6 +71,15 @@ import { drawStudyInt, drawStudyTenth } from '../records/helpers.ts'
 import { computeStudyTextSHA256, findStudyHostedMarkers } from '../shared/helpers.ts'
 import {
 	REVISION_ANCHORS_PER_DOMAIN,
+	REVISION_CONFLICT_SPANS,
+	REVISION_DEV_LAYOUTS,
+	REVISION_DISTRACTOR_CATEGORIES,
+	REVISION_DISTRACTOR_TEMPLATES,
+	REVISION_FILLER_POOLS,
+	REVISION_HOLDOUT_LAYOUTS,
+	REVISION_IDENTIFIER_LETTERS,
+	REVISION_IDENTIFIER_PREFIXES,
+	REVISION_NEEDLE_POSITIONS,
 	REVISION_QUOTAS,
 	REVISION_RELATIONS,
 	REVISION_SHORTCUT_CEILING,
@@ -51,14 +87,32 @@ import {
 	REVISION_SPLITS,
 	REVISION_STUDY_SEED,
 	REVISION_STUDY_VERSION,
+	REVISION_TIER_CONTEXT_LIMITS,
+	REVISION_TIER_TOKEN_OVERHEAD,
+	REVISION_TIER_TOKEN_SLOPE,
+	REVISION_TIER_WORD_TARGETS,
+	REVISION_TRAIN_LAYOUTS,
+	REVISION_V53_SEED,
 } from './constants.ts'
 import {
 	buildRevisionDocumentPrompt,
 	buildRevisionJoinPrompt,
+	buildRevisionPDF,
 	buildRevisionPrompt,
 	buildRevisionThinkCompletion,
+	checkRevisionWireGrounding,
 	evaluateRevisionConclusion,
+	evaluateRevisionGate,
+	extractRevisionPDFText,
+	findRevisionFreeNumber,
+	hasRevisionConflictWitness,
+	layoutRevisionLadder,
+	pickRevisionFreeNumber,
+	readRevisionRange,
+	renderRevisionPDFLayout,
 	renderRevisionWireJSON,
+	scanRevisionDuplicateLabels,
+	splitRevisionThinkCompletion,
 } from './helpers.ts'
 
 /** Picks deterministic `train`-only phrasing variant (`0..2`) per `(pair, field)` key with SHA-256 without touching PRNG state. */
@@ -66,10 +120,35 @@ export function selectRevisionFieldVariant(variant: number, field: string): numb
 	return Number.parseInt(computeStudyTextSHA256(`v5.0:${variant}:${field}`).slice(0, 8), 16) % 3
 }
 
-/** Builds Option A provenance-verified `FinetuneRow` corpora with Template v3 exact observations. */
+/** Builds the direct row, the think row, and the shuffled-control parts of one document after checking its provenance. */
+export function buildRevisionDocumentRows(
+	format: ChatFormatInterface,
+	id: string,
+	domain: ExtractionDomain,
+	prompt: string,
+	record: RevisionRecord | undefined,
+	provenance: RowProvenance,
+	observation?: RevisionDocumentObservation,
+): RevisionDocumentRowsResult {
+	const message = { id, role: 'user' as const, content: prompt }
+	const directPrompt = format.render([message], { think: false })
+	const thinkPrompt = format.render([message], { think: true })
+	const answer = renderRevisionWireJSON(domain, record, record === undefined)
+	const completion = buildRevisionThinkCompletion(domain, record, false, observation)
+	const split = splitRevisionThinkCompletion(completion)
+	checkRowProvenance(provenance)
+	return Object.freeze({
+		direct: Object.freeze({ prompt: directPrompt, completion: answer, provenance }),
+		think: Object.freeze({ prompt: thinkPrompt, completion, provenance }),
+		prompt: thinkPrompt,
+		trace: split.think ?? completion,
+		answer,
+	})
+}
+
+/** Builds Option A provenance-verified `FinetuneRow` corpora with Template v4 exact observations for any bundle carrying train pairs, anchors, and gold. */
 export function buildRevisionFinetuneRows(
-	bundle: RevisionBundle,
-	scan: ExtractionNumberScanner,
+	bundle: Pick<RevisionBundle, 'train' | 'anchors' | 'gold'>,
 ): RevisionFinetuneSet {
 	const format = createQwen35Format()
 	const goldByPair = new Map<string, RevisionGold>(bundle.gold.map((entry) => [entry.pair, entry]))
@@ -77,14 +156,7 @@ export function buildRevisionFinetuneRows(
 	const think: FinetuneRow[] = []
 	const dual: FinetuneRow[] = []
 	const join: FinetuneRow[] = []
-	const thinkRecords: Array<{
-		readonly domain: ExtractionDomain
-		readonly group: string
-		readonly prompt: string
-		readonly trace: string
-		readonly answer: string
-		readonly provenance: RowProvenance
-	}> = []
+	const thinkRecords: RevisionShuffledThinkSeed[] = []
 	for (const pair of bundle.train) {
 		const gold = goldByPair.get(pair.id)
 		if (gold === undefined) continue
@@ -100,57 +172,24 @@ export function buildRevisionFinetuneRows(
 			['B', pair.second, gold.second, gold.observations?.second],
 		]
 		for (const [role, doc, record, obs] of roles) {
-			const prompt = buildRevisionPrompt(pair, role)
-			const directPrompt = format.render([{ id: doc.id, role: 'user', content: prompt }], {
-				think: false,
-			})
-			const thinkPrompt = format.render([{ id: doc.id, role: 'user', content: prompt }], {
-				think: true,
-			})
-			const directAnswer = renderRevisionWireJSON(pair.domain, record, record === undefined)
-			const thinkAnswer = buildRevisionThinkCompletion(
+			const rows = buildRevisionDocumentRows(
+				format,
+				doc.id,
 				pair.domain,
+				buildRevisionPrompt(pair, role),
 				record,
-				doc.text,
-				scan,
-				false,
+				doc.provenance,
 				obs,
 			)
-			const closeIdx = thinkAnswer.indexOf(THINK_CLOSE)
-			const traceBody = closeIdx >= 0 ? thinkAnswer.slice(0, closeIdx).trim() : thinkAnswer
-			checkRowProvenance(doc.provenance)
-			direct.push(
-				Object.freeze({
-					prompt: directPrompt,
-					completion: directAnswer,
-					provenance: doc.provenance,
-				}),
-			)
-			think.push(
-				Object.freeze({
-					prompt: thinkPrompt,
-					completion: thinkAnswer,
-					provenance: doc.provenance,
-				}),
-			)
-			dual.push(
-				Object.freeze({
-					prompt: directPrompt,
-					completion: directAnswer,
-					provenance: doc.provenance,
-				}),
-				Object.freeze({
-					prompt: thinkPrompt,
-					completion: thinkAnswer,
-					provenance: doc.provenance,
-				}),
-			)
+			direct.push(rows.direct)
+			think.push(rows.think)
+			dual.push(rows.direct, rows.think)
 			thinkRecords.push({
 				domain: pair.domain,
 				group: pair.id,
-				prompt: thinkPrompt,
-				trace: traceBody,
-				answer: directAnswer,
+				prompt: rows.prompt,
+				trace: rows.trace,
+				answer: rows.answer,
 				provenance: doc.provenance,
 			})
 		}
@@ -204,50 +243,23 @@ export function buildRevisionFinetuneRows(
 			serial: anchor.serial,
 			values: Object.freeze(anchorValues),
 		})
-		const prompt = buildRevisionDocumentPrompt(anchor.domain, anchor.text)
-		const directPrompt = format.render([{ id: anchor.id, role: 'user', content: prompt }], {
-			think: false,
-		})
-		const thinkPrompt = format.render([{ id: anchor.id, role: 'user', content: prompt }], {
-			think: true,
-		})
-		const directAnswer = renderRevisionWireJSON(anchor.domain, anchorRecord, false)
-		const thinkAnswer = buildRevisionThinkCompletion(anchor.domain, anchorRecord, anchor.text, scan)
-		const closeIdx = thinkAnswer.indexOf(THINK_CLOSE)
-		const traceBody = closeIdx >= 0 ? thinkAnswer.slice(0, closeIdx).trim() : thinkAnswer
-		checkRowProvenance(anchor.provenance)
-		direct.push(
-			Object.freeze({
-				prompt: directPrompt,
-				completion: directAnswer,
-				provenance: anchor.provenance,
-			}),
+		const rows = buildRevisionDocumentRows(
+			format,
+			anchor.id,
+			anchor.domain,
+			buildRevisionDocumentPrompt(anchor.domain, anchor.text),
+			anchorRecord,
+			anchor.provenance,
 		)
-		think.push(
-			Object.freeze({
-				prompt: thinkPrompt,
-				completion: thinkAnswer,
-				provenance: anchor.provenance,
-			}),
-		)
-		dual.push(
-			Object.freeze({
-				prompt: directPrompt,
-				completion: directAnswer,
-				provenance: anchor.provenance,
-			}),
-			Object.freeze({
-				prompt: thinkPrompt,
-				completion: thinkAnswer,
-				provenance: anchor.provenance,
-			}),
-		)
+		direct.push(rows.direct)
+		think.push(rows.think)
+		dual.push(rows.direct, rows.think)
 		thinkRecords.push({
 			domain: anchor.domain,
 			group: anchor.id,
-			prompt: thinkPrompt,
-			trace: traceBody,
-			answer: directAnswer,
+			prompt: rows.prompt,
+			trace: rows.trace,
+			answer: rows.answer,
 			provenance: anchor.provenance,
 		})
 	}
@@ -606,7 +618,7 @@ export function buildRevisionDocumentFromFields(input: RevisionDocumentInput): R
 /** Generates valid (`met`) or numeric-threshold (`unmet`) domain subject fields. */
 export function buildBalancedRevisionSubject(
 	domain: ExtractionDomain,
-	target: 'met' | 'unmet',
+	target: RevisionPolarity,
 	random: RandomFunction,
 	allowDiscreteFault = false,
 ): Subject {
@@ -769,7 +781,7 @@ export function buildBalancedRevisionSubject(
 /** Shifts one numeric domain slot cleanly to guarantee a distinct post-revision/contested figure. */
 export function shiftRevisionNumericSlot(
 	domain: ExtractionDomain,
-	target: 'met' | 'unmet',
+	target: RevisionPolarity,
 	random: RandomFunction,
 ): number {
 	if (domain === 'berth') {
@@ -788,10 +800,9 @@ export function shiftRevisionNumericSlot(
 }
 
 /** Summarizes lexical overlap results matching `ExtractionOverlapSummary` from an `admitCorpus` split entry. */
-export function buildRevisionOverlapSummary(overlap: {
-	readonly exact: number
-	readonly windows: Readonly<Record<string, number>>
-}): ExtractionOverlapSummary {
+export function buildRevisionOverlapSummary(
+	overlap: RevisionOverlapEntry,
+): ExtractionOverlapSummary {
 	return Object.freeze({
 		exactCollisions: overlap.exact,
 		thirteenWordCollisions: overlap.windows['13'] ?? 0,
@@ -829,15 +840,15 @@ export function balanceRevisionShortcutRows(rows: readonly ShortcutRow[]): reado
 	return Object.freeze(balanced)
 }
 
-/** Executes a stratified 50/50 within-split shortcut audit over all splits to catch split-local leaks. */
-export function runWithinSplitShortcutAudit(
-	bySplit: ReadonlyMap<RevisionSplit, readonly ShortcutRow[]>,
+/** Computes a stratified 50/50 within-split shortcut audit over every split of the map to catch split-local leaks. */
+export function computeRevisionLocalAudit(
+	bySplit: ReadonlyMap<string, readonly ShortcutRow[]>,
 	ceiling = REVISION_SHORTCUT_CEILING,
 ) {
 	const trainRows: ShortcutRow[] = []
 	const evalSplits: Record<string, readonly ShortcutRow[]> = {}
-	for (const split of REVISION_SPLITS) {
-		const balanced = balanceRevisionShortcutRows(bySplit.get(split) ?? [])
+	for (const [split, splitRows] of bySplit) {
+		const balanced = balanceRevisionShortcutRows(splitRows)
 		const halfA: ShortcutRow[] = []
 		const halfB: ShortcutRow[] = []
 		for (let i = 0; i < balanced.length; i += 1) {
@@ -926,7 +937,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 							((index >> 3) & 1) +
 							((index >> 4) & 1)) %
 						2
-					const targetPolarity: 'met' | 'unmet' = thueMorseBit === 0 ? 'met' : 'unmet'
+					const targetPolarity: RevisionPolarity = thueMorseBit === 0 ? 'met' : 'unmet'
 					const isDiscreteFlip =
 						(relation === 'revised' || relation === 'contested') && Math.floor(index / 2) % 3 === 1
 					const subjectBase = buildBalancedRevisionSubject(domain, targetPolarity, random, false)
@@ -1153,7 +1164,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 						for (const [k, v] of Object.entries(validBaseline)) {
 							if (isFiniteNumber(v) || isString(v) || isBoolean(v)) validBaseValues[k] = v
 						}
-						const initialPolarity: 'met' | 'unmet' = targetPolarity === 'met' ? 'unmet' : 'met'
+						const initialPolarity: RevisionPolarity = targetPolarity === 'met' ? 'unmet' : 'met'
 						const revisedVal = shiftRevisionNumericSlot(domain, targetPolarity, random)
 						const otherPrimary = shiftRevisionNumericSlot(domain, initialPolarity, random)
 						const firstValues: Record<string, number | string | boolean> = isDiscreteFlip
@@ -1377,7 +1388,7 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 		if (spec === undefined) continue
 		const narrator = createNarrator({ glossary: spec.glossary })
 		for (let idx = 0; idx < REVISION_ANCHORS_PER_DOMAIN; idx += 1) {
-			const polarity: 'met' | 'unmet' = idx % 2 === 0 ? 'met' : 'unmet'
+			const polarity: RevisionPolarity = idx % 2 === 0 ? 'met' : 'unmet'
 			const subject = buildBalancedRevisionSubject(domain, polarity, random, idx % 6 === 1)
 			const verdict = evaluateRevisionConclusion(domain, subject, reason, definitions)
 			const subjectText = renderSubject(subject, narrator)
@@ -1511,10 +1522,10 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 		shortcutOpts,
 	)
 	const localAudit = Object.freeze({
-		single: runWithinSplitShortcutAudit(singleRowsBySplit),
-		pair: runWithinSplitShortcutAudit(pairRowsBySplit),
-		contrast: runWithinSplitShortcutAudit(contrastRowsBySplit),
-		polarity: runWithinSplitShortcutAudit(polarityRowsBySplit),
+		single: computeRevisionLocalAudit(singleRowsBySplit),
+		pair: computeRevisionLocalAudit(pairRowsBySplit),
+		contrast: computeRevisionLocalAudit(contrastRowsBySplit),
+		polarity: computeRevisionLocalAudit(polarityRowsBySplit),
 	})
 	const devOverlap = admission.overlaps.find((entry) => entry.split === 'dev') ?? {
 		exact: 0,
@@ -1580,4 +1591,897 @@ export function buildRevisionSkeletonCorpus(options: RevisionCorpusOptions): Rev
 		anchors: Object.freeze(anchors),
 		gold: Object.freeze(goldList),
 	})
+}
+
+/** Builds the narrator that writes digit-free filler sentences through one glossary template. */
+export function buildRevisionFillerNarrator(): NarratorInterface {
+	return createNarrator({
+		glossary: {
+			labels: {},
+			templates: {
+				'filler.sentence':
+					'The {{adj1}} {{noun1}} {{verb}} the {{adj2}} {{noun2}} near the {{adj3}} {{noun3}} during the {{adj4}} {{noun4}}.',
+			},
+		},
+	})
+}
+
+/** Builds one fifteen-word filler sentence from the vocabulary of `pool`; the two pools share no slot word, so no eight-word run repeats across them. */
+export function buildRevisionFillerSentence(
+	narrator: NarratorInterface,
+	pool: RevisionFillerPoolName,
+	random: RandomFunction,
+): string {
+	const words = REVISION_FILLER_POOLS[pool]
+	const slots = Object.fromEntries(
+		Object.entries(words).map(([slot, list]) => [
+			slot,
+			list[Math.min(list.length - 1, Math.floor(random() * list.length))] ?? '',
+		]),
+	)
+	const text = narrator.line('filler.sentence', slots)
+	if (!/^The(?: [a-z]+){14}\.$/u.test(text)) {
+		throw new InferError(`The narrator wrote an unusable filler sentence: "${text}".`, {
+			code: 'FORMAT',
+		})
+	}
+	return text
+}
+
+/** Builds the filler sentences that pad one document up to the word target of `tier`. */
+export function buildRevisionFillerSentences(
+	narrator: NarratorInterface,
+	pool: RevisionFillerPoolName,
+	tier: RevisionTier,
+	random: RandomFunction,
+): readonly string[] {
+	const count = tier === 'short' ? 0 : Math.ceil(REVISION_TIER_WORD_TARGETS[tier] / 15)
+	return Object.freeze(
+		Array.from({ length: count }, () => buildRevisionFillerSentence(narrator, pool, random)),
+	)
+}
+
+/** Builds one carrier sentence for a distractor `category` plus the exact values a trace must list as ignored; `lure` reuses a conflicting number to make a minimal pair. */
+export function buildRevisionDistractor(
+	split: RevisionLayoutSplit,
+	category: RevisionDistractorCategory,
+	domain: ExtractionDomain,
+	field: string,
+	taken: ReadonlySet<number>,
+	random: RandomFunction,
+	lure?: number,
+): RevisionDistractorResult {
+	const templates = REVISION_DISTRACTOR_TEMPLATES[split][category]
+	const choice = Math.min(templates.length - 1, Math.floor(random() * templates.length))
+	const template = templates[choice] ?? templates[0] ?? ''
+	const unit = EXTRACTION_DOMAIN_SPECS[domain].numericUnits[field] ?? ''
+	if (category === 'date') {
+		const month = String(drawStudyInt(random, 1, 12)).padStart(2, '0')
+		const day = String(drawStudyInt(random, 1, 28)).padStart(2, '0')
+		const sentence: RevisionDistractor = Object.freeze({
+			category,
+			value: 2026,
+			text: template.replace('{V}', `2026-${month}-${day}`),
+		})
+		return Object.freeze({ sentence, ignored: Object.freeze([sentence]) })
+	}
+	if (category === 'range') {
+		const low = findRevisionFreeNumber(lure ?? drawStudyInt(random, 2, 40), 1, taken)
+		const high = findRevisionFreeNumber(
+			low + drawStudyInt(random, 3, 30),
+			1,
+			new Set([...taken, low]),
+		)
+		const joiner = template.includes('between {V}') ? 'and' : 'to'
+		const text = template.replace('{V}', `${low} ${joiner} ${high}${unit === '' ? '' : ` ${unit}`}`)
+		const sentence: RevisionDistractor = Object.freeze({ category, value: low, text })
+		return Object.freeze({
+			sentence,
+			ignored: Object.freeze([sentence, Object.freeze({ category, value: high, text })]),
+		})
+	}
+	if (category === 'ambient') {
+		const value = findRevisionFreeNumber(lure ?? drawStudyInt(random, 3, 29), 1, taken)
+		const sentence: RevisionDistractor = Object.freeze({
+			category,
+			value,
+			text: template.replace('{V}', choice === 0 ? `${value} degrees` : String(value)),
+		})
+		return Object.freeze({ sentence, ignored: Object.freeze([sentence]) })
+	}
+	const prefix =
+		REVISION_IDENTIFIER_PREFIXES[
+			Math.min(
+				REVISION_IDENTIFIER_PREFIXES.length - 1,
+				Math.floor(random() * REVISION_IDENTIFIER_PREFIXES.length),
+			)
+		]
+	const letter =
+		REVISION_IDENTIFIER_LETTERS[
+			Math.min(
+				REVISION_IDENTIFIER_LETTERS.length - 1,
+				Math.floor(random() * REVISION_IDENTIFIER_LETTERS.length),
+			)
+		]
+	const value = findRevisionFreeNumber(
+		lure === undefined ? drawStudyInt(random, 100, 899) : Math.round(lure),
+		1,
+		taken,
+	)
+	const sentence: RevisionDistractor = Object.freeze({
+		category,
+		value,
+		text: template.replace('{V}', `${prefix ?? 'Sheet'} ID ${letter ?? 'BX'}-${value}`),
+	})
+	return Object.freeze({ sentence, ignored: Object.freeze([sentence]) })
+}
+
+/** Builds one intrinsic distractor whose value is the free number the layout picks near `base`. */
+export function buildRevisionIntrinsicEntry(
+	content: RevisionLayoutContent,
+	category: RevisionDistractorCategory,
+	base: number,
+	text: string,
+): RevisionDistractor {
+	return Object.freeze({ category, value: pickRevisionFreeNumber(base, content, 1), text })
+}
+
+/** Lists the numbers a layout prints on its own (ambient readings, sheet identifiers, prose ranges) so a trace can name them as ignored. */
+export function buildRevisionIntrinsicIgnored(
+	layout: RevisionLayout,
+	content: RevisionLayoutContent,
+): readonly RevisionDistractor[] {
+	if (layout === 'L06') {
+		return Object.freeze([
+			buildRevisionIntrinsicEntry(content, 'ambient', 11, 'Ambient temperature on site'),
+			buildRevisionIntrinsicEntry(content, 'ambient', 6, 'Staff on duty'),
+			buildRevisionIntrinsicEntry(content, 'ambient', 21, 'Gate transits logged today'),
+			buildRevisionIntrinsicEntry(content, 'identifier', 300, 'Sheet ID'),
+		])
+	}
+	if (layout === 'L07') {
+		return Object.freeze([
+			buildRevisionIntrinsicEntry(content, 'ambient', 4, 'Crew assigned to this schedule'),
+		])
+	}
+	if (layout === 'L12') {
+		return Object.freeze([buildRevisionIntrinsicEntry(content, 'ambient', 2, 'Copies distributed')])
+	}
+	if (layout === 'L11' || layout === 'L23') {
+		const first = content.facts.find((fact) => fact.numeric)
+		if (first === undefined) return Object.freeze([])
+		const range = readRevisionRange(content, first)
+		const ends: readonly RevisionDistractor[] = [
+			{ category: 'range', value: range.low, text: 'Prose range' },
+			{ category: 'range', value: range.high, text: 'Prose range' },
+		]
+		return Object.freeze(ends)
+	}
+	return Object.freeze([])
+}
+
+/** Renders a fact label with the split qualifier in front, so label runs differ across splits. */
+export function renderRevisionQualifiedLabel(qualifier: string, label: string): string {
+	return `${qualifier} ${label.charAt(0).toLowerCase()}${label.slice(1)}`
+}
+
+/** Selects the distractor category of a cell, rotating by `spin` plus `shift`. */
+export function selectRevisionDistractorCategory(
+	spin: number,
+	shift: number,
+): RevisionDistractorCategory {
+	return (
+		REVISION_DISTRACTOR_CATEGORIES[(spin + shift) % REVISION_DISTRACTOR_CATEGORIES.length] ?? 'date'
+	)
+}
+
+/** Builds the labeled facts of one document; a `second` reading repeats the `field` label, adjacent to it or at the end. */
+export function buildRevisionLayoutFacts(
+	domain: ExtractionDomain,
+	values: Readonly<Record<string, number | string | boolean>>,
+	qualifier: string,
+	field: string,
+	second: number | undefined,
+	adjacent: boolean,
+): readonly RevisionLayoutFact[] {
+	const meta = EXTRACTION_DOMAIN_SPECS[domain]
+	const numeric: readonly RevisionLayoutFact[] = meta.numericFields.map((key) => ({
+		field: key,
+		label: renderRevisionQualifiedLabel(qualifier, meta.numericLabels[key] ?? key),
+		value: String(values[key]),
+		unit: meta.numericUnits[key] ?? '',
+		numeric: true,
+	}))
+	const rest: readonly RevisionLayoutFact[] = [
+		...(meta.enumField === undefined
+			? []
+			: [
+					{
+						field: meta.enumField.field,
+						label: renderRevisionQualifiedLabel(qualifier, meta.enumField.label),
+						value: String(values[meta.enumField.field]),
+						unit: '',
+						numeric: false,
+					},
+				]),
+		{
+			field: meta.booleanField.field,
+			label: renderRevisionQualifiedLabel(qualifier, meta.booleanField.label),
+			value: values[meta.booleanField.field] === true ? 'yes' : 'no',
+			unit: '',
+			numeric: false,
+		},
+	]
+	const original = numeric.find((fact) => fact.field === field)
+	if (second === undefined || original === undefined) return Object.freeze([...numeric, ...rest])
+	const repeat: RevisionLayoutFact = { ...original, value: String(second) }
+	if (adjacent) {
+		return Object.freeze([
+			...numeric.flatMap((fact) => (fact === original ? [fact, repeat] : [fact])),
+			...rest,
+		])
+	}
+	return Object.freeze([...numeric, ...rest, repeat])
+}
+
+/** Checks that a generated document holds the faults a gold label promises: a conflict witness for `conflict`, and zero Gate 3A, 3B, 3C faults and a valid grounding for every other tally. */
+export function checkRevisionLayoutDocument(
+	id: string,
+	domain: ExtractionDomain,
+	text: string,
+	record: RevisionRecord | undefined,
+	observation: RevisionDocumentObservation,
+	scan: ExtractionNumberScanner,
+): void {
+	if (record === undefined) {
+		if (!hasRevisionConflictWitness(domain, text)) {
+			throw new InferError(`Abstain document "${id}" shows no same-field conflict witness.`, {
+				code: 'FORMAT',
+			})
+		}
+		return
+	}
+	const duplicates = scanRevisionDuplicateLabels(domain, text)
+	const wire: RevisionWire = Object.assign(
+		{ abstain: false, serial: record.serial, reference: record.reference ?? null },
+		record.values,
+	)
+	const completion = buildRevisionThinkCompletion(domain, record, false, observation)
+	const grounding = checkRevisionWireGrounding(domain, wire, text, scan)
+	const gate = evaluateRevisionGate(domain, wire, completion, text, scan)
+	if (
+		!grounding.valid ||
+		duplicates.length > 0 ||
+		gate.trace.length > 0 ||
+		gate.clauses.length > 0 ||
+		(gate.duplicates?.length ?? 0) > 0
+	) {
+		throw new InferError(
+			`Commit document "${id}" fails grounding or a gate: ${grounding.messages.join(' ')} trace=${gate.trace.length} clauses=${gate.clauses.length} duplicates=${duplicates.length}.`,
+			{ code: 'FORMAT' },
+		)
+	}
+}
+
+/** Checks that a document fits the context budget of its tier at the measured token density of the layout corpus. */
+export function checkRevisionTierBudget(id: string, tier: RevisionTier, text: string): void {
+	const words = text.split(/\s+/u).filter((word) => word.length > 0).length
+	const tokens = Math.ceil(words * REVISION_TIER_TOKEN_SLOPE) + REVISION_TIER_TOKEN_OVERHEAD
+	if (tokens > REVISION_TIER_CONTEXT_LIMITS[tier]) {
+		throw new InferError(
+			`Document "${id}" needs about ${tokens} tokens, over the ${tier} limit of ${REVISION_TIER_CONTEXT_LIMITS[tier]}.`,
+			{ code: 'ARGUMENT' },
+		)
+	}
+}
+
+/** Renders, extracts, and verifies one PDF document, returning its linearized `RevisionDocument` beside the exact observation a trace needs. */
+export async function buildRevisionLayoutDocument(
+	input: RevisionLayoutDocumentInput,
+): Promise<RevisionLayoutDocumentResult> {
+	const { id, layout, split, domain, serial, reference, values, field, tally } = input
+	const mode = input.mode ?? 'layout'
+	const meta = EXTRACTION_DOMAIN_SPECS[domain]
+	const primary = Number(values[field])
+	if (tally === 'conflict' && input.conflict === undefined) {
+		throw new InferError(`Conflict document "${id}" needs a conflicting reading.`, {
+			code: 'ARGUMENT',
+		})
+	}
+	if (mode === 'layout' && layout === undefined) {
+		throw new InferError(`Layout document "${id}" requires a named layout.`, {
+			code: 'ARGUMENT',
+		})
+	}
+	const second = tally === 'conflict' ? input.conflict : tally === 'agree' ? primary : undefined
+	const reserved = [
+		serial,
+		reference,
+		...meta.numericFields.map((key) => Number(values[key])),
+		...(input.conflict === undefined ? [] : [input.conflict]),
+	]
+	const extra = buildRevisionDistractor(
+		split,
+		input.category,
+		domain,
+		field,
+		new Set(reserved),
+		input.random,
+		input.lure,
+	)
+	const content: RevisionLayoutContent = {
+		id,
+		title: meta.title,
+		serial,
+		reference,
+		facts: buildRevisionLayoutFacts(domain, values, input.qualifier, field, second, input.adjacent),
+		taken: [...reserved, ...extra.ignored.map((entry) => entry.value)],
+		salt: input.salt,
+		filler: input.filler,
+		distractors: [extra.sentence],
+		...(input.position === undefined ? {} : { position: input.position }),
+		...(input.span === undefined ? {} : { span: input.span }),
+	}
+	const pages =
+		mode === 'ladder' || layout === undefined
+			? layoutRevisionLadder(input.tier, content)
+			: renderRevisionPDFLayout(layout, content)
+	const extracted = await extractRevisionPDFText(buildRevisionPDF(pages))
+	if (extracted.unmapped > 0 || extracted.text.trim() === '') {
+		throw new InferError(`PDF extraction of "${id}" left unmapped glyphs or no text.`, {
+			code: 'FORMAT',
+		})
+	}
+	const text = extracted.text
+	const intrinsic =
+		mode === 'layout' && layout !== undefined ? buildRevisionIntrinsicIgnored(layout, content) : []
+	const base = buildRevisionDocumentObservation(
+		domain,
+		serial,
+		reference,
+		values,
+		tally === 'conflict' ? field : undefined,
+		tally === 'conflict' ? input.conflict : undefined,
+	)
+	const observation: RevisionDocumentObservation = Object.freeze({
+		...base,
+		slots: Object.freeze(
+			tally === 'agree'
+				? { ...base.slots, [field]: Object.freeze([primary, primary]) }
+				: base.slots,
+		),
+		ignored: Object.freeze([...extra.ignored, ...intrinsic]),
+	})
+	const record: RevisionRecord | undefined =
+		tally === 'conflict'
+			? undefined
+			: Object.freeze({ serial, reference, values: Object.freeze({ ...values }) })
+	checkRevisionLayoutDocument(id, domain, text, record, observation, scanNumbers)
+	checkRevisionTierBudget(id, input.tier, text)
+	const provenance: RowProvenance = Object.freeze({
+		source: `orkestrel-revision-${split}-${domain}`,
+		licence: 'MIT',
+		generator: 'orkestrel-revision-v53-pdf',
+		date: '2026-12-11',
+		digest: computeStudyTextSHA256(text),
+	})
+	checkRowProvenance(provenance)
+	const document: RevisionDocument = Object.freeze({ id, domain, text, provenance })
+	return Object.freeze({ document, observation })
+}
+
+/** Plans the pairs of one layout split: `8` minimal-pair cells per layout and train domain, `1` per layout and domain for `dev`, and `6` per layout and domain for `holdout`. */
+export function buildRevisionLayoutPlans(
+	split: RevisionLayoutSplit,
+): readonly RevisionLayoutPlan[] {
+	const layouts: readonly RevisionLayout[] =
+		split === 'train'
+			? REVISION_TRAIN_LAYOUTS
+			: split === 'dev'
+				? REVISION_DEV_LAYOUTS
+				: REVISION_HOLDOUT_LAYOUTS
+	const domains = split === 'train' ? EXTRACTION_TRAIN_DOMAINS : EXTRACTION_DOMAINS
+	const cells = split === 'train' ? 8 : split === 'dev' ? 1 : 6
+	return layouts.flatMap((layout, layoutIdx) =>
+		domains.flatMap((domain, domainIdx) =>
+			Array.from({ length: cells }, (_, cell) => cell).flatMap((cell) => {
+				const kinds: readonly RevisionPlanKind[] =
+					split === 'holdout' ? [cell % 2 === 0 ? 'abstain' : 'commit'] : ['abstain', 'commit']
+				const medium = split === 'holdout' && cell >= 3
+				const tier: RevisionTier = medium ? 'medium' : 'short'
+				const pairStep = split === 'holdout' ? Math.floor(cell / 2) : cell
+				const spin =
+					split === 'train'
+						? Math.floor(cell / 2) + layoutIdx + domainIdx
+						: Math.floor(layoutIdx / 2) + domainIdx + pairStep
+				const polarity: RevisionPolarity =
+					(layoutIdx + domainIdx + pairStep) % 2 === 0 ? 'met' : 'unmet'
+				return kinds.map((kind, kindIdx) => ({
+					split,
+					layout,
+					domain,
+					kind,
+					cell,
+					tier,
+					index: ((layoutIdx * domains.length + domainIdx) * cells + cell) * 2 + kindIdx,
+					spin,
+					polarity,
+					...(medium
+						? {
+								position: REVISION_NEEDLE_POSITIONS[(cell - 3) % 3] ?? 'head',
+								span: REVISION_CONFLICT_SPANS[(layoutIdx + cell) % 2] ?? 'adjacent',
+							}
+						: {}),
+				}))
+			}),
+		),
+	)
+}
+
+/** Builds one pair (an abstain pair with a same-field conflict, or a commit twin with an agreeing repeat) from a plan, with its gold label. */
+export async function buildRevisionLayoutPair(
+	plan: RevisionLayoutPlan,
+	reason: RevisionLayoutCorpusOptions['reason'],
+	definitions: RevisionLayoutCorpusOptions['definitions'],
+	narrator: NarratorInterface,
+	random: RandomFunction,
+): Promise<RevisionLayoutPairResult> {
+	const { split, layout, domain, kind, index } = plan
+	const meta = EXTRACTION_DOMAIN_SPECS[domain]
+	const offset = split === 'train' ? 120000 : split === 'dev' ? 140000 : 160000
+	const serialBase = offset + index * 10
+	const subject = buildBalancedRevisionSubject(domain, plan.polarity, random, false)
+	const values: Record<string, number | string | boolean> = {}
+	for (const [key, value] of Object.entries(subject)) {
+		if (isFiniteNumber(value) || isString(value) || isBoolean(value)) values[key] = value
+	}
+	const field = meta.numericFields[(plan.cell + plan.index) % meta.numericFields.length]
+	if (field === undefined) {
+		throw new InferError(`Missing numeric field for layout pair in domain "${domain}".`, {
+			code: 'ARGUMENT',
+		})
+	}
+	const primary = Number(values[field])
+	const decimal = field === 'draft' || field === 'ratio' || field === 'temperature'
+	const conflict = decimal ? Number((primary + 3.4).toFixed(1)) : Math.round(primary + 25)
+	const abstain = kind === 'abstain'
+	const pairId = `v53-${split}-${layout.toLowerCase()}-${domain}-${String(index).padStart(4, '0')}`
+	const qualifier = split === 'train' ? 'Filed' : split === 'dev' ? 'Posted' : 'Logged'
+	const shared = {
+		layout,
+		split,
+		domain,
+		values,
+		field,
+		adjacent: plan.span !== 'cross',
+		qualifier,
+		tier: plan.tier,
+		...(plan.position === undefined ? {} : { position: plan.position }),
+		...(plan.span === undefined ? {} : { span: plan.span }),
+		random,
+	}
+	const first = await buildRevisionLayoutDocument({
+		...shared,
+		id: `${pairId}-a`,
+		serial: serialBase + 1,
+		reference: serialBase + 2,
+		tally: 'single',
+		category: selectRevisionDistractorCategory(plan.spin, 2),
+		filler: buildRevisionFillerSentences(narrator, 'holdout', plan.tier, random),
+		salt: index * 2,
+	})
+	const second = await buildRevisionLayoutDocument({
+		...shared,
+		id: `${pairId}-b`,
+		serial: serialBase + 3,
+		reference: serialBase + 4,
+		tally: abstain ? 'conflict' : 'agree',
+		category: selectRevisionDistractorCategory(plan.spin, 0),
+		...(abstain ? { conflict } : { lure: conflict }),
+		filler: buildRevisionFillerSentences(narrator, 'holdout', plan.tier, random),
+		salt: index * 2 + 1,
+	})
+	const pairSplit: RevisionSplit =
+		split === 'holdout'
+			? EXTRACTION_TRAIN_DOMAINS.some((entry) => entry === domain)
+				? 'seen'
+				: 'unseen'
+			: split
+	const pair: RevisionPair = Object.freeze({
+		id: pairId,
+		domain,
+		split: pairSplit,
+		skeleton: `${split}:${layout}`,
+		layout,
+		tier: plan.tier,
+		...(plan.position === undefined ? {} : { position: plan.position }),
+		...(plan.span === undefined ? {} : { span: plan.span }),
+		first: first.document,
+		second: second.document,
+	})
+	const verdict: RevisionVerdict = abstain
+		? 'abstain'
+		: evaluateRevisionConclusion(domain, subject, reason, definitions)
+	const firstRecord: RevisionRecord = Object.freeze({
+		serial: serialBase + 1,
+		reference: serialBase + 2,
+		values: Object.freeze({ ...values }),
+	})
+	const gold: RevisionGold = Object.freeze({
+		pair: pairId,
+		relation: abstain ? 'ambiguous' : 'corroborated',
+		verdict,
+		subject,
+		first: firstRecord,
+		...(abstain
+			? {}
+			: {
+					second: Object.freeze({
+						serial: serialBase + 3,
+						reference: serialBase + 4,
+						values: Object.freeze({ ...values }),
+					}),
+				}),
+		observations: Object.freeze({ first: first.observation, second: second.observation }),
+	})
+	return Object.freeze({ split, pair, gold })
+}
+
+/** Builds every pair of one layout split in plan order, one document render at a time. */
+export async function buildRevisionLayoutPairs(
+	split: RevisionLayoutSplit,
+	reason: RevisionLayoutCorpusOptions['reason'],
+	definitions: RevisionLayoutCorpusOptions['definitions'],
+	narrator: NarratorInterface,
+	random: RandomFunction,
+): Promise<readonly RevisionLayoutPairResult[]> {
+	const built: RevisionLayoutPairResult[] = []
+	for (const plan of buildRevisionLayoutPlans(split)) {
+		built.push(await buildRevisionLayoutPair(plan, reason, definitions, narrator, random))
+	}
+	return built
+}
+
+/** Builds the single-document `@orkestrel/interpret` anchors of the seen domains for the layout corpus. */
+export function buildRevisionLayoutAnchors(
+	options: RevisionLayoutCorpusOptions,
+	random: RandomFunction,
+): readonly RevisionAnchor[] {
+	return Object.freeze(
+		EXTRACTION_TRAIN_DOMAINS.flatMap((domain, domainIdx) => {
+			const spec = options.specs.get(domain)
+			if (spec === undefined) return []
+			const narrator = createNarrator({ glossary: spec.glossary })
+			return Array.from({ length: REVISION_ANCHORS_PER_DOMAIN }, (_, idx) => {
+				const subject = buildBalancedRevisionSubject(
+					domain,
+					idx % 2 === 0 ? 'met' : 'unmet',
+					random,
+					idx % 6 === 1,
+				)
+				const serial = 99000 + domainIdx * REVISION_ANCHORS_PER_DOMAIN + idx + 1
+				const text = `Anchor docket ${serial}: ${renderSubject(subject, narrator)}.`
+				const provenance: RowProvenance = Object.freeze({
+					source: `orkestrel-revision-anchor-${domain}`,
+					licence: 'MIT',
+					generator: 'orkestrel-revision-v53-interpret',
+					date: '2026-12-11',
+					digest: computeStudyTextSHA256(text),
+				})
+				checkRowProvenance(provenance)
+				return Object.freeze({
+					id: `anchor-${domain}-${String(idx + 1).padStart(2, '0')}`,
+					domain,
+					serial,
+					verdict: evaluateRevisionConclusion(domain, subject, options.reason, options.definitions),
+					subject,
+					text,
+					provenance,
+				})
+			})
+		}),
+	)
+}
+
+/** Lists the first and second document texts of every built pair. */
+export function listRevisionLayoutTexts(
+	entries: readonly RevisionLayoutPairResult[],
+): readonly string[] {
+	return entries.flatMap((entry) => [entry.pair.first.text, entry.pair.second.text])
+}
+
+/** Builds number-blind shortcut rows for built pairs: `single` rows hold the second document, `pair` rows both documents (positive means abstain), and `polarity` rows hold commit pairs only (positive means `met`). */
+export function buildRevisionLayoutRows(
+	entries: readonly RevisionLayoutPairResult[],
+	mode: RevisionShortcutMode,
+): readonly ShortcutRow[] {
+	return entries
+		.filter((entry) => mode !== 'polarity' || entry.gold.verdict !== 'abstain')
+		.map((entry) => ({
+			text:
+				mode === 'single'
+					? entry.pair.second.text
+					: `${entry.pair.first.text}\n${entry.pair.second.text}`,
+			positive:
+				mode === 'polarity' ? entry.gold.verdict === 'met' : entry.gold.verdict === 'abstain',
+			group: `${entry.split}-${entry.pair.domain}`,
+		}))
+}
+
+/** Maps each layout split name to its shortcut rows for one `mode`. */
+export function buildRevisionLayoutSplitRows(
+	train: readonly RevisionLayoutPairResult[],
+	dev: readonly RevisionLayoutPairResult[],
+	holdout: readonly RevisionLayoutPairResult[],
+	mode: RevisionShortcutMode,
+): ReadonlyMap<string, readonly ShortcutRow[]> {
+	return new Map<string, readonly ShortcutRow[]>([
+		['train', buildRevisionLayoutRows(train, mode)],
+		['dev', buildRevisionLayoutRows(dev, mode)],
+		['holdout', buildRevisionLayoutRows(holdout, mode)],
+	])
+}
+
+/** Generates the `v5.3` PDF layout corpus (`train` `T01`-`T04`, `dev` `L01`-`L12`, `holdout` `L13`-`L24`) on an isolated seed, verifying every document and the whole corpus before returning. */
+export async function buildRevisionLayoutCorpus(
+	options: RevisionLayoutCorpusOptions,
+): Promise<RevisionLayoutBundle> {
+	const seed = options.seed ?? REVISION_V53_SEED
+	const random = seededRandom(seed)
+	const narrator = buildRevisionFillerNarrator()
+	const { reason, definitions } = options
+	const trainBuilt = await buildRevisionLayoutPairs('train', reason, definitions, narrator, random)
+	const devBuilt = await buildRevisionLayoutPairs('dev', reason, definitions, narrator, random)
+	const holdoutBuilt = await buildRevisionLayoutPairs(
+		'holdout',
+		reason,
+		definitions,
+		narrator,
+		random,
+	)
+	const anchors = buildRevisionLayoutAnchors(options, random)
+	const built = [...trainBuilt, ...devBuilt, ...holdoutBuilt]
+	const trainTexts = [
+		...listRevisionLayoutTexts(trainBuilt),
+		...anchors.map((anchor) => anchor.text),
+	]
+	const devTexts = listRevisionLayoutTexts(devBuilt)
+	const holdoutTexts = listRevisionLayoutTexts(holdoutBuilt)
+	const singleTrain = balanceRevisionShortcutRows(buildRevisionLayoutRows(trainBuilt, 'single'))
+	const singleDev = balanceRevisionShortcutRows(buildRevisionLayoutRows(devBuilt, 'single'))
+	const singleHoldout = balanceRevisionShortcutRows(buildRevisionLayoutRows(holdoutBuilt, 'single'))
+	const admission = admitCorpus({
+		rows: [],
+		texts: trainTexts,
+		splits: [
+			{ name: 'dev', texts: devTexts, examples: singleDev },
+			{ name: 'holdout', texts: holdoutTexts, examples: singleHoldout },
+		],
+		examples: singleTrain,
+		windows: [8, 13],
+		shortcut: { ceiling: REVISION_SHORTCUT_CEILING },
+	})
+	const partition = admitCorpus({
+		rows: [],
+		texts: devTexts,
+		splits: [{ name: 'holdout', texts: holdoutTexts }],
+		windows: [8, 13],
+	})
+	const existing = options.existing ?? []
+	const external =
+		existing.length === 0
+			? undefined
+			: admitCorpus({
+					rows: [],
+					texts: [...trainTexts, ...devTexts, ...holdoutTexts],
+					splits: [{ name: 'existing', texts: existing }],
+					windows: [8, 13],
+				})
+	if (!admission.clean || !partition.clean || external?.clean === false) {
+		throw new InferError(
+			'Layout corpus admission detected cross-split leakage, overlap with existing texts, or a shortcut breach.',
+			{ code: 'FORMAT' },
+		)
+	}
+	const shortcutOpts = { ceiling: REVISION_SHORTCUT_CEILING }
+	const pairAudit = computeShortcutAudit(
+		balanceRevisionShortcutRows(buildRevisionLayoutRows(trainBuilt, 'pair')),
+		{
+			dev: balanceRevisionShortcutRows(buildRevisionLayoutRows(devBuilt, 'pair')),
+			holdout: balanceRevisionShortcutRows(buildRevisionLayoutRows(holdoutBuilt, 'pair')),
+		},
+		shortcutOpts,
+	)
+	const singleAudit =
+		admission.shortcut ??
+		computeShortcutAudit(singleTrain, { dev: singleDev, holdout: singleHoldout }, shortcutOpts)
+	if (!singleAudit.passed || !pairAudit.passed) {
+		throw new InferError('Layout corpus shortcut audit exceeds the number-blind ceiling.', {
+			code: 'FORMAT',
+		})
+	}
+	const local = Object.freeze({
+		single: computeRevisionLocalAudit(
+			buildRevisionLayoutSplitRows(trainBuilt, devBuilt, holdoutBuilt, 'single'),
+		),
+		pair: computeRevisionLocalAudit(
+			buildRevisionLayoutSplitRows(trainBuilt, devBuilt, holdoutBuilt, 'pair'),
+		),
+		polarity: computeRevisionLocalAudit(
+			buildRevisionLayoutSplitRows(trainBuilt, devBuilt, holdoutBuilt, 'polarity'),
+		),
+	})
+	const devOverlap = admission.overlaps.find((entry) => entry.split === 'dev')
+	const holdoutOverlap = admission.overlaps.find((entry) => entry.split === 'holdout')
+	if (devOverlap === undefined || holdoutOverlap === undefined) {
+		throw new InferError(
+			'Layout corpus admission did not return dev and holdout overlap entries.',
+			{
+				code: 'FORMAT',
+			},
+		)
+	}
+	const documents = built.flatMap((entry) => [entry.pair.first, entry.pair.second])
+	const markers = [...trainTexts, ...devTexts, ...holdoutTexts].reduce(
+		(sum, text) => sum + findStudyHostedMarkers(text).length,
+		0,
+	)
+	const train = trainBuilt.map((entry) => entry.pair)
+	const dev = devBuilt.map((entry) => entry.pair)
+	const holdout = holdoutBuilt.map((entry) => entry.pair)
+	const audit: RevisionLayoutAudit = Object.freeze({
+		single: singleAudit,
+		pair: pairAudit,
+		local,
+		dev: buildRevisionOverlapSummary(devOverlap),
+		holdout: buildRevisionOverlapSummary(holdoutOverlap),
+		digests: Object.freeze({
+			train: computeStudyTextSHA256(JSON.stringify(train)),
+			dev: computeStudyTextSHA256(JSON.stringify(dev)),
+			holdout: computeStudyTextSHA256(JSON.stringify(holdout)),
+		}),
+		provenance: Object.freeze({
+			passed: documents.length + anchors.length,
+			total: documents.length + anchors.length,
+		}),
+		markers,
+	})
+	return Object.freeze({
+		version: 53,
+		seed,
+		audit,
+		train: Object.freeze(train),
+		dev: Object.freeze(dev),
+		holdout: Object.freeze(holdout),
+		anchors,
+		gold: Object.freeze(built.map((entry) => entry.gold)),
+	})
+}
+
+/** Plans the length-ladder pairs: tier x needle position x conflict span x domain, with one abstain and one commit pair per cell. */
+export function buildRevisionLadderPlans(
+	tiers: readonly RevisionTier[],
+): readonly RevisionLadderPlan[] {
+	return tiers.flatMap((tier, tierIdx) =>
+		REVISION_NEEDLE_POSITIONS.flatMap((position, positionIdx) =>
+			REVISION_CONFLICT_SPANS.flatMap((span, spanIdx) =>
+				EXTRACTION_DOMAINS.flatMap((domain, domainIdx) => {
+					const cell =
+						((tierIdx * 3 + positionIdx) * 2 + spanIdx) * EXTRACTION_DOMAINS.length + domainIdx
+					const kinds: readonly RevisionPlanKind[] = ['abstain', 'commit']
+					return kinds.map((kind, kindIdx) => ({
+						tier,
+						position,
+						span,
+						domain,
+						kind,
+						cell,
+						index: cell * 2 + kindIdx,
+					}))
+				}),
+			),
+		),
+	)
+}
+
+/** Generates the `v5.3` length-ladder break-test documents (default tiers `short`, `medium`, `long`, `haystack`); gold is encoded in each pair id as `-abstain` or `-commit`. */
+export async function buildRevisionLengthLadder(
+	options: RevisionLadderOptions,
+): Promise<readonly RevisionLadderDocument[]> {
+	const tiers: readonly RevisionTier[] = options.tiers ?? ['short', 'medium', 'long', 'haystack']
+	if (tiers.includes('deep')) {
+		throw new InferError(
+			`The deep tier is unallocated: REVISION_TIER_CONTEXT_LIMITS.deep (${REVISION_TIER_CONTEXT_LIMITS.deep}) needs the decoupled KV cache before any document may use it.`,
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const missing = EXTRACTION_DOMAINS.filter((domain) => !options.specs.has(domain))
+	if (missing.length > 0) {
+		throw new InferError(`The ladder needs a domain spec for: ${missing.join(', ')}.`, {
+			code: 'ARGUMENT',
+		})
+	}
+	const random = seededRandom(options.seed ?? REVISION_V53_SEED + 1)
+	const narrator = buildRevisionFillerNarrator()
+	const documents: RevisionLadderDocument[] = []
+	for (const plan of buildRevisionLadderPlans(tiers)) {
+		const { tier, domain, kind, index } = plan
+		const meta = EXTRACTION_DOMAIN_SPECS[domain]
+		const subject = buildBalancedRevisionSubject(
+			domain,
+			plan.cell % 2 === 0 ? 'met' : 'unmet',
+			random,
+		)
+		const values: Record<string, number | string | boolean> = {}
+		for (const [key, value] of Object.entries(subject)) {
+			if (isFiniteNumber(value) || isString(value) || isBoolean(value)) values[key] = value
+		}
+		const field = meta.numericFields[plan.cell % meta.numericFields.length]
+		if (field === undefined) {
+			throw new InferError(`Missing numeric field for ladder plan in domain "${domain}".`, {
+				code: 'ARGUMENT',
+			})
+		}
+		const primary = Number(values[field])
+		const decimal = field === 'draft' || field === 'ratio' || field === 'temperature'
+		const conflict = decimal ? Number((primary + 3.4).toFixed(1)) : Math.round(primary + 25)
+		const abstain = kind === 'abstain'
+		const pair = `v53-ladder-${tier}-${plan.position}-${plan.span}-${domain}-${kind}`
+		const serialBase = 180000 + index * 10
+		const split: RevisionLayoutSplit = 'holdout'
+		const shared = {
+			mode: 'ladder' as const,
+			split,
+			domain,
+			values,
+			field,
+			adjacent: plan.span !== 'cross',
+			qualifier: 'Entered',
+			tier,
+			position: plan.position,
+			span: plan.span,
+			random,
+		}
+		const first = await buildRevisionLayoutDocument({
+			...shared,
+			id: `${pair}-a`,
+			serial: serialBase + 1,
+			reference: serialBase + 2,
+			tally: 'single',
+			category: selectRevisionDistractorCategory(plan.cell, 2),
+			filler: buildRevisionFillerSentences(narrator, 'ladder', tier, random),
+			salt: index * 2,
+		})
+		const second = await buildRevisionLayoutDocument({
+			...shared,
+			id: `${pair}-b`,
+			serial: serialBase + 3,
+			reference: serialBase + 4,
+			tally: abstain ? 'conflict' : 'agree',
+			category: selectRevisionDistractorCategory(plan.cell, 0),
+			...(abstain ? { conflict } : { lure: conflict }),
+			filler: buildRevisionFillerSentences(narrator, 'ladder', tier, random),
+			salt: index * 2 + 1,
+		})
+		const roles: ReadonlyArray<readonly [RevisionRole, RevisionDocument]> = [
+			['A', first.document],
+			['B', second.document],
+		]
+		for (const [role, document] of roles) {
+			documents.push(
+				Object.freeze({
+					id: document.id,
+					pair,
+					role,
+					domain,
+					tier,
+					position: plan.position,
+					span: plan.span,
+					text: document.text,
+					provenance: document.provenance,
+				}),
+			)
+		}
+	}
+	return Object.freeze(documents)
 }

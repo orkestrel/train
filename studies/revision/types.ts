@@ -1,3 +1,6 @@
+import type { RandomFunction } from '@orkestrel/contract'
+import type { Server } from 'node:http'
+import type { Page } from 'playwright'
 import type {
 	Architecture,
 	BackboneInterface,
@@ -26,19 +29,25 @@ import type {
 } from '../extraction/index.ts'
 import type { StudyDomainSpec } from '../records/types.ts'
 import type {
+	REVISION_ABSTENTION_ROUTES,
 	REVISION_ARMS,
 	REVISION_CLAUSE_REASONS,
+	REVISION_CONFLICT_SPANS,
 	REVISION_CURSOR_POSITIONS,
 	REVISION_DISTRACTOR_CATEGORIES,
 	REVISION_DRAW_CATEGORIES,
 	REVISION_ESCALATION_TRIGGERS,
+	REVISION_DEV_LAYOUTS,
 	REVISION_FAULTS,
+	REVISION_HOLDOUT_LAYOUTS,
+	REVISION_NEEDLE_POSITIONS,
 	REVISION_OPERATIONS,
 	REVISION_PERMUTATION_METRICS,
 	REVISION_PHASES,
 	REVISION_RELATIONS,
 	REVISION_SPLITS,
 	REVISION_TIERS,
+	REVISION_TRAIN_LAYOUTS,
 	REVISION_VERDICTS,
 } from './constants.ts'
 
@@ -99,6 +108,408 @@ export type RevisionDistractorCategory = (typeof REVISION_DISTRACTOR_CATEGORIES)
 /** Names the execution scope for a study run (`smoke`, `pilot`, or `full`). */
 export type RevisionPhase = (typeof REVISION_PHASES)[number]
 
+/** Names where the target reading sits inside a length-ladder document. */
+export type RevisionNeedlePosition = (typeof REVISION_NEEDLE_POSITIONS)[number]
+
+/** Names whether a conflicting pair of readings sits adjacent or across a length-ladder document. */
+export type RevisionConflictSpan = (typeof REVISION_CONFLICT_SPANS)[number]
+
+/** Names the escalation policy applied when an abstained step has no conflict witness (`always` or secondary `margin`). */
+export type RevisionAbstentionRoute = (typeof REVISION_ABSTENTION_ROUTES)[number]
+
+/** Names how permutation clusters are keyed (`skeleton` templates or PDF `layout` families). */
+export type RevisionClusterMode = 'skeleton' | 'layout'
+
+/** Names one PDF layout of the `v5.3` training split. */
+export type RevisionTrainLayout = (typeof REVISION_TRAIN_LAYOUTS)[number]
+
+/** Names one PDF layout of the `v5.3` development split (`M5` layouts). */
+export type RevisionDevLayout = (typeof REVISION_DEV_LAYOUTS)[number]
+
+/** Names one PDF layout of the `v5.3` holdout split. */
+export type RevisionHoldoutLayout = (typeof REVISION_HOLDOUT_LAYOUTS)[number]
+
+/** Names any PDF layout across the training, development, and holdout splits. */
+export type RevisionLayout = RevisionTrainLayout | RevisionDevLayout | RevisionHoldoutLayout
+
+/** Names the layout-corpus split that owns a distractor template family. */
+export type RevisionLayoutSplit = 'train' | 'dev' | 'holdout'
+
+/** Names one built-in PDF font resource (`F1` Helvetica, `F2` Helvetica-Bold). */
+export type RevisionPDFFont = 'F1' | 'F2'
+
+/** Fixes the PDF 1.4 page geometry, type sizes, and text constants shared by every layout. */
+export interface RevisionPDFMetrics {
+	readonly margins: {
+		readonly left: number
+		readonly right: number
+		readonly top: number
+		readonly bottom: number
+	}
+	readonly page: {
+		readonly width: number
+		readonly height: number
+	}
+	readonly font: {
+		readonly body: number
+		readonly title: number
+		readonly glyph: number
+	}
+	readonly spacer: string
+	readonly issued: string
+}
+
+/** Places one run of equally leaded text lines on a PDF page. */
+export interface RevisionPDFBlock {
+	readonly x: number
+	readonly y: number
+	readonly size: number
+	readonly font: RevisionPDFFont
+	readonly leading: number
+	readonly lines: readonly string[]
+}
+
+/** Lists the text blocks drawn on one PDF page. */
+export interface RevisionPDFPage {
+	readonly blocks: readonly RevisionPDFBlock[]
+}
+
+/** Captures one labeled reading that a PDF layout renders. */
+export interface RevisionLayoutFact {
+	readonly field: string
+	readonly label: string
+	readonly value: string
+	readonly unit: string
+	readonly numeric: boolean
+}
+
+/** Pairs one built PDF layout row tuple `[font, size, lines, gap]`. */
+export type RevisionPDFRow = readonly [
+	font: RevisionPDFFont,
+	size: number,
+	lines: readonly string[],
+	gap: number,
+]
+
+/** Names the lexical filler pool split (`holdout` or `ladder`). */
+export type RevisionFillerPoolName = 'holdout' | 'ladder'
+
+/** Names one lexical shortcut probe projection (`single`, `pair`, or `polarity`). */
+export type RevisionShortcutMode = 'single' | 'pair' | 'polarity'
+
+/** Names whether a layout or ladder plan evaluates abstention or commit behavior. */
+export type RevisionPlanKind = 'abstain' | 'commit'
+
+/** Names logical conclusion polarity targeted by balanced subject generation. */
+export type RevisionPolarity = 'met' | 'unmet'
+
+/** Names single-call concatenated joint evaluation arms (`inPromptJoin` or `joinAdapter`). */
+export type RevisionJoinArm = 'inPromptJoin' | 'joinAdapter'
+
+/** Names adapter calibration family (`split` adapters vs `dual` adapter). */
+export type RevisionCalibrationMode = 'split' | 'dual'
+
+/** Holds raw admission overlap counts for one corpus split. */
+export interface RevisionOverlapEntry {
+	readonly exact: number
+	readonly windows: Readonly<Record<string, number>>
+}
+
+/** Pairs one synthetic distractor sentence with every ignored number entry it injects. */
+export interface RevisionDistractorResult {
+	readonly sentence: RevisionDistractor
+	readonly ignored: readonly RevisionDistractor[]
+}
+
+/** Pairs one evaluated arm with its base weights digest and closed-loop traces. */
+export interface RevisionArmRun {
+	readonly arm: RevisionArm
+	readonly digest?: string
+	readonly traces: readonly RevisionTrace[]
+}
+
+/** Holds scored arm summaries, traces, and per-pair scores ready for statistical reporting. */
+export interface RevisionTabulatedArms {
+	readonly arms: Partial<Record<RevisionArm, RevisionArmSummary>>
+	readonly traces: Partial<Record<RevisionArm, readonly RevisionTrace[]>>
+	readonly scores: ReadonlyMap<RevisionArm, readonly RevisionScore[]>
+}
+
+/** Configures cache signature computation for direct or think inference batches. */
+export interface RevisionCacheSignatureOptions {
+	readonly mode: RevisionInferenceMode
+	readonly tasks: ReadonlyArray<Pick<RevisionInferenceTask, 'id' | 'prompt'>>
+	readonly adapterPath?: string
+	readonly adapterDigest: string
+	readonly context?: number
+}
+
+/** Configures construction of one study execution context. */
+export interface RevisionStudyContextOptions {
+	readonly phase: RevisionPhase
+	readonly tag?: string
+	readonly chunk?: number
+	readonly adapterOverride?: string
+	readonly fileOrigin: string
+	readonly page: Page | undefined
+}
+
+/** Configures cache resolution and incremental browser execution for step-by-step arms. */
+export interface RevisionStepCacheOptions {
+	readonly pairs: readonly RevisionPair[]
+	readonly mode: RevisionInferenceMode
+	readonly adapterPath?: string
+	readonly cachePath: string
+	readonly expectedSignature?: string
+	readonly fileOrigin: string
+	readonly page: Page | undefined
+	readonly chunk?: number
+}
+
+/** Reports cached or incremented step inference response beside pair completion progress. */
+export interface RevisionStepCacheResult {
+	readonly response: RevisionInferenceResponse
+	readonly completedPairs: number
+	readonly complete: boolean
+}
+
+/** Configures execution of one closed-loop step arm over WebGPU caches. */
+export interface RevisionStepArmOptions {
+	readonly arm: RevisionArm
+	readonly pairs: readonly RevisionPair[]
+	readonly mode: RevisionInferenceMode
+	readonly adapterPath?: string
+	readonly adapterDir?: string
+	readonly adapterOverride?: string
+	readonly expectedSignature?: string
+	readonly overwrite?: boolean
+	readonly cachePath: string
+	readonly fileOrigin: string
+	readonly page: Page | undefined
+	readonly chunk?: number
+}
+
+/** Summarizes step-arm digest, closed-loop traces, and completion progress. */
+export interface RevisionStepArmResult {
+	readonly digest: string
+	readonly traces: readonly RevisionTrace[]
+	readonly completed: number
+	readonly total: number
+}
+
+/** Configures execution of one single-call joint arm (`inPromptJoin` or `joinAdapter`). */
+export interface RevisionJoinArmOptions {
+	readonly arm: RevisionJoinArm
+	readonly pairs: readonly RevisionPair[]
+	readonly adapterFile?: string
+	readonly adapterDir?: string
+	readonly cachePath: string
+	readonly fileOrigin: string
+	readonly page: Page | undefined
+}
+
+/** Summarizes joint-arm digest and closed-loop traces. */
+export interface RevisionJoinArmResult {
+	readonly digest: string
+	readonly traces: readonly RevisionTrace[]
+}
+
+/** Configures metadata verification of one cached `.gguf` adapter checkpoint. */
+export interface RevisionAdapterCheckOptions {
+	readonly name: string
+	readonly rows: RevisionFinetuneRequest['rows']
+	readonly outDir: string
+	readonly seed: number
+	readonly steps: number
+}
+
+/** Reports whether a cached adapter matches current training data and hyperparameters. */
+export interface RevisionAdapterCheckResult {
+	readonly cached: boolean
+	readonly dataset: string
+}
+
+/** Configures Chromium WebGPU LoRA fine-tuning when a cached adapter is absent. */
+export interface RevisionAdapterTrainOptions extends RevisionAdapterCheckOptions {
+	readonly validation?: RevisionFinetuneRequest['validation']
+	readonly fileOrigin: string
+	readonly page: Page
+}
+
+/** Configures the local HTTP range server serving base weights and adapters. */
+export interface RevisionFileServerOptions {
+	readonly modelPath: string
+	readonly adapterDir: string
+	readonly adapterOverride?: string
+}
+
+/** Holds the active HTTP file server handle and loopback base origin URL. */
+export interface RevisionFileServerHandle {
+	readonly server: Server
+	readonly origin: string
+}
+
+/** Pairs one fine-tuning row bundle beside its seed offset and optional held-out validation rows. */
+export interface RevisionTrainSpec {
+	readonly rows: RevisionFinetuneRequest['rows']
+	readonly seedOffset: number
+	readonly validation: RevisionFinetuneRequest['validation']
+}
+
+/** Configures building an intermediate stage report or finalizing final report artifacts. */
+export interface RevisionStageReportInput {
+	readonly digest: string
+	readonly threshold: number
+	readonly evaluated: readonly RevisionArmRun[]
+}
+
+/** Pairs direct, think, and shuffled-seed components for one document row. */
+export interface RevisionDocumentRowsResult {
+	readonly direct: FinetuneRow
+	readonly think: FinetuneRow
+	readonly prompt: string
+	readonly trace: string
+	readonly answer: string
+}
+
+/** Holds one seed record used to build shuffled-think control rows. */
+export interface RevisionShuffledThinkSeed {
+	readonly domain: ExtractionDomain
+	readonly group: string
+	readonly prompt: string
+	readonly trace: string
+	readonly answer: string
+	readonly provenance: RowProvenance
+}
+
+/** Configures one single-call joint browser bridge request and checkpoint path. */
+export interface RevisionJoinRequestOptions {
+	readonly tasks: readonly RevisionInferenceTask[]
+	readonly context: number
+	readonly adapterFile?: string
+	readonly signature: string
+	readonly cachePath: string
+	readonly fileOrigin: string
+	readonly page: Page | undefined
+}
+
+/** Holds loopback HTTP range and adapter serving routes. */
+export interface RevisionFileServerRoutes {
+	readonly range: (request: Request) => Promise<Response>
+	readonly headers: Readonly<Record<string, string>>
+	readonly adapterDir: string
+	readonly adapterOverride?: string
+}
+
+/** Holds subset route fields required to serve byte-range requests for the base GGUF model. */
+export type RevisionModelRoute = Pick<RevisionFileServerRoutes, 'range' | 'headers'>
+
+/** Holds split-disjoint lexical pools used to synthesize filler sentences. */
+export interface RevisionFillerPool {
+	readonly adj1: readonly string[]
+	readonly noun1: readonly string[]
+	readonly verb: readonly string[]
+	readonly adj2: readonly string[]
+	readonly noun2: readonly string[]
+	readonly adj3: readonly string[]
+	readonly noun3: readonly string[]
+	readonly adj4: readonly string[]
+	readonly noun4: readonly string[]
+}
+
+/** Summarizes linearized PDF text and glyph extraction quality for one document. */
+export interface RevisionPDFExtractResult {
+	readonly text: string
+	readonly pages: number
+	readonly unmapped: number
+	readonly empty: number
+}
+
+/** Captures optional `<think>` body and trimmed answer suffix split from a completion. */
+export interface RevisionThinkSplit {
+	readonly think?: string
+	readonly answer: string
+}
+
+/** Captures the content a PDF layout renders for one document. */
+export interface RevisionLayoutContent {
+	readonly id: string
+	readonly title: string
+	readonly serial: number
+	readonly reference: number
+	readonly facts: readonly RevisionLayoutFact[]
+	readonly taken: readonly number[]
+	readonly salt: number
+	readonly filler?: readonly string[]
+	readonly distractors?: readonly RevisionDistractor[]
+	readonly position?: RevisionNeedlePosition
+	readonly span?: RevisionConflictSpan
+}
+
+/** Configures building and verifying one PDF layout document or length-ladder document. */
+export interface RevisionLayoutDocumentInput {
+	readonly id: string
+	readonly layout?: RevisionLayout
+	readonly split: RevisionLayoutSplit
+	readonly mode?: 'layout' | 'ladder'
+	readonly domain: ExtractionDomain
+	readonly serial: number
+	readonly reference: number
+	readonly values: Readonly<Record<string, number | string | boolean>>
+	readonly field: string
+	readonly tally: 'single' | 'agree' | 'conflict'
+	readonly conflict?: number
+	readonly lure?: number
+	readonly category: RevisionDistractorCategory
+	readonly adjacent: boolean
+	readonly qualifier: string
+	readonly tier: RevisionTier
+	readonly filler: readonly string[]
+	readonly position?: RevisionNeedlePosition
+	readonly span?: RevisionConflictSpan
+	readonly salt: number
+	readonly random: RandomFunction
+}
+
+/** Pairs one verified generated document with its exact observation. */
+export interface RevisionLayoutDocumentResult {
+	readonly document: RevisionDocument
+	readonly observation: RevisionDocumentObservation
+}
+
+/** Defines one planned minimal-pair entry inside the `v5.3` layout corpus. */
+export interface RevisionLayoutPlan {
+	readonly split: RevisionLayoutSplit
+	readonly layout: RevisionLayout
+	readonly domain: ExtractionDomain
+	readonly kind: RevisionPlanKind
+	readonly cell: number
+	readonly tier: RevisionTier
+	readonly index: number
+	readonly spin: number
+	readonly polarity: RevisionPolarity
+	readonly position?: RevisionNeedlePosition
+	readonly span?: RevisionConflictSpan
+}
+
+/** Couples one built layout pair with its split tag and offline gold label. */
+export interface RevisionLayoutPairResult {
+	readonly split: RevisionLayoutSplit
+	readonly pair: RevisionPair
+	readonly gold: RevisionGold
+}
+
+/** Defines one planned entry inside the `v5.3` length-ladder suite. */
+export interface RevisionLadderPlan {
+	readonly tier: RevisionTier
+	readonly position: RevisionNeedlePosition
+	readonly span: RevisionConflictSpan
+	readonly domain: ExtractionDomain
+	readonly kind: RevisionPlanKind
+	readonly cell: number
+	readonly index: number
+}
+
 /** Captures one generated passage document inside a multi-document pair. */
 export interface RevisionDocument {
 	readonly id: string
@@ -114,8 +525,10 @@ export interface RevisionPair {
 	readonly split: RevisionSplit
 	readonly skeleton: string
 	readonly decoy?: boolean
-	readonly layout?: string
+	readonly layout?: RevisionLayout
 	readonly tier?: RevisionTier
+	readonly position?: RevisionNeedlePosition
+	readonly span?: RevisionConflictSpan
 	readonly first: RevisionDocument
 	readonly second: RevisionDocument
 }
@@ -140,7 +553,7 @@ export interface RevisionDistractor {
 	readonly text: string
 }
 
-/** Captures exact ground-truth numeric readings per domain slot for Template v3 trace generation. */
+/** Captures exact ground-truth numeric readings per domain slot for Template v4 trace generation. */
 export interface RevisionDocumentObservation {
 	readonly serial: number
 	readonly reference?: number
@@ -198,7 +611,7 @@ export interface RevisionClauseFault {
 
 /** Captures one label-bound numeric declaration scanned for duplicate-label conflict detection (Gate 3C). */
 export interface RevisionDeclaration {
-	readonly field: string
+	readonly field?: string
 	readonly label: string
 	readonly value: number
 	readonly index: number
@@ -206,7 +619,7 @@ export interface RevisionDeclaration {
 
 /** Records one Gate 3C same-label duplicate-declaration conflict inside a single document. */
 export interface RevisionDuplicateFault {
-	readonly field: string
+	readonly field?: string
 	readonly label: string
 	readonly values: readonly number[]
 }
@@ -264,10 +677,11 @@ export interface RevisionEntropy {
 	readonly peak: number
 }
 
-/** Pairs calibrated answer-span margin and entropy summaries from post-`</think>` draws. */
+/** Pairs calibrated answer-span margin, entropy summaries, and sliced answer draws from post-`</think>` tokens. */
 export interface RevisionDrawAlignment {
 	readonly margin: RevisionMargin
 	readonly entropy: RevisionEntropy
+	readonly draws: readonly RevisionDraw[]
 }
 
 /** Configures decision-draw alignment using exact close-draw offset or close token boundaries. */
@@ -310,6 +724,7 @@ export interface RevisionExtractResult {
 	readonly entropy?: RevisionEntropy
 	readonly thought?: RevisionThink
 	readonly wall?: number
+	readonly draws?: readonly RevisionDraw[]
 }
 
 /** Extracts one structured document response for a single pair role (`A` or `B`). */
@@ -363,6 +778,7 @@ export interface RevisionStep {
 	readonly raw: string
 	readonly duration?: number
 	readonly trigger?: RevisionEscalationTrigger
+	readonly draws?: readonly RevisionDraw[]
 }
 
 /** Records one evaluated case trace per arm for offline scoring and `M4` routing. */
@@ -397,11 +813,18 @@ export interface RevisionMcNemar {
 	readonly bootstrap: BootstrapResult
 }
 
-/** Holds within-split 50/50 split-half number-blind lexical shortcut checks across all four regimes. */
+/** Holds within-split 50/50 split-half number-blind lexical shortcut checks across all four skeleton regimes. */
 export interface RevisionLocalAudit {
 	readonly single: ShortcutResult
 	readonly pair: ShortcutResult
 	readonly contrast: ShortcutResult
+	readonly polarity: ShortcutResult
+}
+
+/** Holds within-split 50/50 split-half number-blind lexical shortcut checks across layout corpus regimes. */
+export interface RevisionLayoutLocalAudit {
+	readonly single: ShortcutResult
+	readonly pair: ShortcutResult
 	readonly polarity: ShortcutResult
 }
 
@@ -445,6 +868,60 @@ export interface RevisionCorpusOptions {
 	readonly reason: ReasonInterface
 	readonly definitions: ReadonlyMap<ExtractionDomain, LogicalDefinition>
 	readonly specs: ReadonlyMap<ExtractionDomain, StudyDomainSpec>
+}
+
+/** Configures seeded generation of the `v5.3` PDF layout corpus; `existing` optionally lists serialized non-narrow check texts to stay disjoint from. */
+export interface RevisionLayoutCorpusOptions {
+	readonly seed?: number
+	readonly reason: ReasonInterface
+	readonly definitions: ReadonlyMap<ExtractionDomain, LogicalDefinition>
+	readonly specs: ReadonlyMap<ExtractionDomain, StudyDomainSpec>
+	readonly existing?: readonly string[]
+}
+
+/** Summarizes lexical shortcut, overlap, provenance, and hosted-marker checks across the `v5.3` layout splits. */
+export interface RevisionLayoutAudit {
+	readonly single: ShortcutResult
+	readonly pair: ShortcutResult
+	readonly local: RevisionLayoutLocalAudit
+	readonly dev: ExtractionOverlapSummary
+	readonly holdout: ExtractionOverlapSummary
+	readonly digests: Readonly<Record<RevisionLayoutSplit, Digest>>
+	readonly provenance: { readonly passed: number; readonly total: number }
+	/** Counts prohibited hosted-model marker hits across all generated corpus texts (must be `0`). */
+	readonly markers: number
+}
+
+/** Stores the `v5.3` PDF layout corpus with train, dev, and holdout pairs, anchors, and offline gold labels. */
+export interface RevisionLayoutBundle {
+	readonly version: 53
+	readonly seed: number
+	readonly audit: RevisionLayoutAudit
+	readonly train: readonly RevisionPair[]
+	readonly dev: readonly RevisionPair[]
+	readonly holdout: readonly RevisionPair[]
+	readonly anchors: readonly RevisionAnchor[]
+	readonly gold: readonly RevisionGold[]
+}
+
+/** Configures seeded generation of the `v5.3` length-ladder documents across tiers. */
+export interface RevisionLadderOptions {
+	readonly seed?: number
+	readonly specs: ReadonlyMap<ExtractionDomain, StudyDomainSpec>
+	readonly tiers?: readonly RevisionTier[]
+}
+
+/** Captures one generated length-ladder document with its tier, needle position, and conflict span. */
+export interface RevisionLadderDocument {
+	readonly id: string
+	readonly pair: string
+	readonly role: RevisionRole
+	readonly domain: ExtractionDomain
+	readonly tier: RevisionTier
+	readonly position: RevisionNeedlePosition
+	readonly span: RevisionConflictSpan
+	readonly text: string
+	readonly provenance: RowProvenance
 }
 
 /** Bundles Option A provenance-verified SFT row corpora across all fine-tuned arms. */
@@ -570,6 +1047,14 @@ export interface RevisionModelCache {
 	readonly masks: ReadonlyMap<ExtractionDomain, SchemaMaskInterface>
 }
 
+/** Holds a resident WebGPU backbone and its schema masks for cached browser batches. */
+export interface RevisionBackboneCache {
+	readonly url: string
+	readonly limit: number
+	readonly backbone: BackboneInterface
+	readonly masks: ReadonlyMap<ExtractionDomain, SchemaMaskInterface>
+}
+
 /** Exposes browser-side WebGPU fine-tuning and inference methods on `globalThis`. */
 export interface RevisionBrowserBridgeInterface {
 	finetune(request: RevisionFinetuneRequest): Promise<RevisionFinetuneResponse>
@@ -590,17 +1075,15 @@ export interface RevisionArmSummary {
 
 /** Measures agreement between slots logged in `<think>` traces and emitted JSON slots. */
 export interface RevisionTraceConsistency {
-	readonly verifiedSlots: number
-	readonly mismatchedSlots: number
-	readonly mismatchRate: number
+	readonly verified: number
+	readonly mismatched: number
+	readonly rate: number
 }
 
 /** Captures one cluster-level sign-flip permutation test result. */
 export interface RevisionPermutationResult {
-	/** Names the candidate arm; tightened to required in Wave 2 alongside three-way permutation builders. */
-	readonly candidate?: RevisionArm
-	/** Names the baseline arm; tightened to required in Wave 2 alongside three-way permutation builders. */
-	readonly baseline?: RevisionArm
+	readonly candidate: RevisionArm
+	readonly baseline: RevisionArm
 	readonly metric: RevisionPermutationMetric
 	readonly clusters: number
 	readonly observed: number
@@ -628,24 +1111,72 @@ export interface RevisionDefaultMatchup {
 /** Captures the pre-registered default-mode promotion verdict across active dual arms. */
 export interface RevisionDefaultDecision {
 	readonly passed: boolean
-	/** Holds legacy accuracy delta until Wave 2 switches `decideRevisionDefaultArm` to three-way `matchups`. */
-	readonly accuracy?: RevisionMetricDelta
-	/** Holds legacy unsafe delta until Wave 2 switches `decideRevisionDefaultArm` to three-way `matchups`. */
-	readonly unsafe?: RevisionMetricDelta
-	/** Holds legacy latency delta until Wave 2 switches `decideRevisionDefaultArm` to three-way `matchups`. */
-	readonly latency?: RevisionMetricDelta
-	/** Holds legacy cost delta until Wave 2 switches `decideRevisionDefaultArm` to three-way `matchups`. */
-	readonly cost?: RevisionMetricDelta
-	/** Names the selected default arm; tightened to required in Wave 2 alongside `matchups`. */
-	readonly selected?: RevisionArm
-	/** Holds per-arm comparisons of the selected arm against each other arm evaluated; tightened to required in Wave 2. */
-	readonly matchups?: Partial<Readonly<Record<RevisionArm, RevisionDefaultMatchup>>>
+	/** Names the selected default arm. */
+	readonly selected: RevisionArm
+	/** Holds per-arm comparisons of the selected arm against each other arm evaluated. */
+	readonly matchups: Partial<Readonly<Record<RevisionArm, RevisionDefaultMatchup>>>
+}
+
+/** Configures evaluation, threshold calibration, and reporting over one study context. */
+export interface RevisionStudyContext {
+	readonly phase: RevisionPhase
+	readonly bundle: RevisionBundle
+	readonly pairs: readonly RevisionPair[]
+	readonly goldByPair: ReadonlyMap<string, RevisionGold>
+	readonly runDir: string
+	readonly adapterDir: string
+	readonly adapterFile: string
+	readonly reason: ReasonInterface
+	readonly definitions: ReadonlyMap<ExtractionDomain, LogicalDefinition>
+	readonly fileOrigin: string
+	readonly page: Page | undefined
+	readonly adapterOverride?: string
+	readonly chunk?: number
+}
+
+/** Configures one `RevisionReport` build for a phase over a corpus bundle, scores, and traces. */
+export interface RevisionReportOptions {
+	readonly phase: RevisionPhase
+	readonly digest: Digest
+	readonly bundle: RevisionBundle
+	readonly pairs: readonly RevisionPair[]
+	readonly threshold: number
+	readonly arms: Partial<Readonly<Record<RevisionArm, RevisionArmSummary>>>
+	readonly scores: ReadonlyMap<RevisionArm, readonly RevisionScore[]>
+	readonly traces: Partial<Readonly<Record<RevisionArm, readonly RevisionTrace[]>>>
+	readonly output: string
+	readonly cluster?: RevisionClusterMode
 }
 
 /** Pairs direct-mode and think-mode trace lists for selective escalation or calibration. */
 export interface RevisionTracePair {
 	readonly direct: readonly RevisionTrace[]
 	readonly think: readonly RevisionTrace[]
+}
+
+/** Configures step-level routing evaluation for `shouldEscalateRevisionStep`. */
+export interface RevisionStepEscalationOptions {
+	readonly semantic?: boolean
+	/** Lists enabled escalation triggers (defaults to `'grounding'`, `'clause'`, `'margin'`). */
+	readonly triggers?: readonly RevisionEscalationTrigger[]
+	/** Controls how missing-witness abstentions escalate (`always` or secondary `margin`). */
+	readonly abstention?: RevisionAbstentionRoute
+	readonly documentText?: string
+	readonly domain?: ExtractionDomain
+}
+
+/** Configures offline deterministic trace escalation replay (`directThenThink` / `dualEscalation`). */
+export interface RevisionReplayOptions {
+	readonly traces: RevisionTracePair
+	readonly threshold: number
+	readonly arm?: RevisionArm
+	readonly semantic?: boolean
+	/** Lists enabled escalation triggers (defaults to `'grounding'`, `'clause'`, `'margin'`). */
+	readonly triggers?: readonly RevisionEscalationTrigger[]
+	/** Controls how missing-witness abstentions escalate (`always` or secondary `margin`). */
+	readonly abstention?: RevisionAbstentionRoute
+	/** Supplies evaluation pairs required whenever `'abstention'` is enabled. */
+	readonly pairs?: readonly RevisionPair[]
 }
 
 /** Configures live per-document selective escalation across paired direct and think traces. */
@@ -661,6 +1192,8 @@ export interface RevisionEscalationOptions {
 	readonly semantic?: boolean
 	/** Lists enabled escalation triggers (defaults to calibrated `v5` triggers when omitted). */
 	readonly triggers?: readonly RevisionEscalationTrigger[]
+	/** Controls how missing-witness abstentions escalate (`always` or secondary `margin`). */
+	readonly abstention?: RevisionAbstentionRoute
 }
 
 /** Configures `dev` margin-floor calibration for per-document escalation. */
@@ -675,6 +1208,8 @@ export interface RevisionThresholdOptions {
 	readonly semantic?: boolean
 	/** Lists enabled escalation triggers while candidate thresholds are replayed. */
 	readonly triggers?: readonly RevisionEscalationTrigger[]
+	/** Controls how missing-witness abstentions escalate during calibration (`always` or secondary `margin`). */
+	readonly abstention?: RevisionAbstentionRoute
 }
 
 /** Configures the pre-registered three-way default-mode promotion rule. */

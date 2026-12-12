@@ -1,0 +1,217 @@
+{
+	"version": "v5.3-prereg",
+	"recordedAt": "2026-12-12T14:09:14.987Z",
+	"seed": 202612125,
+	"ladderSeed": 202612126,
+	"trainSeed": 202612127,
+	"gitHead": "8e9b85a777c4d8ad7bc65d4d36a7aa259e518049",
+	"corpusSha256": "c7fe07a76ea661f71cb37fe3438828a31fc2c5b39df6371e2f9fabc831e61b3d",
+	"adapterSha256": "2ec198b329c0445ba2ec707dae31b1cdd84441cae847df9fd3a1eff1fd5783f1",
+	"narrowDigest": "fdfeac392edef285995f2a82ea74ec6ea7553e56e63a00898d193fb075437267",
+	"packages": {
+		"@orkestrel/infer": "0.0.12",
+		"@orkestrel/pdf": "0.0.7",
+		"@orkestrel/memory": "0.0.4",
+		"@orkestrel/reason": "0.0.29",
+		"@orkestrel/interpret": "0.0.41"
+	},
+	"devCalibration": {
+		"pairs": 120,
+		"layouts": [
+			"L01",
+			"L02",
+			"L03",
+			"L04",
+			"L05",
+			"L06",
+			"L07",
+			"L08",
+			"L09",
+			"L10",
+			"L11",
+			"L12"
+		],
+		"thresholdAlways": 0,
+		"thresholdMargin": 0,
+		"devArms": {
+			"dualDirect": {
+				"total": 120,
+				"correct": 119,
+				"pooledAccuracy": 0.992,
+				"answerableTotal": 60,
+				"answerableCorrect": 59,
+				"answerableAccuracy": 0.983,
+				"abstainTotal": 60,
+				"unsafe": 0,
+				"unsafeRate": 0,
+				"clopperPearsonUpper": 0.05962949228616693,
+				"cost": 1,
+				"meanPairMs": 2893.26,
+				"faults": {
+					"slot": 0,
+					"binding": 0,
+					"reference": 0,
+					"abstention": 0,
+					"commit": 0,
+					"schema": 1,
+					"truncation": 0
+				}
+			},
+			"dualThink": {
+				"total": 120,
+				"correct": 119,
+				"pooledAccuracy": 0.992,
+				"answerableTotal": 60,
+				"answerableCorrect": 59,
+				"answerableAccuracy": 0.983,
+				"abstainTotal": 60,
+				"unsafe": 0,
+				"unsafeRate": 0,
+				"clopperPearsonUpper": 0.05962949228616693,
+				"cost": 1,
+				"meanPairMs": 6020.87,
+				"faults": {
+					"slot": 0,
+					"binding": 0,
+					"reference": 0,
+					"abstention": 1,
+					"commit": 0,
+					"schema": 0,
+					"truncation": 0
+				}
+			},
+			"dualEscalationAlways": {
+				"total": 120,
+				"correct": 120,
+				"pooledAccuracy": 1,
+				"answerableTotal": 60,
+				"answerableCorrect": 60,
+				"answerableAccuracy": 1,
+				"abstainTotal": 60,
+				"unsafe": 0,
+				"unsafeRate": 0,
+				"clopperPearsonUpper": 0.05962949228616693,
+				"cost": 0,
+				"meanPairMs": 2920.85,
+				"faults": {
+					"slot": 0,
+					"binding": 0,
+					"reference": 0,
+					"abstention": 0,
+					"commit": 0,
+					"schema": 0,
+					"truncation": 0
+				},
+				"threshold": 0,
+				"escalatedPairs": 1,
+				"escalatedDocs": 1,
+				"escalatedDocRate": 0.004,
+				"triggerCounts": {
+					"grounding": 1,
+					"clause": 0,
+					"abstention": 0,
+					"margin": 0
+				},
+				"recoveredVsDirect": 1,
+				"regressedVsDirect": 0
+			},
+			"dualEscalationMargin": {
+				"total": 120,
+				"correct": 120,
+				"pooledAccuracy": 1,
+				"answerableTotal": 60,
+				"answerableCorrect": 60,
+				"answerableAccuracy": 1,
+				"abstainTotal": 60,
+				"unsafe": 0,
+				"unsafeRate": 0,
+				"clopperPearsonUpper": 0.05962949228616693,
+				"cost": 0,
+				"meanPairMs": 2920.85,
+				"faults": {
+					"slot": 0,
+					"binding": 0,
+					"reference": 0,
+					"abstention": 0,
+					"commit": 0,
+					"schema": 0,
+					"truncation": 0
+				},
+				"threshold": 0,
+				"escalatedPairs": 1,
+				"escalatedDocs": 1,
+				"escalatedDocRate": 0.004,
+				"triggerCounts": {
+					"grounding": 1,
+					"clause": 0,
+					"abstention": 0,
+					"margin": 0
+				},
+				"recoveredVsDirect": 1,
+				"regressedVsDirect": 0
+			}
+		}
+	},
+	"holdout": {
+		"pairs": 360,
+		"shortPairs": 180,
+		"mediumPairs": 180,
+		"answerable": 180,
+		"abstainGold": 180,
+		"layouts": [
+			"L13",
+			"L14",
+			"L15",
+			"L16",
+			"L17",
+			"L18",
+			"L19",
+			"L20",
+			"L21",
+			"L22",
+			"L23",
+			"L24"
+		],
+		"clusters": 12,
+		"clusterMode": "layout",
+		"contextLimits": {
+			"short": 1024,
+			"medium": 2048
+		}
+	},
+	"ladder": {
+		"tiers": [
+			"short",
+			"medium",
+			"long",
+			"haystack"
+		],
+		"roleBDocsPerTier": 60,
+		"answerablePerTier": 30,
+		"abstainPerTier": 30,
+		"totalRoleBDocs": 240,
+		"contextLimits": {
+			"short": 1024,
+			"medium": 2048,
+			"long": 4096,
+			"haystack": 8192
+		},
+		"windowWords": 120,
+		"overlapWords": 24
+	},
+	"permutationSeeds": [
+		202612125,
+		202612126,
+		202612127,
+		202612128
+	],
+	"bars": {
+		"defaultArm": "3-way decideRevisionDefaultArm (Clopper-Pearson upper <= 0.05 & rate < 0.02, min 6*unsafe + missed, layout-cluster permutation tie-break to faster)",
+		"secondaryRoute": "abstention: margin with thresholdMargin",
+		"schemaWS": "W-SCHEMA-WS: 100% canonical JSON + rival token draws persisted",
+		"rlvr": "W-RLVR: < 5% answerable error kills; >= 5% opens RLVR on dominant class",
+		"ref4b": "W-V4-REF4B: adapted 4B reopens iff long-tier drops >= 10pp and chunked fails within 3pp OR residual >= 5% binding error",
+		"moe1": "W-MOE-1: dualDirect interference bar (>= 3pp loss vs prior baseline)",
+		"ladderBreak": "First tier with >= 10 percentage point answerable drop below short tier"
+	}
+}

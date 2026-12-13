@@ -1,5 +1,5 @@
 import type { JudgeAnswer, JudgeQuestion } from '@orkestrel/agent'
-import type { ThreadHostInterface, TokenSpan } from '@orkestrel/infer'
+import type { Architecture, GGUFValue, ThreadHostInterface, TokenSpan } from '@orkestrel/infer'
 import type {
 	AdamState,
 	Checkpoint,
@@ -22,26 +22,33 @@ import {
 	buildGGUF,
 	buildHeadGGUF,
 	ChatTemplate,
+	computeElements,
 	computeTensorBytes,
 	createBackbone,
 	createHead,
 	createQwen35Format,
 	createSerialExecutor,
+	createTokenizer,
 	digestBytes,
 	GGUF_ALIGNMENT,
 	GGUF_KEYS,
 	importBase,
 	interleaveRotary,
 	isInferError,
+	listLlamaTensors,
 	MemorySource,
 	readAdapter,
+	readArchitecture,
+	readGGUF,
 	readGGUFHeader,
+	readGGUFTensor,
 	readNamedTensor,
 	readSafetensors,
 	Section,
 	SECTION_KEYS,
 	SEED_LIMIT,
 	stepAdamW,
+	tokenizerToMetadata,
 	UTF8_ENCODER,
 	widenTensor,
 } from '@orkestrel/infer'
@@ -73,11 +80,13 @@ import {
 	buildFeatureMatrix,
 	buildFitSetup,
 	buildHeadWeights,
+	buildInitialGGUF,
 	buildOperatingTable,
 	buildPreferenceRows,
 	buildSafetensors,
 	buildSectionGGUF,
 	buildSplits,
+	buildTokenizerJSON,
 	calibrateAdapter,
 	calibrateHead,
 	CALIBRATION_PRIOR,
@@ -155,6 +164,7 @@ import {
 	inferAnswerLabel,
 	inferRowLabels,
 	inferStrata,
+	INITIAL_DEVIATION,
 	isCheckpointTarget,
 	matchesNumberMultiset,
 	mergeGGUF,
@@ -9287,5 +9297,329 @@ describe('Horizon 1 corpus, shortcut, think-trace, and grounding helpers', () =>
 				examples: [{ text: 'a', positive: true }],
 			}),
 		).toThrow(/non-empty shortcut examples/)
+	})
+})
+
+describe('buildTokenizerJSON', () => {
+	it('builds exact vocabulary size with dense ids and byte-level entries', () => {
+		const texts = [
+			'alpha beta gamma alpha beta alpha gamma delta epsilon',
+			'alpha beta delta epsilon zeta theta iota kappa',
+		]
+		const json = buildTokenizerJSON({
+			texts,
+			vocabulary: 270,
+			specials: ['<|bos|>', '<|eos|>'],
+		})
+		const parsed = JSON.parse(json)
+		expect(parsed.version).toBe('1.0')
+		expect(parsed.normalizer).toBeNull()
+		expect(parsed.post_processor).toBeNull()
+		expect(parsed.pre_tokenizer).toEqual({
+			type: 'Sequence',
+			pretokenizers: [
+				{ type: 'Digits', individual_digits: true },
+				{ type: 'ByteLevel', add_prefix_space: false, use_regex: true },
+			],
+		})
+		expect(parsed.decoder).toEqual({
+			type: 'ByteLevel',
+			add_prefix_space: false,
+			trim_offsets: true,
+			use_regex: true,
+		})
+		expect(parsed.model.type).toBe('BPE')
+		expect(Object.keys(parsed.model.vocab)).toHaveLength(268)
+		expect(parsed.model.merges).toHaveLength(12)
+		expect(parsed.added_tokens).toEqual([
+			{
+				id: 268,
+				content: '<|bos|>',
+				single_word: false,
+				lstrip: false,
+				rstrip: false,
+				normalized: false,
+				special: true,
+			},
+			{
+				id: 269,
+				content: '<|eos|>',
+				single_word: false,
+				lstrip: false,
+				rstrip: false,
+				normalized: false,
+				special: true,
+			},
+		])
+
+		const tokenizerSettings = JSON.stringify({
+			bos_token: '<|bos|>',
+			eos_token: '<|eos|>',
+			add_bos_token: false,
+		})
+		const metadata = tokenizerToMetadata(json, tokenizerSettings)
+		const tokenizer = createTokenizer(metadata)
+		expect(tokenizer.begin).toBe(268)
+		expect(tokenizer.end).toBe(269)
+		expect(tokenizer.specials).toEqual(new Set([268, 269]))
+	})
+
+	it('splits digits individually and preserves byte-level round-trip fidelity', () => {
+		const texts = [
+			'order 1234 item 5678 order 1234 item 5678',
+			'café 42 € café 42 € summary line 90',
+		]
+		const json = buildTokenizerJSON({
+			texts,
+			vocabulary: 274,
+			specials: ['<|bos|>', '<|eos|>'],
+		})
+		const parsed = JSON.parse(json)
+		const merges: readonly string[] = parsed.model.merges
+		expect(merges.some((merge) => /\d.*\d/u.test(merge))).toBe(false)
+
+		const tokenizer = createTokenizer(tokenizerToMetadata(json))
+		const samples = ['order 1234 item 5678', 'café 42 €\n\tzero', '<|bos|>hello 99<|eos|>']
+		for (const sample of samples) {
+			expect(tokenizer.decode(tokenizer.encode(sample))).toBe(sample)
+		}
+	})
+
+	it('breaks ties deterministically and uses count-one pairs when needed', () => {
+		const texts = ['ab cd ef gh']
+		const first = buildTokenizerJSON({ texts, vocabulary: 260 })
+		const second = buildTokenizerJSON({ texts, vocabulary: 260 })
+		expect(first).toBe(second)
+		const parsed = JSON.parse(first)
+		expect(Object.keys(parsed.model.vocab)).toHaveLength(260)
+		expect(parsed.model.merges).toEqual(['a b', 'c d', 'e f', 'g h'])
+	})
+
+	it('refuses invalid options, duplicates, byte collisions, small vocabularies, and insufficient pairs', () => {
+		const duplicateError = captureError(() =>
+			buildTokenizerJSON({
+				texts: ['hello world'],
+				vocabulary: 260,
+				specials: ['<|eos|>', '<|eos|>'],
+			}),
+		)
+		expect(isInferError(duplicateError) && duplicateError.code === 'ARGUMENT').toBe(true)
+
+		const collisionError = captureError(() =>
+			buildTokenizerJSON({
+				texts: ['hello world'],
+				vocabulary: 260,
+				specials: ['a'],
+			}),
+		)
+		expect(isInferError(collisionError) && collisionError.code === 'ARGUMENT').toBe(true)
+
+		const emptySpecialError = captureError(() =>
+			buildTokenizerJSON({
+				texts: ['hello world'],
+				vocabulary: 260,
+				specials: [''],
+			}),
+		)
+		expect(isInferError(emptySpecialError) && emptySpecialError.code === 'ARGUMENT').toBe(true)
+
+		const smallVocabError = captureError(() =>
+			buildTokenizerJSON({
+				texts: ['hello world'],
+				vocabulary: 257,
+				specials: ['<|bos|>', '<|eos|>'],
+			}),
+		)
+		expect(isInferError(smallVocabError) && smallVocabError.code === 'ARGUMENT').toBe(true)
+
+		const insufficientError = captureError(() =>
+			buildTokenizerJSON({
+				texts: ['ab'],
+				vocabulary: 270,
+			}),
+		)
+		expect(isInferError(insufficientError) && insufficientError.code === 'ARGUMENT').toBe(true)
+	})
+})
+
+describe('buildInitialGGUF', () => {
+	const architecture: Architecture = {
+		family: 'llama',
+		dimension: 32,
+		layers: 2,
+		queries: 4,
+		groups: 2,
+		width: 64,
+		head: 8,
+		rotary: 8,
+		vocabulary: 258,
+		theta: 10000,
+		epsilon: 1e-5,
+	}
+
+	it('builds tied llama tensors without output.weight and with unit norm weights', async () => {
+		const tokenizerJson = buildTokenizerJSON({
+			texts: ['alpha beta alpha beta'],
+			vocabulary: 258,
+			specials: ['<|bos|>', '<|eos|>'],
+		})
+		const metadata = tokenizerToMetadata(
+			tokenizerJson,
+			JSON.stringify({ bos_token: '<|bos|>', eos_token: '<|eos|>', add_bos_token: false }),
+		)
+		const bytes = buildInitialGGUF({
+			architecture,
+			context: 256,
+			metadata,
+			seed: 1,
+		})
+		const source = new MemorySource(bytes)
+		const header = await readGGUF(source)
+		const expectedNames = listLlamaTensors(architecture, true).map(([, name]) => name)
+		expect(header.tensors.map((tensor) => tensor.name)).toEqual(expectedNames)
+		expect(header.tensors.some((tensor) => tensor.name === 'output.weight')).toBe(false)
+		expect(header.tensors.some((tensor) => tensor.name === 'token_embd.weight')).toBe(true)
+		const readArch = readArchitecture(header.metadata)
+		expect(readArch.epsilon).toBeCloseTo(architecture.epsilon, 10)
+		expect({ ...readArch, epsilon: architecture.epsilon }).toEqual(architecture)
+
+		for (const tensor of header.tensors) {
+			expect(tensor.format).toBe('F32')
+			expect(tensor.offset % GGUF_ALIGNMENT).toBe(0)
+			const values = await readGGUFTensor(source, header, tensor)
+			expect(values.length).toBe(computeElements(tensor.dimensions))
+			expect(values.every((value) => Number.isFinite(value))).toBe(true)
+		}
+		for (const normTensor of header.tensors.filter((tensor) =>
+			tensor.name.endsWith('_norm.weight'),
+		)) {
+			const values = await readGGUFTensor(source, header, normTensor)
+			expect(values.every((value) => value === 1)).toBe(true)
+		}
+
+		const embedTensor = requireValue(
+			header.tensors.find((tensor) => tensor.name === 'token_embd.weight'),
+			'token_embd.weight must exist',
+		)
+		const embedValues = await readGGUFTensor(source, header, embedTensor)
+		let sumSq = 0
+		for (let index = 0; index < embedValues.length; index += 1) {
+			const value = embedValues[index] ?? 0
+			sumSq += value * value
+		}
+		const stdDev = Math.sqrt(sumSq / embedValues.length)
+		expect(stdDev).toBeGreaterThan(INITIAL_DEVIATION * 0.7)
+		expect(stdDev).toBeLessThan(INITIAL_DEVIATION * 1.3)
+	})
+
+	it('reproduces identical bytes for the same seed and differs across seeds', () => {
+		const first = buildInitialGGUF({ architecture, context: 128, seed: 7 })
+		const second = buildInitialGGUF({ architecture, context: 128, seed: 7 })
+		const other = buildInitialGGUF({ architecture, context: 128, seed: 8 })
+		expect(first).toEqual(second)
+		expect(first).not.toEqual(other)
+	})
+
+	it('applies custom deviation and merges caller metadata cleanly', async () => {
+		const extra = new Map<string, GGUFValue>([
+			['custom.tag', { encoding: 'string', value: 'scratch-init' }],
+		])
+		const narrowBytes = buildInitialGGUF({
+			architecture,
+			context: 128,
+			metadata: extra,
+			seed: 3,
+			deviation: 0.001,
+		})
+		const wideBytes = buildInitialGGUF({
+			architecture,
+			context: 128,
+			metadata: extra,
+			seed: 3,
+			deviation: 0.1,
+		})
+		const narrowHeader = await readGGUF(new MemorySource(narrowBytes))
+		const wideHeader = await readGGUF(new MemorySource(wideBytes))
+		expect(narrowHeader.metadata.get('custom.tag')).toEqual({
+			encoding: 'string',
+			value: 'scratch-init',
+		})
+		const narrowEmbed = await readGGUFTensor(
+			new MemorySource(narrowBytes),
+			narrowHeader,
+			requireValue(
+				narrowHeader.tensors.find((tensor) => tensor.name === 'token_embd.weight'),
+				'narrow token_embd.weight',
+			),
+		)
+		const wideEmbed = await readGGUFTensor(
+			new MemorySource(wideBytes),
+			wideHeader,
+			requireValue(
+				wideHeader.tensors.find((tensor) => tensor.name === 'token_embd.weight'),
+				'wide token_embd.weight',
+			),
+		)
+		let narrowMax = 0
+		for (let index = 0; index < narrowEmbed.length; index += 1) {
+			narrowMax = Math.max(narrowMax, Math.abs(narrowEmbed[index] ?? 0))
+		}
+		let wideMax = 0
+		for (let index = 0; index < wideEmbed.length; index += 1) {
+			wideMax = Math.max(wideMax, Math.abs(wideEmbed[index] ?? 0))
+		}
+		expect(wideMax).toBeGreaterThan(narrowMax * 10)
+	})
+
+	it('refuses unsupported families, delta or moe fields, bad seeds, bad deviations, and alignment overrides', () => {
+		const qwenError = captureError(() =>
+			buildInitialGGUF({
+				architecture: { ...architecture, family: 'qwen35' },
+				context: 128,
+				seed: 1,
+			}),
+		)
+		expect(isInferError(qwenError) && qwenError.code === 'ARGUMENT').toBe(true)
+
+		const deltaError = captureError(() =>
+			buildInitialGGUF({
+				architecture: {
+					...architecture,
+					delta: { interval: 2, keys: 2, values: 4, head: 4, taps: 4 },
+				},
+				context: 128,
+				seed: 1,
+			}),
+		)
+		expect(isInferError(deltaError) && deltaError.code === 'ARGUMENT').toBe(true)
+
+		const moeError = captureError(() =>
+			buildInitialGGUF({
+				architecture: { ...architecture, moe: { experts: 4, active: 2 } },
+				context: 128,
+				seed: 1,
+			}),
+		)
+		expect(isInferError(moeError) && moeError.code === 'ARGUMENT').toBe(true)
+
+		const seedError = captureError(() => buildInitialGGUF({ architecture, context: 128, seed: -1 }))
+		expect(isInferError(seedError) && seedError.code === 'ARGUMENT').toBe(true)
+
+		const deviationError = captureError(() =>
+			buildInitialGGUF({ architecture, context: 128, seed: 1, deviation: 0 }),
+		)
+		expect(isInferError(deviationError) && deviationError.code === 'ARGUMENT').toBe(true)
+
+		const alignmentError = captureError(() =>
+			buildInitialGGUF({
+				architecture,
+				context: 128,
+				metadata: new Map<string, GGUFValue>([
+					[GGUF_KEYS.alignment, { encoding: 'uint32', value: 64 }],
+				]),
+				seed: 1,
+			}),
+		)
+		expect(isInferError(alignmentError) && alignmentError.code === 'ARGUMENT').toBe(true)
 	})
 })

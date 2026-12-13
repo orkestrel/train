@@ -137,3 +137,21 @@ export const SCRATCH_BRIDGE_HOURS = 3
 
 /** Holds the least `cuda` over `webgpu` tokens-per-second ratio that admits the Unsloth route. */
 export const SCRATCH_CUDA_RATIO = 1.25
+
+/** Holds the RMS normalization epsilon shared across every scratch rung. */
+export const SCRATCH_EPSILON = 1e-5
+
+/** Lists the tied `llama` section targets trained across every block and embedding. */
+export const SCRATCH_LLAMA_TARGETS = Object.freeze([
+	'token_embd',
+	'attn_norm',
+	'attn_q',
+	'attn_k',
+	'attn_v',
+	'attn_output',
+	'ffn_norm',
+	'ffn_gate',
+	'ffn_up',
+	'ffn_down',
+	'output_norm',
+] as const)

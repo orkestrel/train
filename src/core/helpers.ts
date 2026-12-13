@@ -91,6 +91,7 @@ import type {
 	HeadTraceOptions,
 	HeadTraceResult,
 	HeadTraceToken,
+	InitialGGUFOptions,
 	JudgmentRowOptions,
 	JudgmentRowResult,
 	MergeGGUFFormat,
@@ -134,6 +135,7 @@ import type {
 	ShortcutSplit,
 	TensorWeightDiff,
 	ThinkCompletionInput,
+	TokenizerJSONOptions,
 	TrainerCSVOptions,
 	TrainerCut,
 	TrainerLabel,
@@ -194,6 +196,7 @@ import {
 	alignOffset,
 	ARCHITECTURE_FAMILIES,
 	BACKWARD_SEGMENT,
+	buildByteTable,
 	buildChatMessages,
 	buildGGUF,
 	buildHeadGGUF,
@@ -224,6 +227,7 @@ import {
 	isSeed,
 	joinBytes,
 	InferError,
+	listLlamaTensors,
 	matchesCount,
 	matchesElements,
 	matchesTokenBound,
@@ -242,6 +246,7 @@ import {
 	readSafetensors,
 	readSafetensorsEntry,
 	readSection,
+	renderArchitectureKey,
 	renderNumber,
 	resolveAlignment,
 	roundAway,
@@ -254,6 +259,8 @@ import {
 	SECTION_TENSOR_PATTERN,
 	SEED_LIMIT,
 	SHA256_PATTERN,
+	splitPieces,
+	TOKENIZER_PATTERNS,
 	UTF8_ENCODER,
 	widenHalf,
 	widenTensor,
@@ -303,6 +310,7 @@ import {
 	GROUNDED_RECORD_FLAG,
 	GROUNDED_TOLERANCE,
 	HEAD_FILE_EXTENSION,
+	INITIAL_DEVIATION,
 	MERGE_CHUNK_BYTES,
 	MERGE_ROW_STRIP,
 	MERGE_SOURCE_FORMATS,
@@ -11537,4 +11545,462 @@ export function admitCorpus(input: CorpusInput): CorpusResult {
 		...pickDefined({ shortcut: shortcutResult }),
 		clean,
 	}
+}
+
+/**
+ * Trains a deterministic byte-level BPE vocabulary over input texts and formats a Hugging Face
+ * `tokenizer.json` string using the `smollm` pre-tokenizer.
+ *
+ * @remarks
+ * Starts the vocabulary with all 256 GPT-2 byte-table entries, splits each text with
+ * `TOKENIZER_PATTERNS.smollm` in order, merges the most frequent adjacent pair greedily with
+ * lexicographical tie-breaking (preferring counts of at least 2 and continuing with count 1 when
+ * needed to reach `vocabulary`), and appends `specials` as special `added_tokens`. Thrown with the
+ * `ARGUMENT` code when options are invalid, `specials` holds duplicates or byte-table collisions,
+ * `vocabulary` is smaller than `256 + specials.length`, or the texts lack enough mergeable pairs.
+ *
+ * @param options - Training texts, target vocabulary size, and optional special token texts
+ * @returns The serialized `tokenizer.json` string
+ *
+ * @example
+ * ```ts
+ * const json = buildTokenizerJSON({ texts: ['hello hello world'], vocabulary: 260, specials: ['<|eos|>'] })
+ * JSON.parse(json).model.type // 'BPE'
+ * ```
+ */
+export function buildTokenizerJSON(options: TokenizerJSONOptions): string {
+	const byteTable = buildByteTable()
+	const byteSet = new Set(byteTable)
+	const resolved = resolveOptions(
+		options,
+		{
+			texts: requiredOption(
+				(value): value is readonly string[] => isArray(value) && value.every(isString),
+			),
+			vocabulary: requiredOption((value): value is number => isSafeInteger(value) && value >= 256),
+			specials: defaultOption(
+				(value): value is readonly string[] => isArray(value) && value.every(isNonEmptyString),
+				[],
+			),
+		},
+		{
+			door: 'buildTokenizerJSON',
+			refuse: (fault) => {
+				const cause = optionFaultToError(fault, 'buildTokenizerJSON')
+				return new InferError(cause.message, {
+					code: 'ARGUMENT',
+					...(fault.key === undefined ? {} : { context: { field: fault.key } }),
+					cause,
+				})
+			},
+			check: (candidate) => {
+				const specialSet = new Set(candidate.specials)
+				if (specialSet.size !== candidate.specials.length) {
+					throw new InferError('The tokenizer special tokens must be distinct.', {
+						code: 'ARGUMENT',
+						context: { field: 'specials' },
+					})
+				}
+				const colliding = candidate.specials.find((token) => byteSet.has(token))
+				if (colliding !== undefined) {
+					throw new InferError(
+						`The special token ${quoteFaultText(colliding)} collides with a byte-level base token.`,
+						{ code: 'ARGUMENT', context: { field: 'specials', token: colliding } },
+					)
+				}
+				const minimum = byteTable.length + candidate.specials.length
+				if (candidate.vocabulary < minimum) {
+					throw new InferError(
+						`The tokenizer vocabulary size (${candidate.vocabulary}) must be at least ${minimum}.`,
+						{
+							code: 'ARGUMENT',
+							context: { field: 'vocabulary', vocabulary: candidate.vocabulary, minimum },
+						},
+					)
+				}
+			},
+		},
+	)
+	const specialSet = new Set(resolved.specials)
+	const [digitPattern, bytePattern] = TOKENIZER_PATTERNS.smollm
+	const pieceCounts = new Map<string, number>()
+	for (const text of resolved.texts) {
+		const digitChunks = digitPattern === undefined ? [text] : splitPieces(text, digitPattern)
+		for (const chunk of digitChunks) {
+			const leafPieces = bytePattern === undefined ? [chunk] : splitPieces(chunk, bytePattern)
+			for (const piece of leafPieces) {
+				if (piece.length === 0) continue
+				pieceCounts.set(piece, (pieceCounts.get(piece) ?? 0) + 1)
+			}
+		}
+	}
+	const wordEntries = Array.from(pieceCounts).flatMap(([piece, count]) => {
+		const bytes = UTF8_ENCODER.encode(piece)
+		if (bytes.length < 2) return []
+		const symbols = Array.from(bytes, (byte) => byteTable[byte] ?? '')
+		return [{ symbols, count }]
+	})
+	const wordSymbols: Array<readonly string[]> = wordEntries.map((entry) => entry.symbols)
+	const wordCounts: readonly number[] = wordEntries.map((entry) => entry.count)
+	const pairCounts = new Map<string, number>()
+	const pairWords = new Map<string, Set<number>>()
+	for (let wordIndex = 0; wordIndex < wordSymbols.length; wordIndex += 1) {
+		const symbols = wordSymbols[wordIndex]
+		const count = wordCounts[wordIndex]
+		if (symbols === undefined || count === undefined) continue
+		for (let symIndex = 0; symIndex < symbols.length - 1; symIndex += 1) {
+			const left = symbols[symIndex]
+			const right = symbols[symIndex + 1]
+			if (left === undefined || right === undefined) continue
+			const key = `${left} ${right}`
+			pairCounts.set(key, (pairCounts.get(key) ?? 0) + count)
+			const bucket = pairWords.get(key)
+			if (bucket !== undefined) {
+				bucket.add(wordIndex)
+			} else {
+				pairWords.set(key, new Set([wordIndex]))
+			}
+		}
+	}
+	const vocab = new Map<string, number>(byteTable.map((token, id) => [token, id]))
+	const merges: string[] = []
+	const targetMerges = resolved.vocabulary - byteTable.length - resolved.specials.length
+	for (let mergeIndex = 0; mergeIndex < targetMerges; mergeIndex += 1) {
+		const entries = Array.from(pairCounts)
+		let bestKey: string | undefined = undefined
+		let bestCount = 0
+		for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
+			const entry = entries[entryIndex]
+			if (entry === undefined) continue
+			const [key, count] = entry
+			if (count < 1) continue
+			const space = key.indexOf(' ')
+			if (space === -1) continue
+			const merged = `${key.slice(0, space)}${key.slice(space + 1)}`
+			if (vocab.has(merged) || specialSet.has(merged)) continue
+			if (count > bestCount || (count === bestCount && bestKey !== undefined && key < bestKey)) {
+				bestKey = key
+				bestCount = count
+			}
+		}
+		if (bestKey === undefined) {
+			throw new InferError(
+				`The texts produced only ${mergeIndex} BPE merges, fewer than the ${targetMerges} needed for vocabulary size ${resolved.vocabulary}.`,
+				{
+					code: 'ARGUMENT',
+					context: { merges: mergeIndex, required: targetMerges, vocabulary: resolved.vocabulary },
+				},
+			)
+		}
+		const splitAt = bestKey.indexOf(' ')
+		const bestLeft = bestKey.slice(0, splitAt)
+		const bestRight = bestKey.slice(splitAt + 1)
+		const mergedSymbol = `${bestLeft}${bestRight}`
+		vocab.set(mergedSymbol, byteTable.length + mergeIndex)
+		merges.push(bestKey)
+		const affected = Array.from(pairWords.get(bestKey) ?? [])
+		for (let affectedIndex = 0; affectedIndex < affected.length; affectedIndex += 1) {
+			const wordIndex = affected[affectedIndex]
+			if (wordIndex === undefined) continue
+			const symbols = wordSymbols[wordIndex]
+			const count = wordCounts[wordIndex]
+			if (symbols === undefined || count === undefined) continue
+			for (let symIndex = 0; symIndex < symbols.length - 1; symIndex += 1) {
+				const left = symbols[symIndex]
+				const right = symbols[symIndex + 1]
+				if (left === undefined || right === undefined) continue
+				const oldKey = `${left} ${right}`
+				const nextTotal = (pairCounts.get(oldKey) ?? 0) - count
+				if (nextTotal > 0) {
+					pairCounts.set(oldKey, nextTotal)
+				} else {
+					pairCounts.delete(oldKey)
+				}
+				const bucket = pairWords.get(oldKey)
+				if (bucket !== undefined) {
+					bucket.delete(wordIndex)
+					if (bucket.size === 0) pairWords.delete(oldKey)
+				}
+			}
+			const nextSymbols: string[] = []
+			let pending: string | undefined = undefined
+			for (let symIndex = 0; symIndex < symbols.length; symIndex += 1) {
+				const current = symbols[symIndex]
+				if (current === undefined) continue
+				if (pending !== undefined) {
+					if (pending === bestLeft && current === bestRight) {
+						nextSymbols.push(mergedSymbol)
+						pending = undefined
+					} else {
+						nextSymbols.push(pending)
+						pending = current
+					}
+				} else {
+					pending = current
+				}
+			}
+			if (pending !== undefined) nextSymbols.push(pending)
+			wordSymbols[wordIndex] = nextSymbols
+			for (let symIndex = 0; symIndex < nextSymbols.length - 1; symIndex += 1) {
+				const left = nextSymbols[symIndex]
+				const right = nextSymbols[symIndex + 1]
+				if (left === undefined || right === undefined) continue
+				const newKey = `${left} ${right}`
+				pairCounts.set(newKey, (pairCounts.get(newKey) ?? 0) + count)
+				const bucket = pairWords.get(newKey)
+				if (bucket !== undefined) {
+					bucket.add(wordIndex)
+				} else {
+					pairWords.set(newKey, new Set([wordIndex]))
+				}
+			}
+		}
+	}
+	const specialStart = byteTable.length + targetMerges
+	const addedTokens = resolved.specials.map((content, offset) => ({
+		id: specialStart + offset,
+		content,
+		single_word: false,
+		lstrip: false,
+		rstrip: false,
+		normalized: false,
+		special: true,
+	}))
+	return JSON.stringify({
+		version: '1.0',
+		truncation: null,
+		padding: null,
+		added_tokens: addedTokens,
+		normalizer: null,
+		pre_tokenizer: {
+			type: 'Sequence',
+			pretokenizers: [
+				{ type: 'Digits', individual_digits: true },
+				{ type: 'ByteLevel', add_prefix_space: false, use_regex: true },
+			],
+		},
+		post_processor: null,
+		decoder: {
+			type: 'ByteLevel',
+			add_prefix_space: false,
+			trim_offsets: true,
+			use_regex: true,
+		},
+		model: {
+			type: 'BPE',
+			vocab: Object.fromEntries(vocab),
+			merges,
+		},
+	})
+}
+
+/**
+ * Builds a deterministic GGUF v3 `F32` base file for a tied `llama` architecture with unit
+ * normalization weights and Box-Muller Gaussian `N(0, deviation)` weight noise.
+ *
+ * @remarks
+ * Refuses non-`llama` architectures, architectures carrying `delta` or `moe`, invalid numeric
+ * geometry, non-positive `context` or `deviation`, invalid `seed`, non-Map `metadata`, or
+ * `metadata` overriding `general.alignment` away from `GGUF_ALIGNMENT` with the `ARGUMENT` code.
+ *
+ * @param options - Architecture, context length, optional extra metadata, seed, and optional
+ * weight standard deviation
+ * @returns The serialized GGUF v3 file bytes
+ *
+ * @example
+ * ```ts
+ * const bytes = buildInitialGGUF({ architecture, context: 1024, seed: 1 })
+ * readGGUFHeader(bytes).tensors.some((tensor) => tensor.name === 'output.weight') // false
+ * ```
+ */
+export function buildInitialGGUF(options: InitialGGUFOptions): Uint8Array<ArrayBuffer> {
+	const resolved = resolveOptions(
+		options,
+		{
+			architecture: requiredOption((value): value is Architecture => {
+				if (!isRecord(value)) return false
+				if (value['family'] !== 'llama') return false
+				if (value['delta'] !== undefined || value['moe'] !== undefined) return false
+				const dimension = value['dimension']
+				const layers = value['layers']
+				const queries = value['queries']
+				const groups = value['groups']
+				const width = value['width']
+				const head = value['head']
+				const rotary = value['rotary']
+				const vocabulary = value['vocabulary']
+				const theta = value['theta']
+				const epsilon = value['epsilon']
+				if (
+					!isSafeInteger(dimension) ||
+					dimension <= 0 ||
+					!isSafeInteger(layers) ||
+					layers <= 0 ||
+					!isSafeInteger(queries) ||
+					queries <= 0 ||
+					!isSafeInteger(groups) ||
+					groups <= 0 ||
+					!isSafeInteger(width) ||
+					width <= 0 ||
+					!isSafeInteger(head) ||
+					head <= 0 ||
+					!isSafeInteger(rotary) ||
+					rotary <= 0 ||
+					!isSafeInteger(vocabulary) ||
+					vocabulary <= 0 ||
+					!isFiniteNumber(theta) ||
+					theta <= 0 ||
+					!isFiniteNumber(epsilon) ||
+					epsilon <= 0
+				) {
+					return false
+				}
+				return (
+					dimension === queries * head &&
+					queries % groups === 0 &&
+					rotary % 2 === 0 &&
+					rotary <= head
+				)
+			}),
+			context: requiredOption((value): value is number => isSafeInteger(value) && value > 0),
+			metadata: defaultOption(
+				(value): value is ReadonlyMap<string, GGUFValue> => value instanceof Map,
+				new Map<string, GGUFValue>(),
+			),
+			seed: requiredOption(isSeed),
+			deviation: defaultOption(
+				(value): value is number => isFiniteNumber(value) && value > 0,
+				INITIAL_DEVIATION,
+			),
+		},
+		{
+			door: 'buildInitialGGUF',
+			refuse: (fault) => {
+				const cause = optionFaultToError(fault, 'buildInitialGGUF')
+				return new InferError(cause.message, {
+					code: 'ARGUMENT',
+					...(fault.key === undefined ? {} : { context: { field: fault.key } }),
+					cause,
+				})
+			},
+			check: (candidate) => {
+				const alignment = candidate.metadata.get(GGUF_KEYS.alignment)
+				if (
+					alignment !== undefined &&
+					(alignment.encoding !== 'uint32' || alignment.value !== GGUF_ALIGNMENT)
+				) {
+					throw new InferError(
+						`The ${GGUF_KEYS.alignment} metadata entry must be uint32 ${GGUF_ALIGNMENT}.`,
+						{ code: 'ARGUMENT', context: { field: 'metadata', key: GGUF_KEYS.alignment } },
+					)
+				}
+			},
+		},
+	)
+	const { architecture } = resolved
+	const specs = listLlamaTensors(architecture, true)
+	const tensorValues: Float32Array[] = []
+	let state = resolved.seed
+	for (let tensorIndex = 0; tensorIndex < specs.length; tensorIndex += 1) {
+		const spec = specs[tensorIndex]
+		if (spec === undefined) continue
+		const [, target, dimensions] = spec
+		const count = computeElements(dimensions)
+		const values = new Float32Array(count)
+		if (target.endsWith('_norm.weight')) {
+			values.fill(1)
+		} else {
+			for (let elementIndex = 0; elementIndex < count; elementIndex += 2) {
+				const [u1, next1] = stepRandom(state)
+				const [u2, next2] = stepRandom(next1)
+				state = next2
+				const safeU1 = u1 > 0 ? u1 : 1 / 4294967296
+				const magnitude = resolved.deviation * Math.sqrt(-2 * Math.log(safeU1))
+				const angle = 2 * Math.PI * u2
+				values[elementIndex] = Math.fround(magnitude * Math.cos(angle))
+				if (elementIndex + 1 < count) {
+					values[elementIndex + 1] = Math.fround(magnitude * Math.sin(angle))
+				}
+			}
+		}
+		tensorValues.push(values)
+	}
+	const descriptors: GGUFTensor[] = []
+	let totalBytes = 0
+	for (let tensorIndex = 0; tensorIndex < specs.length; tensorIndex += 1) {
+		const spec = specs[tensorIndex]
+		const values = tensorValues[tensorIndex]
+		if (spec === undefined || values === undefined) continue
+		const offset = alignOffset(totalBytes, GGUF_ALIGNMENT)
+		descriptors.push({
+			name: spec[1],
+			dimensions: spec[2],
+			format: 'F32',
+			offset,
+		})
+		totalBytes = offset + values.byteLength
+	}
+	const data = new Uint8Array(totalBytes)
+	for (let tensorIndex = 0; tensorIndex < descriptors.length; tensorIndex += 1) {
+		const descriptor = descriptors[tensorIndex]
+		const values = tensorValues[tensorIndex]
+		if (descriptor === undefined || values === undefined) continue
+		data.set(encodeSafetensorsValues(values, 'F32'), descriptor.offset)
+	}
+	const metadata = new Map<string, GGUFValue>([
+		[GGUF_KEYS.architecture, { encoding: 'string', value: architecture.family }],
+		[GGUF_KEYS.alignment, { encoding: 'uint32', value: GGUF_ALIGNMENT }],
+		[
+			renderArchitectureKey(architecture.family, 'context'),
+			{ encoding: 'uint32', value: resolved.context },
+		],
+		[
+			renderArchitectureKey(architecture.family, 'dimension'),
+			{ encoding: 'uint32', value: architecture.dimension },
+		],
+		[
+			renderArchitectureKey(architecture.family, 'layers'),
+			{ encoding: 'uint32', value: architecture.layers },
+		],
+		[
+			renderArchitectureKey(architecture.family, 'width'),
+			{ encoding: 'uint32', value: architecture.width },
+		],
+		[
+			renderArchitectureKey(architecture.family, 'queries'),
+			{ encoding: 'uint32', value: architecture.queries },
+		],
+		[
+			renderArchitectureKey(architecture.family, 'groups'),
+			{ encoding: 'uint32', value: architecture.groups },
+		],
+		[
+			renderArchitectureKey(architecture.family, 'head'),
+			{ encoding: 'uint32', value: architecture.head },
+		],
+		[
+			renderArchitectureKey(architecture.family, 'value'),
+			{ encoding: 'uint32', value: architecture.head },
+		],
+		[
+			renderArchitectureKey(architecture.family, 'rotary'),
+			{ encoding: 'uint32', value: architecture.rotary },
+		],
+		[
+			renderArchitectureKey(architecture.family, 'vocabulary'),
+			{ encoding: 'uint32', value: architecture.vocabulary },
+		],
+		[
+			renderArchitectureKey(architecture.family, 'theta'),
+			{ encoding: 'float32', value: architecture.theta },
+		],
+		[
+			renderArchitectureKey(architecture.family, 'epsilon'),
+			{ encoding: 'float32', value: architecture.epsilon },
+		],
+	])
+	for (const [key, entry] of resolved.metadata) {
+		metadata.set(key, entry)
+	}
+	return buildGGUF(metadata, descriptors, data)
 }

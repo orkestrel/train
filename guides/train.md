@@ -906,6 +906,41 @@ const corpus = admitCorpus({
 corpus.clean // true
 ```
 
+### Seeded bases and byte-level BPE tokenizers
+
+Train a deterministic byte-level BPE `tokenizer.json` with single-token digits (`smollm`
+pre-tokenizer) through `buildTokenizerJSON`, and build a seeded tied-embedding `F32` `llama` base
+file with `buildInitialGGUF` using `INITIAL_DEVIATION` by default:
+
+```ts
+import { createTokenizer, tokenizerToMetadata } from '@orkestrel/infer'
+import { buildInitialGGUF, buildTokenizerJSON, INITIAL_DEVIATION } from '@orkestrel/train'
+
+const tokenizerJson = buildTokenizerJSON({
+	texts: ['Schema: berth\nDraft 11.2 m.\n', 'Schema: berth\nDraft 10.4 m.\n'],
+	vocabulary: 260,
+	specials: ['<|bos|>', '<|eos|>'],
+})
+const metadata = tokenizerToMetadata(tokenizerJson)
+const tokenizer = createTokenizer(metadata)
+const bytes = buildInitialGGUF({
+	architecture: {
+		family: 'llama',
+		dimension: 96,
+		layers: 6,
+		queries: 6,
+		groups: 3,
+		width: 256,
+		vocabulary: tokenizer.size,
+	},
+	context: 1024,
+	metadata,
+	seed: 1,
+	deviation: INITIAL_DEVIATION,
+})
+bytes.byteLength > 0 // true
+```
+
 ### Train on Node
 
 The following fence trains across Node worker threads, reads the rows from a file, and writes the
@@ -1811,6 +1846,22 @@ numeric grounding verifier, and combined corpus admission helpers, from [`types.
 | `matchesNumberMultiset`   | function  | `(actual: readonly number[], expected: readonly number[], tolerance?: number) => boolean`                                                   | Compares two finite numeric arrays as unordered multisets within `tolerance`.                                                                                                           |
 | `scanGroundedRecord`      | function  | `(input: GroundedRecordInput) => GroundedRecordResult`                                                                                      | Verifies unlabeled numeric grounding and `flag: true => null` consistency across `fields` of a candidate record against numeric literals present in `source`.                           |
 | `admitCorpus`             | function  | `(input: CorpusInput) => CorpusResult`                                                                                                      | Admits local-provenance fine-tuning rows while verifying zero cross-split exact or n-gram leakage and running the optional number-blind lexical shortcut gate.                          |
+
+### Seeded bases, byte-level BPE tokenizers, and growth options
+
+The seeded random `llama` base builder, deterministic byte-level BPE `tokenizer.json` trainer,
+and function-preserving growth option contracts, from [`types.ts`](../src/core/types.ts),
+[`constants.ts`](../src/core/constants.ts), and [`helpers.ts`](../src/core/helpers.ts):
+
+| Name                   | Kind      | Signature                                                                  | Summary                                                                                                                                                                |
+| ---------------------- | --------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INITIAL_DEVIATION`    | const     | `0.02`                                                                     | Holds the default standard deviation of seeded weight noise in `buildInitialGGUF`, `growDimension`, and `growLayers`.                                                  |
+| `InitialGGUFOptions`   | interface | `{ architecture, context, metadata?, seed, deviation? }`                   | Configures a seeded random `llama` base file with a tied embedding for `buildInitialGGUF`.                                                                             |
+| `GrowDimensionOptions` | interface | `{ source, dimension, queries, groups, width, seed, deviation?, signal? }` | Configures a function-preserving residual-width growth of a tied `F32` `llama` file for `growDimension`.                                                               |
+| `GrowLayersOptions`    | interface | `{ source, layers, seed, deviation?, signal? }`                            | Configures appending identity decoder blocks to a tied `F32` `llama` file for `growLayers`.                                                                            |
+| `TokenizerJSONOptions` | interface | `{ texts, vocabulary, specials? }`                                         | Configures deterministic byte-level BPE training into a `tokenizer.json` text for `buildTokenizerJSON`.                                                                |
+| `buildTokenizerJSON`   | function  | `(options: TokenizerJSONOptions) => string`                                | Trains a deterministic byte-level BPE vocabulary over input texts and formats a Hugging Face `tokenizer.json` string using the `smollm` pre-tokenizer.                 |
+| `buildInitialGGUF`     | function  | `(options: InitialGGUFOptions) => Uint8Array<ArrayBuffer>`                 | Builds a deterministic GGUF v3 `F32` base file for a tied `llama` architecture with unit normalization weights and Box-Muller Gaussian `N(0, deviation)` weight noise. |
 
 ### Node face
 

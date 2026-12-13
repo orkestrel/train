@@ -1,8 +1,14 @@
-import type { Digest } from '@orkestrel/infer'
-import type { CorpusOverlap, RowProvenance } from '@orkestrel/train'
+import type { Digest, ForwardFunction, TokenizerInterface } from '@orkestrel/infer'
+import type { CorpusOverlap, FinetuneRow, ProvenanceRow, RowProvenance } from '@orkestrel/train'
+import type {
+	RevisionLayoutCorpusOptions,
+	RevisionLayoutPairResult,
+	RevisionLayoutPlan,
+} from '../revision/types.ts'
 import type {
 	SCRATCH_ARMS,
 	SCRATCH_BACKENDS,
+	SCRATCH_SLICES,
 	SCRATCH_SPLITS,
 	SCRATCH_TRANSFORMS,
 } from './constants.ts'
@@ -18,6 +24,9 @@ export type ScratchArm = (typeof SCRATCH_ARMS)[number]
 
 /** Names the split a shard belongs to. */
 export type ScratchSplit = (typeof SCRATCH_SPLITS)[number]
+
+/** Names the leakage-check regime of an evaluation slice. */
+export type ScratchSlice = (typeof SCRATCH_SLICES)[number]
 
 /** Carries one rung's graduation bar as shares: the least answerable-exact, the least correct-abstention when the rung sets one, the most unsafe, and the most seen-unseen gap. */
 export interface ScratchBar {
@@ -290,4 +299,120 @@ export interface ScratchP2aSchemaResult {
 	readonly rejectedKeys: readonly string[]
 	readonly stdout: string
 	readonly stderr: string
+}
+
+/** Configures folding a trained tied section patch into a standalone `F32` rung seal. */
+export interface ScratchFoldInput {
+	readonly baseBytes: Uint8Array<ArrayBuffer>
+	readonly sectionBytes: Uint8Array<ArrayBuffer>
+	readonly base: Digest
+	readonly weights: Digest
+	readonly manifest: Digest
+	readonly rung: number
+	readonly lineage: number
+	readonly arm: ScratchArm
+	readonly backend: ScratchBackend
+	readonly steps: number
+	readonly tokens: number
+}
+
+/** Returns folded `F32` GGUF seal bytes alongside the immutable `ScratchSeal` record. */
+export interface ScratchFoldResult {
+	readonly bytes: Uint8Array<ArrayBuffer>
+	readonly seal: ScratchSeal
+}
+
+/** Configures strict `F32` parity measurement between base + section patch and its folded seal. */
+export interface ScratchFoldParityInput {
+	readonly baseBytes: Uint8Array<ArrayBuffer>
+	readonly sectionBytes: Uint8Array<ArrayBuffer>
+	readonly foldedBytes: Uint8Array<ArrayBuffer>
+	readonly base: Digest
+	readonly reference: Digest
+	readonly candidate: Digest
+	readonly backend: ScratchBackend
+	readonly windows: ReadonlyArray<readonly number[]>
+	readonly forward?: ForwardFunction
+}
+
+/** Carries distinct word count, total word count, and type/token ratio from a lexicon audit. */
+export interface ScratchLexiconAudit {
+	readonly words: number
+	readonly total: number
+	readonly ratio: number
+}
+
+/** Configures deterministic Tier-1 layout example generation from `buildRevisionLayoutPair`. */
+export interface ScratchTier1GenerationOptions {
+	readonly split: ScratchSplit
+	readonly count: number
+	readonly bundle: Pick<RevisionLayoutCorpusOptions, 'reason' | 'definitions'>
+	readonly seed?: number
+	readonly offset?: number
+}
+
+/** Holds one generated Tier-1 document pair, its rendered training text, and provenance rows. */
+export interface ScratchTier1Example {
+	readonly text: string
+	readonly documents: readonly string[]
+	readonly provenance: RowProvenance
+}
+
+/** Returns generated Tier-1 training texts and per-document provenance records. */
+export interface ScratchTier1GenerationResult {
+	readonly split: ScratchSplit
+	readonly texts: readonly string[]
+	readonly documents: readonly string[]
+	readonly examples: readonly ScratchTier1Example[]
+	readonly rows: readonly ProvenanceRow[]
+	readonly plans: readonly RevisionLayoutPlan[]
+	readonly results: readonly RevisionLayoutPairResult[]
+}
+
+/** Configures piece-boundary contiguous-stream slicing of document texts for a tokenizer. */
+export interface ScratchWindowSliceOptions {
+	readonly texts: readonly string[]
+	readonly shard: Digest
+	readonly context: number
+	readonly tokenizer: TokenizerInterface
+	readonly strict?: boolean
+}
+
+/** Holds one piece-aligned training window slice, its decoded text, and exact token count. */
+export interface ScratchWindowSlice {
+	readonly window: ScratchWindow
+	readonly text: string
+	readonly tokens: number
+}
+
+/** Returns dual-trainer JSONL feed lines, Finetuner rows, and window metadata. */
+export interface ScratchFeedBuildResult {
+	readonly lines: readonly string[]
+	readonly rows: readonly FinetuneRow[]
+	readonly windows: readonly ScratchWindow[]
+	readonly tokens: number
+}
+
+/** Returns verified admission summary for one slice regime (`unseen` gates `[8, 13]`; `seen` gates `exact === 0` + serials/subjects). */
+export interface ScratchLeakageResult {
+	readonly slice: ScratchSlice
+	readonly clean: boolean
+	readonly exact: number
+	readonly overlap8: number
+	readonly overlap13: number
+}
+
+/** Summarizes the `U6` 100-pair Tier-1 generation timing and determinism probe. */
+export interface ScratchTier1TimingProbe {
+	readonly pairs: number
+	readonly elapsedSeconds: number
+	readonly pairsPerSecond: number
+	readonly tokensPerPair: number
+	readonly maxCompletionTokens: number
+	readonly lexicon: ScratchLexiconAudit
+	readonly deterministicDigestMatch: boolean
+	readonly sampleDigest: Digest
+	readonly estimatedTrainPairsFor12M: number
+	readonly estimatedDevPairsFor500K: number
+	readonly estimatedBuildMinutes: number
 }

@@ -12,8 +12,8 @@ export const SCRATCH_ARMS = Object.freeze(['direct', 'think', 'control'] as cons
 /** Lists the shard splits. */
 export const SCRATCH_SPLITS = Object.freeze(['train', 'dev'] as const)
 
-/** Holds the vocabulary size fixed on every rung. */
-export const SCRATCH_VOCABULARY = 4096
+/** Holds the vocabulary size fixed on every rung: 256 byte tokens, 766 merges, and 2 specials. */
+export const SCRATCH_VOCABULARY = 1024
 
 /** Holds the attention head width fixed on every rung. */
 export const SCRATCH_HEAD = 16
@@ -183,3 +183,66 @@ export const SCRATCH_PAIR_SAMPLES = 10
 
 /** Holds the Unsloth Studio CLI executable path on Windows. */
 export const SCRATCH_UNSLOTH_PATH = 'C:\\Users\\mikes\\.unsloth\\studio\\bin\\unsloth.exe'
+
+/** Lists the Tier-1 PDF layouts generated for the training split (`T01`–`T04`, `L01`–`L12`). */
+export const SCRATCH_TIER1_TRAIN_LAYOUTS = Object.freeze([
+	'T01',
+	'T02',
+	'T03',
+	'T04',
+	'L01',
+	'L02',
+	'L03',
+	'L04',
+	'L05',
+	'L06',
+	'L07',
+	'L08',
+	'L09',
+	'L10',
+	'L11',
+	'L12',
+] as const)
+
+/** Lists the Tier-1 unseen dev layouts added beside train layouts (`L13`–`L24`). */
+export const SCRATCH_TIER1_DEV_UNSEEN_LAYOUTS = Object.freeze([
+	'L13',
+	'L14',
+	'L15',
+	'L16',
+	'L17',
+	'L18',
+	'L19',
+	'L20',
+	'L21',
+	'L22',
+	'L23',
+	'L24',
+] as const)
+
+/** Holds the Tier-1 dev-split token target. */
+export const SCRATCH_TIER1_DEV_TOKENS = 500_000
+
+/** Maps Tier-1 split names to isolated deterministic PRNG seeds. */
+export const SCRATCH_TIER1_SEEDS: Readonly<Record<'train' | 'dev', number>> = Object.freeze({
+	train: 710_001,
+	dev: 710_002,
+})
+
+/** Holds the n-gram overlap window sizes gated on unseen-layout slices and recorded on seen-layout slices. */
+export const SCRATCH_OVERLAP_WINDOWS = Object.freeze([8, 13] as const)
+
+/** Holds the Tier-1 train pair count sampled to build the tokenizer (`16` layouts x `5` domains). */
+export const SCRATCH_TOKENIZER_PAIRS = 1000
+
+/** Holds the seen-layout pair share within the Tier-1 dev shard. */
+export const SCRATCH_SEEN_SHARE = 0.5
+
+/** Lists the two leakage-evaluation regimes (`seen` vs `unseen` layouts). */
+export const SCRATCH_SLICES = Object.freeze(['seen', 'unseen'] as const)
+
+/** Marks the prompt/completion boundary immediately before the gold JSON line. */
+export const SCRATCH_RECORD_MARKER = '\nRecord:\n'
+
+/** Marks the post-JSON verdict suffix on a rendered training example. */
+export const SCRATCH_VERDICT_MARKER = '\nVerdict: '

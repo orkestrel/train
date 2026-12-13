@@ -349,7 +349,19 @@ async function runScratchProbeMode(args: readonly string[], mode: string): Promi
 			1,
 		)
 		const strict = parseScratchBooleanFlag(readScratchCliFlag(args, '--strict'), false, '--strict')
-		return runScratchBrowserProbe('timing', { rung, batch, warmup, steps, strict })
+		const rawSegment = readScratchCliFlag(args, '--segment')
+		const segment =
+			rawSegment === undefined
+				? undefined
+				: parseScratchIntegerFlag(rawSegment, undefined, '--segment', 1)
+		return runScratchBrowserProbe('timing', {
+			rung,
+			batch,
+			warmup,
+			steps,
+			strict,
+			...(segment === undefined ? {} : { segment }),
+		})
 	}
 	if (mode === 'latency') {
 		const rung = parseScratchRungFlag(readScratchCliFlag(args, '--rung'))

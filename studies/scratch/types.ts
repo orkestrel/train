@@ -240,11 +240,13 @@ export interface ScratchTimingProbeRequest {
 	readonly warmup: number
 	readonly steps: number
 	readonly strict: boolean
+	readonly segment?: number
 }
 
 /** Returns measured WebGPU training timing metrics and capability flags for one configuration. */
 export interface ScratchTimingProbeResult {
 	readonly timing: ScratchTiming
+	readonly segment: number
 	readonly shaderF16: boolean
 	readonly medianStepMs: number
 	readonly totalSeconds: number

@@ -7,6 +7,7 @@ import type {
 	ScratchTimingProbeResult,
 } from './types.ts'
 import {
+	BACKWARD_SEGMENT,
 	computeMemoryLayout,
 	computeWeightLayout,
 	createBackbone,
@@ -104,6 +105,19 @@ export async function probeScratchWebGPUTiming(
 			context: { steps: request.steps },
 		})
 	}
+	if (
+		request.segment !== undefined &&
+		(!Number.isSafeInteger(request.segment) || request.segment < 1)
+	) {
+		throw new InferError(
+			`Timing segment width ${request.segment} must be a positive safe integer.`,
+			{
+				code: 'ARGUMENT',
+				context: { segment: request.segment },
+			},
+		)
+	}
+	const segment = request.segment ?? BACKWARD_SEGMENT
 	const spec = readScratchRungSpec(request.rung)
 	const architecture = buildScratchArchitecture(spec)
 	const baseBytes = buildInitialGGUF({
@@ -144,6 +158,7 @@ export async function probeScratchWebGPUTiming(
 	try {
 		await backward.configure({
 			mode: 'section',
+			segment,
 			section: {
 				layers: Array.from({ length: architecture.layers }, (_, index) => index),
 				targets: [...SCRATCH_LLAMA_TARGETS],
@@ -184,6 +199,7 @@ export async function probeScratchWebGPUTiming(
 				memory: memoryBytes,
 				limits,
 			},
+			segment,
 			shaderF16,
 			medianStepMs,
 			totalSeconds,

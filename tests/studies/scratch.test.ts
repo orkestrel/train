@@ -1798,6 +1798,7 @@ function createRecordingBackwardEngine(options: {
 	readonly norm?: number
 	readonly updates: OptimizerStep[]
 	readonly accumulatedSpans?: TokenSpan[]
+	readonly batches?: Array<readonly TokenSpan[]>
 	readonly gradientValues?: readonly number[]
 	readonly restoreLog?: Array<readonly ParameterState[]>
 }): BackwardInterface {
@@ -1817,6 +1818,17 @@ function createRecordingBackwardEngine(options: {
 				loss: resolvedLoss,
 				count: Math.max(1, example.tokens.length - example.prompt),
 			})
+		},
+		batch(examples: readonly TokenSpan[]): Promise<readonly StepReading[]> {
+			options.batches?.push(examples)
+			const resolvedLoss =
+				typeof options.loss === 'function' ? options.loss(stepState.index) : options.loss
+			return Promise.resolve(
+				examples.map((example) => ({
+					loss: resolvedLoss,
+					count: Math.max(1, example.tokens.length - example.prompt),
+				})),
+			)
 		},
 		step(update: OptimizerStep): Promise<number> {
 			options.updates.push(update)
@@ -2283,17 +2295,19 @@ describe('scratch stage 0 wave 5', () => {
 })
 
 describe('scratch stage 0 wave 6', () => {
-	it('steps runScratchLossTrajectory sequentially without reuse when batch is set and rejects wrong span lengths', async () => {
+	it('steps runScratchLossTrajectory via BackwardInterface.batch without reuse when batch is set and rejects wrong span lengths', async () => {
 		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
 		const baseDigest = await digestBytes(UTF8_ENCODER.encode('wave6-batch-base'))
 		const updates: OptimizerStep[] = []
 		const accumulated: TokenSpan[] = []
+		const batches: Array<readonly TokenSpan[]> = []
 		const backward = createRecordingBackwardEngine({
 			baseDigest,
 			dimension: rung.dimension,
 			loss: (step) => 5 - step * 0.1,
 			updates,
 			accumulatedSpans: accumulated,
+			batches,
 		})
 		const spans: readonly TokenSpan[] = [
 			{ tokens: Uint32Array.of(10, 11, 12), prompt: 1 },
@@ -2311,11 +2325,16 @@ describe('scratch stage 0 wave 6', () => {
 			configure: true,
 		})
 		expect(losses).toHaveLength(2)
-		expect(accumulated.map((entry) => [...entry.tokens])).toEqual([
-			[10, 11, 12],
-			[20, 21, 22],
-			[30, 31, 32],
-			[40, 41, 42],
+		expect(accumulated).toHaveLength(0)
+		expect(batches.map((group) => group.map((entry) => [...entry.tokens]))).toEqual([
+			[
+				[10, 11, 12],
+				[20, 21, 22],
+			],
+			[
+				[30, 31, 32],
+				[40, 41, 42],
+			],
 		])
 		expect(updates.map((entry) => entry.scale)).toEqual([0.5, 0.5])
 
@@ -2336,6 +2355,8 @@ describe('scratch stage 0 wave 6', () => {
 		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
 		const baseDigest = await digestBytes(UTF8_ENCODER.encode('wave6-grad-parity'))
 		const updates: OptimizerStep[] = []
+		const accumulated: TokenSpan[] = []
+		const batches: Array<readonly TokenSpan[]> = []
 		const restoreLog: Array<readonly ParameterState[]> = []
 		const gradValues = Array.from({ length: rung.dimension }, (_, index) => (index + 1) * 1e-4)
 		const backward = createRecordingBackwardEngine({
@@ -2343,14 +2364,22 @@ describe('scratch stage 0 wave 6', () => {
 			dimension: rung.dimension,
 			loss: 6.9,
 			updates,
+			accumulatedSpans: accumulated,
+			batches,
 			gradientValues: gradValues,
 			restoreLog,
 		})
 		const captured = await readScratchStepGradient({
 			backward,
-			spans: [{ tokens: Uint32Array.of(1, 2, 3, 4), prompt: 1 }],
+			spans: [
+				{ tokens: Uint32Array.of(1, 2, 3, 4), prompt: 1 },
+				{ tokens: Uint32Array.of(5, 6, 7, 8), prompt: 1 },
+			],
 			segment: 16,
 		})
+		expect(accumulated).toHaveLength(0)
+		expect(batches).toHaveLength(1)
+		expect(batches[0]).toHaveLength(2)
 		expect(captured).toHaveLength(1)
 		expect(captured[0]?.name).toBe('output_norm.weight')
 		expect(captured[0]?.values[0]).toBeCloseTo(1e-4, 8)

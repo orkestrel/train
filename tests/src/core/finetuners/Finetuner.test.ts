@@ -30,9 +30,11 @@ import {
 	buildSectionFinetunerOptions,
 	buildSeededTinyBase,
 	buildTinyBase,
+	createCountingBatchProxy,
 	createFailingCheckpointStore,
 	createKernelBackwardHandle,
 	createMemoryCheckpointStore,
+	createSequentialBatchProxy,
 	extractCode,
 	FINETUNE_LOCAL_PROVENANCE,
 	TINY_ARCHITECTURE,
@@ -652,6 +654,7 @@ describe('Finetuner', () => {
 					configure: (plan) => handle.backward.configure(plan),
 					zero: () => handle.backward.zero(),
 					accumulate: (example, signal) => handle.backward.accumulate(example, signal),
+					batch: (examples, signal) => handle.backward.batch(examples, signal),
 					step: (options, signal) => handle.backward.step(options, signal),
 					snapshot: (signal) => handle.backward.snapshot(signal),
 					restore: (states, signal) => handle.backward.restore(states, signal),
@@ -705,6 +708,7 @@ describe('Finetuner', () => {
 						configure: (plan) => handle.backward.configure(plan),
 						zero: () => handle.backward.zero(),
 						accumulate: (example, signal) => handle.backward.accumulate(example, signal),
+						batch: (examples, signal) => handle.backward.batch(examples, signal),
 						step: (options, signal) => handle.backward.step(options, signal),
 						snapshot: (signal) => handle.backward.snapshot(signal),
 						restore: (states, signal) => handle.backward.restore(states, signal),
@@ -1007,6 +1011,7 @@ describe('Finetuner', () => {
 						},
 						zero: () => handleA.backward.zero(),
 						accumulate: (example, signal) => handleA.backward.accumulate(example, signal),
+						batch: (examples, signal) => handleA.backward.batch(examples, signal),
 						step: (options, signal) => handleA.backward.step(options, signal),
 						snapshot: (signal) => handleA.backward.snapshot(signal),
 						restore: (states, signal) => handleA.backward.restore(states, signal),
@@ -1270,6 +1275,114 @@ describe('Finetuner', () => {
 		} finally {
 			await hOrpoA.destroy()
 			await hOrpoB.destroy()
+		}
+	})
+
+	it('accumulates supervised batches through BackwardInterface.batch with zero accumulate calls and bit-exact weights', async () => {
+		const baseBytes = buildSeededTinyBase(CONVERGENCE_LLAMA)
+		const handleBatched = await createKernelBackwardHandle(baseBytes)
+		const handleSequential = await createKernelBackwardHandle(baseBytes)
+		try {
+			const batchCounts = { accumulate: 0, batch: 0 }
+			const sequentialMetrics: TrainMetricName[] = []
+			const batchedMetrics: TrainMetricName[] = []
+			const rows = buildFinetuneRows(4)
+			const sequentialFinetuner = new Finetuner({
+				mode: 'adapter',
+				backward: createSequentialBatchProxy(handleSequential.backward),
+				tokenizer: handleSequential.tokenizer,
+				architecture: handleSequential.architecture,
+				base: handleSequential.base,
+				rows,
+				adapter: { rank: 4, alpha: 8, targets: ['attn_q', 'attn_v'] },
+				optimizer: { rate: 0.02, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 2, batch: 2, steps: 2, seed: 37 },
+			})
+			sequentialFinetuner.emitter.on('metric', (name) => sequentialMetrics.push(name))
+			const sequentialResult = await sequentialFinetuner.execute()
+
+			const batchedFinetuner = new Finetuner({
+				mode: 'adapter',
+				backward: createCountingBatchProxy(handleBatched.backward, batchCounts),
+				tokenizer: handleBatched.tokenizer,
+				architecture: handleBatched.architecture,
+				base: handleBatched.base,
+				rows,
+				adapter: { rank: 4, alpha: 8, targets: ['attn_q', 'attn_v'] },
+				optimizer: { rate: 0.02, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 2, batch: 2, steps: 2, seed: 37 },
+			})
+			batchedFinetuner.emitter.on('metric', (name) => batchedMetrics.push(name))
+			const batchedResult = await batchedFinetuner.execute()
+
+			expect(batchCounts.batch).toBe(2)
+			expect(batchCounts.accumulate).toBe(0)
+			expect(batchedMetrics).toStrictEqual(sequentialMetrics)
+			expect(batchedMetrics.filter((name) => name === 'accumulate')).toHaveLength(4)
+			expect(batchedResult.bytes).toStrictEqual(sequentialResult.bytes)
+		} finally {
+			await handleBatched.destroy()
+			await handleSequential.destroy()
+		}
+	})
+
+	it('routes SimPO and ORPO preference passes through BackwardInterface.batch with zero accumulate calls', async () => {
+		const baseBytes = buildSeededTinyBase(CONVERGENCE_LLAMA)
+		const rows = [
+			{
+				prompt: 'A:',
+				completion: ' 1 2',
+				rejected: ' 9 8',
+				provenance: FINETUNE_LOCAL_PROVENANCE,
+			},
+			{
+				prompt: 'B:',
+				completion: ' 3 4',
+				rejected: ' 7 6',
+				provenance: FINETUNE_LOCAL_PROVENANCE,
+			},
+		] as const
+		const hSimpo = await createKernelBackwardHandle(baseBytes)
+		const hOrpo = await createKernelBackwardHandle(baseBytes)
+		try {
+			const simpoCounts = { accumulate: 0, batch: 0 }
+			const simpoMetrics: TrainMetricName[] = []
+			const simpoFinetuner = new Finetuner({
+				mode: 'adapter',
+				backward: createCountingBatchProxy(hSimpo.backward, simpoCounts),
+				tokenizer: hSimpo.tokenizer,
+				architecture: hSimpo.architecture,
+				base: hSimpo.base,
+				rows,
+				adapter: { rank: 4, alpha: 8 },
+				optimizer: { rate: 5e-3, warmup: 0, schedule: 'constant', decay: 0 },
+				loop: { epochs: 2, batch: 1, steps: 2, segment: 8, limit: 32, seed: 11 },
+				preference: { loss: 'simpo', margin: 0.5, beta: 2 },
+			})
+			simpoFinetuner.emitter.on('metric', (name) => simpoMetrics.push(name))
+			await simpoFinetuner.execute()
+			expect(simpoCounts.batch).toBe(2)
+			expect(simpoCounts.accumulate).toBe(0)
+			expect(simpoMetrics.filter((name) => name === 'accumulate')).toHaveLength(4)
+
+			const orpoCounts = { accumulate: 0, batch: 0 }
+			await new Finetuner({
+				mode: 'adapter',
+				backward: createCountingBatchProxy(hOrpo.backward, orpoCounts),
+				tokenizer: hOrpo.tokenizer,
+				architecture: hOrpo.architecture,
+				base: hOrpo.base,
+				rows,
+				adapter: { rank: 4, alpha: 8 },
+				optimizer: { rate: 5e-3, warmup: 0, schedule: 'constant', decay: 0 },
+				loop: { epochs: 2, batch: 2, steps: 2, segment: 8, limit: 32, seed: 11 },
+				preference: { loss: 'orpo', weight: 0.1 },
+			}).execute()
+			expect(orpoCounts.batch).toBeGreaterThanOrEqual(2)
+			expect(orpoCounts.accumulate).toBe(0)
+		} finally {
+			await hSimpo.destroy()
+			await hOrpo.destroy()
 		}
 	})
 })

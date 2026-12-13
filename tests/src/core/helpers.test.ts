@@ -6626,6 +6626,7 @@ describe('Finetuner helpers and traceSections', () => {
 							)
 							return Promise.resolve({ loss: 1, count: 2 })
 						},
+						batch: () => Promise.resolve([]),
 						step: (update) => {
 							pending.forEach((gradient, layer) =>
 								stepAdamW(

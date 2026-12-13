@@ -8,6 +8,7 @@ import type {
 	Digest,
 	ParameterState,
 	SectionOptions,
+	StepReading,
 	TokenizerInterface,
 	TokenSpan,
 	TrainPlan,
@@ -313,24 +314,14 @@ export class Finetuner implements FinetunerInterface {
 		readonly wins?: number
 	}> {
 		await this.#backward.zero()
-		let lossWeighted = 0
-		let tokens = 0
-		for (let slot = 0; slot < options.batch.length; slot += 1) {
-			checkSignal(options.signal, 'The fine-tuning')
-			const rowIndex = options.batch[slot]
-			const span = rowIndex === undefined ? undefined : options.spans[rowIndex]
-			if (span === undefined) continue
-			const begun = options.metered ? performance.now() : 0
-			const reading = await this.#backward.accumulate(span, options.signal)
-			if (options.metered) {
-				this.#emitter.emit('metric', 'accumulate', performance.now() - begun)
-			}
-			lossWeighted += reading.loss * reading.count
-			tokens += reading.count
-		}
+		const batchSpans = options.batch.flatMap((rowIndex) => {
+			const span = options.spans[rowIndex]
+			return span === undefined ? [] : [span]
+		})
+		const readings = await this.#runAccumulateBatch(batchSpans, options.metered, options.signal)
 		return {
-			lossWeighted,
-			tokens,
+			lossWeighted: readings.reduce((sum, reading) => sum + reading.loss * reading.count, 0),
+			tokens: readings.reduce((sum, reading) => sum + reading.count, 0),
 			stepScale: 1 / Math.max(1, options.batch.length),
 		}
 	}
@@ -356,18 +347,18 @@ export class Finetuner implements FinetunerInterface {
 			const rejectedSpan = rowIndex === undefined ? undefined : options.rejectedSpans[rowIndex]
 			if (chosenSpan !== undefined && rejectedSpan !== undefined) {
 				await this.#backward.zero()
-				const begunChosen = options.metered ? performance.now() : 0
-				const chosenReading = await this.#backward.accumulate(chosenSpan, options.signal)
-				if (options.metered) {
-					this.#emitter.emit('metric', 'accumulate', performance.now() - begunChosen)
-				}
-				const begunRejected = options.metered ? performance.now() : 0
-				const rejectedReading = await this.#backward.accumulate(
-					{ ...rejectedSpan, scale: -1 },
+				const readings = await this.#runAccumulateBatch(
+					[chosenSpan, { ...rejectedSpan, scale: -1 }],
+					options.metered,
 					options.signal,
 				)
-				if (options.metered) {
-					this.#emitter.emit('metric', 'accumulate', performance.now() - begunRejected)
+				const chosenReading = readings[0]
+				const rejectedReading = readings[1]
+				if (chosenReading === undefined || rejectedReading === undefined) {
+					throw new InferError(
+						'The backward batch call must return one reading per preference span.',
+						{ code: 'BINDING', context: { expected: 2, received: readings.length } },
+					)
 				}
 				const chosenLoss = chosenReading.loss
 				const rejectedLoss = Math.max(0, -rejectedReading.loss)
@@ -387,73 +378,45 @@ export class Finetuner implements FinetunerInterface {
 
 		// Phase 1: measure current losses on both chosen and rejected completions without stepping weights.
 		await this.#backward.zero()
-		const measured: Array<{
-			readonly chosenSpan: { readonly tokens: Uint32Array; readonly prompt: number }
-			readonly rejectedSpan: { readonly tokens: Uint32Array; readonly prompt: number }
-			readonly scale: ReturnType<typeof computePreferenceScale>
-			readonly chosenLoss: number
-			readonly rejectedLoss: number
-			readonly chosenCount: number
-		}> = []
-		for (let slot = 0; slot < options.batch.length; slot += 1) {
-			checkSignal(options.signal, 'The fine-tuning')
-			const rowIndex = options.batch[slot]
-			const chosenSpan = rowIndex === undefined ? undefined : options.spans[rowIndex]
-			const rejectedSpan = rowIndex === undefined ? undefined : options.rejectedSpans[rowIndex]
-			if (chosenSpan === undefined || rejectedSpan === undefined) continue
-			const begunChosen = options.metered ? performance.now() : 0
-			const chosenReading = await this.#backward.accumulate(chosenSpan, options.signal)
-			if (options.metered) {
-				this.#emitter.emit('metric', 'accumulate', performance.now() - begunChosen)
-			}
-			const begunRejected = options.metered ? performance.now() : 0
-			const rejectedReading = await this.#backward.accumulate(rejectedSpan, options.signal)
-			if (options.metered) {
-				this.#emitter.emit('metric', 'accumulate', performance.now() - begunRejected)
-			}
-			const scale = computePreferenceScale(
-				chosenReading.loss,
-				rejectedReading.loss,
-				options.preference,
-			)
-			measured.push({
-				chosenSpan,
-				rejectedSpan,
-				scale,
-				chosenLoss: chosenReading.loss,
-				rejectedLoss: rejectedReading.loss,
-				chosenCount: chosenReading.count,
-			})
-		}
+		const pairs = options.batch.flatMap((rowIndex) => {
+			const chosenSpan = options.spans[rowIndex]
+			const rejectedSpan = options.rejectedSpans[rowIndex]
+			return chosenSpan === undefined || rejectedSpan === undefined
+				? []
+				: [{ chosenSpan, rejectedSpan }]
+		})
+		const phase1Readings = await this.#runAccumulateBatch(
+			pairs.flatMap((pair) => [pair.chosenSpan, pair.rejectedSpan]),
+			options.metered,
+			options.signal,
+		)
+		const measured = pairs.flatMap((pair, slot) => {
+			const chosenReading = phase1Readings[slot * 2]
+			const rejectedReading = phase1Readings[slot * 2 + 1]
+			if (chosenReading === undefined || rejectedReading === undefined) return []
+			return [
+				{
+					chosenSpan: pair.chosenSpan,
+					rejectedSpan: pair.rejectedSpan,
+					scale: computePreferenceScale(
+						chosenReading.loss,
+						rejectedReading.loss,
+						options.preference,
+					),
+					chosenLoss: chosenReading.loss,
+					rejectedLoss: rejectedReading.loss,
+					chosenCount: chosenReading.count,
+				},
+			]
+		})
 
 		// Phase 2: apply exact analytical signed preference multipliers at unchanged weights.
 		await this.#backward.zero()
-		for (let slot = 0; slot < measured.length; slot += 1) {
-			const entry = measured[slot]
-			if (entry === undefined) continue
-			if (entry.scale.chosen > 0) {
-				checkSignal(options.signal, 'The fine-tuning')
-				const begun = options.metered ? performance.now() : 0
-				await this.#backward.accumulate(
-					{ ...entry.chosenSpan, scale: entry.scale.chosen },
-					options.signal,
-				)
-				if (options.metered) {
-					this.#emitter.emit('metric', 'accumulate', performance.now() - begun)
-				}
-			}
-			if (entry.scale.rejected < 0) {
-				checkSignal(options.signal, 'The fine-tuning')
-				const begun = options.metered ? performance.now() : 0
-				await this.#backward.accumulate(
-					{ ...entry.rejectedSpan, scale: entry.scale.rejected },
-					options.signal,
-				)
-				if (options.metered) {
-					this.#emitter.emit('metric', 'accumulate', performance.now() - begun)
-				}
-			}
-		}
+		const phase2Spans = measured.flatMap((entry) => [
+			...(entry.scale.chosen > 0 ? [{ ...entry.chosenSpan, scale: entry.scale.chosen }] : []),
+			...(entry.scale.rejected < 0 ? [{ ...entry.rejectedSpan, scale: entry.scale.rejected }] : []),
+		])
+		await this.#runAccumulateBatch(phase2Spans, options.metered, options.signal)
 
 		const pairCount = Math.max(1, measured.length)
 		return {
@@ -463,6 +426,31 @@ export class Finetuner implements FinetunerInterface {
 			preference: measured.reduce((sum, item) => sum + item.scale.loss, 0) / pairCount,
 			wins: measured.filter((item) => item.chosenLoss < item.rejectedLoss).length / pairCount,
 		}
+	}
+
+	// Accumulates one span group through BackwardInterface.batch and emits per-span accumulate metrics.
+	async #runAccumulateBatch(
+		spans: readonly TokenSpan[],
+		metered: boolean,
+		signal: AbortSignal | undefined,
+	): Promise<readonly StepReading[]> {
+		if (spans.length === 0) return []
+		checkSignal(signal, 'The fine-tuning')
+		const begun = metered ? performance.now() : 0
+		const readings = await this.#backward.batch(spans, signal)
+		if (readings.length !== spans.length) {
+			throw new InferError('The backward batch call must return one reading per span.', {
+				code: 'BINDING',
+				context: { expected: spans.length, received: readings.length },
+			})
+		}
+		if (metered) {
+			const perSpanMs = Math.max(0, performance.now() - begun) / spans.length
+			readings.forEach(() => {
+				this.#emitter.emit('metric', 'accumulate', perSpanMs)
+			})
+		}
+		return readings
 	}
 
 	// Builds the final adapter or section result and GGUF bytes from the backward engine export.

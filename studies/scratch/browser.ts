@@ -79,9 +79,7 @@ async function runScratchBackwardStep(
 	batch: number,
 ): Promise<void> {
 	await backward.zero()
-	for (const span of spans) {
-		await backward.accumulate(span)
-	}
+	await backward.batch(spans)
 	await backward.step({
 		step,
 		rate: 3e-4,

@@ -21,9 +21,11 @@ import type {
 	SectionInterface,
 	SectionOptions,
 	SectionTarget,
+	StepReading,
 	ThreadHostInterface,
 	ThreadSetup,
 	TokenizerInterface,
+	TokenSpan,
 	WeightLayout,
 } from '@orkestrel/infer'
 import type { MatrixCase, MatrixSubject, MatrixValue } from '@orkestrel/test'
@@ -2949,12 +2951,61 @@ export function wrapFailingExportBackward(inner: BackwardInterface): BackwardInt
 		configure: (plan) => inner.configure(plan),
 		zero: () => inner.zero(),
 		accumulate: (example, signal) => inner.accumulate(example, signal),
+		batch: (examples, signal) => inner.batch(examples, signal),
 		step: (update, signal) => inner.step(update, signal),
 		snapshot: (signal) => inner.snapshot(signal),
 		restore: (states, signal) => inner.restore(states, signal),
 		export(): Promise<AdapterOptions | SectionOptions> {
 			return Promise.reject(new Error('export failed'))
 		},
+		destroy: () => inner.destroy(),
+	}
+}
+
+/** Wraps a `BackwardInterface` so `batch` accumulates spans sequentially for parity checks. */
+export function createSequentialBatchProxy(inner: BackwardInterface): BackwardInterface {
+	return {
+		configure: (plan) => inner.configure(plan),
+		zero: () => inner.zero(),
+		accumulate: (example, signal) => inner.accumulate(example, signal),
+		async batch(
+			examples: readonly TokenSpan[],
+			signal?: AbortSignal,
+		): Promise<readonly StepReading[]> {
+			const readings: StepReading[] = []
+			for (const example of examples) {
+				readings.push(await inner.accumulate(example, signal))
+			}
+			return readings
+		},
+		step: (update, signal) => inner.step(update, signal),
+		snapshot: (signal) => inner.snapshot(signal),
+		restore: (states, signal) => inner.restore(states, signal),
+		export: (signal) => inner.export(signal),
+		destroy: () => inner.destroy(),
+	}
+}
+
+/** Wraps a `BackwardInterface` and counts `accumulate` vs `batch` calls. */
+export function createCountingBatchProxy(
+	inner: BackwardInterface,
+	counts: { accumulate: number; batch: number },
+): BackwardInterface {
+	return {
+		configure: (plan) => inner.configure(plan),
+		zero: () => inner.zero(),
+		accumulate(example, signal) {
+			counts.accumulate += 1
+			return inner.accumulate(example, signal)
+		},
+		batch(examples, signal) {
+			counts.batch += 1
+			return inner.batch(examples, signal)
+		},
+		step: (update, signal) => inner.step(update, signal),
+		snapshot: (signal) => inner.snapshot(signal),
+		restore: (states, signal) => inner.restore(states, signal),
+		export: (signal) => inner.export(signal),
 		destroy: () => inner.destroy(),
 	}
 }

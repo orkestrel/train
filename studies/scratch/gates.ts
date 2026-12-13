@@ -612,12 +612,9 @@ export async function runScratchLossTrajectory(options: {
 		await options.backward.zero()
 		const stepSpans =
 			batchSize === undefined ? spans : spans.slice((step - 1) * batchSize, step * batchSize)
-		const batch = { lossWeighted: 0, tokens: 0 }
-		for (const span of stepSpans) {
-			const reading = await options.backward.accumulate(span)
-			batch.lossWeighted += reading.loss * reading.count
-			batch.tokens += reading.count
-		}
+		const readings = stepSpans.length === 0 ? [] : await options.backward.batch(stepSpans)
+		const lossWeighted = readings.reduce((sum, reading) => sum + reading.loss * reading.count, 0)
+		const tokens = readings.reduce((sum, reading) => sum + reading.count, 0)
 		await options.backward.step({
 			step,
 			rate,
@@ -628,7 +625,7 @@ export async function runScratchLossTrajectory(options: {
 			clip,
 			scale: 1 / (batchSize ?? spans.length),
 		})
-		losses.push(batch.tokens > 0 ? batch.lossWeighted / batch.tokens : 0)
+		losses.push(tokens > 0 ? lossWeighted / tokens : 0)
 	}
 	return Object.freeze(losses)
 }
@@ -668,9 +665,7 @@ export async function readScratchStepGradient(options: {
 	const baseline = await options.backward.snapshot()
 	try {
 		await options.backward.zero()
-		for (const span of options.spans) {
-			await options.backward.accumulate(span)
-		}
+		await options.backward.batch(options.spans)
 		await options.backward.step({
 			step: 1,
 			rate: 0,

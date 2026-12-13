@@ -2407,6 +2407,57 @@ describe('buildCheckpointGGUF', () => {
 		const error = captureError(() => buildCheckpointGGUF(invalid))
 		expect(isInferError(error) && error.code).toBe('ARGUMENT')
 	})
+
+	it('encodes F32 subarray views with non-zero byteOffset identically to DataView.setFloat32', () => {
+		const backing = Float32Array.of(
+			99,
+			0,
+			-0,
+			1.5,
+			-2.25,
+			0.125,
+			-3.5,
+			4.75,
+			-0.5,
+			8.25,
+			-1,
+			0.25,
+			16,
+		)
+		const parameters = new Float32Array(backing.buffer, 4, 4)
+		const first = new Float32Array(backing.buffer, 20, 4)
+		const second = new Float32Array(backing.buffer, 36, 4)
+		const sliceCheckpoint: Checkpoint = {
+			...sampleCheckpoint,
+			targets: [
+				{
+					name: 'blk.0.attn_q.lora_a',
+					rows: 2,
+					columns: 2,
+					parameters,
+					first,
+					second,
+				},
+			],
+		}
+		const bytes = buildCheckpointGGUF(sliceCheckpoint)
+		const header = readGGUFHeader(bytes)
+		expect(header.tensors).toHaveLength(3)
+		for (const [tensorIndex, source] of [parameters, first, second].entries()) {
+			const tensor = requireValue(header.tensors[tensorIndex], 'missing checkpoint tensor')
+			const view = new DataView(
+				bytes.buffer,
+				bytes.byteOffset + header.offset + tensor.offset,
+				source.byteLength,
+			)
+			for (let index = 0; index < source.length; index += 1) {
+				const reference = new Uint8Array(4)
+				new DataView(reference.buffer).setFloat32(0, source[index] ?? Number.NaN, true)
+				const refWord = new DataView(reference.buffer).getUint32(0, true)
+				expect(view.getUint32(index * 4, true)).toBe(refWord)
+			}
+		}
+	})
 })
 
 describe('readCheckpointGGUF', () => {
@@ -3043,6 +3094,18 @@ describe('encodeSafetensorsValues', () => {
 		expect([bf16View.getUint16(0, true), bf16View.getUint16(2, true)]).toStrictEqual([
 			0x3f80, 0x3f82,
 		])
+	})
+
+	it('encodes F32 subarray views with non-zero byteOffset bit-identically to DataView', () => {
+		const backing = Float32Array.of(42, 0, -0, 1.5, -2.25, 0.125)
+		const slice = new Float32Array(backing.buffer, 4, 4)
+		const actual = encodeSafetensorsValues(slice, 'F32')
+		const expected = new Uint8Array(slice.byteLength)
+		const expectedView = new DataView(expected.buffer)
+		for (let index = 0; index < slice.length; index += 1) {
+			expectedView.setFloat32(4 * index, slice[index] ?? 0, true)
+		}
+		expect(actual).toStrictEqual(expected)
 	})
 })
 

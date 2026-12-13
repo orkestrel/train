@@ -115,9 +115,26 @@ async function decodeScratchGreedyCompletion(
 	maxTokens: number,
 ): Promise<readonly number[]> {
 	const generatedIds: number[] = []
+	if (
+		maxTokens > 0 &&
+		promptTokens.length < backbone.limit &&
+		backbone.tokenizer.ends.length === 1 &&
+		backbone.tokenizer.ends[0] === eosId
+	) {
+		for await (const token of backbone.generate(promptTokens, { limit: maxTokens })) {
+			if (token === eosId) {
+				break
+			}
+			generatedIds.push(token)
+		}
+		return Object.freeze(generatedIds)
+	}
 	for (let step = 0; step < maxTokens; step += 1) {
 		const sequence = [...promptTokens, ...generatedIds]
-		if (sequence.length > backbone.limit) {
+		if (
+			sequence.length > backbone.limit ||
+			(promptTokens.length < backbone.limit && sequence.length >= backbone.limit)
+		) {
 			break
 		}
 		const logits = await backbone.predict(sequence)
@@ -214,7 +231,7 @@ export async function evaluateScratchBackbone(
 	checkNonNegativeSafeInteger(input.maxCompletionTokens, 'maxCompletionTokens')
 
 	const scores: ScratchPairScore[] = []
-	const stats = { totalLoss: 0 }
+	const losses: number[] = []
 	if (input.examples.length > 0) {
 		const { tokenizer } = input.backbone
 		const eosId = resolveScratchEvalEosId(tokenizer)
@@ -240,7 +257,7 @@ export async function evaluateScratchBackbone(
 					? rawFullTokens.slice(0, input.backbone.limit)
 					: rawFullTokens
 			const exampleLoss = await computeScratchSequenceLoss(input.backbone, fullTokens)
-			stats.totalLoss += exampleLoss
+			losses.push(exampleLoss)
 			const generatedIds = await decodeScratchGreedyCompletion(
 				input.backbone,
 				promptTokens,
@@ -282,7 +299,8 @@ export async function evaluateScratchBackbone(
 		scores.filter((score) => score.verdictExact).length,
 		scores.length,
 	)
-	const meanLoss = computeScratchShare(stats.totalLoss, scores.length)
+	const totalLoss = losses.reduce((sum, value) => sum + value, 0)
+	const meanLoss = computeScratchShare(totalLoss, scores.length)
 	const evaluation: ScratchEvaluation = Object.freeze({
 		step: input.step,
 		tokens: input.tokens,

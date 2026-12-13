@@ -1,4 +1,5 @@
 import type {
+	BackboneInterface,
 	BackwardInterface,
 	Digest,
 	ForwardFunction,
@@ -29,6 +30,7 @@ import {
 	MemorySource,
 	readGGUF,
 	readGGUFHeader,
+	ROUND_ROWS,
 	tokenizerToMetadata,
 	UTF8_ENCODER,
 } from '@orkestrel/infer'
@@ -80,6 +82,7 @@ import {
 	parseScratchFeedRows,
 	parseScratchWireCompletion,
 	probeScratchMemorization,
+	readScratchRungSpec,
 	readScratchStepGradient,
 	renderScratchSealedPDFPages,
 	runScratchLossTrajectory,
@@ -1863,6 +1866,88 @@ function createRecordingBackwardEngine(options: {
 	}
 }
 
+function createVerifyCountingProxy(
+	backbone: BackboneInterface,
+	counts?: { predict: number; verify: number; generate: number },
+	tokenizer?: TokenizerInterface,
+): BackboneInterface {
+	return {
+		architecture: backbone.architecture,
+		digest: backbone.digest,
+		tokenizer: tokenizer ?? backbone.tokenizer,
+		strict: backbone.strict,
+		limit: backbone.limit,
+		embed(tokens, depth, signal) {
+			return backbone.embed(tokens, depth, signal)
+		},
+		predict(sequence, signal) {
+			if (counts !== undefined) counts.predict += 1
+			return backbone.predict(sequence, signal)
+		},
+		verify(sequence, count, signal) {
+			if (counts !== undefined) counts.verify += 1
+			const verifier = backbone.verify
+			if (verifier === undefined) {
+				throw new Error('Expected backbone.verify to be defined')
+			}
+			return verifier.call(backbone, sequence, count, signal)
+		},
+		generate(prompt, genOptions, signal) {
+			if (counts !== undefined) counts.generate += 1
+			return backbone.generate(prompt, genOptions, signal)
+		},
+		destroy() {
+			return backbone.destroy()
+		},
+	}
+}
+
+function createPredictOnlyBackboneProxy(
+	backbone: BackboneInterface,
+	counts?: { predict: number; verify: number; generate: number },
+	tokenizer?: TokenizerInterface,
+): BackboneInterface {
+	return {
+		architecture: backbone.architecture,
+		digest: backbone.digest,
+		tokenizer: tokenizer ?? backbone.tokenizer,
+		strict: backbone.strict,
+		limit: backbone.limit,
+		embed(tokens, depth, signal) {
+			return backbone.embed(tokens, depth, signal)
+		},
+		predict(sequence, signal) {
+			if (counts !== undefined) counts.predict += 1
+			return backbone.predict(sequence, signal)
+		},
+		generate(prompt, genOptions, signal) {
+			if (counts !== undefined) counts.generate += 1
+			return backbone.generate(prompt, genOptions, signal)
+		},
+		destroy() {
+			return backbone.destroy()
+		},
+	}
+}
+
+function createMultiEndTokenizer(tokenizer: TokenizerInterface): TokenizerInterface {
+	return {
+		span: tokenizer.span,
+		template: tokenizer.template,
+		begin: tokenizer.begin,
+		end: tokenizer.end,
+		ends: [...tokenizer.ends, 99_999],
+		bytes: tokenizer.bytes,
+		specials: tokenizer.specials,
+		encode(text) {
+			return tokenizer.encode(text)
+		},
+		decode(tokens) {
+			return tokenizer.decode(tokens)
+		},
+	}
+}
+
 describe('scratch stage 0 wave 5', () => {
 	it('parses scratch feed lines matching corpus digests and returns undefined on invalid input', async () => {
 		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
@@ -2581,6 +2666,94 @@ describe('scratch stage 0 wave 6', () => {
 			expect(readFileSync(join(runDir, 'rung1-sealed-report.json'), 'utf8')).toContain(suiteDigest)
 		} finally {
 			rmSync(tempRoot, { recursive: true, force: true })
+		}
+	})
+
+	it('computes bit-exact sequence loss via batched backbone.verify with zero predict calls', async () => {
+		const rung = readScratchRungSpec(1)
+		const baseBytes = buildInitialGGUF({
+			architecture: buildScratchArchitecture(rung),
+			context: 128,
+			metadata: buildScratchProbeMetadata(SCRATCH_VOCABULARY),
+			seed: 1,
+		})
+		const backbone = await createBackbone(new MemorySource(baseBytes), {
+			executor: createSerialExecutor(),
+			strict: true,
+			limit: 128,
+		})
+		try {
+			const counts = { predict: 0, verify: 0, generate: 0 }
+			const verifyProxy = createVerifyCountingProxy(backbone, counts)
+			const predictOnlyProxy = createPredictOnlyBackboneProxy(backbone)
+			const tokens = Array.from({ length: 32 }, (_, index) => (index * 13 + 5) % 256)
+			const batchedLoss = await computeScratchSequenceLoss(verifyProxy, tokens)
+			const fallbackLoss = await computeScratchSequenceLoss(predictOnlyProxy, tokens)
+			expect(Math.abs(batchedLoss - fallbackLoss)).toBe(0)
+			expect(counts.verify).toBe(Math.ceil((tokens.length - 1) / ROUND_ROWS))
+			expect(counts.predict).toBe(0)
+		} finally {
+			await backbone.destroy()
+		}
+	})
+
+	it('decodes greedy completions via KV-cached backbone.generate bit-identically with zero predict calls', async () => {
+		const bundle = createExtractionReasonBundle()
+		const devGenerated = await generateScratchTier1Examples({
+			split: 'dev',
+			count: 100,
+			bundle,
+			seed: 89_002,
+		})
+		const tokenizerJson = buildTokenizerJSON({
+			texts: devGenerated.texts,
+			vocabulary: SCRATCH_VOCABULARY,
+			specials: [SCRATCH_SPECIALS.bos, SCRATCH_SPECIALS.eos],
+		})
+		const rung = readScratchRungSpec(1)
+		const baseBytes = buildInitialGGUF({
+			architecture: buildScratchArchitecture(rung),
+			context: 1024,
+			metadata: tokenizerToMetadata(tokenizerJson, buildScratchTokenizerConfig()),
+			seed: 1,
+		})
+		const backbone = await createBackbone(new MemorySource(baseBytes), {
+			executor: createSerialExecutor(),
+			strict: true,
+			limit: 1024,
+		})
+		try {
+			const counts = { predict: 0, verify: 0, generate: 0 }
+			const cachedProxy = createVerifyCountingProxy(backbone, counts)
+			const referenceProxy = createPredictOnlyBackboneProxy(
+				backbone,
+				undefined,
+				createMultiEndTokenizer(backbone.tokenizer),
+			)
+			const examples = devGenerated.texts.slice(0, 2).map((text, index) => ({
+				text,
+				slice: index % 2 === 0 ? ('seen' as const) : ('unseen' as const),
+			}))
+			const cachedEval = await evaluateScratchBackbone({
+				backbone: cachedProxy,
+				examples,
+				step: 10,
+				tokens: 1024,
+				maxCompletionTokens: 16,
+			})
+			const referenceEval = await evaluateScratchBackbone({
+				backbone: referenceProxy,
+				examples,
+				step: 10,
+				tokens: 1024,
+				maxCompletionTokens: 16,
+			})
+			expect(counts.generate).toBe(examples.length)
+			expect(counts.verify).toBeGreaterThan(0)
+			expect(counts.predict).toBe(0)
+			expect(cachedEval).toStrictEqual(referenceEval)
+		} finally {
+			await backbone.destroy()
 		}
 	})
 })

@@ -3337,11 +3337,18 @@ export function buildCheckpointGGUF(checkpoint: Checkpoint): Uint8Array<ArrayBuf
 			.reduce((total, [, , values]) => alignOffset(total + 4 * values.length, GGUF_ALIGNMENT), 0),
 	)
 	const data = new Uint8Array(ends.at(-1) ?? 0)
-	const view = new DataView(data.buffer)
-	for (const [index, [, , values]] of parts.entries()) {
-		const offset = ends[index - 1] ?? 0
-		for (let element = 0; element < values.length; element += 1) {
-			view.setFloat32(offset + 4 * element, values[element] ?? Number.NaN, true)
+	if (new Uint16Array(Uint8Array.of(1, 0).buffer)[0] === 1) {
+		for (const [index, [, , values]] of parts.entries()) {
+			const offset = ends[index - 1] ?? 0
+			data.set(new Uint8Array(values.buffer, values.byteOffset, values.byteLength), offset)
+		}
+	} else {
+		const view = new DataView(data.buffer)
+		for (const [index, [, , values]] of parts.entries()) {
+			const offset = ends[index - 1] ?? 0
+			for (let element = 0; element < values.length; element += 1) {
+				view.setFloat32(offset + 4 * element, values[element] ?? Number.NaN, true)
+			}
 		}
 	}
 	return buildGGUF(
@@ -3859,10 +3866,14 @@ export function encodeSafetensorsValues(
 	format: SafetensorsFormat,
 ): Uint8Array<ArrayBuffer> {
 	if (format === 'F32') {
-		const out = new Uint8Array(values.length * 4)
-		const view = new DataView(out.buffer)
-		for (let index = 0; index < values.length; index += 1) {
-			view.setFloat32(4 * index, values[index] ?? 0, true)
+		const out = new Uint8Array(values.byteLength)
+		if (new Uint16Array(Uint8Array.of(1, 0).buffer)[0] === 1) {
+			out.set(new Uint8Array(values.buffer, values.byteOffset, values.byteLength))
+		} else {
+			const view = new DataView(out.buffer)
+			for (let index = 0; index < values.length; index += 1) {
+				view.setFloat32(4 * index, values[index] ?? 0, true)
+			}
 		}
 		return out
 	}

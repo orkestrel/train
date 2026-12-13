@@ -1,4 +1,4 @@
-import type { Architecture, BackboneInterface, GGUFValue } from '@orkestrel/infer'
+import type { Architecture, BackboneInterface, ForwardResult, GGUFValue } from '@orkestrel/infer'
 import type { ScratchBackend, ScratchLatencyProbeResult, ScratchRung } from './types.ts'
 import {
 	buildByteTable,
@@ -6,8 +6,10 @@ import {
 	GGUF_ALIGNMENT,
 	GGUF_KEYS,
 	InferError,
+	isInferError,
 	listLlamaTensors,
 	LLAMA_THETA,
+	ROUND_ROWS,
 	TOKEN_TYPES,
 } from '@orkestrel/infer'
 import { stepRandom } from '@orkestrel/train'
@@ -72,8 +74,84 @@ export function buildScratchArchitecture(rung: ScratchRung): Architecture {
 	}
 }
 
+function computeScratchTokenCrossEntropy(
+	logits: Float32Array,
+	target: number | undefined,
+	position: number,
+): number {
+	if (target === undefined || !Number.isSafeInteger(target) || target < 0) {
+		throw new InferError(`Target token ${String(target)} is invalid.`, {
+			code: 'ARGUMENT',
+			context: { position, target },
+		})
+	}
+	const targetLogit = logits[target]
+	if (targetLogit === undefined) {
+		throw new InferError(`Target token ${target} is outside logits length ${logits.length}.`, {
+			code: 'ARGUMENT',
+			context: { position, target, vocabulary: logits.length },
+		})
+	}
+	let maxLogit = Number.NEGATIVE_INFINITY
+	for (let index = 0; index < logits.length; index += 1) {
+		const value = logits[index]
+		if (value !== undefined && value > maxLogit) {
+			maxLogit = value
+		}
+	}
+	let sumExp = 0
+	for (let index = 0; index < logits.length; index += 1) {
+		const value = logits[index]
+		if (value !== undefined) {
+			sumExp += Math.exp(value - maxLogit)
+		}
+	}
+	return maxLogit + Math.log(sumExp) - targetLogit
+}
+
+async function readScratchInitialVerifyRound(
+	backbone: BackboneInterface,
+	sequence: readonly number[],
+	count: number,
+): Promise<ForwardResult | undefined> {
+	const verify = backbone.verify
+	if (verify === undefined) {
+		return undefined
+	}
+	try {
+		return await verify.call(backbone, sequence, count)
+	} catch (error) {
+		if (isInferError(error) && error.code === 'UNSUPPORTED') {
+			return undefined
+		}
+		throw error
+	}
+}
+
+function accumulateScratchVerifyRoundLoss(
+	initialTotal: number,
+	round: ForwardResult,
+	tokens: readonly number[],
+	start: number,
+	count: number,
+): number {
+	let totalLoss = initialTotal
+	for (let offset = 0; offset < count; offset += 1) {
+		const logits = round.logits[offset]
+		if (logits === undefined) {
+			throw new InferError(
+				`Backbone verify omitted logits at round offset ${offset} of ${count}.`,
+				{ code: 'FORMAT', context: { offset, count } },
+			)
+		}
+		const position = start + offset
+		totalLoss += computeScratchTokenCrossEntropy(logits, tokens[position + 1], position + 1)
+	}
+	return totalLoss
+}
+
 /**
- * Computes mean next-token cross-entropy loss in nats across `tokens` using `backbone.predict`.
+ * Computes mean next-token cross-entropy loss in nats across `tokens` using `backbone.verify` in `ROUND_ROWS` chunks (falling back to `backbone.predict` when `verify` is absent or unsupported by the loaded forward).
  *
  * @param backbone - Loaded backbone instance
  * @param tokens - Token sequence of length at least 2
@@ -95,38 +173,25 @@ export async function computeScratchSequenceLoss(
 		)
 	}
 	const steps = tokens.length - 1
+	const firstCount = Math.min(ROUND_ROWS, steps)
+	const firstRound = await readScratchInitialVerifyRound(
+		backbone,
+		tokens.slice(0, firstCount),
+		firstCount,
+	)
+	if (firstRound !== undefined && backbone.verify !== undefined) {
+		let totalLoss = accumulateScratchVerifyRoundLoss(0, firstRound, tokens, 0, firstCount)
+		for (let start = firstCount; start < steps; start += ROUND_ROWS) {
+			const count = Math.min(ROUND_ROWS, steps - start)
+			const round = await backbone.verify(tokens.slice(0, start + count), count)
+			totalLoss = accumulateScratchVerifyRoundLoss(totalLoss, round, tokens, start, count)
+		}
+		return totalLoss / steps
+	}
 	let totalLoss = 0
 	for (let position = 0; position < steps; position += 1) {
 		const logits = await backbone.predict(tokens.slice(0, position + 1))
-		const target = tokens[position + 1]
-		if (target === undefined || !Number.isSafeInteger(target) || target < 0) {
-			throw new InferError(`Target token ${String(target)} is invalid.`, {
-				code: 'ARGUMENT',
-				context: { position: position + 1, target },
-			})
-		}
-		const targetLogit = logits[target]
-		if (targetLogit === undefined) {
-			throw new InferError(`Target token ${target} is outside logits length ${logits.length}.`, {
-				code: 'ARGUMENT',
-				context: { position: position + 1, target, vocabulary: logits.length },
-			})
-		}
-		let maxLogit = Number.NEGATIVE_INFINITY
-		for (let index = 0; index < logits.length; index += 1) {
-			const value = logits[index]
-			if (value !== undefined && value > maxLogit) {
-				maxLogit = value
-			}
-		}
-		let sumExp = 0
-		for (let index = 0; index < logits.length; index += 1) {
-			const value = logits[index]
-			if (value !== undefined) {
-				sumExp += Math.exp(value - maxLogit)
-			}
-		}
-		totalLoss += maxLogit + Math.log(sumExp) - targetLogit
+		totalLoss += computeScratchTokenCrossEntropy(logits, tokens[position + 1], position + 1)
 	}
 	return totalLoss / steps
 }

@@ -362,9 +362,13 @@ export async function buildScratchTier1Dataset(options?: {
 	const trainSubjectKeys = new Set<string>(
 		initialTrain.results.map((entry) => buildScratchSubjectKey(entry)),
 	)
-	const trainState = { tokens: 0, batchIndex: 1 }
+	const trainState = { tokens: 0, batchIndex: 1, maxCompletionTokens: 0 }
 	for (const text of initialTrain.texts) {
 		trainState.tokens += tokenizer.encode(text).length + 1
+		const completionTokens = tokenizer.encode(splitScratchExamplePromptCompletion(text)[1]).length
+		if (completionTokens > trainState.maxCompletionTokens) {
+			trainState.maxCompletionTokens = completionTokens
+		}
 	}
 
 	while (trainState.tokens < trainTargetTokens) {
@@ -399,6 +403,10 @@ export async function buildScratchTier1Dataset(options?: {
 			trainResults.push(result)
 			trainSubjectKeys.add(buildScratchSubjectKey(result))
 			trainState.tokens += tokenizer.encode(text).length + 1
+			const completionTokens = tokenizer.encode(splitScratchExamplePromptCompletion(text)[1]).length
+			if (completionTokens > trainState.maxCompletionTokens) {
+				trainState.maxCompletionTokens = completionTokens
+			}
 			if (trainState.tokens >= trainTargetTokens) {
 				break
 			}
@@ -478,6 +486,12 @@ export async function buildScratchTier1Dataset(options?: {
 				devUnseenResults.push(result)
 			}
 			devState.tokens += tokenizer.encode(text).length + 1
+			const devCompletionTokens = tokenizer.encode(
+				splitScratchExamplePromptCompletion(text)[1],
+			).length
+			if (devCompletionTokens > trainState.maxCompletionTokens) {
+				trainState.maxCompletionTokens = devCompletionTokens
+			}
 			attemptState.accepted = true
 			break
 		}
@@ -618,6 +632,15 @@ export async function buildScratchTier1Dataset(options?: {
 
 	writeJsonFile(join(outDir, 'manifests.json'), manifests)
 	writeJsonFile(join(outDir, 'leakage.json'), { unseen: unseenLeakage, seen: seenLeakage })
+	writeJsonFile(join(outDir, 'tier1-meta.json'), {
+		maxCompletionTokens: trainState.maxCompletionTokens,
+		trainPairs: trainExamples.length,
+		devPairs: devExamples.length,
+		devSeenPairs: devSeenTexts.length,
+		devUnseenPairs: devUnseenTexts.length,
+		trainSubjectKeys: [...trainSubjectKeys].sort(),
+		devSubjectKeys: [...devSubjectKeys].sort(),
+	})
 
 	return Object.freeze({
 		dir: outDir,

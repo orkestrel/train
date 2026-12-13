@@ -40,7 +40,6 @@ import {
 } from '../revision/constants.ts'
 import {
 	buildRevisionPDF,
-	buildRevisionPDFFrame,
 	buildRevisionPDFHeading,
 	buildRevisionPDFLines,
 	buildRevisionPDFRow,
@@ -167,14 +166,48 @@ function paginateSealedFillerPages(
 	return Object.freeze(pages)
 }
 
-function attachRevisionFrames(
+function buildScratchSealedFrame(
+	content: RevisionLayoutContent,
+	pageNumber: number,
+	total: number,
+): readonly RevisionPDFBlock[] {
+	const left = REVISION_PDF_PAGE.margins.left
+	return [
+		{
+			x: left,
+			y: 764,
+			size: 8,
+			font: 'F2',
+			leading: 11,
+			lines: [`Docket ${content.serial} // Ref ${content.reference}`],
+		},
+		{
+			x: left,
+			y: 36,
+			size: 8,
+			font: 'F1',
+			leading: 11,
+			lines: ['Sealed archive verification copy'],
+		},
+		{
+			x: 470,
+			y: 36,
+			size: 8,
+			font: 'F1',
+			leading: 11,
+			lines: [`Sheet ${pageNumber} / ${total}`],
+		},
+	]
+}
+
+function attachScratchSealedFrames(
 	content: RevisionLayoutContent,
 	pages: readonly RevisionPDFPage[],
 ): readonly RevisionPDFPage[] {
 	const total = pages.length
 	return Object.freeze(
 		pages.map((page, index) => ({
-			blocks: [...page.blocks, ...buildRevisionPDFFrame(content, index + 1, total)],
+			blocks: [...page.blocks, ...buildScratchSealedFrame(content, index + 1, total)],
 		})),
 	)
 }
@@ -190,7 +223,7 @@ function renderLayoutL37(content: RevisionLayoutContent): readonly RevisionPDFPa
 		buildRevisionPDFHeading('Register metadata', 6, body),
 		buildRevisionPDFRow(9, `Serial ${content.serial}.`, SCRATCH_L37_LEFT_WIDTH, 4),
 		buildRevisionPDFRow(9, `Reference ${content.reference}.`, SCRATCH_L37_LEFT_WIDTH, 4),
-		buildRevisionPDFRow(9, `Issued ${REVISION_PDF_PAGE.issued}.`, SCRATCH_L37_LEFT_WIDTH, 4),
+		buildRevisionPDFRow(9, 'Docket status: sealed manifest.', SCRATCH_L37_LEFT_WIDTH, 4),
 		buildRevisionPDFRow(
 			9,
 			`Form ID KT-${pickRevisionFreeNumber(410, content, 1)}.`,
@@ -229,7 +262,7 @@ function renderLayoutL37(content: RevisionLayoutContent): readonly RevisionPDFPa
 		}
 	})
 	const fillerPages = paginateSealedFillerPages(content.filler ?? [], content.title)
-	return attachRevisionFrames(content, [...basePages, ...fillerPages])
+	return attachScratchSealedFrames(content, [...basePages, ...fillerPages])
 }
 
 function buildL38AddendumRows(content: RevisionLayoutContent): readonly RevisionPDFRow[] {
@@ -274,7 +307,7 @@ function renderLayoutL38(content: RevisionLayoutContent): readonly RevisionPDFPa
 		buildRevisionPDFHeading('Reference box', 6, body),
 		buildRevisionPDFRow(9, `Serial ${content.serial}.`, SCRATCH_L38_REF_WIDTH, 4),
 		buildRevisionPDFRow(9, `Reference ${content.reference}.`, SCRATCH_L38_REF_WIDTH, 4),
-		buildRevisionPDFRow(9, `Issued ${REVISION_PDF_PAGE.issued}.`, SCRATCH_L38_REF_WIDTH, 4),
+		buildRevisionPDFRow(9, 'Audit ledger: sealed dossier.', SCRATCH_L38_REF_WIDTH, 4),
 		buildRevisionPDFRow(
 			9,
 			`Batch ID BX-${pickRevisionFreeNumber(520, content, 1)}.`,
@@ -323,7 +356,7 @@ function renderLayoutL38(content: RevisionLayoutContent): readonly RevisionPDFPa
 		})
 	}
 	const fillerPages = paginateSealedFillerPages(content.filler ?? [], content.title)
-	return attachRevisionFrames(content, [...basePages, ...fillerPages])
+	return attachScratchSealedFrames(content, [...basePages, ...fillerPages])
 }
 
 function renderLayoutL39(content: RevisionLayoutContent): readonly RevisionPDFPage[] {
@@ -337,9 +370,7 @@ function renderLayoutL39(content: RevisionLayoutContent): readonly RevisionPDFPa
 		...stackRevisionPDFRows(185, stripY, [
 			buildRevisionPDFLines(body, [`${content.title} |`], 0, 'F2'),
 		]),
-		...stackRevisionPDFRows(395, stripY, [
-			buildRevisionPDFLines(body, [`Issued ${REVISION_PDF_PAGE.issued}`], 0, 'F2'),
-		]),
+		...stackRevisionPDFRows(395, stripY, [buildRevisionPDFLines(body, ['Sealed record'], 0, 'F2')]),
 		...stackRevisionPDFRows(left, 702, [
 			buildRevisionPDFLines(
 				9,
@@ -404,7 +435,7 @@ function renderLayoutL39(content: RevisionLayoutContent): readonly RevisionPDFPa
 		filler.length > 0 && inlineFillerRows.length === 0
 			? paginateSealedFillerPages(filler, content.title)
 			: Object.freeze([])
-	return attachRevisionFrames(content, [...basePages, ...extraFillerPages])
+	return attachScratchSealedFrames(content, [...basePages, ...extraFillerPages])
 }
 
 async function buildScratchSealedPair(options: {

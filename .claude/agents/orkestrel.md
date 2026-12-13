@@ -46,7 +46,7 @@ Treat generated package identifiers, versions, layers, and dependency ranges as 
 | `@orkestrel/abort`      | `0.0.24`  | L1    |
 | `@orkestrel/agent`      | `0.0.59`  | L5    |
 | `@orkestrel/brief`      | `0.0.34`  | L5    |
-| `@orkestrel/browser`    | `0.0.43`  | L5    |
+| `@orkestrel/browser`    | `0.0.44`  | L5    |
 | `@orkestrel/budget`     | `0.0.25`  | L1    |
 | `@orkestrel/capture`    | `0.0.23`  | L4    |
 | `@orkestrel/codec`      | `0.0.19`  | L1    |

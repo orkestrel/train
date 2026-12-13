@@ -1,7 +1,28 @@
-import type { Architecture, BackboneInterface } from '@orkestrel/infer'
-import type { ScratchRung } from './types.ts'
-import { InferError, LLAMA_THETA } from '@orkestrel/infer'
-import { SCRATCH_EPSILON, SCRATCH_HEAD, SCRATCH_SPECIALS, SCRATCH_VOCABULARY } from './constants.ts'
+import type { Architecture, BackboneInterface, GGUFValue } from '@orkestrel/infer'
+import type { ScratchBackend, ScratchLatencyProbeResult, ScratchRung } from './types.ts'
+import {
+	buildByteTable,
+	computeElements,
+	GGUF_ALIGNMENT,
+	GGUF_KEYS,
+	InferError,
+	listLlamaTensors,
+	LLAMA_THETA,
+	TOKEN_TYPES,
+} from '@orkestrel/infer'
+import { stepRandom } from '@orkestrel/train'
+import {
+	SCRATCH_EPSILON,
+	SCRATCH_HEAD,
+	SCRATCH_LATENCY_TOKENS,
+	SCRATCH_OVERHEAD,
+	SCRATCH_PAIR_DECODE,
+	SCRATCH_PAIR_PROMPTS,
+	SCRATCH_PAIR_SAMPLES,
+	SCRATCH_RUNGS,
+	SCRATCH_SPECIALS,
+	SCRATCH_VOCABULARY,
+} from './constants.ts'
 
 /**
  * Builds the `tokenizer_config.json` text used alongside the scratch tokenizer definition.
@@ -107,4 +128,299 @@ export async function computeScratchSequenceLoss(
 		totalLoss += maxLogit + Math.log(sumExp) - targetLogit
 	}
 	return totalLoss / steps
+}
+
+/**
+ * Resolves the specification entry for rung `1` or `2`.
+ *
+ * @param rung - One-based ladder rung number
+ * @returns The matching ladder rung specification
+ */
+export function readScratchRungSpec(rung: 1 | 2): ScratchRung {
+	const spec = SCRATCH_RUNGS[rung - 1]
+	if (spec === undefined) {
+		throw new InferError(`Unknown scratch rung ${rung}.`, {
+			code: 'ARGUMENT',
+			context: { rung },
+		})
+	}
+	return spec
+}
+
+/**
+ * Counts trainable scalar parameters across the tied `llama` tensor set.
+ *
+ * @param architecture - The tied `llama` architecture descriptor
+ * @returns Total scalar parameter count
+ */
+export function computeScratchParameterCount(architecture: Architecture): number {
+	return listLlamaTensors(architecture, true).reduce(
+		(total, [, , dimensions]) => total + computeElements(dimensions),
+		0,
+	)
+}
+
+/**
+ * Estimates training FLOPs per token (`6 * params + 12 * context * dimension * layers`).
+ *
+ * @param architecture - The tied `llama` architecture descriptor
+ * @param context - Sequence context length in tokens
+ * @returns Estimated FLOPs per training token
+ */
+export function computeScratchTokenFlops(architecture: Architecture, context: number): number {
+	if (!Number.isSafeInteger(context) || context <= 0) {
+		throw new InferError(`Context length ${context} must be a positive safe integer.`, {
+			code: 'ARGUMENT',
+			context: { context },
+		})
+	}
+	return (
+		6 * computeScratchParameterCount(architecture) +
+		12 * context * architecture.dimension * architecture.layers
+	)
+}
+
+/**
+ * Computes projected GPU wall-clock hours for `tokens` at `rate` tokens per second.
+ *
+ * @param tokens - Total token budget
+ * @param rate - Throughput in tokens per second
+ * @param overhead - Multiplicative overhead factor (default `SCRATCH_OVERHEAD`)
+ * @returns Projected GPU hours
+ */
+export function computeScratchProjectedHours(
+	tokens: number,
+	rate: number,
+	overhead = SCRATCH_OVERHEAD,
+): number {
+	if (!Number.isFinite(tokens) || tokens < 0) {
+		throw new InferError(`Token count ${tokens} must be a finite non-negative number.`, {
+			code: 'ARGUMENT',
+			context: { tokens },
+		})
+	}
+	if (!Number.isFinite(rate) || rate <= 0) {
+		throw new InferError(`Token rate ${rate} must be a finite positive number.`, {
+			code: 'ARGUMENT',
+			context: { rate },
+		})
+	}
+	if (!Number.isFinite(overhead) || overhead <= 0) {
+		throw new InferError(`Overhead factor ${overhead} must be a finite positive number.`, {
+			code: 'ARGUMENT',
+			context: { overhead },
+		})
+	}
+	return (tokens / rate / 3600) * overhead
+}
+
+/**
+ * Computes the exact median of a non-empty array of finite numbers without mutating the input.
+ *
+ * @param values - Non-empty list of finite numbers
+ * @returns Exact median value
+ */
+export function computeScratchMedian(values: readonly number[]): number {
+	if (values.length === 0) {
+		throw new InferError('Computing a median requires at least one value.', {
+			code: 'ARGUMENT',
+			context: { length: values.length },
+		})
+	}
+	for (let index = 0; index < values.length; index += 1) {
+		const value = values[index]
+		if (value === undefined || !Number.isFinite(value)) {
+			throw new InferError(`Median entry at index ${index} is not a finite number.`, {
+				code: 'ARGUMENT',
+				context: { index, value },
+			})
+		}
+	}
+	const sorted = [...values].sort((left, right) => left - right)
+	const count = sorted.length
+	if (count % 2 === 1) {
+		return sorted[(count - 1) / 2] ?? 0
+	}
+	const lower = sorted[count / 2 - 1] ?? 0
+	const upper = sorted[count / 2] ?? 0
+	return (lower + upper) / 2
+}
+
+/**
+ * Generates deterministic non-special token ids in `[0, vocabulary - 2)` using `stepRandom`.
+ *
+ * @param length - Number of token ids to generate (`>= 1`)
+ * @param vocabulary - Vocabulary size (`>= 4`)
+ * @param seed - Unsigned 32-bit PRNG seed
+ * @returns Deterministic token id array
+ */
+export function buildScratchRandomTokens(
+	length: number,
+	vocabulary: number,
+	seed: number,
+): readonly number[] {
+	if (!Number.isSafeInteger(length) || length < 1) {
+		throw new InferError(`Token sequence length ${length} must be a positive safe integer.`, {
+			code: 'ARGUMENT',
+			context: { length },
+		})
+	}
+	if (!Number.isSafeInteger(vocabulary) || vocabulary < 4) {
+		throw new InferError(`Vocabulary size ${vocabulary} must be at least 4.`, {
+			code: 'ARGUMENT',
+			context: { vocabulary },
+		})
+	}
+	if (!Number.isSafeInteger(seed) || seed < 0 || seed > 0xffff_ffff) {
+		throw new InferError(`Seed ${seed} must be an unsigned 32-bit integer.`, {
+			code: 'ARGUMENT',
+			context: { seed },
+		})
+	}
+	const span = vocabulary - 2
+	const tokens: number[] = []
+	let state = seed
+	for (let index = 0; index < length; index += 1) {
+		const [value, next] = stepRandom(state)
+		state = next
+		tokens.push(Math.floor(value * span))
+	}
+	return Object.freeze(tokens)
+}
+
+/**
+ * Builds synthetic GGUF tokenizer metadata for fast probe models with `smollm` pre-tokenization.
+ *
+ * @param vocabulary - Total vocabulary size (default `SCRATCH_VOCABULARY`, must be `>= 258`)
+ * @returns GGUF metadata map accepted by `createTokenizer` and `buildInitialGGUF`
+ */
+export function buildScratchProbeMetadata(
+	vocabulary = SCRATCH_VOCABULARY,
+): ReadonlyMap<string, GGUFValue> {
+	if (!Number.isSafeInteger(vocabulary) || vocabulary < 258) {
+		throw new InferError(`Probe vocabulary size ${vocabulary} must be at least 258.`, {
+			code: 'ARGUMENT',
+			context: { vocabulary },
+		})
+	}
+	const byteTable = buildByteTable()
+	const tokens: string[] = []
+	const types: number[] = []
+	const contentLimit = vocabulary - 2
+	for (let index = 0; index < contentLimit; index += 1) {
+		const byteToken = index < byteTable.length ? byteTable[index] : undefined
+		tokens.push(byteToken ?? `tok_${index}`)
+		types.push(TOKEN_TYPES.normal)
+	}
+	tokens.push(SCRATCH_SPECIALS.bos, SCRATCH_SPECIALS.eos)
+	types.push(TOKEN_TYPES.control, TOKEN_TYPES.control)
+	return new Map<string, GGUFValue>([
+		[GGUF_KEYS.model, { encoding: 'string', value: 'gpt2' }],
+		[GGUF_KEYS.pre, { encoding: 'string', value: 'smollm' }],
+		[GGUF_KEYS.tokens, { encoding: 'array', element: 'string', value: tokens }],
+		[GGUF_KEYS.types, { encoding: 'array', element: 'uint32', value: types }],
+		[GGUF_KEYS.merges, { encoding: 'array', element: 'string', value: [] }],
+		[GGUF_KEYS.begin, { encoding: 'uint32', value: vocabulary - 2 }],
+		[GGUF_KEYS.end, { encoding: 'uint32', value: vocabulary - 1 }],
+		[GGUF_KEYS.prepend, { encoding: 'bool', value: false }],
+		[GGUF_KEYS.alignment, { encoding: 'uint32', value: GGUF_ALIGNMENT }],
+	])
+}
+
+function selectScratchGreedyToken(logits: Float32Array): number {
+	const best = { id: 0, value: Number.NEGATIVE_INFINITY }
+	for (let index = 0; index < logits.length; index += 1) {
+		const logit = logits[index]
+		if (logit !== undefined && logit > best.value) {
+			best.value = logit
+			best.id = index
+		}
+	}
+	return best.id
+}
+
+/**
+ * Measures steady-state per-token decode latency and serial pair-equivalent latency on a loaded backbone.
+ *
+ * @param backbone - Loaded forward backbone
+ * @param rung - One-based ladder rung number
+ * @param backend - Engine identifier recorded in the result
+ * @param context - Context window size in tokens
+ * @returns Steady-state decode and pair-equivalent latency measurements
+ */
+export async function measureScratchBackboneLatency(
+	backbone: BackboneInterface,
+	rung: 1 | 2,
+	backend: ScratchBackend,
+	context: number,
+): Promise<ScratchLatencyProbeResult> {
+	await backbone.predict([0, 1, 2])
+	const prefillTokens = buildScratchRandomTokens(
+		SCRATCH_LATENCY_TOKENS,
+		SCRATCH_VOCABULARY,
+		2000 + rung,
+	)
+	const prefillLogits = await backbone.predict(prefillTokens)
+	const decodeSequence = [...prefillTokens, selectScratchGreedyToken(prefillLogits)]
+	const decodeMs: number[] = []
+	for (let step = 0; step < SCRATCH_LATENCY_TOKENS; step += 1) {
+		const startedAt = performance.now()
+		const logits = await backbone.predict(decodeSequence)
+		decodeMs.push(performance.now() - startedAt)
+		decodeSequence.push(selectScratchGreedyToken(logits))
+	}
+
+	const promptTokens = SCRATCH_PAIR_PROMPTS[rung]
+	if (promptTokens === undefined) {
+		throw new InferError(`Missing SCRATCH_PAIR_PROMPTS entry for rung ${rung}.`, {
+			code: 'ARGUMENT',
+			context: { rung },
+		})
+	}
+	const pairMs: number[] = []
+	const prefillMsList: number[] = []
+	const decodeTotalMsList: number[] = []
+	for (let sampleIndex = 0; sampleIndex < SCRATCH_PAIR_SAMPLES; sampleIndex += 1) {
+		const prompt = [
+			sampleIndex + 10,
+			...buildScratchRandomTokens(
+				promptTokens - 1,
+				SCRATCH_VOCABULARY,
+				5000 + rung * 100 + sampleIndex,
+			),
+		]
+		const prefillStart = performance.now()
+		const firstLogits = await backbone.predict(prompt)
+		const prefillMs = performance.now() - prefillStart
+		const pairSequence = [...prompt, selectScratchGreedyToken(firstLogits)]
+		const decodeStart = performance.now()
+		for (let step = 0; step < SCRATCH_PAIR_DECODE; step += 1) {
+			const logits = await backbone.predict(pairSequence)
+			pairSequence.push(selectScratchGreedyToken(logits))
+		}
+		const decodeTotalMs = performance.now() - decodeStart
+		prefillMsList.push(prefillMs)
+		decodeTotalMsList.push(decodeTotalMs)
+		pairMs.push(prefillMs + decodeTotalMs)
+	}
+
+	return {
+		latency: {
+			rung,
+			backend,
+			context,
+			tokens: SCRATCH_LATENCY_TOKENS,
+			milliseconds: computeScratchMedian(decodeMs),
+		},
+		pair: {
+			rung,
+			backend,
+			promptTokens,
+			decodeTokens: SCRATCH_PAIR_DECODE,
+			samples: SCRATCH_PAIR_SAMPLES,
+			medianPairMs: computeScratchMedian(pairMs),
+			medianPrefillMs: computeScratchMedian(prefillMsList),
+			medianDecodeMs: computeScratchMedian(decodeTotalMsList),
+		},
+	}
 }

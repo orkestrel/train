@@ -232,3 +232,60 @@ export interface ScratchAgreement {
 	readonly steps: number
 	readonly delta: number
 }
+
+/** Configures one WebGPU training-rate probe execution in Chromium. */
+export interface ScratchTimingProbeRequest {
+	readonly rung: 1 | 2
+	readonly batch: number
+	readonly warmup: number
+	readonly steps: number
+	readonly strict: boolean
+}
+
+/** Returns measured WebGPU training timing metrics and capability flags for one configuration. */
+export interface ScratchTimingProbeResult {
+	readonly timing: ScratchTiming
+	readonly shaderF16: boolean
+	readonly medianStepMs: number
+	readonly totalSeconds: number
+	readonly stepCount: number
+}
+
+/** Carries serial pair-equivalent prefill and decode latency summary on one engine. */
+export interface ScratchPairLatency {
+	readonly rung: 1 | 2
+	readonly backend: ScratchBackend
+	readonly promptTokens: number
+	readonly decodeTokens: number
+	readonly samples: number
+	readonly medianPairMs: number
+	readonly medianPrefillMs: number
+	readonly medianDecodeMs: number
+}
+
+/** Configures one decode latency and pair-latency probe on one rung. */
+export interface ScratchLatencyProbeRequest {
+	readonly rung: 1 | 2
+}
+
+/** Returns steady-state per-token decode latency and pair-equivalent latency for one engine. */
+export interface ScratchLatencyProbeResult {
+	readonly latency: ScratchLatency
+	readonly pair: ScratchPairLatency
+}
+
+/** Exposes browser-side WebGPU timing and latency probes on `globalThis`. */
+export interface ScratchBrowserBridgeInterface {
+	timing(request: ScratchTimingProbeRequest): Promise<ScratchTimingProbeResult>
+	latency(request: ScratchLatencyProbeRequest): Promise<ScratchLatencyProbeResult>
+}
+
+/** Records the `unsloth train --dry-run` config validation check for `P2a` step 1. */
+export interface ScratchP2aSchemaResult {
+	readonly command: readonly string[]
+	readonly exitCode: number
+	readonly passed: boolean
+	readonly rejectedKeys: readonly string[]
+	readonly stdout: string
+	readonly stderr: string
+}

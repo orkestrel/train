@@ -155,3 +155,31 @@ export const SCRATCH_LLAMA_TARGETS = Object.freeze([
 	'ffn_down',
 	'output_norm',
 ] as const)
+
+/** Names the `globalThis` bridge key for WebGPU scratch probe execution. */
+export const SCRATCH_BRIDGE_KEY = '__ORKESTREL_SCRATCH_BRIDGE__'
+
+/** Names the `globalThis` readiness flag for WebGPU scratch probe execution. */
+export const SCRATCH_BRIDGE_READY_KEY = '__ORKESTREL_SCRATCH_BRIDGE_READY__'
+
+/** Serves the browser harness module from the scratch probe runner server. */
+export const SCRATCH_BROWSER_HTML =
+	'<!doctype html><html><body><script type="module" src="/studies/scratch/browser.ts"></script></body></html>'
+
+/** Maps each ladder rung to its serial pair-equivalent prompt token count. */
+export const SCRATCH_PAIR_PROMPTS: Readonly<Record<number, number>> = Object.freeze({
+	1: 160,
+	2: 650,
+})
+
+/** Holds the serial pair-equivalent decode token count per pair. */
+export const SCRATCH_PAIR_DECODE = 36
+
+/** Holds the steady-state per-token decode sample count for latency probes. */
+export const SCRATCH_LATENCY_TOKENS = 64
+
+/** Holds the pair sample count for serial pair-equivalent latency probes. */
+export const SCRATCH_PAIR_SAMPLES = 10
+
+/** Holds the Unsloth Studio CLI executable path on Windows. */
+export const SCRATCH_UNSLOTH_PATH = 'C:\\Users\\mikes\\.unsloth\\studio\\bin\\unsloth.exe'

@@ -18,10 +18,17 @@ import {
 import { describe, expect, it } from 'vitest'
 import {
 	buildScratchArchitecture,
+	buildScratchProbeMetadata,
+	buildScratchRandomTokens,
 	buildScratchTokenizerConfig,
+	computeScratchMedian,
+	computeScratchParameterCount,
+	computeScratchProjectedHours,
 	computeScratchSequenceLoss,
+	computeScratchTokenFlops,
 	SCRATCH_INITIAL_TOLERANCE,
 	SCRATCH_LLAMA_TARGETS,
+	SCRATCH_OVERHEAD,
 	SCRATCH_PARITY_LIMITS,
 	SCRATCH_RUNGS,
 	SCRATCH_SPECIALS,
@@ -315,5 +322,81 @@ describe('scratch stage 0 wave 1', () => {
 		)
 		expect(logitDelta).toBeLessThanOrEqual(SCRATCH_PARITY_LIMITS.fold.logit)
 		expect(lossDelta).toBeLessThanOrEqual(SCRATCH_PARITY_LIMITS.fold.loss)
+	})
+})
+
+describe('scratch stage 0 wave 2', () => {
+	it('computes tied llama parameter counts and token flops across rungs', () => {
+		const rung1 = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
+		const rung2 = requireValue(SCRATCH_RUNGS[1], 'SCRATCH_RUNGS[1] must be defined')
+		const arch1 = buildScratchArchitecture(rung1)
+		const arch2 = buildScratchArchitecture(rung2)
+
+		const params1 = computeScratchParameterCount(arch1)
+		const params2 = computeScratchParameterCount(arch2)
+		const expected1 =
+			arch1.vocabulary * arch1.dimension +
+			arch1.dimension +
+			arch1.layers *
+				(2 * arch1.dimension +
+					arch1.dimension * (arch1.queries * arch1.head) +
+					2 * (arch1.dimension * (arch1.groups * arch1.head)) +
+					arch1.queries * arch1.head * arch1.dimension +
+					3 * arch1.dimension * arch1.width)
+		const expected2 =
+			arch2.vocabulary * arch2.dimension +
+			arch2.dimension +
+			arch2.layers *
+				(2 * arch2.dimension +
+					arch2.dimension * (arch2.queries * arch2.head) +
+					2 * (arch2.dimension * (arch2.groups * arch2.head)) +
+					arch2.queries * arch2.head * arch2.dimension +
+					3 * arch2.dimension * arch2.width)
+
+		expect(params1).toBe(expected1)
+		expect(params2).toBe(expected2)
+		expect(computeScratchTokenFlops(arch1, rung1.context)).toBe(
+			6 * params1 + 12 * rung1.context * arch1.dimension * arch1.layers,
+		)
+		expect(computeScratchTokenFlops(arch2, rung2.context)).toBe(
+			6 * params2 + 12 * rung2.context * arch2.dimension * arch2.layers,
+		)
+	})
+
+	it('computes projected hours and exact non-mutating medians', () => {
+		expect(computeScratchProjectedHours(3_600_000, 1000)).toBeCloseTo(SCRATCH_OVERHEAD, 12)
+		expect(computeScratchProjectedHours(7_200_000, 2000, 1.25)).toBeCloseTo(1.25, 12)
+
+		const oddInput = [30, 10, 50, 20, 40]
+		const evenInput = [40, 10, 30, 20]
+		expect(computeScratchMedian(oddInput)).toBe(30)
+		expect(oddInput).toEqual([30, 10, 50, 20, 40])
+		expect(computeScratchMedian(evenInput)).toBe(25)
+		expect(evenInput).toEqual([40, 10, 30, 20])
+	})
+
+	it('builds deterministic random token sequences bounded below specials', () => {
+		const first = buildScratchRandomTokens(32, SCRATCH_VOCABULARY, 42)
+		const second = buildScratchRandomTokens(32, SCRATCH_VOCABULARY, 42)
+		const other = buildScratchRandomTokens(32, SCRATCH_VOCABULARY, 43)
+
+		expect(first).toHaveLength(32)
+		expect(first).toEqual(second)
+		expect(first).not.toEqual(other)
+		expect(
+			first.every(
+				(token) => Number.isInteger(token) && token >= 0 && token < SCRATCH_VOCABULARY - 2,
+			),
+		).toBe(true)
+	})
+
+	it('builds probe gguf metadata accepted by createTokenizer with exact begin and end ids', () => {
+		const metadata = buildScratchProbeMetadata(SCRATCH_VOCABULARY)
+		const tokenizer = createTokenizer(metadata)
+
+		expect(tokenizer.begin).toBe(SCRATCH_VOCABULARY - 2)
+		expect(tokenizer.end).toBe(SCRATCH_VOCABULARY - 1)
+		expect(tokenizer.specials).toEqual(new Set([SCRATCH_VOCABULARY - 2, SCRATCH_VOCABULARY - 1]))
+		expect(tokenizer.decode(tokenizer.encode('probe 123'))).toBe('probe 123')
 	})
 })

@@ -1,0 +1,394 @@
+import type { Browser, Page } from 'playwright'
+import type { ViteDevServer } from 'vite'
+import type {
+	ScratchLatencyProbeRequest,
+	ScratchLatencyProbeResult,
+	ScratchP2aSchemaResult,
+	ScratchTimingProbeRequest,
+} from './types.ts'
+import { isRecord } from '@orkestrel/contract'
+import { createBackbone, createSerialExecutor, InferError, MemorySource } from '@orkestrel/infer'
+import { buildInitialGGUF } from '@orkestrel/train'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+import { createServer as createViteServer } from 'vite'
+import { resolveBrowser, resolvePinnedBrowser } from '../../configs/browsers.ts'
+import { STUDY_SHARED_WORKSPACE_ROOT } from '../shared/constants.ts'
+import {
+	SCRATCH_BRIDGE_KEY,
+	SCRATCH_BRIDGE_READY_KEY,
+	SCRATCH_BROWSER_HTML,
+	SCRATCH_TIMING_STEPS,
+	SCRATCH_TIMING_WARMUP,
+	SCRATCH_UNSLOTH_PATH,
+	SCRATCH_VOCABULARY,
+} from './constants.ts'
+import {
+	buildScratchArchitecture,
+	buildScratchProbeMetadata,
+	measureScratchBackboneLatency,
+	readScratchRungSpec,
+} from './helpers.ts'
+
+const SCRATCH_P2A_PROBE_KEYS = Object.freeze([
+	'optim',
+	'lr_scheduler_type',
+	'fp16',
+	'bf16',
+	'max_grad_norm',
+	'resume_from_checkpoint',
+] as const)
+
+const SCRATCH_P2A_PROBE_YAML = [
+	'model: dummy-model',
+	'data:',
+	'  local_dataset:',
+	'    - dummy.jsonl',
+	'  format_type: raw',
+	'training:',
+	'  training_type: full',
+	'  max_seq_length: 2048',
+	'  load_in_4bit: false',
+	'  output_dir: dummy-out',
+	'  max_steps: 20',
+	'  save_steps: 10',
+	'  optim: adamw_torch',
+	'  lr_scheduler_type: cosine',
+	'  fp16: false',
+	'  bf16: false',
+	'  max_grad_norm: 1.0',
+	'  resume_from_checkpoint: checkpoint-10',
+	'',
+].join('\n')
+
+/** Starts the Vite dev server that serves the scratch browser probe harness page. */
+export async function startScratchViteServer(): Promise<ViteDevServer> {
+	const vite = await createViteServer({
+		configFile: false,
+		root: STUDY_SHARED_WORKSPACE_ROOT,
+		resolve: {
+			alias: {
+				'@src/core': join(STUDY_SHARED_WORKSPACE_ROOT, 'src/core/index.ts'),
+				'@orkestrel/train': join(STUDY_SHARED_WORKSPACE_ROOT, 'src/core/index.ts'),
+			},
+		},
+		optimizeDeps: { noDiscovery: true },
+		publicDir: false,
+		cacheDir: join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp/harness-vite'),
+		logLevel: 'error',
+		plugins: [
+			{
+				name: 'scratch-study-html',
+				configureServer(server) {
+					server.middlewares.use((req, res, next) => {
+						if (req.url === '/favicon.ico') {
+							res.statusCode = 204
+							res.end()
+							return
+						}
+						if (req.url === '/' || req.url === '/index.html') {
+							server.transformIndexHtml(req.url, SCRATCH_BROWSER_HTML).then((html) => {
+								res.setHeader('content-type', 'text/html; charset=utf-8')
+								res.end(html)
+							}, next)
+							return
+						}
+						next()
+					})
+				},
+			},
+		],
+		server: {
+			host: '127.0.0.1',
+			port: 0,
+			fs: { allow: [STUDY_SHARED_WORKSPACE_ROOT] },
+			hmr: false,
+			watch: null,
+		},
+	})
+	await vite.listen()
+	return vite
+}
+
+/** Opens the harness page and waits for the scratch browser bridge to report ready. */
+export async function openScratchPage(browser: Browser, origin: string): Promise<Page> {
+	const page = await browser.newPage()
+	page.on('pageerror', (err) => {
+		console.error('[scratch-browser-pageerror]', err.message)
+	})
+	page.on('console', (msg) => {
+		if (msg.type() === 'error') {
+			console.error('[scratch-browser-console]', msg.text())
+		}
+	})
+	await page.goto(`${origin}/`, { waitUntil: 'load' })
+	await page.waitForFunction(
+		`globalThis[${JSON.stringify(SCRATCH_BRIDGE_READY_KEY)}] === true`,
+		undefined,
+		{ timeout: 60_000 },
+	)
+	return page
+}
+
+function invokeScratchBridge(
+	page: Page,
+	method: 'timing' | 'latency',
+	request: ScratchTimingProbeRequest | ScratchLatencyProbeRequest,
+): Promise<unknown> {
+	return page.evaluate(
+		({
+			payload,
+			key,
+			name,
+		}: {
+			payload: ScratchTimingProbeRequest | ScratchLatencyProbeRequest
+			key: string
+			name: string
+		}) => {
+			const bridge = Reflect.get(globalThis, key)
+			const call =
+				typeof bridge === 'object' && bridge !== null ? Reflect.get(bridge, name) : undefined
+			if (typeof call !== 'function') throw new Error(`Missing ${key}.${name}.`)
+			return call.call(bridge, payload)
+		},
+		{ payload: request, key: SCRATCH_BRIDGE_KEY, name: method },
+	)
+}
+
+/** Launches headless Chromium with WebGPU enabled and invokes one method on the scratch browser bridge. */
+export async function runScratchBrowserProbe(
+	method: 'timing' | 'latency',
+	request: ScratchTimingProbeRequest | ScratchLatencyProbeRequest,
+): Promise<unknown> {
+	const vite = await startScratchViteServer()
+	const launchOpts = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
+	const browser = await chromium.launch({
+		headless: true,
+		...(launchOpts.launchOptions ?? {}),
+		args: ['--force_high_performance_gpu'],
+	})
+	try {
+		const page = await openScratchPage(
+			browser,
+			(vite.resolvedUrls?.local[0] ?? '').replace(/\/$/u, ''),
+		)
+		return await invokeScratchBridge(page, method, request)
+	} finally {
+		await browser.close()
+		await vite.close()
+	}
+}
+
+/** Measures steady-state WASM decode latency and serial pair-equivalent latency on Node for one rung. */
+export async function probeScratchWasmLatency(rung: 1 | 2): Promise<ScratchLatencyProbeResult> {
+	const spec = readScratchRungSpec(rung)
+	const architecture = buildScratchArchitecture(spec)
+	const baseBytes = buildInitialGGUF({
+		architecture,
+		context: spec.context,
+		metadata: buildScratchProbeMetadata(SCRATCH_VOCABULARY),
+		seed: 100 + rung,
+	})
+	const backbone = await createBackbone(new MemorySource(baseBytes), {
+		executor: createSerialExecutor(),
+		strict: false,
+		limit: spec.context,
+	})
+	try {
+		return await measureScratchBackboneLatency(backbone, rung, 'wasm', spec.context)
+	} finally {
+		await backbone.destroy()
+	}
+}
+
+function readProcessStreamText(value: unknown): string {
+	if (typeof value === 'string') return value
+	if (Buffer.isBuffer(value)) return value.toString('utf8')
+	return ''
+}
+
+function runScratchUnslothDryRun(yamlPath: string): {
+	readonly exitCode: number
+	readonly stdout: string
+	readonly stderr: string
+} {
+	try {
+		const stdout = execFileSync(
+			SCRATCH_UNSLOTH_PATH,
+			['train', '--dry-run', '--config', yamlPath],
+			{
+				encoding: 'utf8',
+				stdio: ['ignore', 'pipe', 'pipe'],
+			},
+		)
+		return { exitCode: 0, stdout, stderr: '' }
+	} catch (error) {
+		if (!isRecord(error)) {
+			return { exitCode: 1, stdout: '', stderr: String(error) }
+		}
+		const status = error['status']
+		const exitCode = typeof status === 'number' && Number.isInteger(status) ? status : 1
+		return {
+			exitCode,
+			stdout: readProcessStreamText(error['stdout']),
+			stderr: readProcessStreamText(error['stderr']),
+		}
+	}
+}
+
+function collectRejectedP2aKeys(
+	exitCode: number,
+	stdout: string,
+	stderr: string,
+): readonly string[] {
+	const combined = `${stderr}\n${stdout}`
+	const lines = combined.split(/\r?\n/u)
+	const rejectionCue =
+		/\b(?:unknown|unrecognized|unexpected|invalid|unsupported|rejected|ignored|extra|disallowed|forbidden|not\s+permitted|not\s+allowed)\b/iu
+	return SCRATCH_P2A_PROBE_KEYS.filter((key) => {
+		const pattern = new RegExp(`\\b${key}\\b`, 'u')
+		if (exitCode !== 0 && pattern.test(combined)) return true
+		return lines.some((line) => pattern.test(line) && rejectionCue.test(line))
+	})
+}
+
+/** Validates the `P2a` step 1 Unsloth CLI training schema through `unsloth train --dry-run`. */
+export function probeScratchP2aSchema(): ScratchP2aSchemaResult {
+	const yamlPath = join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'claude', 'p2a-schema-check.yaml')
+	mkdirSync(dirname(yamlPath), { recursive: true })
+	writeFileSync(yamlPath, SCRATCH_P2A_PROBE_YAML, 'utf8')
+	try {
+		const args = ['train', '--dry-run', '--config', yamlPath]
+		const result = runScratchUnslothDryRun(yamlPath)
+		const rejectedKeys = collectRejectedP2aKeys(result.exitCode, result.stdout, result.stderr)
+		return {
+			command: [SCRATCH_UNSLOTH_PATH, ...args],
+			exitCode: result.exitCode,
+			passed: result.exitCode === 0 && rejectedKeys.length === 0,
+			rejectedKeys,
+			stdout: result.stdout,
+			stderr: result.stderr,
+		}
+	} finally {
+		if (existsSync(yamlPath)) {
+			rmSync(yamlPath, { force: true })
+		}
+	}
+}
+
+function readScratchCliFlag(args: readonly string[], flag: string): string | undefined {
+	const index = args.indexOf(flag)
+	return index >= 0 ? args[index + 1] : undefined
+}
+
+function parseScratchRungFlag(raw: string | undefined): 1 | 2 {
+	if (raw === '1') return 1
+	if (raw === '2') return 2
+	throw new InferError(`Invalid --rung value ${JSON.stringify(raw)}; pass --rung 1 or --rung 2.`, {
+		code: 'ARGUMENT',
+	})
+}
+
+function parseScratchIntegerFlag(
+	raw: string | undefined,
+	fallback: number | undefined,
+	flag: string,
+	min: number,
+): number {
+	if (raw === undefined) {
+		if (fallback !== undefined) return fallback
+		throw new InferError(`Missing required ${flag} argument.`, { code: 'ARGUMENT' })
+	}
+	const parsed = Number(raw)
+	if (!Number.isSafeInteger(parsed) || parsed < min) {
+		throw new InferError(
+			`Invalid ${flag} value ${JSON.stringify(raw)}; expected integer >= ${min}.`,
+			{
+				code: 'ARGUMENT',
+			},
+		)
+	}
+	return parsed
+}
+
+function parseScratchBooleanFlag(
+	raw: string | undefined,
+	fallback: boolean,
+	flag: string,
+): boolean {
+	if (raw === undefined) return fallback
+	if (raw === 'true') return true
+	if (raw === 'false') return false
+	throw new InferError(`Invalid ${flag} value ${JSON.stringify(raw)}; pass true or false.`, {
+		code: 'ARGUMENT',
+	})
+}
+
+async function runScratchProbeMode(args: readonly string[], mode: string): Promise<unknown> {
+	if (mode === 'timing') {
+		const rung = parseScratchRungFlag(readScratchCliFlag(args, '--rung'))
+		const batch = parseScratchIntegerFlag(
+			readScratchCliFlag(args, '--batch'),
+			undefined,
+			'--batch',
+			1,
+		)
+		const warmup = parseScratchIntegerFlag(
+			readScratchCliFlag(args, '--warmup'),
+			SCRATCH_TIMING_WARMUP,
+			'--warmup',
+			0,
+		)
+		const steps = parseScratchIntegerFlag(
+			readScratchCliFlag(args, '--steps'),
+			SCRATCH_TIMING_STEPS,
+			'--steps',
+			1,
+		)
+		const strict = parseScratchBooleanFlag(readScratchCliFlag(args, '--strict'), false, '--strict')
+		return runScratchBrowserProbe('timing', { rung, batch, warmup, steps, strict })
+	}
+	if (mode === 'latency') {
+		const rung = parseScratchRungFlag(readScratchCliFlag(args, '--rung'))
+		const webgpu = await runScratchBrowserProbe('latency', { rung })
+		const wasm = await probeScratchWasmLatency(rung)
+		return { rung, webgpu, wasm }
+	}
+	if (mode === 'p2a-schema') {
+		return probeScratchP2aSchema()
+	}
+	throw new InferError(
+		`Unknown --mode ${JSON.stringify(mode)}; pass timing, latency, or p2a-schema.`,
+		{ code: 'ARGUMENT' },
+	)
+}
+
+/** Executes the `studies/scratch/probe.ts` CLI entrypoint (`--mode timing | latency | p2a-schema`). */
+export async function executeScratchProbeCommand(args: readonly string[]): Promise<void> {
+	const mode = readScratchCliFlag(args, '--mode')
+	if (mode === undefined) {
+		throw new InferError('Missing required --mode argument (timing, latency, or p2a-schema).', {
+			code: 'ARGUMENT',
+		})
+	}
+	const payload = await runScratchProbeMode(args, mode)
+	const json = JSON.stringify(payload, null, 2)
+	const outPath = readScratchCliFlag(args, '--out')
+	if (outPath !== undefined) {
+		const resolvedOut = resolve(outPath)
+		mkdirSync(dirname(resolvedOut), { recursive: true })
+		writeFileSync(resolvedOut, `${json}\n`, 'utf8')
+	}
+	console.log(json)
+}
+
+if (
+	process.argv[1] !== undefined &&
+	existsSync(process.argv[1]) &&
+	resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+	await executeScratchProbeCommand(process.argv.slice(2))
+}

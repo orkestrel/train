@@ -1,0 +1,139 @@
+import type { ScratchParityLimit, ScratchRung, ScratchTransform } from './types.ts'
+
+/** Lists the measured file transforms. */
+export const SCRATCH_TRANSFORMS = Object.freeze(['fold', 'dimension', 'layers', 'bridge'] as const)
+
+/** Lists the measurement and training engines. */
+export const SCRATCH_BACKENDS = Object.freeze(['wasm', 'webgpu', 'cuda'] as const)
+
+/** Lists the training arms. */
+export const SCRATCH_ARMS = Object.freeze(['direct', 'think', 'control'] as const)
+
+/** Lists the shard splits. */
+export const SCRATCH_SPLITS = Object.freeze(['train', 'dev'] as const)
+
+/** Holds the vocabulary size fixed on every rung. */
+export const SCRATCH_VOCABULARY = 4096
+
+/** Holds the attention head width fixed on every rung. */
+export const SCRATCH_HEAD = 16
+
+/** Lists the open rungs: `d96x6` at `1K` and `d192x8` at `2K`. */
+export const SCRATCH_RUNGS: readonly ScratchRung[] = Object.freeze([
+	Object.freeze({
+		rung: 1,
+		tier: 1,
+		dimension: 96,
+		layers: 6,
+		queries: 6,
+		groups: 3,
+		width: 256,
+		context: 1024,
+		tokens: 21_000_000,
+		layouts: Object.freeze(['L37', 'L38', 'L39']),
+		bar: Object.freeze({ exact: 0.5, abstention: 0.9, unsafe: 0.02, gap: 0.05 }),
+	}),
+	Object.freeze({
+		rung: 2,
+		tier: 2,
+		dimension: 192,
+		layers: 8,
+		queries: 12,
+		groups: 6,
+		width: 512,
+		context: 2048,
+		tokens: 80_000_000,
+		layouts: Object.freeze(['L40', 'L41', 'L42']),
+		bar: Object.freeze({ exact: 0.85, unsafe: 0.01, gap: 0.03 }),
+	}),
+])
+
+/** Lists the lineage seeds; seed `s` at rung `1` grows into lineage `s` at rung `2`. */
+export const SCRATCH_SEEDS = Object.freeze([1, 2, 3] as const)
+
+/** Holds the share of a rung's from-scratch token budget a grown lineage trains. */
+export const SCRATCH_GROWN_SHARE = 0.5
+
+/** Holds the share of a grown rung's tokens replayed from ancestor-tier shards. */
+export const SCRATCH_REPLAY_SHARE = 0.25
+
+/** Holds the most cumulative exposures one window takes per lineage. */
+export const SCRATCH_EXPOSURE_LIMIT = 4
+
+/** Maps each transform to its parity limits; an added residual channel is always exactly `0`. */
+export const SCRATCH_PARITY_LIMITS: Readonly<Record<ScratchTransform, ScratchParityLimit>> =
+	Object.freeze({
+		fold: Object.freeze({ logit: 1e-6, loss: 1e-6 }),
+		dimension: Object.freeze({ logit: 1e-3, loss: 1e-4 }),
+		layers: Object.freeze({ logit: 0, loss: 0 }),
+		bridge: Object.freeze({ logit: 0, loss: 0 }),
+	})
+
+/** Holds the fixed dev probe window count of a parity measurement. */
+export const SCRATCH_PARITY_WINDOWS = 64
+
+/** Holds the warm-up optimizer steps of a host timing probe. */
+export const SCRATCH_TIMING_WARMUP = 10
+
+/** Holds the timed optimizer steps of a host timing probe. */
+export const SCRATCH_TIMING_STEPS = 50
+
+/** Lists the candidate tokens per optimizer step, smallest first. */
+export const SCRATCH_STEP_TOKENS = Object.freeze([16_384, 32_768, 65_536] as const)
+
+/** Holds the wall-second cap of one lane ticket. */
+export const SCRATCH_TICKET_SECONDS = 900
+
+/** Holds the ticket interval between dev evaluations. */
+export const SCRATCH_EVALUATION_INTERVAL = 8
+
+/** Holds the GPU hour cap summed over every training ticket; it drops by `SCRATCH_BRIDGE_HOURS` when probe `P2` passes. */
+export const SCRATCH_GPU_HOURS = 16
+
+/** Holds the track hour budget from the first Checkpoint A step to the rung `2` report. */
+export const SCRATCH_TRACK_HOURS = 48
+
+/** Holds the overhead factor applied to every projected GPU hour. */
+export const SCRATCH_OVERHEAD = 1.1
+
+/** Holds the most sealed reads one suite takes. */
+export const SCRATCH_LOOK_LIMIT = 2
+
+/** Holds the begin-of-sequence and end-of-sequence token texts of the one tokenizer; `eos` is also the pad token of the Hugging Face export. */
+export const SCRATCH_SPECIALS = Object.freeze({ bos: '<|bos|>', eos: '<|eos|>' })
+
+/** Maps each data tier to the train-split token tally built for it, sized so no window passes `SCRATCH_EXPOSURE_LIMIT` after one extension. */
+export const SCRATCH_TIER_TOKENS: Readonly<Record<number, number>> = Object.freeze({
+	1: 12_000_000,
+	2: 16_000_000,
+})
+
+/** Holds the pair tally of one sealed layout and of the seen-layout slice sealed beside it. */
+export const SCRATCH_SUITE_PAIRS = 120
+
+/** Holds the largest admitted relative delta between an analytic and a numeric gradient entry. */
+export const SCRATCH_GRADIENT_LIMIT = 1e-3
+
+/** Holds the largest admitted loss delta in nats between two engines on the same rows. */
+export const SCRATCH_AGREEMENT_LIMIT = 1e-3
+
+/** Holds the optimizer steps of the WASM against WebGPU loss agreement. */
+export const SCRATCH_AGREEMENT_STEPS = 100
+
+/** Holds the least held-out exact share of the canary run. */
+export const SCRATCH_CANARY_SHARE = 0.99
+
+/** Holds the largest admitted relative gap between a seeded random base's loss and `ln(SCRATCH_VOCABULARY)`. */
+export const SCRATCH_INITIAL_TOLERANCE = 0.02
+
+/** Holds the optimizer step whose checkpoint the bridge agreement imports; that run logs twice as many steps. */
+export const SCRATCH_BRIDGE_STEPS = 10
+
+/** Holds the fixed row tally of the bridge agreement run, read as one batch per step. */
+export const SCRATCH_BRIDGE_ROWS = 8
+
+/** Holds the build hours the Unsloth route adds. */
+export const SCRATCH_BRIDGE_HOURS = 3
+
+/** Holds the least `cuda` over `webgpu` tokens-per-second ratio that admits the Unsloth route. */
+export const SCRATCH_CUDA_RATIO = 1.25

@@ -1530,3 +1530,13 @@ export const GROUNDED_RECORD_REASONS = Object.freeze([
  * ```
  */
 export const CORPUS_WINDOWS: readonly number[] = Object.freeze([8, 13])
+
+/**
+ * Holds the default standard deviation of seeded weight noise in `buildInitialGGUF`, `growDimension`, and `growLayers`.
+ *
+ * @example
+ * ```ts
+ * INITIAL_DEVIATION // 0.02
+ * ```
+ */
+export const INITIAL_DEVIATION = 0.02

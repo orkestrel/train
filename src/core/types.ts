@@ -13,6 +13,7 @@ import type {
 	ChatTemplateInterface,
 	Digest,
 	GGUFFormat,
+	GGUFValue,
 	HeadRecord,
 	HeadWeights,
 	SafetensorsFormat,
@@ -3889,4 +3890,100 @@ export interface CorpusResult {
 	readonly shortcut?: ShortcutResult
 	/** Reports zero cross-split overlaps across all windows and a passing shortcut gate when run. */
 	readonly clean: boolean
+}
+
+/**
+ * Configures a seeded random `llama` base file with a tied embedding for `buildInitialGGUF`.
+ *
+ * @example
+ * ```ts
+ * const options: InitialGGUFOptions = { architecture, context: 1024, metadata, seed: 1 }
+ * ```
+ */
+export interface InitialGGUFOptions {
+	/** Holds the `llama` architecture the file declares and sizes every tensor from. */
+	readonly architecture: Architecture
+	/** Holds the context length written under the family's `context_length` key. */
+	readonly context: number
+	/** Holds extra metadata written after the architecture keys, such as `tokenizerToMetadata` output. */
+	readonly metadata?: ReadonlyMap<string, GGUFValue>
+	/** Holds the unsigned 32-bit seed of the weight noise. */
+	readonly seed: number
+	/** Holds the standard deviation of the weight noise. Default: `INITIAL_DEVIATION`. */
+	readonly deviation?: number
+}
+
+/**
+ * Configures a function-preserving residual-width growth of a tied `F32` `llama` file for `growDimension`.
+ *
+ * @remarks
+ * Inherited entries copy, added writer entries (the tied `token_embd` columns and every added
+ * `attn_output` and `ffn_down` entry) are zero, added reader entries are seeded noise,
+ * normalization gains scale by `sqrt(old / dimension)`, and the epsilon scales by `old / dimension`.
+ * The head width `dimension / queries` must equal the source's.
+ *
+ * @example
+ * ```ts
+ * const options: GrowDimensionOptions = { source, dimension: 192, queries: 12, groups: 6, width: 512, seed: 1 }
+ * ```
+ */
+export interface GrowDimensionOptions {
+	/** Holds the parent `F32` GGUF byte source. */
+	readonly source: ByteSourceInterface
+	/** Holds the grown residual-stream width. */
+	readonly dimension: number
+	/** Holds the grown query head count. */
+	readonly queries: number
+	/** Holds the grown key-value head count. */
+	readonly groups: number
+	/** Holds the grown feed-forward inner width. */
+	readonly width: number
+	/** Holds the unsigned 32-bit seed of the reader noise. */
+	readonly seed: number
+	/** Holds the standard deviation of the reader noise. Default: `INITIAL_DEVIATION`. */
+	readonly deviation?: number
+	/** Cancels the growth between tensors; it then rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Configures appending identity decoder blocks to a tied `F32` `llama` file for `growLayers`.
+ *
+ * @example
+ * ```ts
+ * const options: GrowLayersOptions = { source, layers: 8, seed: 1 }
+ * ```
+ */
+export interface GrowLayersOptions {
+	/** Holds the parent `F32` GGUF byte source. */
+	readonly source: ByteSourceInterface
+	/** Holds the grown decoder block count; inherited block indexes never move. */
+	readonly layers: number
+	/** Holds the unsigned 32-bit seed of the reader noise in added blocks. */
+	readonly seed: number
+	/** Holds the standard deviation of the reader noise. Default: `INITIAL_DEVIATION`. */
+	readonly deviation?: number
+	/** Cancels the growth between tensors; it then rejects with the `ABORT` code. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Configures deterministic byte-level BPE training into a `tokenizer.json` text for `buildTokenizerJSON`.
+ *
+ * @remarks
+ * The text declares the `smollm` pre-tokenizer (each digit alone, then the GPT-2 pattern), holds
+ * every byte token so any text encodes, and ranks merges by count, then by token text.
+ *
+ * @example
+ * ```ts
+ * const options: TokenizerJSONOptions = { texts, vocabulary: 4096, specials: ['<|end|>'] }
+ * ```
+ */
+export interface TokenizerJSONOptions {
+	/** Holds the training texts. */
+	readonly texts: readonly string[]
+	/** Holds the token count of the finished vocabulary, special tokens included. */
+	readonly vocabulary: number
+	/** Holds the special token texts, added as control tokens after the learned tokens. */
+	readonly specials?: readonly string[]
 }

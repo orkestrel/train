@@ -212,10 +212,12 @@ export const SCRATCH_TIER1_TRAIN_LAYOUTS = Object.freeze([
 	'L12',
 ] as const)
 
-/** Lists the Tier-1 unseen dev layouts added beside train layouts (`L13`–`L24`). */
+/**
+ * Lists the Tier-1 unseen dev layouts added beside train layouts (`L13`, `L15`–`L24`; `L14` `ruled statement`
+ * emits `96`-underscore rules without train BPE merges, inflating Rung 1 prompts past `1,024` tokens).
+ */
 export const SCRATCH_TIER1_DEV_UNSEEN_LAYOUTS = Object.freeze([
 	'L13',
-	'L14',
 	'L15',
 	'L16',
 	'L17',

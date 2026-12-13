@@ -19,6 +19,7 @@ import {
 	SCRATCH_PAIR_DECODE,
 	SCRATCH_PAIR_PROMPTS,
 	SCRATCH_PAIR_SAMPLES,
+	SCRATCH_RECORD_MARKER,
 	SCRATCH_RUNGS,
 	SCRATCH_SPECIALS,
 	SCRATCH_VOCABULARY,
@@ -423,4 +424,30 @@ export async function measureScratchBackboneLatency(
 			medianDecodeMs: computeScratchMedian(decodeTotalMsList),
 		},
 	}
+}
+
+/**
+ * Splits a rendered scratch example on `SCRATCH_RECORD_MARKER` into prompt and supervised completion strings.
+ *
+ * @param rendered - Rendered plain-text training example
+ * @returns Tuple `[prompt, completion]` where `prompt` ends with `SCRATCH_RECORD_MARKER`
+ */
+export function splitScratchExamplePromptCompletion(
+	rendered: string,
+): readonly [prompt: string, completion: string] {
+	const markerIndex = rendered.lastIndexOf(SCRATCH_RECORD_MARKER)
+	if (markerIndex < 0) {
+		throw new InferError('Rendered scratch example does not contain SCRATCH_RECORD_MARKER.', {
+			code: 'FORMAT',
+		})
+	}
+	const splitAt = markerIndex + SCRATCH_RECORD_MARKER.length
+	const prompt = rendered.slice(0, splitAt)
+	const completion = rendered.slice(splitAt)
+	if (prompt.length === 0 || completion.length === 0) {
+		throw new InferError('Rendered scratch example prompt and completion must both be non-empty.', {
+			code: 'FORMAT',
+		})
+	}
+	return Object.freeze([prompt, completion] as const)
 }

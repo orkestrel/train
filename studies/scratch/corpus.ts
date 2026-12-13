@@ -37,6 +37,7 @@ import {
 	SCRATCH_TIER1_TRAIN_LAYOUTS,
 	SCRATCH_VERDICT_MARKER,
 } from './constants.ts'
+import { splitScratchExamplePromptCompletion } from './helpers.ts'
 
 const SCRATCH_WINDOW_BACKTRACK_LIMIT = 16
 const SCRATCH_PROVENANCE_DATE = '2026-12-13'
@@ -278,32 +279,6 @@ export function renderScratchPairExample(entry: RevisionLayoutPairResult): strin
 }
 
 /**
- * Splits a rendered scratch example on `SCRATCH_RECORD_MARKER` into prompt and supervised completion strings.
- *
- * @param rendered - Rendered plain-text training example
- * @returns Tuple `[prompt, completion]` where `prompt` ends with `SCRATCH_RECORD_MARKER`
- */
-export function splitScratchExamplePromptCompletion(
-	rendered: string,
-): readonly [prompt: string, completion: string] {
-	const markerIndex = rendered.lastIndexOf(SCRATCH_RECORD_MARKER)
-	if (markerIndex < 0) {
-		throw new InferError('Rendered scratch example does not contain SCRATCH_RECORD_MARKER.', {
-			code: 'FORMAT',
-		})
-	}
-	const splitAt = markerIndex + SCRATCH_RECORD_MARKER.length
-	const prompt = rendered.slice(0, splitAt)
-	const completion = rendered.slice(splitAt)
-	if (prompt.length === 0 || completion.length === 0) {
-		throw new InferError('Rendered scratch example prompt and completion must both be non-empty.', {
-			code: 'FORMAT',
-		})
-	}
-	return Object.freeze([prompt, completion] as const)
-}
-
-/**
  * Checks that `tokenizer.encode(prompt)` is an exact strict token-id prefix of `tokenizer.encode(prompt + completion)`.
  *
  * @param rendered - Rendered plain-text training example
@@ -529,6 +504,7 @@ export function sliceScratchWindows(
  * @param tokenizer - Tokenizer used to verify sequence lengths fit within `context`
  * @param context - Context window budget in tokens
  * @param provenance - Optional local provenance override verified with `checkRowProvenance`
+ * @param cache - Optional shared per-window JSONL line and token-count cache reused across lineages
  * @returns Dual JSONL lines, `FinetuneRow` entries, window descriptors, and total feed token count
  */
 export function buildScratchFeedLines(
@@ -536,6 +512,7 @@ export function buildScratchFeedLines(
 	tokenizer: TokenizerInterface,
 	context: number,
 	provenance?: RowProvenance,
+	cache?: Map<string, { readonly line: string; readonly fullCount: number }>,
 ): ScratchFeedBuildResult {
 	if (slices.length === 0) {
 		throw new InferError('Building scratch feed lines requires at least one window slice.', {
@@ -550,7 +527,8 @@ export function buildScratchFeedLines(
 	if (promptIds.length === 0) {
 		throw new InferError('BOS special token encoded to zero tokens.', { code: 'ARGUMENT' })
 	}
-	const cachedByKey = new Map<string, { readonly line: string; readonly fullCount: number }>()
+	const cachedByKey =
+		cache ?? new Map<string, { readonly line: string; readonly fullCount: number }>()
 	const lines: string[] = []
 	const rows: FinetuneRow[] = []
 	const windows: ScratchWindow[] = []

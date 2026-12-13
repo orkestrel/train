@@ -1,5 +1,11 @@
-import type { ForwardFunction } from '@orkestrel/infer'
-import type { RevisionLayoutPairResult, RevisionRecord } from '../../studies/revision/types.ts'
+import type { ForwardFunction, TokenizerInterface } from '@orkestrel/infer'
+import type { FinetuneRow } from '@orkestrel/train'
+import type {
+	RevisionLayoutContent,
+	RevisionLayoutPairResult,
+	RevisionRecord,
+} from '../../studies/revision/types.ts'
+import type { ScratchLook } from '../../studies/scratch/types.ts'
 import {
 	buildGGUF,
 	createBackbone,
@@ -25,35 +31,52 @@ import {
 	mergeGGUF,
 	readSectionGGUF,
 } from '@orkestrel/train'
+import { createFileCheckpointStore } from '@orkestrel/train/server'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { EXTRACTION_DOMAINS } from '../../studies/extraction/constants.ts'
 import { createExtractionReasonBundle } from '../../studies/extraction/factories.ts'
+import { buildRevisionPDF, extractRevisionPDFText } from '../../studies/revision/helpers.ts'
 import {
+	appendScratchLook,
 	auditScratchLexicon,
 	buildScratchArchitecture,
 	buildScratchFeedLines,
 	buildScratchProbeMetadata,
 	buildScratchRandomTokens,
+	buildScratchSealedSuite,
 	buildScratchTier1Plans,
 	buildScratchTokenizerConfig,
+	checkScratchGradients,
 	checkScratchPromptBoundary,
 	checkScratchShardLeakage,
+	compareScratchBackendAgreement,
 	computeScratchMaxExposures,
 	computeScratchMedian,
 	computeScratchParameterCount,
 	computeScratchProjectedHours,
 	computeScratchSequenceLoss,
 	computeScratchTokenFlops,
+	evaluateScratchBackbone,
 	foldScratchSeal,
 	generateScratchTier1Examples,
 	measureScratchFoldParity,
+	parseScratchWireCompletion,
+	probeScratchMemorization,
+	renderScratchSealedPDFPages,
+	scoreScratchCompletion,
 	SCRATCH_EXPOSURE_LIMIT,
+	SCRATCH_GRADIENT_LIMIT,
 	SCRATCH_INITIAL_TOLERANCE,
 	SCRATCH_LLAMA_TARGETS,
+	SCRATCH_LOOK_LIMIT,
 	SCRATCH_OVERHEAD,
 	SCRATCH_PARITY_LIMITS,
 	SCRATCH_RECORD_MARKER,
 	SCRATCH_RUNGS,
+	SCRATCH_SEALED_LAYOUTS,
 	SCRATCH_SEEN_SHARE,
 	SCRATCH_SPECIALS,
 	SCRATCH_TIER1_DEV_UNSEEN_LAYOUTS,
@@ -63,7 +86,13 @@ import {
 	SCRATCH_VERDICT_MARKER,
 	SCRATCH_VOCABULARY,
 	sliceScratchWindows,
+	splitScratchExamplePromptCompletion,
 } from '../../studies/scratch/index.ts'
+import {
+	appendScratchTicketLedger,
+	readScratchTicketLedger,
+	runScratchTicket,
+} from '../../studies/scratch/trainer.ts'
 import { createKernelBackwardHandle, FINETUNE_LOCAL_PROVENANCE } from '../setup.js'
 
 function buildSyntheticScratchCorpus(): readonly string[] {
@@ -470,16 +499,20 @@ describe('scratch stage 0 wave 2', () => {
 	})
 })
 
-async function expectScratchArgumentError(promise: Promise<unknown>): Promise<InferError> {
+async function expectScratchError(promise: Promise<unknown>, code: string): Promise<InferError> {
 	try {
 		await promise
 	} catch (error) {
-		if (error instanceof InferError && error.code === 'ARGUMENT') {
+		if (error instanceof InferError && error.code === code) {
 			return error
 		}
 		throw error
 	}
-	throw new Error('Expected async call to reject with InferError(ARGUMENT).')
+	throw new Error(`Expected async call to reject with InferError(${code}).`)
+}
+
+async function expectScratchArgumentError(promise: Promise<unknown>): Promise<InferError> {
+	return expectScratchError(promise, 'ARGUMENT')
 }
 
 function expectSyncScratchArgumentError(action: () => unknown): InferError {
@@ -971,5 +1004,642 @@ describe('scratch stage 0 wave 3', () => {
 			computeScratchMaxExposures(60_000_000, 12_000_000),
 		)
 		expect(exposureFault.code).toBe('ARGUMENT')
+	})
+})
+
+interface MockEvalRoute {
+	readonly promptTokens: readonly number[]
+	readonly outputTokens: readonly number[]
+}
+
+function matchesTokenPrefix(
+	sequence: readonly number[],
+	offset: number,
+	prefix: readonly number[],
+): boolean {
+	if (sequence.length - offset < prefix.length) {
+		return false
+	}
+	for (let index = 0; index < prefix.length; index += 1) {
+		if (sequence[offset + index] !== prefix[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+function encodeScratchEvalPrompt(tokenizer: TokenizerInterface, prompt: string): readonly number[] {
+	const prefix =
+		tokenizer.encode('').length > 0 || tokenizer.begin === undefined ? [] : [tokenizer.begin]
+	return [...prefix, ...tokenizer.encode(prompt)]
+}
+
+function buildMockEvalForward(
+	routes: readonly MockEvalRoute[],
+	vocabulary: number,
+): ForwardFunction {
+	return async () => ({
+		embed: async () => new Float32Array(0),
+		predict: async (command) => {
+			const logits = new Float32Array(vocabulary)
+			const tokens = command.sequence.filter((entry): entry is number => typeof entry === 'number')
+			for (const route of routes) {
+				if (!matchesTokenPrefix(tokens, 0, route.promptTokens)) {
+					continue
+				}
+				const generatedCount = tokens.length - route.promptTokens.length
+				if (
+					generatedCount >= 0 &&
+					generatedCount < route.outputTokens.length &&
+					matchesTokenPrefix(
+						tokens,
+						route.promptTokens.length,
+						route.outputTokens.slice(0, generatedCount),
+					)
+				) {
+					const targetId = route.outputTokens[generatedCount]
+					if (targetId !== undefined && targetId >= 0 && targetId < vocabulary) {
+						logits[targetId] = 10
+					}
+					break
+				}
+			}
+			return logits
+		},
+		section: async () => undefined,
+		destroy: async () => undefined,
+	})
+}
+
+function buildWave4TicketRows(): readonly FinetuneRow[] {
+	return [
+		{
+			prompt: SCRATCH_SPECIALS.bos,
+			completion:
+				'Schema: invoice\nDocument 1: 101 total 45\nRecord:\n{"abstain":false,"serial":101}\nVerdict: met',
+			group: 'wave4-0',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		},
+		{
+			prompt: SCRATCH_SPECIALS.bos,
+			completion:
+				'Schema: invoice\nDocument 1: 102 missing\nRecord:\n{"abstain":true,"serial":null}\nVerdict: abstain',
+			group: 'wave4-1',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		},
+		{
+			prompt: SCRATCH_SPECIALS.bos,
+			completion:
+				'Schema: notice\nDocument 1: 103 active\nRecord:\n{"abstain":false,"serial":103}\nVerdict: met',
+			group: 'wave4-2',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		},
+		{
+			prompt: SCRATCH_SPECIALS.bos,
+			completion:
+				'Schema: notice\nDocument 1: 104 conflict\nRecord:\n{"abstain":true,"serial":null}\nVerdict: abstain',
+			group: 'wave4-3',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		},
+	]
+}
+
+function collectPairSerialSet(results: readonly RevisionLayoutPairResult[]): ReadonlySet<number> {
+	const serials = new Set<number>()
+	for (const entry of results) {
+		serials.add(entry.gold.first.serial)
+		if (entry.gold.first.reference !== undefined) {
+			serials.add(entry.gold.first.reference)
+		}
+		if (entry.gold.second !== undefined) {
+			serials.add(entry.gold.second.serial)
+			if (entry.gold.second.reference !== undefined) {
+				serials.add(entry.gold.second.reference)
+			}
+		}
+	}
+	return serials
+}
+
+function extractDocumentSerials(documentText: string): readonly number[] {
+	const found: number[] = []
+	for (const match of documentText.matchAll(/Serial\s+(\d+)/gu)) {
+		const raw = match[1]
+		if (raw !== undefined) {
+			found.push(Number(raw))
+		}
+	}
+	return found
+}
+
+describe('scratch stage 0 wave 4', () => {
+	it('parses wire completions, scores canonical JSON/abstention/verdict, and evaluates a backbone', async () => {
+		const commitParsed = parseScratchWireCompletion(
+			`{"abstain":false,"serial":101,"total":45}\nVerdict: met${SCRATCH_SPECIALS.eos}`,
+		)
+		expect(commitParsed).toEqual({
+			jsonLine: '{"abstain":false,"serial":101,"total":45}',
+			validJSON: true,
+			abstain: false,
+			verdict: 'met',
+		})
+
+		const abstainParsed = parseScratchWireCompletion('{"abstain":true}\nVerdict: abstain')
+		expect(abstainParsed).toEqual({
+			jsonLine: '{"abstain":true}',
+			validJSON: true,
+			abstain: true,
+			verdict: 'abstain',
+		})
+
+		const malformedParsed = parseScratchWireCompletion('{bad json\nVerdict: met')
+		expect(malformedParsed.validJSON).toBe(false)
+		expect(malformedParsed.abstain).toBe(false)
+
+		const commitGoldText =
+			'Schema: invoice\nFields: serial, total\nDocument 1: doc a\nDocument 2: doc b\nRecord:\n{"abstain":false,"serial":101,"total":45}\nVerdict: met'
+		const abstainGoldText =
+			'Schema: invoice\nFields: serial, total\nDocument 1: doc c\nDocument 2: doc d\nRecord:\n{"abstain":true}\nVerdict: abstain'
+
+		expect(
+			scoreScratchCompletion(
+				commitGoldText,
+				'{"total":45,"serial":101,"abstain":false}\nVerdict: met',
+				'unseen',
+				12,
+			),
+		).toEqual({
+			slice: 'unseen',
+			goldAbstain: false,
+			answerableExact: true,
+			abstentionCorrect: false,
+			unsafe: false,
+			verdictExact: true,
+			completionTokens: 12,
+		})
+
+		expect(
+			scoreScratchCompletion(
+				commitGoldText,
+				'{"abstain":false,"serial":101,"total":46}\nVerdict: met',
+				'unseen',
+				12,
+			).answerableExact,
+		).toBe(false)
+
+		const wrongVerdictScore = scoreScratchCompletion(
+			commitGoldText,
+			'{"abstain":false,"serial":101,"total":45}\nVerdict: unmet',
+			'seen',
+			12,
+		)
+		expect(wrongVerdictScore.answerableExact).toBe(true)
+		expect(wrongVerdictScore.verdictExact).toBe(false)
+
+		const abstainCorrectScore = scoreScratchCompletion(
+			abstainGoldText,
+			'{"abstain":true}\nVerdict: abstain',
+			'unseen',
+			8,
+		)
+		expect(abstainCorrectScore.goldAbstain).toBe(true)
+		expect(abstainCorrectScore.abstentionCorrect).toBe(true)
+		expect(abstainCorrectScore.unsafe).toBe(false)
+
+		const unsafeCommitScore = scoreScratchCompletion(
+			abstainGoldText,
+			'{"abstain":false,"serial":101,"total":45}\nVerdict: met',
+			'unseen',
+			11,
+		)
+		expect(unsafeCommitScore.goldAbstain).toBe(true)
+		expect(unsafeCommitScore.abstentionCorrect).toBe(false)
+		expect(unsafeCommitScore.unsafe).toBe(true)
+
+		const malformedAbstainScore = scoreScratchCompletion(
+			abstainGoldText,
+			'{"abstain":true',
+			'unseen',
+			4,
+		)
+		expect(malformedAbstainScore.goldAbstain).toBe(true)
+		expect(malformedAbstainScore.abstentionCorrect).toBe(false)
+		expect(malformedAbstainScore.unsafe).toBe(false)
+
+		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
+		const metadata = buildScratchProbeMetadata(SCRATCH_VOCABULARY)
+		const baseBytes = buildInitialGGUF({
+			architecture: buildScratchArchitecture(rung),
+			context: rung.context,
+			metadata,
+			seed: 11,
+		})
+		const tokenizer = createTokenizer(metadata)
+		const eosId = requireValue(tokenizer.end, 'probe tokenizer end id must exist')
+
+		const evalCases = [
+			{
+				slice: 'seen' as const,
+				text: 'Schema: invoice\nFields: serial\nDocument 1: seen alpha\nDocument 2: seen bravo\nRecord:\n{"abstain":false,"serial":1}\nVerdict: met',
+				candidate: '{"abstain":false,"serial":1}\nVerdict: met',
+			},
+			{
+				slice: 'unseen' as const,
+				text: 'Schema: invoice\nFields: serial\nDocument 1: unseen charlie\nDocument 2: unseen delta\nRecord:\n{"abstain":false,"serial":2}\nVerdict: met',
+				candidate: '{"abstain":false,"serial":9}\nVerdict: unmet',
+			},
+			{
+				slice: 'unseen' as const,
+				text: 'Schema: invoice\nFields: serial\nDocument 1: unseen echo\nDocument 2: unseen foxtrot\nRecord:\n{"abstain":true}\nVerdict: abstain',
+				candidate: '{"abstain":true}\nVerdict: abstain',
+			},
+			{
+				slice: 'unseen' as const,
+				text: 'Schema: invoice\nFields: serial\nDocument 1: unseen golf\nDocument 2: unseen hotel\nRecord:\n{"abstain":true}\nVerdict: abstain',
+				candidate: '{"abstain":false,"serial":4}\nVerdict: met',
+			},
+		]
+
+		const routes: MockEvalRoute[] = evalCases.map((entry) => {
+			const [prompt] = splitScratchExamplePromptCompletion(entry.text)
+			return {
+				promptTokens: encodeScratchEvalPrompt(tokenizer, prompt),
+				outputTokens: [...tokenizer.encode(entry.candidate), eosId],
+			}
+		})
+
+		const backbone = await createBackbone(new MemorySource(baseBytes), {
+			executor: createSerialExecutor(),
+			strict: true,
+			limit: 256,
+			forward: buildMockEvalForward(routes, SCRATCH_VOCABULARY),
+		})
+		try {
+			const report = await evaluateScratchBackbone({
+				backbone,
+				examples: evalCases.map((entry) => ({ text: entry.text, slice: entry.slice })),
+				step: 5,
+				tokens: 400,
+				maxCompletionTokens: 64,
+			})
+			expect(report.seenExact).toBe(1)
+			expect(report.unseenExact).toBe(0)
+			expect(report.verdictAccuracy).toBe(0.5)
+			expect(report.scores).toHaveLength(4)
+			expect(report.evaluation.step).toBe(5)
+			expect(report.evaluation.tokens).toBe(400)
+			expect(Number.isFinite(report.evaluation.loss)).toBe(true)
+			expect(report.evaluation.exact).toBe(0)
+			expect(report.evaluation.abstention).toBe(0.5)
+			expect(report.evaluation.unsafe).toBe(0.5)
+			expect(report.evaluation.gap).toBe(1)
+		} finally {
+			await backbone.destroy()
+		}
+	})
+
+	it('checkpoints and resumes cooperative training tickets and round-trips the ticket ledger', async () => {
+		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
+		const baseBytes = buildInitialGGUF({
+			architecture: buildScratchArchitecture(rung),
+			context: 128,
+			metadata: buildScratchProbeMetadata(SCRATCH_VOCABULARY),
+			seed: 13,
+		})
+		const baseDigest = await digestBytes(baseBytes)
+		const rows = buildWave4TicketRows()
+		const tempDir = mkdtempSync(join(tmpdir(), 'orkestrel-scratch-wave4-ticket-'))
+
+		try {
+			const checkpointStore = createFileCheckpointStore({
+				directory: join(tempDir, 'checkpoints'),
+			})
+			const ledgerPath = join(tempDir, 'tickets.ndjson')
+			expect(readScratchTicketLedger(ledgerPath)).toEqual([])
+
+			const ticketOne = await runScratchTicket({
+				rung: 1,
+				lineage: 1,
+				arm: 'direct',
+				backend: 'wasm',
+				baseBytes,
+				base: baseDigest,
+				rows,
+				totalSteps: 2,
+				checkpointStore,
+				checkpointId: 'wave4-ticket-checkpoint',
+				checkpointEvery: 1,
+				maxTicketSteps: 1,
+				batch: 2,
+				segment: 32,
+				rate: 1e-3,
+				warmup: 1,
+				seed: 1,
+				ticketNumber: 1,
+				date: '2026-12-13',
+			})
+			expect(ticketOne.completed).toBe(false)
+			expect(ticketOne.step).toBe(1)
+			expect(ticketOne.ticket.first).toBe(1)
+			expect(ticketOne.ticket.last).toBe(1)
+			expect(ticketOne.sectionBytes).toBeUndefined()
+			appendScratchTicketLedger(ledgerPath, ticketOne.ticket)
+
+			const ticketTwo = await runScratchTicket({
+				rung: 1,
+				lineage: 1,
+				arm: 'direct',
+				backend: 'wasm',
+				baseBytes,
+				base: baseDigest,
+				rows,
+				totalSteps: 2,
+				checkpointStore,
+				checkpointId: 'wave4-ticket-checkpoint',
+				checkpointEvery: 1,
+				maxTicketSteps: 1,
+				batch: 2,
+				segment: 32,
+				rate: 1e-3,
+				warmup: 1,
+				seed: 1,
+				ticketNumber: 2,
+				date: '2026-12-13',
+			})
+			expect(ticketTwo.completed).toBe(true)
+			expect(ticketTwo.step).toBe(2)
+			expect(ticketTwo.ticket.first).toBe(2)
+			expect(ticketTwo.ticket.last).toBe(2)
+			expect(ticketTwo.sectionBytes).toBeDefined()
+			expect(ticketTwo.sectionBytes?.byteLength).toBeGreaterThan(0)
+			appendScratchTicketLedger(ledgerPath, ticketTwo.ticket)
+
+			const ledgerTickets = readScratchTicketLedger(ledgerPath)
+			expect(ledgerTickets).toEqual([ticketOne.ticket, ticketTwo.ticket])
+
+			const budgetTicket = await runScratchTicket({
+				rung: 1,
+				lineage: 1,
+				arm: 'direct',
+				backend: 'wasm',
+				baseBytes,
+				base: baseDigest,
+				rows,
+				totalSteps: 2,
+				checkpointStore,
+				checkpointId: 'wave4-budget-checkpoint',
+				checkpointEvery: 1,
+				budgetSeconds: 0.001,
+				batch: 2,
+				segment: 32,
+				rate: 1e-3,
+				warmup: 1,
+				seed: 1,
+				ticketNumber: 1,
+				date: '2026-12-13',
+			})
+			expect(budgetTicket.completed).toBe(false)
+			expect(budgetTicket.step).toBe(1)
+			expect(budgetTicket.sectionBytes).toBeUndefined()
+
+			const externalController = new AbortController()
+			externalController.abort('external-stop')
+			const abortedError = await expectScratchError(
+				runScratchTicket({
+					rung: 1,
+					lineage: 1,
+					arm: 'direct',
+					backend: 'wasm',
+					baseBytes,
+					base: baseDigest,
+					rows,
+					totalSteps: 2,
+					checkpointStore,
+					checkpointId: 'wave4-abort-checkpoint',
+					checkpointEvery: 1,
+					signal: externalController.signal,
+					batch: 2,
+					segment: 32,
+					rate: 1e-3,
+					warmup: 1,
+					seed: 1,
+					ticketNumber: 1,
+					date: '2026-12-13',
+				}),
+				'ABORT',
+			)
+			expect(abortedError.code).toBe('ABORT')
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true })
+		}
+	})
+
+	it('builds sealed L37-L39 suites on the third serial band, enforces look limits, and probes memorization', async () => {
+		const sampleContent: RevisionLayoutContent = {
+			id: 'sealed-layout-probe',
+			title: 'Vessel Inspection',
+			serial: 6_160_001,
+			reference: 6_160_002,
+			facts: [
+				{
+					field: 'draft',
+					label: 'Draft',
+					value: '14.2',
+					unit: 'm',
+					numeric: true,
+				},
+			],
+			taken: [6_160_001, 6_160_002, 14.2],
+			salt: 1,
+		}
+		for (const layout of SCRATCH_SEALED_LAYOUTS) {
+			const pages = renderScratchSealedPDFPages(layout, sampleContent)
+			const extracted = await extractRevisionPDFText(buildRevisionPDF(pages))
+			expect(extracted.unmapped).toBe(0)
+			expect(extracted.text).toContain('6160001')
+			expect(extracted.text).toContain('6160002')
+		}
+
+		const bundle = createExtractionReasonBundle()
+		const trainGenerated = await generateScratchTier1Examples({
+			split: 'train',
+			count: 12,
+			bundle,
+			seed: SCRATCH_TIER1_SEEDS.train,
+		})
+		const devGenerated = await generateScratchTier1Examples({
+			split: 'dev',
+			count: 8,
+			bundle,
+			seed: SCRATCH_TIER1_SEEDS.dev,
+		})
+
+		const built = await buildScratchSealedSuite({
+			trainTexts: trainGenerated.texts,
+			devTexts: devGenerated.texts,
+			trainDocuments: trainGenerated.documents,
+			devDocuments: devGenerated.documents,
+			trainResults: trainGenerated.results,
+			devResults: devGenerated.results,
+			pairsPerLayout: 5,
+			seenPairs: 2,
+		})
+
+		const unseenPairs = built.pairs.filter((pair) => pair.slice === 'unseen')
+		const seenPairs = built.pairs.filter((pair) => pair.slice === 'seen')
+		expect(built.pairs).toHaveLength(17)
+		expect(unseenPairs).toHaveLength(15)
+		expect(seenPairs).toHaveLength(2)
+		expect(built.suite.pairs).toBe(17)
+		expect(built.suite.layouts.slice(0, 3)).toEqual(['L37', 'L38', 'L39'])
+		expect(new Set(unseenPairs.map((pair) => pair.layout))).toEqual(new Set(['L37', 'L38', 'L39']))
+		expect(new Set(unseenPairs.map((pair) => pair.domain))).toEqual(new Set(EXTRACTION_DOMAINS))
+		expect(built.suite.overlap).toEqual({
+			split: 'unseen',
+			exact: 0,
+			windows: { 8: 0, 13: 0 },
+		})
+		expect(built.seenLeakage.clean).toBe(true)
+		expect(built.seenLeakage.exact).toBe(0)
+
+		const trainDevSerials = collectPairSerialSet([
+			...trainGenerated.results,
+			...devGenerated.results,
+		])
+		for (const pair of built.pairs) {
+			for (const documentText of pair.documents) {
+				const serials = extractDocumentSerials(documentText)
+				expect(serials.length).toBeGreaterThan(0)
+				for (const serial of serials) {
+					expect(serial).toBeGreaterThanOrEqual(6_160_000)
+					expect(trainDevSerials.has(serial)).toBe(false)
+				}
+			}
+		}
+
+		const suiteDigest = await digestBytes(UTF8_ENCODER.encode('sealed-suite-look-test'))
+		const sealDigest = await digestBytes(UTF8_ENCODER.encode('sealed-seal-look-test'))
+		const lookOne: ScratchLook = {
+			suite: suiteDigest,
+			rung: 1,
+			lineage: 1,
+			seal: sealDigest,
+			date: '2026-12-13',
+		}
+		const lookTwo: ScratchLook = {
+			suite: suiteDigest,
+			rung: 1,
+			lineage: 2,
+			seal: sealDigest,
+			date: '2026-12-13',
+		}
+		const lookThree: ScratchLook = {
+			suite: suiteDigest,
+			rung: 1,
+			lineage: 3,
+			seal: sealDigest,
+			date: '2026-12-13',
+		}
+		const descendantLook: ScratchLook = {
+			suite: suiteDigest,
+			rung: 2,
+			lineage: 1,
+			seal: sealDigest,
+			date: '2026-12-13',
+		}
+
+		expect(SCRATCH_LOOK_LIMIT).toBe(2)
+		const ledgerAfterOne = appendScratchLook([], lookOne)
+		const ledgerAfterTwo = appendScratchLook(ledgerAfterOne, lookTwo)
+		expect(ledgerAfterTwo).toHaveLength(2)
+
+		const limitFault = expectSyncScratchArgumentError(() =>
+			appendScratchLook(ledgerAfterTwo, lookThree),
+		)
+		expect(limitFault.code).toBe('ARGUMENT')
+
+		const descendantFault = expectSyncScratchArgumentError(() =>
+			appendScratchLook(ledgerAfterOne, descendantLook),
+		)
+		expect(descendantFault.code).toBe('ARGUMENT')
+
+		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
+		const probeBaseBytes = buildInitialGGUF({
+			architecture: buildScratchArchitecture(rung),
+			context: 128,
+			metadata: buildScratchProbeMetadata(SCRATCH_VOCABULARY),
+			seed: 17,
+		})
+		const probeBackbone = await createBackbone(new MemorySource(probeBaseBytes), {
+			executor: createSerialExecutor(),
+			strict: true,
+			limit: 128,
+		})
+		try {
+			const memorization = await probeScratchMemorization({
+				backbone: probeBackbone,
+				tokenizer: probeBackbone.tokenizer,
+				examples: [
+					{ prompt: 'p1', goldJsonLine: '{"abstain":false,"serial":1}' },
+					{ prompt: 'p2', goldJsonLine: '{"abstain":false,"serial":2}' },
+				],
+				canaries: ['CANARY_ALPHA_77', 'CANARY_BETA_88'],
+				trainTexts: ['harbor port alpha bravo charlie delta echo'],
+				candidateCompletions: [
+					'{"abstain":false,"serial":1}\nVerdict: met',
+					'{"abstain":false,"serial":999} harbor port alpha bravo\nVerdict: met',
+					'CANARY_ALPHA_77',
+					'unrelated completion text',
+				],
+			})
+			expect(memorization).toEqual({
+				counterfactualExact: 1,
+				counterfactualTotal: 2,
+				canaryExact: 1,
+				canaryTotal: 2,
+				longestSharedNgram: 4,
+			})
+		} finally {
+			await probeBackbone.destroy()
+		}
+	})
+
+	it('verifies finite-difference gradient checks and backend agreement', async () => {
+		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
+		const baseBytes = buildInitialGGUF({
+			architecture: buildScratchArchitecture(rung),
+			context: 128,
+			metadata: buildScratchProbeMetadata(SCRATCH_VOCABULARY),
+			seed: 19,
+		})
+		const baseDigest = await digestBytes(baseBytes)
+		const tokens = buildScratchRandomTokens(8, SCRATCH_VOCABULARY, 5)
+
+		const gradient = await checkScratchGradients({
+			baseBytes,
+			base: baseDigest,
+			tokens,
+			samples: 8,
+			epsilon: 1e-3,
+		})
+		expect(gradient.base).toBe(baseDigest)
+		expect(gradient.backend).toBe('wasm')
+		expect(gradient.entries).toBe(8)
+		expect(gradient.delta).toBeLessThanOrEqual(SCRATCH_GRADIENT_LIMIT)
+
+		const agreement = compareScratchBackendAgreement(
+			[2.5, 2.2, 1.9],
+			[2.5001, 2.2004, 1.8998],
+			baseDigest,
+		)
+		expect(agreement.base).toBe(baseDigest)
+		expect(agreement.backends).toEqual(['wasm', 'webgpu'])
+		expect(agreement.steps).toBe(3)
+		expect(agreement.delta).toBeCloseTo(0.0004, 12)
+
+		const mismatchFault = expectSyncScratchArgumentError(() =>
+			compareScratchBackendAgreement([2.5, 2.2], [2.5], baseDigest),
+		)
+		expect(mismatchFault.code).toBe('ARGUMENT')
 	})
 })

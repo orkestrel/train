@@ -246,3 +246,24 @@ export const SCRATCH_RECORD_MARKER = '\nRecord:\n'
 
 /** Marks the post-JSON verdict suffix on a rendered training example. */
 export const SCRATCH_VERDICT_MARKER = '\nVerdict: '
+
+/** Lists the sealed unseen layouts held exclusively for rung 1 graduation (`L37`–`L39`). */
+export const SCRATCH_SEALED_LAYOUTS = Object.freeze(['L37', 'L38', 'L39'] as const)
+
+/** Holds the isolated deterministic PRNG seed for the Tier-1 sealed suite. */
+export const SCRATCH_SEALED_SEED = 710_004
+
+/** Holds the base plan index offset reserving a third serial band disjoint from train and dev. */
+export const SCRATCH_SEALED_SERIAL_OFFSET = 600_000
+
+/** Holds the cooperative ticket wall-second budget before stopping cleanly on a checkpoint inside `SCRATCH_TICKET_SECONDS`. */
+export const SCRATCH_TICKET_BUDGET_SECONDS = 840
+
+/** Holds the central finite-difference step width used for analytic-versus-numeric gradient checks. */
+export const SCRATCH_GRADIENT_EPSILON = 1e-3
+
+/** Holds the parameter entry count sampled across embedding and block weights for gradient verification. */
+export const SCRATCH_GRADIENT_SAMPLES = 24
+
+/** Holds the decode token safety margin added above `maxCompletionTokens` during evaluation. */
+export const SCRATCH_EVALUATION_DECODE_MARGIN = 16

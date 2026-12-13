@@ -1,5 +1,17 @@
-import type { Digest, ForwardFunction, TokenizerInterface } from '@orkestrel/infer'
-import type { CorpusOverlap, FinetuneRow, ProvenanceRow, RowProvenance } from '@orkestrel/train'
+import type {
+	BackboneInterface,
+	Digest,
+	ForwardFunction,
+	TokenizerInterface,
+} from '@orkestrel/infer'
+import type {
+	CheckpointStoreInterface,
+	CorpusOverlap,
+	FinetuneRow,
+	ProvenanceRow,
+	RowProvenance,
+} from '@orkestrel/train'
+import type { ExtractionDomain } from '../extraction/types.ts'
 import type {
 	RevisionLayoutCorpusOptions,
 	RevisionLayoutPairResult,
@@ -8,6 +20,7 @@ import type {
 import type {
 	SCRATCH_ARMS,
 	SCRATCH_BACKENDS,
+	SCRATCH_SEALED_LAYOUTS,
 	SCRATCH_SLICES,
 	SCRATCH_SPLITS,
 	SCRATCH_TRANSFORMS,
@@ -27,6 +40,9 @@ export type ScratchSplit = (typeof SCRATCH_SPLITS)[number]
 
 /** Names the leakage-check regime of an evaluation slice. */
 export type ScratchSlice = (typeof SCRATCH_SLICES)[number]
+
+/** Names one sealed unseen layout reserved for rung 1 (`L37`–`L39`). */
+export type ScratchSealedLayout = (typeof SCRATCH_SEALED_LAYOUTS)[number]
 
 /** Carries one rung's graduation bar as shares: the least answerable-exact, the least correct-abstention when the rung sets one, the most unsafe, and the most seen-unseen gap. */
 export interface ScratchBar {
@@ -415,4 +431,120 @@ export interface ScratchTier1TimingProbe {
 	readonly estimatedTrainPairsFor12M: number
 	readonly estimatedDevPairsFor500K: number
 	readonly estimatedBuildMinutes: number
+}
+
+/** Holds the extracted first-line wire JSON text, JSON validity flag, abstain flag, and optional `Verdict:` value of a model completion. */
+export interface ScratchWireParseResult {
+	readonly jsonLine: string
+	readonly validJSON: boolean
+	readonly abstain: boolean
+	readonly verdict?: string
+}
+
+/** Records one evaluated pair's JSON-line correctness, unsafe commit status, separate verdict match, and completion token count. */
+export interface ScratchPairScore {
+	readonly slice: ScratchSlice
+	readonly goldAbstain: boolean
+	readonly answerableExact: boolean
+	readonly abstentionCorrect: boolean
+	readonly unsafe: boolean
+	readonly verdictExact: boolean
+	readonly completionTokens: number
+}
+
+/** Configures greedy-decode and cross-entropy loss evaluation of a loaded backbone over labeled scratch pairs. */
+export interface ScratchEvaluateInput {
+	readonly backbone: BackboneInterface
+	readonly examples: ReadonlyArray<{ readonly text: string; readonly slice: ScratchSlice }>
+	readonly step: number
+	readonly tokens: number
+	readonly maxCompletionTokens: number
+}
+
+/** Summarizes a `ScratchEvaluation` alongside slice exact shares, standalone verdict accuracy, and per-pair scores. */
+export interface ScratchEvaluateResult {
+	readonly evaluation: ScratchEvaluation
+	readonly seenExact: number
+	readonly unseenExact: number
+	readonly verdictAccuracy: number
+	readonly scores: readonly ScratchPairScore[]
+}
+
+/** Configures one cooperative checkpoint-resumed `Finetuner` section training ticket. */
+export interface ScratchTicketRunOptions {
+	readonly rung: number
+	readonly lineage: number
+	readonly arm: ScratchArm
+	readonly backend: ScratchBackend
+	readonly baseBytes: Uint8Array<ArrayBuffer>
+	readonly base: Digest
+	readonly rows: readonly FinetuneRow[]
+	readonly totalSteps: number
+	readonly checkpointStore: CheckpointStoreInterface
+	readonly checkpointId: string
+	readonly checkpointEvery: number
+	readonly budgetSeconds?: number
+	readonly maxTicketSteps?: number
+	readonly signal?: AbortSignal
+	readonly batch?: number
+	readonly segment?: number
+	readonly rate?: number
+	readonly warmup?: number
+	readonly seed?: number
+	readonly ticketNumber: number
+	readonly date: string
+}
+
+/** Returns the recorded `ScratchTicket` metadata, whether the target step count completed, the exported section bytes when finished, and the last step reached. */
+export interface ScratchTicketRunResult {
+	readonly ticket: ScratchTicket
+	readonly completed: boolean
+	readonly sectionBytes?: Uint8Array<ArrayBuffer>
+	readonly step: number
+}
+
+/** Holds one generated sealed-suite pair alongside its slice regime, domain, layout, rendered text, raw documents, and provenance. */
+export interface ScratchSuitePair {
+	readonly id: string
+	readonly layout: string
+	readonly domain: ExtractionDomain
+	readonly slice: ScratchSlice
+	readonly text: string
+	readonly documents: readonly string[]
+	readonly provenance: RowProvenance
+}
+
+/** Returns a built `ScratchSuite`, its companion seen-slice leakage report, and all generated sealed pairs. */
+export interface ScratchSuiteBuildResult {
+	readonly suite: ScratchSuite
+	readonly seenLeakage: ScratchLeakageResult
+	readonly pairs: readonly ScratchSuitePair[]
+}
+
+/** Summarizes counterfactual numeric edit accuracy, canary recall, and longest shared n-gram memorization probes on a seal. */
+export interface ScratchMemorizationResult {
+	readonly counterfactualExact: number
+	readonly counterfactualTotal: number
+	readonly canaryExact: number
+	readonly canaryTotal: number
+	readonly longestSharedNgram: number
+}
+
+/** Configures analytic-versus-numeric finite-difference gradient verification against a tied base model. */
+export interface ScratchGradientCheckOptions {
+	readonly baseBytes: Uint8Array<ArrayBuffer>
+	readonly base: Digest
+	readonly tokens: readonly number[]
+	readonly epsilon?: number
+	readonly samples?: number
+	readonly seed?: number
+}
+
+/** Summarizes a deterministic closed-schema canary overfit check on held-out pairs. */
+export interface ScratchCanaryResult {
+	readonly exact: number
+	readonly total: number
+	readonly passed: boolean
+	readonly steps: number
+	readonly finalLoss: number
 }

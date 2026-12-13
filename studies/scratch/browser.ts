@@ -3,6 +3,8 @@ import type { CheckpointEntry, CheckpointStoreInterface } from '@orkestrel/train
 import type {
 	ScratchAgreementBridgeRequest,
 	ScratchBrowserBridgeInterface,
+	ScratchGradientBridgeRequest,
+	ScratchGradientTensor,
 	ScratchLatencyProbeRequest,
 	ScratchLatencyProbeResult,
 	ScratchTicketBridgeRequest,
@@ -35,7 +37,7 @@ import {
 	SCRATCH_LLAMA_TARGETS,
 	SCRATCH_VOCABULARY,
 } from './constants.ts'
-import { runScratchLossTrajectory } from './gates.ts'
+import { readScratchStepGradient, runScratchLossTrajectory } from './gates.ts'
 import {
 	buildScratchArchitecture,
 	buildScratchProbeMetadata,
@@ -532,6 +534,7 @@ export async function probeScratchWebGPUAgreement(
 			limit,
 			configure: true,
 			steps: request.steps,
+			...(request.batch === undefined ? {} : { batch: request.batch }),
 			segment: request.segment,
 			rate: request.rate,
 			decay: request.decay,
@@ -544,11 +547,57 @@ export async function probeScratchWebGPUAgreement(
 	}
 }
 
+/** Reads strict `F32` WebGPU step-1 analytical gradients over fixed token spans for cross-engine parity checks. */
+export async function probeScratchWebGPUGradient(
+	request: ScratchGradientBridgeRequest,
+): Promise<readonly ScratchGradientTensor[]> {
+	const baseBytes = await fetchScratchAssetBytes('/scratch-asset/base.gguf')
+	const actualBaseDigest = await digestBytes(baseBytes)
+	if (actualBaseDigest !== request.base) {
+		throw new InferError(
+			`Served base.gguf digest ${actualBaseDigest} disagrees with expected ${request.base}.`,
+			{ code: 'BINDING', context: { expected: request.base, actual: actualBaseDigest } },
+		)
+	}
+	const header = readGGUFHeader(baseBytes)
+	const architecture = readArchitecture(header.metadata)
+	const limit = Math.max(request.segment, ...request.spans.map((span) => span.length), 2)
+	const weights = computeWeightLayout(architecture, limit, header.tensors)
+	const pages = Math.ceil(weights.length / MEMORY_PAGE)
+	const memory = new WebAssembly.Memory({ initial: pages, maximum: pages })
+	writeWeights(memory, baseBytes, header, weights)
+	const backward = await createGraphicsBackward({
+		context: {
+			memory,
+			strict: true,
+			architecture,
+			limit,
+		},
+		weights,
+		base: request.base,
+		request: { powerPreference: 'high-performance' },
+	})
+	try {
+		const spans: readonly TokenSpan[] = request.spans.map((span) => ({
+			tokens: Uint32Array.from(span),
+			prompt: 1,
+		}))
+		return await readScratchStepGradient({
+			backward,
+			spans,
+			segment: request.segment,
+		})
+	} finally {
+		await backward.destroy()
+	}
+}
+
 const SCRATCH_BRIDGE: ScratchBrowserBridgeInterface = {
 	timing: probeScratchWebGPUTiming,
 	latency: probeScratchWebGPULatency,
 	ticket: runScratchWebGPUTicket,
 	agreement: probeScratchWebGPUAgreement,
+	gradient: probeScratchWebGPUGradient,
 }
 
 Reflect.set(globalThis, SCRATCH_BRIDGE_KEY, SCRATCH_BRIDGE)

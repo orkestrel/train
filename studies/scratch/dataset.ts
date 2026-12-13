@@ -70,6 +70,31 @@ function readScratchDatasetFlag(args: readonly string[], flag: string): string |
 	return index >= 0 ? args[index + 1] : undefined
 }
 
+function parseOptionalScratchDatasetIntegerFlag(
+	args: readonly string[],
+	flag: string,
+	minimum: number,
+): number | undefined {
+	const index = args.indexOf(flag)
+	if (index < 0) {
+		return undefined
+	}
+	const raw = args[index + 1]
+	const parsed = Number(raw)
+	if (
+		raw === undefined ||
+		raw.trim().length === 0 ||
+		!Number.isSafeInteger(parsed) ||
+		parsed < minimum
+	) {
+		throw new InferError(
+			`Invalid ${flag} value ${JSON.stringify(raw)}; expected integer >= ${minimum}.`,
+			{ code: 'ARGUMENT', context: { flag, raw, minimum } },
+		)
+	}
+	return parsed
+}
+
 function parseScratchDatasetIntegerFlag(
 	raw: string | undefined,
 	fallback: number,
@@ -275,8 +300,37 @@ async function writeScratchLineageFeedsAndManifests(options: {
 	readonly tokenizer: TokenizerInterface
 	readonly rung1: ScratchRung
 	readonly expectedFirstDigest?: string
+	readonly tokens?: number
+	readonly windows?: number
 }): Promise<readonly ScratchManifest[]> {
 	const { outDir, trainTexts, trainShard, trainReferenceTokens, tokenizer, rung1 } = options
+	const maxFeedTokens = trainShard.tokens * SCRATCH_EXPOSURE_LIMIT
+	if (options.tokens !== undefined) {
+		if (
+			!Number.isSafeInteger(options.tokens) ||
+			options.tokens < 1 ||
+			options.tokens > maxFeedTokens
+		) {
+			throw new InferError(
+				`Feed token override must be a positive safe integer <= ${maxFeedTokens}, received ${options.tokens}.`,
+				{
+					code: 'ARGUMENT',
+					context: { tokens: options.tokens, maxFeedTokens },
+				},
+			)
+		}
+	}
+	if (options.windows !== undefined) {
+		if (!Number.isSafeInteger(options.windows) || options.windows < 1) {
+			throw new InferError(
+				`Feed window limit must be a positive safe integer, received ${options.windows}.`,
+				{
+					code: 'ARGUMENT',
+					context: { windows: options.windows },
+				},
+			)
+		}
+	}
 	const trainSlices = sliceScratchWindows({
 		texts: trainTexts,
 		shard: trainShard.digest,
@@ -285,27 +339,41 @@ async function writeScratchLineageFeedsAndManifests(options: {
 	})
 	const firstSliceTokens = (trainSlices[0]?.tokens ?? 0) + 1
 	const manifestTargetTokens =
-		trainReferenceTokens >= Math.ceil(rung1.tokens / SCRATCH_EXPOSURE_LIMIT)
-			? rung1.tokens
-			: Math.min(
-					rung1.tokens,
-					trainShard.tokens * SCRATCH_EXPOSURE_LIMIT,
-					Math.max(
-						firstSliceTokens,
-						Math.floor((trainShard.tokens * rung1.tokens) / (SCRATCH_TIER_TOKENS[1] ?? 12_000_000)),
-					),
-				)
+		options.tokens !== undefined
+			? options.tokens
+			: trainReferenceTokens >= Math.ceil(rung1.tokens / SCRATCH_EXPOSURE_LIMIT)
+				? rung1.tokens
+				: Math.min(
+						rung1.tokens,
+						maxFeedTokens,
+						Math.max(
+							firstSliceTokens,
+							Math.floor(
+								(trainShard.tokens * rung1.tokens) / (SCRATCH_TIER_TOKENS[1] ?? 12_000_000),
+							),
+						),
+					)
 
-	const maxFeedTokens = trainShard.tokens * SCRATCH_EXPOSURE_LIMIT
 	const sliceFeedCache = new Map<string, { readonly line: string; readonly fullCount: number }>()
 	const manifests: ScratchManifest[] = []
 	for (const seed of SCRATCH_SEEDS) {
-		const lineageSlices = scheduleLineageSlices(
+		const scheduledSlices = scheduleLineageSlices(
 			trainSlices,
 			manifestTargetTokens,
 			seed,
 			maxFeedTokens,
 		)
+		if (options.windows !== undefined && scheduledSlices.length < options.windows) {
+			throw new InferError(
+				`Scheduled ${scheduledSlices.length} windows for seed ${seed}, fewer than required ${options.windows} windows.`,
+				{
+					code: 'FORMAT',
+					context: { seed, required: options.windows, actual: scheduledSlices.length },
+				},
+			)
+		}
+		const lineageSlices =
+			options.windows === undefined ? scheduledSlices : scheduledSlices.slice(0, options.windows)
 		const feed = buildScratchFeedLines(
 			lineageSlices,
 			tokenizer,
@@ -950,9 +1018,16 @@ export function refreshScratchTier1Meta(dir?: string): {
  * Resumes Tier-1 build from existing `train-shard.ndjson` and `dev-shard.ndjson` artifacts to write leakage audit, `tier1-meta.json`, and all 3 lineage manifests/feeds using the shared slice cache.
  *
  * @param dir - Directory containing built Tier-1 tokenizer and shard NDJSON files
+ * @param options - Optional feed token ceiling and window count overrides
  * @returns Built tokenizer record, shard records, leakage summaries, and 3 lineage manifests
  */
-export async function buildScratchTier1FeedsFromShards(dir?: string): Promise<{
+export async function buildScratchTier1FeedsFromShards(
+	dir?: string,
+	options?: {
+		readonly tokens?: number
+		readonly windows?: number
+	},
+): Promise<{
 	readonly dir: string
 	readonly tokenizer: ScratchTokenizer
 	readonly shards: readonly ScratchShard[]
@@ -1018,6 +1093,8 @@ export async function buildScratchTier1FeedsFromShards(dir?: string): Promise<{
 		...(existingLineage1Digest === undefined
 			? {}
 			: { expectedFirstDigest: existingLineage1Digest }),
+		...(options?.tokens === undefined ? {} : { tokens: options.tokens }),
+		...(options?.windows === undefined ? {} : { windows: options.windows }),
 	})
 
 	return Object.freeze({
@@ -1088,13 +1165,22 @@ export async function executeScratchDatasetCommand(args: readonly string[]): Pro
 		1,
 	)
 	const dirFlag = readScratchDatasetFlag(args, '--dir')
+	const tokensFlag = parseOptionalScratchDatasetIntegerFlag(args, '--tokens', 1)
+	const windowsFlag = parseOptionalScratchDatasetIntegerFlag(args, '--windows', 1)
+	const feedOptions =
+		tokensFlag === undefined && windowsFlag === undefined
+			? undefined
+			: {
+					...(tokensFlag === undefined ? {} : { tokens: tokensFlag }),
+					...(windowsFlag === undefined ? {} : { windows: windowsFlag }),
+				}
 	const payload =
 		mode === 'time-100'
 			? await probeScratchTier1Timing({ trainTokens, devTokens })
 			: mode === 'refresh-meta'
 				? summarizeScratchTier1Meta(dirFlag)
 				: mode === 'build-tier1-feeds'
-					? await buildScratchTier1FeedsFromShards(dirFlag)
+					? await buildScratchTier1FeedsFromShards(dirFlag, feedOptions)
 					: await buildScratchTier1Dataset({
 							...(dirFlag === undefined ? {} : { dir: dirFlag }),
 							trainTokens,

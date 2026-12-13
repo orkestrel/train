@@ -119,6 +119,9 @@ export const SCRATCH_SUITE_PAIRS = 120
 /** Holds the largest admitted relative delta between an analytic and a numeric gradient entry. */
 export const SCRATCH_GRADIENT_LIMIT = 1e-3
 
+/** Holds the largest admitted absolute step-1 gradient delta across all tensors between engines. */
+export const SCRATCH_GRADIENT_PARITY_LIMIT = 1e-5
+
 /** Holds the largest admitted loss delta in nats between two engines on the same rows. */
 export const SCRATCH_AGREEMENT_LIMIT = 1e-3
 

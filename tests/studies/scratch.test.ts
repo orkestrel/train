@@ -16,7 +16,7 @@ import type {
 	RevisionLayoutPairResult,
 	RevisionRecord,
 } from '../../studies/revision/types.ts'
-import type { ScratchLook } from '../../studies/scratch/types.ts'
+import type { ScratchGradientTensor, ScratchLook } from '../../studies/scratch/types.ts'
 import {
 	buildGGUF,
 	createBackbone,
@@ -44,7 +44,7 @@ import {
 	readSectionGGUF,
 } from '@orkestrel/train'
 import { createFileCheckpointStore } from '@orkestrel/train/server'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -66,6 +66,7 @@ import {
 	checkScratchPromptBoundary,
 	checkScratchShardLeakage,
 	compareScratchBackendAgreement,
+	compareScratchGradientParity,
 	computeScratchMaxExposures,
 	computeScratchMedian,
 	computeScratchParameterCount,
@@ -79,11 +80,14 @@ import {
 	parseScratchFeedRows,
 	parseScratchWireCompletion,
 	probeScratchMemorization,
+	readScratchStepGradient,
 	renderScratchSealedPDFPages,
+	runScratchLossTrajectory,
 	runScratchTicket,
 	scoreScratchCompletion,
 	SCRATCH_EXPOSURE_LIMIT,
 	SCRATCH_GRADIENT_LIMIT,
+	SCRATCH_GRADIENT_PARITY_LIMIT,
 	SCRATCH_HTTP_MAX_BODY_BYTES,
 	SCRATCH_INITIAL_TOLERANCE,
 	SCRATCH_LLAMA_TARGETS,
@@ -106,9 +110,14 @@ import {
 	sliceScratchWindows,
 	splitScratchExamplePromptCompletion,
 } from '../../studies/scratch/index.ts'
+import {
+	buildScratchTier1FeedsFromShards,
+	executeScratchDatasetCommand,
+} from '../../studies/scratch/dataset.ts'
 import { runScratchBrowserTicket, startScratchViteServer } from '../../studies/scratch/probe.ts'
 import {
 	appendScratchTicketLedger,
+	executeScratchTrainerCommand,
 	readScratchTicketLedger,
 } from '../../studies/scratch/trainer.ts'
 import { createKernelBackwardHandle, FINETUNE_LOCAL_PROVENANCE } from '../setup.js'
@@ -533,16 +542,20 @@ async function expectScratchArgumentError(promise: Promise<unknown>): Promise<In
 	return expectScratchError(promise, 'ARGUMENT')
 }
 
-function expectSyncScratchArgumentError(action: () => unknown): InferError {
+function expectSyncScratchError(action: () => unknown, code: string): InferError {
 	try {
 		action()
 	} catch (error) {
-		if (error instanceof InferError && error.code === 'ARGUMENT') {
+		if (error instanceof InferError && error.code === code) {
 			return error
 		}
 		throw error
 	}
-	throw new Error('Expected call to throw InferError(ARGUMENT).')
+	throw new Error(`Expected call to throw InferError(${code}).`)
+}
+
+function expectSyncScratchArgumentError(action: () => unknown): InferError {
+	return expectSyncScratchError(action, 'ARGUMENT')
 }
 
 function splitSeenAndUnseenResults(
@@ -1778,10 +1791,14 @@ function sendRawWireHttp(options: RawWireHttpOptions): Promise<{
 function createRecordingBackwardEngine(options: {
 	readonly baseDigest: Digest
 	readonly dimension: number
-	readonly loss: number
+	readonly loss: number | ((step: number) => number)
 	readonly norm?: number
 	readonly updates: OptimizerStep[]
+	readonly accumulatedSpans?: TokenSpan[]
+	readonly gradientValues?: readonly number[]
+	readonly restoreLog?: Array<readonly ParameterState[]>
 }): BackwardInterface {
+	const stepState = { index: 1 }
 	return {
 		configure() {
 			return Promise.resolve()
@@ -1790,27 +1807,38 @@ function createRecordingBackwardEngine(options: {
 			return Promise.resolve()
 		},
 		accumulate(example: TokenSpan): Promise<StepReading> {
+			options.accumulatedSpans?.push(example)
+			const resolvedLoss =
+				typeof options.loss === 'function' ? options.loss(stepState.index) : options.loss
 			return Promise.resolve({
-				loss: options.loss,
+				loss: resolvedLoss,
 				count: Math.max(1, example.tokens.length - example.prompt),
 			})
 		},
 		step(update: OptimizerStep): Promise<number> {
 			options.updates.push(update)
+			stepState.index += 1
 			return Promise.resolve(options.norm ?? 0.25)
 		},
 		snapshot(): Promise<readonly ParameterState[]> {
+			const gradArray = new Float32Array(options.dimension)
+			if (options.gradientValues !== undefined) {
+				for (let index = 0; index < options.dimension; index += 1) {
+					gradArray[index] = options.gradientValues[index] ?? 0
+				}
+			}
 			return Promise.resolve([
 				{
 					name: 'output_norm.weight',
 					shape: [1, options.dimension],
 					values: new Float32Array(options.dimension).fill(1),
-					first: new Float32Array(options.dimension),
+					first: gradArray,
 					second: new Float32Array(options.dimension),
 				},
 			])
 		},
-		restore() {
+		restore(states: readonly ParameterState[]) {
+			options.restoreLog?.push(states)
 			return Promise.resolve()
 		},
 		export(): Promise<SectionOptions> {
@@ -2165,6 +2193,394 @@ describe('scratch stage 0 wave 5', () => {
 			expect(mismatchFault.code).toBe('BINDING')
 		} finally {
 			rmSync(tempDir, { recursive: true, force: true })
+		}
+	})
+})
+
+describe('scratch stage 0 wave 6', () => {
+	it('steps runScratchLossTrajectory sequentially without reuse when batch is set and rejects wrong span lengths', async () => {
+		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
+		const baseDigest = await digestBytes(UTF8_ENCODER.encode('wave6-batch-base'))
+		const updates: OptimizerStep[] = []
+		const accumulated: TokenSpan[] = []
+		const backward = createRecordingBackwardEngine({
+			baseDigest,
+			dimension: rung.dimension,
+			loss: (step) => 5 - step * 0.1,
+			updates,
+			accumulatedSpans: accumulated,
+		})
+		const spans: readonly TokenSpan[] = [
+			{ tokens: Uint32Array.of(10, 11, 12), prompt: 1 },
+			{ tokens: Uint32Array.of(20, 21, 22), prompt: 1 },
+			{ tokens: Uint32Array.of(30, 31, 32), prompt: 1 },
+			{ tokens: Uint32Array.of(40, 41, 42), prompt: 1 },
+		]
+		const losses = await runScratchLossTrajectory({
+			backward,
+			spans,
+			steps: 2,
+			batch: 2,
+			segment: 16,
+			rate: 1e-4,
+			configure: true,
+		})
+		expect(losses).toHaveLength(2)
+		expect(accumulated.map((entry) => [...entry.tokens])).toEqual([
+			[10, 11, 12],
+			[20, 21, 22],
+			[30, 31, 32],
+			[40, 41, 42],
+		])
+		expect(updates.map((entry) => entry.scale)).toEqual([0.5, 0.5])
+
+		const badLengthFault = await expectScratchError(
+			runScratchLossTrajectory({
+				backward,
+				spans: spans.slice(0, 3),
+				steps: 2,
+				batch: 2,
+				segment: 16,
+			}),
+			'ARGUMENT',
+		)
+		expect(badLengthFault.code).toBe('ARGUMENT')
+	})
+
+	it('reads step-1 raw gradients cleanly, restores baseline state, and enforces parity contracts', async () => {
+		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
+		const baseDigest = await digestBytes(UTF8_ENCODER.encode('wave6-grad-parity'))
+		const updates: OptimizerStep[] = []
+		const restoreLog: Array<readonly ParameterState[]> = []
+		const gradValues = Array.from({ length: rung.dimension }, (_, index) => (index + 1) * 1e-4)
+		const backward = createRecordingBackwardEngine({
+			baseDigest,
+			dimension: rung.dimension,
+			loss: 6.9,
+			updates,
+			gradientValues: gradValues,
+			restoreLog,
+		})
+		const captured = await readScratchStepGradient({
+			backward,
+			spans: [{ tokens: Uint32Array.of(1, 2, 3, 4), prompt: 1 }],
+			segment: 16,
+		})
+		expect(captured).toHaveLength(1)
+		expect(captured[0]?.name).toBe('output_norm.weight')
+		expect(captured[0]?.values[0]).toBeCloseTo(1e-4, 8)
+		expect(updates[0]?.rate).toBe(0)
+		expect(updates[0]?.clip).toBe(0)
+		expect(restoreLog).toHaveLength(1)
+
+		const left: readonly ScratchGradientTensor[] = [
+			{ name: 'token_embd.weight', values: [0.1, -0.2] },
+			{ name: 'output_norm.weight', values: [0.05, 0.06] },
+		]
+		const rightClose: readonly ScratchGradientTensor[] = [
+			{ name: 'token_embd.weight', values: [0.1, -0.2 + 4e-6] },
+			{ name: 'output_norm.weight', values: [0.05, 0.06 - 2e-6] },
+		]
+		const parity = compareScratchGradientParity(left, rightClose, baseDigest, ['wasm', 'webgpu'])
+		expect(parity.tensors).toBe(2)
+		expect(parity.entries).toBe(4)
+		expect(parity.delta).toBeCloseTo(4e-6, 12)
+		expect(parity.delta).toBeLessThanOrEqual(SCRATCH_GRADIENT_PARITY_LIMIT)
+		expect(parity.tensor).toBe('token_embd.weight')
+
+		const mismatchOrder = expectSyncScratchError(
+			() =>
+				compareScratchGradientParity(
+					left,
+					[
+						{ name: 'output_norm.weight', values: [0.05, 0.06] },
+						{ name: 'token_embd.weight', values: [0.1, -0.2] },
+					],
+					baseDigest,
+				),
+			'FORMAT',
+		)
+		expect(mismatchOrder.code).toBe('FORMAT')
+	})
+
+	it('triggers the rung-1 divergence tripwire when steps 247-256 mean loss exceeds steps 41-50 below 6.5', async () => {
+		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
+		const baseBytes = buildInitialGGUF({
+			architecture: buildScratchArchitecture(rung),
+			context: 128,
+			metadata: buildScratchProbeMetadata(SCRATCH_VOCABULARY),
+			seed: 41,
+		})
+		const baseDigest = await digestBytes(baseBytes)
+		const rows = buildWave4TicketRows()
+		const tempDir = mkdtempSync(join(tmpdir(), 'orkestrel-scratch-wave6-tripwire-'))
+
+		try {
+			const checkpointStore = createFileCheckpointStore({
+				directory: join(tempDir, 'checkpoints'),
+			})
+			const riseFault = await expectScratchError(
+				runScratchTicket(
+					{
+						rung: 1,
+						lineage: 1,
+						arm: 'direct',
+						backend: 'wasm',
+						baseBytes,
+						base: baseDigest,
+						rows,
+						totalSteps: 256,
+						checkpointStore,
+						checkpointId: 'wave6-rise-tripwire',
+						checkpointEvery: 233,
+						batch: 2,
+						segment: 32,
+						rate: 2e-3,
+						warmup: 16,
+						schedule: 'constant',
+						seed: 1,
+						ticketNumber: 1,
+						date: '2026-12-13',
+					},
+					createRecordingBackwardEngine({
+						baseDigest,
+						dimension: rung.dimension,
+						loss: (step) => (step <= 100 ? 4.5 : 5.2),
+						updates: [],
+					}),
+				),
+				'FORMAT',
+			)
+			expect(riseFault.code).toBe('FORMAT')
+			expect(riseFault.message).toContain('41-50')
+			expect(riseFault.message).toContain('247-256')
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true })
+		}
+	})
+
+	it('supports tokens/windows overrides in buildScratchTier1FeedsFromShards with exact feed prefix parity', async () => {
+		const tempRoot = mkdtempSync(join(tmpdir(), 'orkestrel-scratch-wave6-feeds-'))
+		try {
+			const bundle = createExtractionReasonBundle()
+			const generated = await generateScratchTier1Examples({
+				split: 'train',
+				count: 160,
+				bundle,
+				seed: 88_001,
+			})
+			const devGenerated = await generateScratchTier1Examples({
+				split: 'dev',
+				count: 20,
+				bundle,
+				seed: 88_002,
+			})
+			const tokenizerJson = buildTokenizerJSON({
+				texts: generated.texts,
+				vocabulary: SCRATCH_VOCABULARY,
+				specials: [SCRATCH_SPECIALS.bos, SCRATCH_SPECIALS.eos],
+			})
+			const tokenizerConfigJson = buildScratchTokenizerConfig()
+			const tokenizer = createTokenizer(tokenizerToMetadata(tokenizerJson, tokenizerConfigJson))
+			const tokenizerDigest = await digestBytes(UTF8_ENCODER.encode(tokenizerJson))
+			const trainNdjson = `${generated.examples.map((ex) => JSON.stringify({ text: ex.text, documents: ex.documents, provenance: ex.provenance })).join('\n')}\n`
+			const devNdjson = `${devGenerated.examples.map((ex) => JSON.stringify({ text: ex.text, documents: ex.documents, provenance: ex.provenance })).join('\n')}\n`
+			const trainDigest = await digestBytes(UTF8_ENCODER.encode(trainNdjson))
+			const devDigest = await digestBytes(UTF8_ENCODER.encode(devNdjson))
+			const trainTokenCount = generated.texts.reduce(
+				(sum, text) => sum + tokenizer.encode(text).length + 2,
+				0,
+			)
+			const devTokenCount = devGenerated.texts.reduce(
+				(sum, text) => sum + tokenizer.encode(text).length + 2,
+				0,
+			)
+
+			const baseDir = join(tempRoot, 'base')
+			const extDir = join(tempRoot, 'ext')
+			const shortDir = join(tempRoot, 'short')
+			for (const dir of [baseDir, extDir, shortDir]) {
+				mkdirSync(dir, { recursive: true })
+				writeFileSync(join(dir, 'tokenizer.json'), `${tokenizerJson}\n`, 'utf8')
+				writeFileSync(join(dir, 'tokenizer_config.json'), tokenizerConfigJson, 'utf8')
+				writeFileSync(
+					join(dir, 'tokenizer-record.json'),
+					JSON.stringify({
+						digest: tokenizerDigest,
+						vocabulary: SCRATCH_VOCABULARY,
+						words: 100,
+						ratio: 0.1,
+						tiers: [1],
+						sources: [],
+						fidelity: 1,
+					}),
+					'utf8',
+				)
+				writeFileSync(
+					join(dir, 'shards.json'),
+					JSON.stringify([
+						{
+							digest: trainDigest,
+							tier: 1,
+							split: 'train',
+							tokens: trainTokenCount,
+							documents: generated.texts.length,
+							tokenizer: tokenizerDigest,
+							provenance: FINETUNE_LOCAL_PROVENANCE,
+						},
+						{
+							digest: devDigest,
+							tier: 1,
+							split: 'dev',
+							tokens: devTokenCount,
+							documents: devGenerated.texts.length,
+							tokenizer: tokenizerDigest,
+							provenance: FINETUNE_LOCAL_PROVENANCE,
+						},
+					]),
+					'utf8',
+				)
+				writeFileSync(join(dir, 'train-shard.ndjson'), trainNdjson, 'utf8')
+				writeFileSync(join(dir, 'dev-shard.ndjson'), devNdjson, 'utf8')
+			}
+
+			await executeScratchDatasetCommand([
+				'--mode',
+				'build-tier1-feeds',
+				'--dir',
+				baseDir,
+				'--tokens',
+				'4096',
+				'--windows',
+				'4',
+			])
+			const baseLines = readFileSync(join(baseDir, 'lineage-1-feed.jsonl'), 'utf8')
+				.trim()
+				.split('\n')
+			expect(baseLines).toHaveLength(4)
+
+			const extResult = await buildScratchTier1FeedsFromShards(extDir, {
+				tokens: 8192,
+				windows: 8,
+			})
+			expect(extResult.manifests[0]?.windows).toBe(8)
+			const extLines = readFileSync(join(extDir, 'lineage-1-feed.jsonl'), 'utf8').trim().split('\n')
+			expect(extLines).toHaveLength(8)
+			expect(extLines.slice(0, 4)).toEqual(baseLines)
+
+			const windowShortFault = await expectScratchError(
+				buildScratchTier1FeedsFromShards(shortDir, { tokens: 2048, windows: 999 }),
+				'FORMAT',
+			)
+			expect(windowShortFault.code).toBe('FORMAT')
+		} finally {
+			rmSync(tempRoot, { recursive: true, force: true })
+		}
+	})
+
+	it('forwards --looks to an external look ledger in eval-sealed', async () => {
+		const tempRoot = mkdtempSync(join(tmpdir(), 'orkestrel-scratch-wave6-looks-'))
+		try {
+			const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
+			const tier1Dir = join(tempRoot, 'tier1')
+			const runDir = join(tempRoot, 'run')
+			const customLooksPath = join(tempRoot, 'shared', 'looks.json')
+			mkdirSync(tier1Dir, { recursive: true })
+			mkdirSync(runDir, { recursive: true })
+			const bundle = createExtractionReasonBundle()
+			const devGenerated = await generateScratchTier1Examples({
+				split: 'dev',
+				count: 100,
+				bundle,
+				seed: 89_001,
+			})
+			const tokenizerJson = buildTokenizerJSON({
+				texts: devGenerated.texts,
+				vocabulary: SCRATCH_VOCABULARY,
+				specials: [SCRATCH_SPECIALS.bos, SCRATCH_SPECIALS.eos],
+			})
+			const tokenizerMetadata = tokenizerToMetadata(tokenizerJson, buildScratchTokenizerConfig())
+			const baseBytes = buildInitialGGUF({
+				architecture: buildScratchArchitecture(rung),
+				context: 128,
+				metadata: buildScratchProbeMetadata(SCRATCH_VOCABULARY),
+				seed: 1,
+			})
+			const baseDigest = await digestBytes(baseBytes)
+			const manifestDigest = await digestBytes(UTF8_ENCODER.encode('looks-manifest'))
+			for (const seed of [1, 2, 3]) {
+				const seededBytes = buildInitialGGUF({
+					architecture: buildScratchArchitecture(rung),
+					context: 128,
+					metadata: tokenizerMetadata,
+					seed,
+				})
+				const weightsDigest = await digestBytes(seededBytes)
+				const sealDigest = await digestBytes(seededBytes)
+				writeFileSync(join(runDir, `lineage-${seed}-seal.gguf`), seededBytes)
+				writeFileSync(
+					join(runDir, `lineage-${seed}-seal.json`),
+					JSON.stringify({
+						digest: sealDigest,
+						rung: 1,
+						lineage: seed,
+						arm: 'direct',
+						backend: 'wasm',
+						base: baseDigest,
+						weights: weightsDigest,
+						manifest: manifestDigest,
+						steps: 10,
+						tokens: 1024,
+						tied: true,
+						size: seededBytes.byteLength,
+					}),
+					'utf8',
+				)
+			}
+			const suiteDigest = await digestBytes(UTF8_ENCODER.encode('wave6-looks-suite'))
+			const firstText = requireValue(devGenerated.texts[0], 'sample text must exist')
+			writeFileSync(
+				join(tier1Dir, 'sealed-suite.json'),
+				JSON.stringify({ digest: suiteDigest, pairs: 2 }),
+				'utf8',
+			)
+			writeFileSync(
+				join(tier1Dir, 'sealed-l37-l39.ndjson'),
+				`${[
+					JSON.stringify({ id: 'p1', layout: 'L37', slice: 'unseen', text: firstText }),
+					JSON.stringify({ id: 'p2', layout: 'L01', slice: 'seen', text: firstText }),
+				].join('\n')}\n`,
+				'utf8',
+			)
+			writeFileSync(
+				join(tier1Dir, 'train-shard.ndjson'),
+				`${JSON.stringify({ text: firstText, documents: devGenerated.examples[0]?.documents ?? [] })}\n`,
+				'utf8',
+			)
+			writeFileSync(
+				join(tier1Dir, 'tier1-meta.json'),
+				JSON.stringify({ maxCompletionTokens: 8 }),
+				'utf8',
+			)
+
+			await executeScratchTrainerCommand([
+				'--mode',
+				'eval-sealed',
+				'--dir',
+				tier1Dir,
+				'--run-dir',
+				runDir,
+				'--looks',
+				customLooksPath,
+				'--date',
+				'2026-12-13',
+			])
+			const writtenLooks: unknown = JSON.parse(readFileSync(customLooksPath, 'utf8'))
+			expect(Array.isArray(writtenLooks)).toBe(true)
+			expect(Array.isArray(writtenLooks) ? writtenLooks.length : 0).toBe(3)
+			expect(readFileSync(join(runDir, 'rung1-sealed-report.json'), 'utf8')).toContain(suiteDigest)
+		} finally {
+			rmSync(tempRoot, { recursive: true, force: true })
 		}
 	})
 })

@@ -1115,10 +1115,14 @@ async function runScratchEvalSealedMode(args: readonly string[]): Promise<unknow
 			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-rung1'),
 	)
 	const date = readScratchTrainerFlag(args, '--date') ?? DEFAULT_DATE
+	const looksFlag = readScratchTrainerFlag(args, '--looks')
+	if (args.includes('--looks') && (looksFlag === undefined || looksFlag.trim().length === 0)) {
+		throw new InferError('Missing path value after --looks.', { code: 'ARGUMENT' })
+	}
+	const looksPath = looksFlag === undefined ? join(runDir, 'looks.json') : resolve(looksFlag)
 
 	const lineageArtifacts = await verifyAllLineageSealsBeforeSealedRead(runDir)
 	const suiteMeta = readSealedSuiteDigest(join(tier1Dir, 'sealed-suite.json'))
-	const looksPath = join(runDir, 'looks.json')
 	const looksToLog: readonly ScratchLook[] = lineageArtifacts.map((artifact) =>
 		Object.freeze({
 			suite: suiteMeta.digest,
@@ -1133,6 +1137,7 @@ async function runScratchEvalSealedMode(args: readonly string[]): Promise<unknow
 		(ledger, look) => appendScratchLook(ledger, look),
 		readScratchLookLedger(looksPath),
 	)
+	mkdirSync(dirname(looksPath), { recursive: true })
 	for (const look of looksToLog) {
 		appendScratchLookLedger(looksPath, look)
 	}

@@ -348,6 +348,7 @@ export interface ScratchAgreementBridgeRequest {
 	readonly base: Digest
 	readonly spans: ReadonlyArray<readonly number[]>
 	readonly steps: number
+	readonly batch?: number
 	readonly segment: number
 	readonly rate: number
 	readonly decay: number
@@ -356,12 +357,36 @@ export interface ScratchAgreementBridgeRequest {
 	readonly clip: number
 }
 
+/** Carries one tensor's step-1 analytical gradient entries for cross-engine parity checks. */
+export interface ScratchGradientTensor {
+	readonly name: string
+	readonly values: readonly number[]
+}
+
+/** Configures one WebGPU step-1 analytical gradient readout over fixed token spans. */
+export interface ScratchGradientBridgeRequest {
+	readonly base: Digest
+	readonly spans: ReadonlyArray<readonly number[]>
+	readonly segment: number
+}
+
+/** Records one cross-engine step-1 analytical gradient parity comparison across all trainable tensors. */
+export interface ScratchGradientParity {
+	readonly base: Digest
+	readonly backends: readonly ScratchBackend[]
+	readonly tensors: number
+	readonly entries: number
+	readonly delta: number
+	readonly tensor: string
+}
+
 /** Exposes browser-side WebGPU probes and ticket training on `globalThis`. */
 export interface ScratchBrowserBridgeInterface {
 	timing(request: ScratchTimingProbeRequest): Promise<ScratchTimingProbeResult>
 	latency(request: ScratchLatencyProbeRequest): Promise<ScratchLatencyProbeResult>
 	ticket(request: ScratchTicketBridgeRequest): Promise<ScratchTicketBridgeResult>
 	agreement(request: ScratchAgreementBridgeRequest): Promise<readonly number[]>
+	gradient(request: ScratchGradientBridgeRequest): Promise<readonly ScratchGradientTensor[]>
 }
 
 /** Records the `unsloth train --dry-run` config validation check for `P2a` step 1. */

@@ -7,8 +7,9 @@ import type {
 	TokenSpan,
 } from '@orkestrel/infer'
 import type { FinetuneRow, RowProvenance } from '@orkestrel/train'
-import type { ScratchAgreement } from './types.ts'
+import type { ScratchAgreement, ScratchGradientParity, ScratchGradientTensor } from './types.ts'
 import {
+	attempt,
 	isArray,
 	isFiniteNumber,
 	isRecord,
@@ -40,6 +41,7 @@ import {
 	SCRATCH_AGREEMENT_LIMIT,
 	SCRATCH_AGREEMENT_STEPS,
 	SCRATCH_GRADIENT_EPSILON,
+	SCRATCH_GRADIENT_PARITY_LIMIT,
 	SCRATCH_GRADIENT_SAMPLES,
 	SCRATCH_TICKET_PLANS,
 	SCRATCH_VOCABULARY,
@@ -47,6 +49,8 @@ import {
 import {
 	checkScratchGradients,
 	compareScratchBackendAgreement,
+	compareScratchGradientParity,
+	readScratchStepGradient,
 	runScratchCanary,
 	runScratchLossTrajectory,
 } from './gates.ts'
@@ -56,13 +60,14 @@ import {
 	buildScratchRandomTokens,
 	readScratchRungSpec,
 } from './helpers.ts'
-import { runScratchBrowserAgreement } from './probe.ts'
+import { runScratchBrowserAgreement, runScratchBrowserGradient } from './probe.ts'
 import { parseScratchFeedRows } from './ticket.ts'
 
 const DEFAULT_GRADIENT_TOKEN_COUNT = 16
 const DEFAULT_CANARY_STEPS = 96
 const AGREEMENT_GATE_CANDIDATE_TOKENS = 128
 const AGREEMENT_GATE_FALLBACK_TOKENS = 64
+const AGREEMENT_GATE_BATCH = 2
 const AGREEMENT_PRECHECK_STEPS = 3
 const AGREEMENT_PRECHECK_THRESHOLD_SECONDS = 780
 const AGREEMENT_LAUNCH_STEPS = 3
@@ -78,8 +83,12 @@ type ScratchAgreementEngine = 'wasm' | 'webgpu' | 'both'
 interface ScratchAgreementWasmState {
 	readonly wasmGateLosses: readonly number[]
 	readonly wasmLaunchLosses: readonly number[]
+	readonly wasmGateGradient: readonly ScratchGradientTensor[]
+	readonly wasmLaunchGradient: readonly ScratchGradientTensor[]
 	readonly spanTokens: number
 	readonly segment: number
+	readonly batch: number
+	readonly rows: readonly number[]
 	readonly gateWasmSeconds: number
 	readonly launchWasmSeconds?: number
 }
@@ -259,17 +268,67 @@ function isFiniteLossArray(value: unknown): value is readonly number[] {
 	return isArray(value) && value.length > 0 && value.every((entry) => isFiniteNumber(entry))
 }
 
+function isNonNegativeIntegerArray(value: unknown): value is readonly number[] {
+	return (
+		isArray(value) && value.length > 0 && value.every((entry) => isSafeInteger(entry) && entry >= 0)
+	)
+}
+
+function parseScratchGradientTensorEntry(entry: unknown): ScratchGradientTensor | undefined {
+	if (!isRecord(entry) || !isString(entry['name']) || entry['name'].length === 0) {
+		return undefined
+	}
+	const values = entry['values']
+	if (!isArray(values) || !values.every(isFiniteNumber)) {
+		return undefined
+	}
+	return Object.freeze({
+		name: entry['name'],
+		values: Object.freeze([...values]),
+	})
+}
+
+function isDefinedScratchGradientTensor(
+	entry: ScratchGradientTensor | undefined,
+): entry is ScratchGradientTensor {
+	return entry !== undefined
+}
+
+function parseScratchGradientTensorList(
+	value: unknown,
+): readonly ScratchGradientTensor[] | undefined {
+	if (!isArray(value) || value.length === 0) {
+		return undefined
+	}
+	const parsed = value.map(parseScratchGradientTensorEntry)
+	if (parsed.some((entry) => entry === undefined)) {
+		return undefined
+	}
+	return Object.freeze(parsed.filter(isDefinedScratchGradientTensor))
+}
+
 function readPrecomputedWasmAgreement(filePath: string): ScratchAgreementWasmState {
 	const raw = readRequiredAgreementFile(filePath, 'wasm-in')
 	const parsed = parseJSON(raw)
+	if (!isRecord(parsed)) {
+		throw new InferError(`Precomputed WASM file "${filePath}" does not match expected schema.`, {
+			code: 'FORMAT',
+			context: { filePath },
+		})
+	}
+	const wasmGateGradient = parseScratchGradientTensorList(parsed['wasmGateGradient'])
+	const wasmLaunchGradient = parseScratchGradientTensorList(parsed['wasmLaunchGradient'])
 	if (
-		!isRecord(parsed) ||
 		!isFiniteLossArray(parsed['wasmGateLosses']) ||
 		!isFiniteLossArray(parsed['wasmLaunchLosses']) ||
+		wasmGateGradient === undefined ||
+		wasmLaunchGradient === undefined ||
 		!isSafeInteger(parsed['spanTokens']) ||
 		parsed['spanTokens'] < 1 ||
 		!isSafeInteger(parsed['segment']) ||
 		parsed['segment'] < 1 ||
+		parsed['batch'] !== AGREEMENT_GATE_BATCH ||
+		!isNonNegativeIntegerArray(parsed['rows']) ||
 		!isFiniteNumber(parsed['gateWasmSeconds']) ||
 		parsed['gateWasmSeconds'] < 0
 	) {
@@ -291,8 +350,12 @@ function readPrecomputedWasmAgreement(filePath: string): ScratchAgreementWasmSta
 	return Object.freeze({
 		wasmGateLosses: Object.freeze([...parsed['wasmGateLosses']]),
 		wasmLaunchLosses: Object.freeze([...parsed['wasmLaunchLosses']]),
+		wasmGateGradient,
+		wasmLaunchGradient,
 		spanTokens: parsed['spanTokens'],
 		segment: parsed['segment'],
+		batch: parsed['batch'],
+		rows: Object.freeze([...parsed['rows']]),
 		gateWasmSeconds: parsed['gateWasmSeconds'],
 		...(rawLaunchSeconds === undefined ? {} : { launchWasmSeconds: rawLaunchSeconds }),
 	})
@@ -352,6 +415,7 @@ async function runWasmAgreementTrajectory(options: {
 	readonly base: Digest
 	readonly spans: readonly TokenSpan[]
 	readonly steps: number
+	readonly batch?: number
 	readonly segment: number
 	readonly rate: number
 	readonly decay: number
@@ -370,6 +434,7 @@ async function runWasmAgreementTrajectory(options: {
 			backward: handle.backward,
 			spans: options.spans,
 			steps: options.steps,
+			...(options.batch === undefined ? {} : { batch: options.batch }),
 			segment: options.segment,
 			rate: options.rate,
 			decay: options.decay,
@@ -382,6 +447,42 @@ async function runWasmAgreementTrajectory(options: {
 	} finally {
 		await handle.destroy()
 	}
+}
+
+async function runWasmStepGradient(options: {
+	readonly baseBytes: Uint8Array<ArrayBuffer>
+	readonly limit: number
+	readonly base: Digest
+	readonly spans: readonly TokenSpan[]
+	readonly segment: number
+}): Promise<readonly ScratchGradientTensor[]> {
+	const handle = await createScratchKernelAgreementHandle(
+		options.baseBytes,
+		options.limit,
+		options.base,
+	)
+	try {
+		return await readScratchStepGradient({
+			backward: handle.backward,
+			spans: options.spans,
+			segment: options.segment,
+		})
+	} finally {
+		await handle.destroy()
+	}
+}
+
+async function runWebGPUStepGradient(options: {
+	readonly baseBytes: Uint8Array<ArrayBuffer>
+	readonly base: Digest
+	readonly spans: readonly TokenSpan[]
+	readonly segment: number
+}): Promise<readonly ScratchGradientTensor[]> {
+	return runScratchBrowserGradient(options.baseBytes, {
+		base: options.base,
+		spans: options.spans.map((span) => [...span.tokens]),
+		segment: options.segment,
+	})
 }
 
 function encodeAgreementRow(
@@ -420,6 +521,111 @@ function selectAgreementLaunchRow(
 		`No feed row among the first ${rows.length} entries encoded to exactly ${targetLength} tokens.`,
 		{ code: 'FORMAT', context: { checked: rows.length, targetLength } },
 	)
+}
+
+interface ScratchQualifyingGateRow {
+	readonly encoded: ScratchEncodedAgreementRow
+	readonly lineIndex: number
+}
+
+function decodeQualifyingGateRow(
+	line: string,
+	lineIndex: number,
+	provenance: RowProvenance,
+	tokenizer: TokenizerInterface,
+	minTokens: number,
+): ScratchQualifyingGateRow | undefined {
+	const parsedRows = parseScratchFeedRows(line, provenance)
+	const firstRow = parsedRows?.[0]
+	if (firstRow === undefined) {
+		return undefined
+	}
+	const encoded = attempt(() => encodeAgreementRow(firstRow, tokenizer))
+	if (!encoded.success || encoded.value.fullTokens.length < minTokens) {
+		return undefined
+	}
+	return { encoded: encoded.value, lineIndex }
+}
+
+function isQualifyingGateRow(
+	entry: ScratchQualifyingGateRow | undefined,
+): entry is ScratchQualifyingGateRow {
+	return entry !== undefined
+}
+
+function collectAgreementGateRowChunks(options: {
+	readonly nonEmptyLines: readonly string[]
+	readonly provenance: RowProvenance
+	readonly tokenizer: TokenizerInterface
+	readonly requiredCount: number
+	readonly minTokens: number
+	readonly startIndex: number
+	readonly prior: readonly ScratchQualifyingGateRow[]
+}): readonly ScratchQualifyingGateRow[] {
+	if (
+		options.prior.length >= options.requiredCount ||
+		options.startIndex >= options.nonEmptyLines.length
+	) {
+		return options.prior.slice(0, options.requiredCount)
+	}
+	const chunk = options.nonEmptyLines
+		.slice(options.startIndex, options.startIndex + options.requiredCount)
+		.map((line, offset) =>
+			decodeQualifyingGateRow(
+				line,
+				options.startIndex + offset,
+				options.provenance,
+				options.tokenizer,
+				options.minTokens,
+			),
+		)
+		.filter(isQualifyingGateRow)
+	const combined = [...options.prior, ...chunk]
+	if (
+		combined.length >= options.requiredCount ||
+		options.startIndex + options.requiredCount >= options.nonEmptyLines.length
+	) {
+		return combined.slice(0, options.requiredCount)
+	}
+	return collectAgreementGateRowChunks({
+		...options,
+		startIndex: options.startIndex + options.requiredCount,
+		prior: combined,
+	})
+}
+
+function selectAgreementGateRows(
+	nonEmptyLines: readonly string[],
+	provenance: RowProvenance,
+	tokenizer: TokenizerInterface,
+	requiredCount: number,
+	minTokens: number,
+): {
+	readonly selectedRows: readonly ScratchEncodedAgreementRow[]
+	readonly gateRowIndices: readonly number[]
+} {
+	const collected = collectAgreementGateRowChunks({
+		nonEmptyLines,
+		provenance,
+		tokenizer,
+		requiredCount,
+		minTokens,
+		startIndex: 0,
+		prior: [],
+	})
+	if (collected.length < requiredCount) {
+		throw new InferError(
+			`Found only ${collected.length} qualifying gate rows (>= ${minTokens} tokens) in lineage-1-feed.jsonl; need ${requiredCount}.`,
+			{
+				code: 'FORMAT',
+				context: { found: collected.length, required: requiredCount, minTokens },
+			},
+		)
+	}
+	return {
+		selectedRows: Object.freeze(collected.map((entry) => entry.encoded)),
+		gateRowIndices: Object.freeze(collected.map((entry) => entry.lineIndex)),
+	}
 }
 
 function buildGateSpans(
@@ -462,12 +668,35 @@ function assertAgreementWithinLimit(
 	return agreement
 }
 
+function assertGradientParityWithinLimit(
+	wasmGradient: readonly ScratchGradientTensor[],
+	webgpuGradient: readonly ScratchGradientTensor[],
+	base: Digest,
+	part: 'gate' | 'launchShape',
+): ScratchGradientParity {
+	const parity = compareScratchGradientParity(wasmGradient, webgpuGradient, base, [
+		'wasm',
+		'webgpu',
+	])
+	if (parity.delta > SCRATCH_GRADIENT_PARITY_LIMIT) {
+		throw new InferError(
+			`Engine step-1 gradient ${part} delta ${parity.delta} (tensor ${parity.tensor}) exceeds SCRATCH_GRADIENT_PARITY_LIMIT (${SCRATCH_GRADIENT_PARITY_LIMIT}).`,
+			{
+				code: 'FORMAT',
+				context: { part, ...parity, limit: SCRATCH_GRADIENT_PARITY_LIMIT },
+			},
+		)
+	}
+	return parity
+}
+
 async function runWebGPUAgreementPair(options: {
 	readonly baseBytes: Uint8Array<ArrayBuffer>
 	readonly base: Digest
 	readonly gateSpans: readonly TokenSpan[]
+	readonly gateBatch: number
 	readonly gateSegment: number
-	readonly launchTokens: readonly number[]
+	readonly launchSpans: readonly TokenSpan[]
 	readonly launchSegment: number
 	readonly launchRate: number
 	readonly launchDecay: number
@@ -477,11 +706,14 @@ async function runWebGPUAgreementPair(options: {
 }): Promise<{
 	readonly webgpuGateLosses: readonly number[]
 	readonly webgpuLaunchLosses: readonly number[]
+	readonly webgpuGateGradient: readonly ScratchGradientTensor[]
+	readonly webgpuLaunchGradient: readonly ScratchGradientTensor[]
 }> {
 	const webgpuGateLosses = await runScratchBrowserAgreement(options.baseBytes, {
 		base: options.base,
 		spans: options.gateSpans.map((span) => [...span.tokens]),
 		steps: SCRATCH_AGREEMENT_STEPS,
+		batch: options.gateBatch,
 		segment: options.gateSegment,
 		rate: FINETUNER_RATE,
 		decay: AGREEMENT_DECAY,
@@ -491,7 +723,7 @@ async function runWebGPUAgreementPair(options: {
 	})
 	const webgpuLaunchLosses = await runScratchBrowserAgreement(options.baseBytes, {
 		base: options.base,
-		spans: [[...options.launchTokens]],
+		spans: options.launchSpans.map((span) => [...span.tokens]),
 		steps: AGREEMENT_LAUNCH_STEPS,
 		segment: options.launchSegment,
 		rate: options.launchRate,
@@ -500,7 +732,24 @@ async function runWebGPUAgreementPair(options: {
 		second: options.launchSecond,
 		clip: options.launchClip,
 	})
-	return { webgpuGateLosses, webgpuLaunchLosses }
+	const webgpuGateGradient = await runWebGPUStepGradient({
+		baseBytes: options.baseBytes,
+		base: options.base,
+		spans: options.gateSpans.slice(0, options.gateBatch),
+		segment: options.gateSegment,
+	})
+	const webgpuLaunchGradient = await runWebGPUStepGradient({
+		baseBytes: options.baseBytes,
+		base: options.base,
+		spans: options.launchSpans,
+		segment: options.launchSegment,
+	})
+	return {
+		webgpuGateLosses,
+		webgpuLaunchLosses,
+		webgpuGateGradient,
+		webgpuLaunchGradient,
+	}
 }
 
 function buildAgreementResult(options: {
@@ -508,6 +757,8 @@ function buildAgreementResult(options: {
 	readonly tokenizerDigest: Digest
 	readonly spanTokens: number
 	readonly segment: number
+	readonly batch: number
+	readonly rows: readonly number[]
 	readonly gateWasmSeconds: number
 	readonly gateAgreement: ScratchAgreement
 	readonly launchTokensLength: number
@@ -515,6 +766,8 @@ function buildAgreementResult(options: {
 	readonly launchRate: number
 	readonly launchWasmSeconds: number | undefined
 	readonly launchAgreement: ScratchAgreement
+	readonly gateGradientParity: ScratchGradientParity
+	readonly launchGradientParity: ScratchGradientParity
 }): Record<string, unknown> {
 	return {
 		base: options.base,
@@ -523,6 +776,8 @@ function buildAgreementResult(options: {
 			spanTokens: options.spanTokens,
 			segment: options.segment,
 			steps: SCRATCH_AGREEMENT_STEPS,
+			batch: options.batch,
+			rows: options.rows,
 			rate: FINETUNER_RATE,
 			wasmSeconds: options.gateWasmSeconds,
 			agreement: options.gateAgreement,
@@ -536,6 +791,10 @@ function buildAgreementResult(options: {
 				? {}
 				: { wasmSeconds: options.launchWasmSeconds }),
 			agreement: options.launchAgreement,
+		},
+		gradient: {
+			gate: options.gateGradientParity,
+			launchShape: options.launchGradientParity,
 		},
 	}
 }
@@ -605,23 +864,13 @@ async function runScratchVerifyAgreement(args: readonly string[]): Promise<unkno
 	})
 
 	const nonEmptyLines = feedRaw.split(/\r?\n/u).filter((line) => line.trim().length > 0)
-	const gateRows = parseScratchFeedRows(nonEmptyLines.slice(0, 2).join('\n'), provenance)
-	if (gateRows === undefined || gateRows.length < 2) {
-		throw new InferError('Failed to parse first 2 feed rows from lineage-1-feed.jsonl.', {
-			code: 'FORMAT',
-		})
-	}
-	const firstGateRow = gateRows[0]
-	const secondGateRow = gateRows[1]
-	if (firstGateRow === undefined || secondGateRow === undefined) {
-		throw new InferError('Expected at least 2 parsed feed rows from lineage-1-feed.jsonl.', {
-			code: 'FORMAT',
-		})
-	}
-	const encodedGateRows = [
-		encodeAgreementRow(firstGateRow, tokenizer),
-		encodeAgreementRow(secondGateRow, tokenizer),
-	]
+	const { selectedRows, gateRowIndices } = selectAgreementGateRows(
+		nonEmptyLines,
+		provenance,
+		tokenizer,
+		SCRATCH_AGREEMENT_STEPS * AGREEMENT_GATE_BATCH,
+		AGREEMENT_GATE_CANDIDATE_TOKENS,
+	)
 
 	const launchRows = parseScratchFeedRows(
 		nonEmptyLines.slice(0, AGREEMENT_LAUNCH_SCAN_LIMIT).join('\n'),
@@ -638,22 +887,34 @@ async function runScratchVerifyAgreement(args: readonly string[]): Promise<unkno
 	]
 
 	if (engine === 'webgpu') {
+		if (
+			precomputedWasm !== undefined &&
+			(precomputedWasm.rows.length !== gateRowIndices.length ||
+				!precomputedWasm.rows.every((rowIndex, idx) => rowIndex === gateRowIndices[idx]))
+		) {
+			throw new InferError(
+				'Precomputed WASM agreement rows do not match selected lineage-1-feed.jsonl gate rows.',
+				{ code: 'FORMAT' },
+			)
+		}
 		const spanTokens = precomputedWasm?.spanTokens ?? AGREEMENT_GATE_CANDIDATE_TOKENS
 		const segment = precomputedWasm?.segment ?? spanTokens
-		const gateSpans = buildGateSpans(encodedGateRows, spanTokens)
-		const { webgpuGateLosses, webgpuLaunchLosses } = await runWebGPUAgreementPair({
-			baseBytes,
-			base,
-			gateSpans,
-			gateSegment: segment,
-			launchTokens: launchRow.fullTokens,
-			launchSegment: plan.segment,
-			launchRate: plan.rate,
-			launchDecay: plan.decay,
-			launchFirst: plan.first,
-			launchSecond: plan.second,
-			launchClip: plan.clip,
-		})
+		const gateSpans = buildGateSpans(selectedRows, spanTokens)
+		const { webgpuGateLosses, webgpuLaunchLosses, webgpuGateGradient, webgpuLaunchGradient } =
+			await runWebGPUAgreementPair({
+				baseBytes,
+				base,
+				gateSpans,
+				gateBatch: AGREEMENT_GATE_BATCH,
+				gateSegment: segment,
+				launchSpans,
+				launchSegment: plan.segment,
+				launchRate: plan.rate,
+				launchDecay: plan.decay,
+				launchFirst: plan.first,
+				launchSecond: plan.second,
+				launchClip: plan.clip,
+			})
 		if (precomputedWasm === undefined) {
 			return {
 				base,
@@ -663,8 +924,11 @@ async function runScratchVerifyAgreement(args: readonly string[]): Promise<unkno
 					spanTokens,
 					segment,
 					steps: SCRATCH_AGREEMENT_STEPS,
+					batch: AGREEMENT_GATE_BATCH,
+					rows: gateRowIndices,
 					rate: FINETUNER_RATE,
 					losses: webgpuGateLosses,
+					gradient: webgpuGateGradient,
 				},
 				launchShape: {
 					spanTokens: launchRow.fullTokens.length,
@@ -672,6 +936,7 @@ async function runScratchVerifyAgreement(args: readonly string[]): Promise<unkno
 					steps: AGREEMENT_LAUNCH_STEPS,
 					rate: plan.rate,
 					losses: webgpuLaunchLosses,
+					gradient: webgpuLaunchGradient,
 				},
 			}
 		}
@@ -687,11 +952,25 @@ async function runScratchVerifyAgreement(args: readonly string[]): Promise<unkno
 			base,
 			'launchShape',
 		)
+		const gateGradientParity = assertGradientParityWithinLimit(
+			precomputedWasm.wasmGateGradient,
+			webgpuGateGradient,
+			base,
+			'gate',
+		)
+		const launchGradientParity = assertGradientParityWithinLimit(
+			precomputedWasm.wasmLaunchGradient,
+			webgpuLaunchGradient,
+			base,
+			'launchShape',
+		)
 		return buildAgreementResult({
 			base,
 			tokenizerDigest,
 			spanTokens,
 			segment,
+			batch: AGREEMENT_GATE_BATCH,
+			rows: gateRowIndices,
 			gateWasmSeconds: precomputedWasm.gateWasmSeconds,
 			gateAgreement,
 			launchTokensLength: launchRow.fullTokens.length,
@@ -699,16 +978,19 @@ async function runScratchVerifyAgreement(args: readonly string[]): Promise<unkno
 			launchRate: plan.rate,
 			launchWasmSeconds: precomputedWasm.launchWasmSeconds,
 			launchAgreement,
+			gateGradientParity,
+			launchGradientParity,
 		})
 	}
 
-	const candidateSpans = buildGateSpans(encodedGateRows, AGREEMENT_GATE_CANDIDATE_TOKENS)
+	const candidateSpans = buildGateSpans(selectedRows, AGREEMENT_GATE_CANDIDATE_TOKENS)
 	const precheck = await runWasmAgreementTrajectory({
 		baseBytes,
 		limit: spec.context,
 		base,
-		spans: candidateSpans,
+		spans: candidateSpans.slice(0, AGREEMENT_PRECHECK_STEPS * AGREEMENT_GATE_BATCH),
 		steps: AGREEMENT_PRECHECK_STEPS,
+		batch: AGREEMENT_GATE_BATCH,
 		segment: AGREEMENT_GATE_CANDIDATE_TOKENS,
 		rate: FINETUNER_RATE,
 		decay: AGREEMENT_DECAY,
@@ -725,7 +1007,7 @@ async function runScratchVerifyAgreement(args: readonly string[]): Promise<unkno
 	const gateSpans =
 		spanTokens === AGREEMENT_GATE_CANDIDATE_TOKENS
 			? candidateSpans
-			: buildGateSpans(encodedGateRows, spanTokens)
+			: buildGateSpans(selectedRows, spanTokens)
 
 	const wasmGate = await runWasmAgreementTrajectory({
 		baseBytes,
@@ -733,6 +1015,7 @@ async function runScratchVerifyAgreement(args: readonly string[]): Promise<unkno
 		base,
 		spans: gateSpans,
 		steps: SCRATCH_AGREEMENT_STEPS,
+		batch: AGREEMENT_GATE_BATCH,
 		segment,
 		rate: FINETUNER_RATE,
 		decay: AGREEMENT_DECAY,
@@ -753,6 +1036,20 @@ async function runScratchVerifyAgreement(args: readonly string[]): Promise<unkno
 		second: plan.second,
 		clip: plan.clip,
 	})
+	const wasmGateGradient = await runWasmStepGradient({
+		baseBytes,
+		limit: spec.context,
+		base,
+		spans: gateSpans.slice(0, AGREEMENT_GATE_BATCH),
+		segment,
+	})
+	const wasmLaunchGradient = await runWasmStepGradient({
+		baseBytes,
+		limit: spec.context,
+		base,
+		spans: launchSpans,
+		segment: plan.segment,
+	})
 
 	if (engine === 'wasm') {
 		return {
@@ -760,30 +1057,48 @@ async function runScratchVerifyAgreement(args: readonly string[]): Promise<unkno
 			tokenizerDigest,
 			spanTokens,
 			segment,
+			batch: AGREEMENT_GATE_BATCH,
+			rows: gateRowIndices,
 			gateWasmSeconds: wasmGate.seconds,
 			launchWasmSeconds: wasmLaunch.seconds,
 			wasmGateLosses: wasmGate.losses,
 			wasmLaunchLosses: wasmLaunch.losses,
+			wasmGateGradient,
+			wasmLaunchGradient,
 		}
 	}
 
-	const { webgpuGateLosses, webgpuLaunchLosses } = await runWebGPUAgreementPair({
-		baseBytes,
-		base,
-		gateSpans,
-		gateSegment: segment,
-		launchTokens: launchRow.fullTokens,
-		launchSegment: plan.segment,
-		launchRate: plan.rate,
-		launchDecay: plan.decay,
-		launchFirst: plan.first,
-		launchSecond: plan.second,
-		launchClip: plan.clip,
-	})
+	const { webgpuGateLosses, webgpuLaunchLosses, webgpuGateGradient, webgpuLaunchGradient } =
+		await runWebGPUAgreementPair({
+			baseBytes,
+			base,
+			gateSpans,
+			gateBatch: AGREEMENT_GATE_BATCH,
+			gateSegment: segment,
+			launchSpans,
+			launchSegment: plan.segment,
+			launchRate: plan.rate,
+			launchDecay: plan.decay,
+			launchFirst: plan.first,
+			launchSecond: plan.second,
+			launchClip: plan.clip,
+		})
 	const gateAgreement = assertAgreementWithinLimit(wasmGate.losses, webgpuGateLosses, base, 'gate')
 	const launchAgreement = assertAgreementWithinLimit(
 		wasmLaunch.losses,
 		webgpuLaunchLosses,
+		base,
+		'launchShape',
+	)
+	const gateGradientParity = assertGradientParityWithinLimit(
+		wasmGateGradient,
+		webgpuGateGradient,
+		base,
+		'gate',
+	)
+	const launchGradientParity = assertGradientParityWithinLimit(
+		wasmLaunchGradient,
+		webgpuLaunchGradient,
 		base,
 		'launchShape',
 	)
@@ -793,6 +1108,8 @@ async function runScratchVerifyAgreement(args: readonly string[]): Promise<unkno
 		tokenizerDigest,
 		spanTokens,
 		segment,
+		batch: AGREEMENT_GATE_BATCH,
+		rows: gateRowIndices,
 		gateWasmSeconds: wasmGate.seconds,
 		gateAgreement,
 		launchTokensLength: launchRow.fullTokens.length,
@@ -800,6 +1117,8 @@ async function runScratchVerifyAgreement(args: readonly string[]): Promise<unkno
 		launchRate: plan.rate,
 		launchWasmSeconds: wasmLaunch.seconds,
 		launchAgreement,
+		gateGradientParity,
+		launchGradientParity,
 	})
 }
 

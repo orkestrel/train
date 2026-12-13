@@ -6,6 +6,8 @@ import type { ViteDevServer } from 'vite'
 import type {
 	ScratchAgreementBridgeRequest,
 	ScratchBrowserTicketOptions,
+	ScratchGradientBridgeRequest,
+	ScratchGradientTensor,
 	ScratchLatencyProbeRequest,
 	ScratchLatencyProbeResult,
 	ScratchP2aSchemaResult,
@@ -14,7 +16,7 @@ import type {
 	ScratchTimingProbeRequest,
 	ScratchViteBridgeRoutes,
 } from './types.ts'
-import { isFiniteNumber, isRecord, isSafeInteger, isString } from '@orkestrel/contract'
+import { isArray, isFiniteNumber, isRecord, isSafeInteger, isString } from '@orkestrel/contract'
 import {
 	createBackbone,
 	createSerialExecutor,
@@ -462,12 +464,13 @@ export async function openScratchPage(browser: Browser, origin: string): Promise
 
 function invokeScratchBridge(
 	page: Page,
-	method: 'timing' | 'latency' | 'ticket' | 'agreement',
+	method: 'timing' | 'latency' | 'ticket' | 'agreement' | 'gradient',
 	request:
 		| ScratchTimingProbeRequest
 		| ScratchLatencyProbeRequest
 		| ScratchTicketBridgeRequest
-		| ScratchAgreementBridgeRequest,
+		| ScratchAgreementBridgeRequest
+		| ScratchGradientBridgeRequest,
 ): Promise<unknown> {
 	return page.evaluate(
 		({
@@ -480,6 +483,7 @@ function invokeScratchBridge(
 				| ScratchLatencyProbeRequest
 				| ScratchTicketBridgeRequest
 				| ScratchAgreementBridgeRequest
+				| ScratchGradientBridgeRequest
 			key: string
 			name: string
 		}) => {
@@ -639,6 +643,64 @@ export async function runScratchBrowserAgreement(
 			)
 		}
 		return Object.freeze([...raw])
+	} finally {
+		await browser.close()
+		await vite.close()
+	}
+}
+
+function parseScratchGradientTensors(raw: unknown): readonly ScratchGradientTensor[] {
+	if (!isArray(raw) || raw.length === 0) {
+		throw new InferError(
+			'Browser gradient bridge returned a non-array or empty tensor gradient list.',
+			{ code: 'FORMAT' },
+		)
+	}
+	const tensors: ScratchGradientTensor[] = []
+	for (let index = 0; index < raw.length; index += 1) {
+		const entry = raw[index]
+		if (!isRecord(entry) || !isString(entry['name']) || entry['name'].length === 0) {
+			throw new InferError(
+				`Browser gradient bridge tensor entry ${index} is missing a valid name.`,
+				{ code: 'FORMAT', context: { index } },
+			)
+		}
+		const values = entry['values']
+		if (!isArray(values) || !values.every(isFiniteNumber)) {
+			throw new InferError(
+				`Browser gradient bridge tensor "${entry['name']}" returned non-finite gradient entries.`,
+				{ code: 'FORMAT', context: { index, name: entry['name'] } },
+			)
+		}
+		tensors.push(
+			Object.freeze({
+				name: entry['name'],
+				values: Object.freeze([...values]),
+			}),
+		)
+	}
+	return Object.freeze(tensors)
+}
+
+/** Reads WebGPU step-1 analytical gradients inside headless Chromium over HTTP-served base weights. */
+export async function runScratchBrowserGradient(
+	baseBytes: Uint8Array<ArrayBuffer>,
+	request: ScratchGradientBridgeRequest,
+): Promise<readonly ScratchGradientTensor[]> {
+	const vite = await startScratchViteServer({ baseBytes })
+	const launchOpts = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
+	const browser = await chromium.launch({
+		headless: true,
+		...(launchOpts.launchOptions ?? {}),
+		args: ['--force_high_performance_gpu'],
+	})
+	try {
+		const page = await openScratchPage(
+			browser,
+			(vite.resolvedUrls?.local[0] ?? '').replace(/\/$/u, ''),
+		)
+		const raw = await invokeScratchBridge(page, 'gradient', request)
+		return parseScratchGradientTensors(raw)
 	} finally {
 		await browser.close()
 		await vite.close()

@@ -15,6 +15,8 @@ import type {
 	ScratchCanaryResult,
 	ScratchGradient,
 	ScratchGradientCheckOptions,
+	ScratchGradientParity,
+	ScratchGradientTensor,
 	ScratchRung,
 } from './types.ts'
 import {
@@ -543,7 +545,7 @@ function resolveTrajectorySpans(options: {
 /**
  * Steps a `BackwardInterface` deterministically across fixed rows or token spans and records per-step mean cross-entropy loss in nats.
  *
- * @param options - Backward engine, fixed training spans or rows, step count, and AdamW parameters
+ * @param options - Backward engine, fixed training spans or rows, step count, optional per-step batch size, and AdamW parameters
  * @returns Immutable list of per-step mean training losses in nats
  */
 export async function runScratchLossTrajectory(options: {
@@ -553,6 +555,7 @@ export async function runScratchLossTrajectory(options: {
 	readonly tokenizer?: TokenizerInterface
 	readonly limit?: number
 	readonly steps?: number
+	readonly batch?: number
 	readonly segment?: number
 	readonly rate?: number
 	readonly decay?: number
@@ -564,6 +567,10 @@ export async function runScratchLossTrajectory(options: {
 }): Promise<readonly number[]> {
 	const steps = options.steps ?? SCRATCH_AGREEMENT_STEPS
 	checkPositiveSafeInteger(steps, 'steps')
+	const batchSize = options.batch
+	if (batchSize !== undefined) {
+		checkPositiveSafeInteger(batchSize, 'batch')
+	}
 	const rate = options.rate ?? FINETUNER_RATE
 	const decay = options.decay ?? FINETUNER_DECAY
 	const first = options.first ?? FINETUNER_FIRST
@@ -571,6 +578,23 @@ export async function runScratchLossTrajectory(options: {
 	const epsilon = options.epsilon ?? FINETUNER_EPSILON
 	const clip = options.clip ?? FINETUNER_CLIP
 	const spans = resolveTrajectorySpans(options)
+	if (batchSize !== undefined) {
+		const expectedSpans = steps * batchSize
+		if (spans.length !== expectedSpans) {
+			throw new InferError(
+				`Loss trajectory with batch=${batchSize} and steps=${steps} expects ${expectedSpans} spans, received ${spans.length}.`,
+				{
+					code: 'ARGUMENT',
+					context: {
+						batch: batchSize,
+						steps,
+						expected: expectedSpans,
+						actual: spans.length,
+					},
+				},
+			)
+		}
+	}
 
 	if (options.configure === true) {
 		if (options.segment !== undefined) {
@@ -586,8 +610,10 @@ export async function runScratchLossTrajectory(options: {
 	const losses: number[] = []
 	for (let step = 1; step <= steps; step += 1) {
 		await options.backward.zero()
+		const stepSpans =
+			batchSize === undefined ? spans : spans.slice((step - 1) * batchSize, step * batchSize)
 		const batch = { lossWeighted: 0, tokens: 0 }
-		for (const span of spans) {
+		for (const span of stepSpans) {
 			const reading = await options.backward.accumulate(span)
 			batch.lossWeighted += reading.loss * reading.count
 			batch.tokens += reading.count
@@ -600,11 +626,200 @@ export async function runScratchLossTrajectory(options: {
 			second,
 			epsilon,
 			clip,
-			scale: 1 / spans.length,
+			scale: 1 / (batchSize ?? spans.length),
 		})
 		losses.push(batch.tokens > 0 ? batch.lossWeighted / batch.tokens : 0)
 	}
 	return Object.freeze(losses)
+}
+
+/**
+ * Reads step-1 analytical gradients across all tied `llama` section targets over fixed token spans without mutating weights.
+ *
+ * @remarks
+ * Calls `configure` in `'section'` mode across `SCRATCH_LLAMA_TARGETS`, snapshots initial parameter state, accumulates gradients across `options.spans`, runs one zero-rate AdamW step to materialize unclipped gradients in `first`, and restores the baseline snapshot in `finally`. Options: `backward` (`BackwardInterface`), `spans` (`readonly TokenSpan[]`), and `segment` (positive activation checkpoint segment width).
+ *
+ * @param options - Backward engine, fixed token spans, and activation checkpoint segment size
+ * @returns Immutable list of per-tensor gradient entries ordered by `BackwardInterface.snapshot()`
+ *
+ * @example
+ * ```ts
+ * const tensors = await readScratchStepGradient({ backward, spans, segment: 128 })
+ * tensors.length // 56
+ * ```
+ */
+export async function readScratchStepGradient(options: {
+	readonly backward: BackwardInterface
+	readonly spans: readonly TokenSpan[]
+	readonly segment: number
+}): Promise<readonly ScratchGradientTensor[]> {
+	if (options.spans.length === 0) {
+		throw new InferError('Reading step-1 gradients requires at least one TokenSpan.', {
+			code: 'ARGUMENT',
+			context: { spans: options.spans.length },
+		})
+	}
+	checkPositiveSafeInteger(options.segment, 'segment')
+	await options.backward.configure({
+		mode: 'section',
+		segment: options.segment,
+		section: { targets: [...SCRATCH_LLAMA_TARGETS] },
+	})
+	const baseline = await options.backward.snapshot()
+	try {
+		await options.backward.zero()
+		for (const span of options.spans) {
+			await options.backward.accumulate(span)
+		}
+		await options.backward.step({
+			step: 1,
+			rate: 0,
+			decay: 0,
+			first: 0,
+			second: 0,
+			epsilon: 1e-8,
+			clip: 0,
+			scale: 1 / options.spans.length,
+		})
+		const probed = await options.backward.snapshot()
+		return Object.freeze(
+			probed.map((entry) =>
+				Object.freeze({
+					name: entry.name,
+					values: Object.freeze(Array.from(entry.first)),
+				}),
+			),
+		)
+	} finally {
+		await options.backward.restore(baseline)
+	}
+}
+
+/**
+ * Compares step-1 analytical gradient tensors elementwise between two engines on a shared base file.
+ *
+ * @remarks
+ * Verifies identical tensor counts, ordered tensor names, matching element lengths, and finite entries across both gradient readouts, returning the maximum elementwise absolute difference alongside the worst tensor name.
+ *
+ * @param left - Ordered gradient tensors from the first engine
+ * @param right - Ordered gradient tensors from the second engine
+ * @param base - Base GGUF digest shared by both runs
+ * @param backends - Compared backend identifiers (default `['wasm', 'webgpu']`)
+ * @returns `ScratchGradientParity` summary recording tensor count, entry count, max delta, and worst tensor name
+ *
+ * @example
+ * ```ts
+ * const parity = compareScratchGradientParity(wasmGrads, webgpuGrads, baseDigest)
+ * parity.delta <= 1e-5 // true
+ * ```
+ */
+export function compareScratchGradientParity(
+	left: readonly ScratchGradientTensor[],
+	right: readonly ScratchGradientTensor[],
+	base: Digest,
+	backends?: readonly ScratchBackend[],
+): ScratchGradientParity {
+	const firstTensor = left[0]
+	if (firstTensor === undefined) {
+		throw new InferError('Comparing gradient parity requires at least one gradient tensor.', {
+			code: 'ARGUMENT',
+			context: { tensors: left.length },
+		})
+	}
+	if (left.length !== right.length) {
+		throw new InferError(
+			`Gradient tensor counts differ: left=${left.length}, right=${right.length}.`,
+			{
+				code: 'FORMAT',
+				context: { left: left.length, right: right.length },
+			},
+		)
+	}
+	const resolvedBackends: readonly ScratchBackend[] = backends ?? ['wasm', 'webgpu']
+	if (resolvedBackends.length < 2) {
+		throw new InferError('Comparing gradient parity requires at least two backend labels.', {
+			code: 'ARGUMENT',
+			context: { count: resolvedBackends.length },
+		})
+	}
+
+	let totalEntries = 0
+	let maxDelta = 0
+	let tensorName = firstTensor.name
+	for (let tensorIndex = 0; tensorIndex < left.length; tensorIndex += 1) {
+		const leftTensor = left[tensorIndex]
+		const rightTensor = right[tensorIndex]
+		if (leftTensor === undefined || rightTensor === undefined) {
+			throw new InferError(`Missing gradient tensor at index ${tensorIndex}.`, {
+				code: 'FORMAT',
+				context: { tensorIndex },
+			})
+		}
+		if (leftTensor.name !== rightTensor.name) {
+			throw new InferError(
+				`Gradient tensor name mismatch at index ${tensorIndex}: left=${leftTensor.name}, right=${rightTensor.name}.`,
+				{
+					code: 'FORMAT',
+					context: { tensorIndex, left: leftTensor.name, right: rightTensor.name },
+				},
+			)
+		}
+		if (leftTensor.values.length !== rightTensor.values.length) {
+			throw new InferError(
+				`Gradient tensor ${leftTensor.name} length mismatch: left=${leftTensor.values.length}, right=${rightTensor.values.length}.`,
+				{
+					code: 'FORMAT',
+					context: {
+						tensor: leftTensor.name,
+						left: leftTensor.values.length,
+						right: rightTensor.values.length,
+					},
+				},
+			)
+		}
+		for (let entryIndex = 0; entryIndex < leftTensor.values.length; entryIndex += 1) {
+			const leftValue = leftTensor.values[entryIndex]
+			const rightValue = rightTensor.values[entryIndex]
+			if (leftValue === undefined || !Number.isFinite(leftValue)) {
+				throw new InferError(
+					`Left gradient entry ${leftTensor.name}[${entryIndex}] is not finite: ${String(leftValue)}.`,
+					{
+						code: 'ARGUMENT',
+						context: { side: 'left', tensor: leftTensor.name, index: entryIndex, value: leftValue },
+					},
+				)
+			}
+			if (rightValue === undefined || !Number.isFinite(rightValue)) {
+				throw new InferError(
+					`Right gradient entry ${rightTensor.name}[${entryIndex}] is not finite: ${String(rightValue)}.`,
+					{
+						code: 'ARGUMENT',
+						context: {
+							side: 'right',
+							tensor: rightTensor.name,
+							index: entryIndex,
+							value: rightValue,
+						},
+					},
+				)
+			}
+			const delta = Math.abs(leftValue - rightValue)
+			totalEntries += 1
+			if (delta > maxDelta) {
+				maxDelta = delta
+				tensorName = leftTensor.name
+			}
+		}
+	}
+
+	return Object.freeze({
+		base,
+		backends: Object.freeze([...resolvedBackends]),
+		tensors: left.length,
+		entries: totalEntries,
+		delta: maxDelta,
+		tensor: tensorName,
+	})
 }
 
 function resolveCanaryEosId(tokenizer: TokenizerInterface): number {

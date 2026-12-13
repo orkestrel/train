@@ -66,10 +66,82 @@ import { readScratchRungSpec } from './helpers.ts'
 
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/u
 const DEFAULT_CONTEXT_FALLBACK = 2048
-const RUNG1_DIVERGENCE_STEP = 256
-const RUNG1_DIVERGENCE_WINDOW_START = 247
-const RUNG1_DIVERGENCE_WINDOW_LENGTH = 10
-const RUNG1_DIVERGENCE_LOSS_CEILING = 6.5
+const RUNG1_DIVERGENCE_LIMITS = Object.freeze({
+	step: 256,
+	windowStart: 247,
+	windowLength: 10,
+	lossCeiling: 6.5,
+	earlyStart: 41,
+	earlyEnd: 50,
+	earlyLength: 10,
+})
+
+function resolveRung1DivergenceError(
+	stepEvents: readonly FinetunerStepEvent[],
+	rung: number,
+	totalSteps: number,
+): InferError | undefined {
+	const nonFinite = stepEvents.find(
+		(entry) => !Number.isFinite(entry.loss) || !Number.isFinite(entry.norm),
+	)
+	if (nonFinite !== undefined) {
+		return new InferError(
+			`Scratch ticket training diverged at step ${nonFinite.step} with non-finite metrics (loss=${nonFinite.loss}, norm=${nonFinite.norm}).`,
+			{
+				code: 'FORMAT',
+				context: { step: nonFinite.step, loss: nonFinite.loss, norm: nonFinite.norm },
+			},
+		)
+	}
+	if (rung !== 1 || totalSteps < RUNG1_DIVERGENCE_LIMITS.step) {
+		return undefined
+	}
+	const windowEvents = stepEvents.filter(
+		(entry) =>
+			entry.step >= RUNG1_DIVERGENCE_LIMITS.windowStart &&
+			entry.step <= RUNG1_DIVERGENCE_LIMITS.step,
+	)
+	if (windowEvents.length !== RUNG1_DIVERGENCE_LIMITS.windowLength) {
+		return undefined
+	}
+	const meanLoss = windowEvents.reduce((sum, entry) => sum + entry.loss, 0) / windowEvents.length
+	if (meanLoss > RUNG1_DIVERGENCE_LIMITS.lossCeiling) {
+		return new InferError(
+			`Scratch ticket training diverged at step ${RUNG1_DIVERGENCE_LIMITS.step}: mean loss ${meanLoss} over steps ${RUNG1_DIVERGENCE_LIMITS.windowStart}-${RUNG1_DIVERGENCE_LIMITS.step} exceeds ${RUNG1_DIVERGENCE_LIMITS.lossCeiling}.`,
+			{
+				code: 'FORMAT',
+				context: {
+					step: RUNG1_DIVERGENCE_LIMITS.step,
+					meanLoss,
+					threshold: RUNG1_DIVERGENCE_LIMITS.lossCeiling,
+				},
+			},
+		)
+	}
+	const earlyEvents = stepEvents.filter(
+		(entry) =>
+			entry.step >= RUNG1_DIVERGENCE_LIMITS.earlyStart &&
+			entry.step <= RUNG1_DIVERGENCE_LIMITS.earlyEnd,
+	)
+	if (earlyEvents.length === RUNG1_DIVERGENCE_LIMITS.earlyLength) {
+		const earlyMeanLoss =
+			earlyEvents.reduce((sum, entry) => sum + entry.loss, 0) / earlyEvents.length
+		if (meanLoss > earlyMeanLoss) {
+			return new InferError(
+				`Scratch ticket training diverged at step ${RUNG1_DIVERGENCE_LIMITS.step}: mean loss ${meanLoss} over steps ${RUNG1_DIVERGENCE_LIMITS.windowStart}-${RUNG1_DIVERGENCE_LIMITS.step} exceeds early mean loss ${earlyMeanLoss} over steps ${RUNG1_DIVERGENCE_LIMITS.earlyStart}-${RUNG1_DIVERGENCE_LIMITS.earlyEnd}.`,
+				{
+					code: 'FORMAT',
+					context: {
+						step: RUNG1_DIVERGENCE_LIMITS.step,
+						meanLoss,
+						earlyMeanLoss,
+					},
+				},
+			)
+		}
+	}
+	return undefined
+}
 
 interface ScratchOwnedBackward {
 	readonly backward: BackwardInterface
@@ -522,55 +594,14 @@ export async function runScratchTicket(
 		const stepEvents: FinetunerStepEvent[] = []
 		const checkpointEvents: FinetunerCheckpointEvent[] = []
 		const stopState = { internal: false }
-		const divergenceState: { error: InferError | undefined } = { error: undefined }
 
 		finetuner.emitter.on('start', (event) => {
 			startState.event = event
 		})
 		finetuner.emitter.on('step', (event) => {
 			stepEvents.push(event)
-			if (!Number.isFinite(event.loss) || !Number.isFinite(event.norm)) {
-				if (divergenceState.error === undefined) {
-					divergenceState.error = new InferError(
-						`Scratch ticket training diverged at step ${event.step} with non-finite metrics (loss=${event.loss}, norm=${event.norm}).`,
-						{
-							code: 'FORMAT',
-							context: { step: event.step, loss: event.loss, norm: event.norm },
-						},
-					)
-					ticketController.abort()
-				}
-				return
-			}
-			if (
-				options.rung === 1 &&
-				options.totalSteps >= RUNG1_DIVERGENCE_STEP &&
-				event.step === RUNG1_DIVERGENCE_STEP
-			) {
-				const windowEvents = stepEvents.filter(
-					(entry) =>
-						entry.step >= RUNG1_DIVERGENCE_WINDOW_START && entry.step <= RUNG1_DIVERGENCE_STEP,
-				)
-				if (windowEvents.length === RUNG1_DIVERGENCE_WINDOW_LENGTH) {
-					const meanLoss =
-						windowEvents.reduce((sum, entry) => sum + entry.loss, 0) / windowEvents.length
-					if (meanLoss > RUNG1_DIVERGENCE_LOSS_CEILING) {
-						if (divergenceState.error === undefined) {
-							divergenceState.error = new InferError(
-								`Scratch ticket training diverged at step ${RUNG1_DIVERGENCE_STEP}: mean loss ${meanLoss} over steps ${RUNG1_DIVERGENCE_WINDOW_START}-${RUNG1_DIVERGENCE_STEP} exceeds ${RUNG1_DIVERGENCE_LOSS_CEILING}.`,
-								{
-									code: 'FORMAT',
-									context: {
-										step: event.step,
-										meanLoss,
-										threshold: RUNG1_DIVERGENCE_LOSS_CEILING,
-									},
-								},
-							)
-							ticketController.abort()
-						}
-					}
-				}
+			if (resolveRung1DivergenceError(stepEvents, options.rung, options.totalSteps) !== undefined) {
+				ticketController.abort()
 			}
 		})
 		finetuner.emitter.on('checkpoint', (event) => {
@@ -580,7 +611,7 @@ export async function runScratchTicket(
 			const hitStepCap =
 				options.maxTicketSteps !== undefined && stepEvents.length >= options.maxTicketSteps
 			if (
-				divergenceState.error === undefined &&
+				resolveRung1DivergenceError(stepEvents, options.rung, options.totalSteps) === undefined &&
 				event.step < options.totalSteps &&
 				(hitBudget || hitStepCap)
 			) {
@@ -595,8 +626,13 @@ export async function runScratchTicket(
 		try {
 			executionState.completedResult = await finetuner.execute(combinedSignal)
 		} catch (error) {
-			if (divergenceState.error !== undefined) {
-				throw divergenceState.error
+			const divergenceError = resolveRung1DivergenceError(
+				stepEvents,
+				options.rung,
+				options.totalSteps,
+			)
+			if (divergenceError !== undefined) {
+				throw divergenceError
 			}
 			const externalAborted = options.signal?.aborted === true
 			if (
@@ -608,8 +644,13 @@ export async function runScratchTicket(
 				throw error
 			}
 		}
-		if (divergenceState.error !== undefined) {
-			throw divergenceState.error
+		const divergenceError = resolveRung1DivergenceError(
+			stepEvents,
+			options.rung,
+			options.totalSteps,
+		)
+		if (divergenceError !== undefined) {
+			throw divergenceError
 		}
 
 		const seconds = (performance.now() - startedAt) / 1000

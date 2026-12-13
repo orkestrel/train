@@ -1,51 +1,38 @@
+import type { Digest, TokenizerInterface } from '@orkestrel/infer'
+import type { FinetuneRow, FinetunerStepEvent, RowProvenance } from '@orkestrel/train'
 import type {
-	Architecture,
-	BackwardInterface,
-	Digest,
-	ExecutorContext,
-	ExecutorInterface,
-	GGUFHeader,
-} from '@orkestrel/infer'
-import type {
-	FinetuneRow,
-	FinetunerCheckpointEvent,
-	FinetunerResult,
-	FinetunerStartEvent,
-	FinetunerStepEvent,
-	RowProvenance,
-} from '@orkestrel/train'
-import type {
-	ScratchArm,
-	ScratchBackend,
-	ScratchCheckpoint,
-	ScratchEvaluation,
+	ScratchEvaluateResult,
+	ScratchLatencyProbeResult,
+	ScratchLook,
+	ScratchManifest,
+	ScratchMemorizationResult,
+	ScratchBase,
 	ScratchSeal,
+	ScratchSlice,
 	ScratchTicket,
-	ScratchTicketRunOptions,
-	ScratchTicketRunResult,
 } from './types.ts'
-import { isFiniteNumber, isRecord, isSafeInteger, isString } from '@orkestrel/contract'
 import {
-	checkSignal,
-	compileKernel,
-	computeWeightLayout,
-	createGraphicsBackward,
-	createKernelBackward,
+	escapeRegExp,
+	isArray,
+	isBoolean,
+	isFiniteNumber,
+	isRecord,
+	isSafeInteger,
+	isString,
+	parseJSON,
+} from '@orkestrel/contract'
+import {
+	createBackbone,
 	createSerialExecutor,
 	createTokenizer,
 	digestBytes,
 	InferError,
-	isInferError,
-	MEMORY_PAGE,
 	MemorySource,
-	readArchitecture,
-	readGGUFHeader,
-	renderArchitectureKey,
+	tokenizerToMetadata,
 	UTF8_ENCODER,
-	writeWeights,
 } from '@orkestrel/infer'
 import { parseNDJSON } from '@orkestrel/ndjson'
-import { buildInitialGGUF, createFinetuner, readCheckpointGGUF } from '@orkestrel/train'
+import { buildInitialGGUF } from '@orkestrel/train'
 import { createFileCheckpointStore } from '@orkestrel/train/server'
 import {
 	appendFileSync,
@@ -59,331 +46,1233 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { EXTRACTION_DOMAINS, EXTRACTION_DOMAIN_SPECS } from '../extraction/constants.ts'
+import { REVISION_SCHEMA_HINTS } from '../revision/constants.ts'
+import { maskRevisionSpans } from '../revision/helpers.ts'
+import { STUDY_SHARED_WORKSPACE_ROOT } from '../shared/constants.ts'
 import {
 	SCRATCH_ARMS,
 	SCRATCH_BACKENDS,
-	SCRATCH_LLAMA_TARGETS,
+	SCRATCH_INITIAL_TOLERANCE,
+	SCRATCH_PARITY_LIMITS,
+	SCRATCH_PARITY_WINDOWS,
+	SCRATCH_SEALED_LAYOUTS,
+	SCRATCH_SEEDS,
 	SCRATCH_SPECIALS,
-	SCRATCH_TICKET_BUDGET_SECONDS,
+	SCRATCH_TICKET_PLANS,
 	SCRATCH_VOCABULARY,
 } from './constants.ts'
-import { foldScratchSeal } from './fold.ts'
+import { evaluateScratchBackbone } from './eval.ts'
+import { foldScratchSeal, measureScratchFoldParity } from './fold.ts'
 import {
 	buildScratchArchitecture,
 	buildScratchProbeMetadata,
+	computeScratchMedian,
+	computeScratchSequenceLoss,
+	measureScratchBackboneLatency,
 	readScratchRungSpec,
+	splitScratchExamplePromptCompletion,
 } from './helpers.ts'
+import { runScratchBrowserTicket } from './probe.ts'
+import { appendScratchLookLedger, readScratchLookLedger } from './seal.ts'
+import { appendScratchLook, probeScratchMemorization } from './suite.ts'
+import { parseScratchFeedRows, parseScratchTicketRecord, runScratchTicket } from './ticket.ts'
 
-const DIGEST_PATTERN = /^[0-9a-f]{64}$/u
-const DEFAULT_CONTEXT_FALLBACK = 2048
 const SMOKE_CONTEXT = 128
+const DEFAULT_DATE = '2026-12-13'
+const DIGEST_PATTERN = /^[0-9a-f]{64}$/u
+const RUNG2_REFERENCE_LATENCY_MS = 579
+const RUNG2_MAX_SEAL_BYTES = 32 * 1024 * 1024
+const COUNTERFACTUAL_EXAMPLES_PER_DOMAIN = 4
+const SCRATCH_MEMORIZATION_CANARIES: readonly string[] = Object.freeze([
+	'ORKESTREL_CANARY_ALPHA_719384_ZEPHYR',
+	'ORKESTREL_CANARY_BRAVO_204951_QUARTZ',
+	'ORKESTREL_CANARY_CHARLIE_883104_HARBOR',
+	'ORKESTREL_CANARY_DELTA_552917_BEACON',
+	'ORKESTREL_CANARY_ECHO_641028_VESSEL',
+	'ORKESTREL_CANARY_FOXTROT_339412_ANCHOR',
+	'ORKESTREL_CANARY_GOLF_975206_DEPOT',
+	'ORKESTREL_CANARY_HOTEL_118473_LEDGER',
+])
 
-interface ScratchOwnedBackward {
-	readonly backward: BackwardInterface
-	readonly destroy: (() => Promise<void>) | undefined
+interface ScratchSealedPairEntry {
+	readonly id: string
+	readonly layout: string
+	readonly slice: ScratchSlice
+	readonly text: string
 }
 
-function checkPositiveInteger(value: number, label: string): void {
-	if (!Number.isSafeInteger(value) || value < 1) {
-		throw new InferError(`${label} must be a positive safe integer, received ${value}.`, {
-			code: 'ARGUMENT',
-			context: { label, value },
-		})
-	}
+interface ScratchSealedLineageArtifacts {
+	readonly seed: 1 | 2 | 3
+	readonly sealBytes: Uint8Array<ArrayBuffer>
+	readonly seal: ScratchSeal
 }
 
-function validateScratchTicketOptions(options: ScratchTicketRunOptions): number {
-	checkSignal(options.signal, 'The scratch ticket training')
-	if (options.baseBytes.byteLength === 0) {
-		throw new InferError('Running a scratch ticket requires non-empty base GGUF bytes.', {
-			code: 'ARGUMENT',
-			context: { byteLength: options.baseBytes.byteLength },
-		})
-	}
-	if (options.rows.length === 0) {
-		throw new InferError('Running a scratch ticket requires at least one training row.', {
-			code: 'ARGUMENT',
-		})
-	}
-	checkPositiveInteger(options.rung, 'rung')
-	checkPositiveInteger(options.lineage, 'lineage')
-	checkPositiveInteger(options.totalSteps, 'totalSteps')
-	checkPositiveInteger(options.checkpointEvery, 'checkpointEvery')
-	checkPositiveInteger(options.ticketNumber, 'ticketNumber')
-	const budgetSeconds = options.budgetSeconds ?? SCRATCH_TICKET_BUDGET_SECONDS
-	if (!Number.isFinite(budgetSeconds) || budgetSeconds <= 0) {
-		throw new InferError(
-			`budgetSeconds must be a positive finite number, received ${budgetSeconds}.`,
-			{ code: 'ARGUMENT', context: { budgetSeconds } },
-		)
-	}
-	if (options.maxTicketSteps !== undefined) {
-		checkPositiveInteger(options.maxTicketSteps, 'maxTicketSteps')
-	}
-	return budgetSeconds
-}
-
-function readScratchBaseContext(
-	header: GGUFHeader,
-	architecture: Architecture,
-	rung: number,
-): number {
-	const key = renderArchitectureKey(architecture.family, 'context')
-	const entry = header.metadata.get(key)
-	if (
-		entry !== undefined &&
-		typeof entry.value === 'number' &&
-		Number.isSafeInteger(entry.value) &&
-		entry.value > 0
-	) {
-		return entry.value
-	}
-	if (rung === 1 || rung === 2) {
-		return readScratchRungSpec(rung).context
-	}
-	return DEFAULT_CONTEXT_FALLBACK
-}
-
-async function createTicketBackward(
-	options: ScratchTicketRunOptions,
-	header: GGUFHeader,
-	architecture: Architecture,
-	limit: number,
-	injectedBackward?: BackwardInterface,
-): Promise<ScratchOwnedBackward> {
-	if (injectedBackward !== undefined) {
-		return { backward: injectedBackward, destroy: undefined }
-	}
-	if (options.backend === 'cuda') {
-		throw new InferError(
-			'Scratch CUDA training executes through the Unsloth CLI rather than Finetuner.',
-			{ code: 'UNSUPPORTED', context: { backend: options.backend } },
-		)
-	}
-	const weights = computeWeightLayout(architecture, limit, header.tensors)
-	const pages = Math.ceil(weights.length / MEMORY_PAGE)
-	if (options.backend === 'webgpu') {
-		const memory = new WebAssembly.Memory({ initial: pages, maximum: pages })
-		writeWeights(memory, options.baseBytes, header, weights)
-		const backward = await createGraphicsBackward(
+interface ScratchSealedLineageSummary {
+	readonly seed: 1 | 2 | 3
+	readonly seal: ScratchSeal
+	readonly evalResult: ScratchEvaluateResult
+	readonly memorization: ScratchMemorizationResult
+	readonly latency: ScratchLatencyProbeResult
+	readonly sealBytes: number
+	readonly perLayout: Readonly<
+		Record<
+			string,
 			{
-				context: { memory, strict: true, architecture, limit },
-				weights,
-				base: options.base,
-				request: { powerPreference: 'high-performance' },
-			},
-			options.signal,
-		)
-		return {
-			backward,
-			destroy: async () => {
-				await backward.destroy()
-			},
-		}
-	}
-	const executor: ExecutorInterface = createSerialExecutor()
-	const memory = new WebAssembly.Memory({
-		initial: pages,
-		maximum: pages,
-		shared: executor.shared,
-	})
-	writeWeights(memory, options.baseBytes, header, weights)
-	const module = compileKernel(true, executor.shared)
-	const context: ExecutorContext = {
-		memory,
-		strict: true,
-		architecture,
-		limit,
-		...(module === undefined ? {} : { module }),
-	}
-	await executor.start(context, options.signal)
-	try {
-		const backward = createKernelBackward({
-			context,
-			weights,
-			executor,
-			base: options.base,
-		})
-		return {
-			backward,
-			destroy: async () => {
-				await backward.destroy()
-				await executor.destroy()
-			},
-		}
-	} catch (error) {
-		await executor.destroy()
-		throw error
-	}
-}
-
-function summarizeStepMetrics(
-	stepEvents: readonly FinetunerStepEvent[],
-	startEvent: FinetunerStartEvent | undefined,
-): {
-	readonly first: number
-	readonly last: number
-	readonly tokens: number
-	readonly loss: number
-} {
-	if (stepEvents.length === 0) {
-		const fallbackStep = startEvent?.step ?? 0
-		return { first: fallbackStep, last: fallbackStep, tokens: 0, loss: 0 }
-	}
-	const totals = { weightedLoss: 0, tokens: 0 }
-	for (let index = 0; index < stepEvents.length; index += 1) {
-		const event = stepEvents[index]
-		if (event === undefined) continue
-		totals.weightedLoss += event.loss * event.tokens
-		totals.tokens += event.tokens
-	}
-	const first = stepEvents[0]?.step ?? 0
-	const last = stepEvents[stepEvents.length - 1]?.step ?? first
-	const loss = totals.tokens > 0 ? totals.weightedLoss / totals.tokens : 0
-	return { first, last, tokens: totals.tokens, loss }
-}
-
-async function resolveSavedCheckpointRecord(
-	options: ScratchTicketRunOptions,
-	checkpointEvents: readonly FinetunerCheckpointEvent[],
-	completedResult: FinetunerResult | undefined,
-): Promise<ScratchCheckpoint> {
-	const entry = await options.checkpointStore.load(options.checkpointId, options.signal)
-	const lastEvent = checkpointEvents[checkpointEvents.length - 1]
-	if (entry !== undefined) {
-		const digest = await digestBytes(entry.bytes)
-		const step =
-			lastEvent !== undefined
-				? lastEvent.step
-				: (await readCheckpointGGUF(new MemorySource(entry.bytes), { base: options.base })).step
-		return Object.freeze({
-			id: options.checkpointId,
-			digest,
-			step,
-			size: entry.bytes.byteLength,
-		})
-	}
-	if (completedResult !== undefined) {
-		const digest = await digestBytes(completedResult.bytes)
-		return Object.freeze({
-			id: options.checkpointId,
-			digest,
-			step: completedResult.step,
-			size: completedResult.bytes.byteLength,
-		})
-	}
-	throw new InferError(
-		`Persisted checkpoint "${options.checkpointId}" is missing from checkpoint store after ticket stop.`,
-		{ code: 'FORMAT', context: { checkpointId: options.checkpointId } },
-	)
-}
-
-function isDigestString(value: unknown): value is Digest {
-	return isString(value) && DIGEST_PATTERN.test(value)
-}
-
-function parseScratchCheckpointRecord(raw: unknown): ScratchCheckpoint | undefined {
-	if (
-		!isRecord(raw) ||
-		!isString(raw['id']) ||
-		!isDigestString(raw['digest']) ||
-		!isSafeInteger(raw['step']) ||
-		raw['step'] < 0 ||
-		!isSafeInteger(raw['size']) ||
-		raw['size'] < 0
-	) {
-		return undefined
-	}
-	return Object.freeze({
-		id: raw['id'],
-		digest: raw['digest'],
-		step: raw['step'],
-		size: raw['size'],
-	})
-}
-
-function parseScratchEvaluationRecord(raw: unknown): ScratchEvaluation | undefined {
-	if (
-		!isRecord(raw) ||
-		!isSafeInteger(raw['step']) ||
-		raw['step'] < 0 ||
-		!isSafeInteger(raw['tokens']) ||
-		raw['tokens'] < 0 ||
-		!isFiniteNumber(raw['loss']) ||
-		!isFiniteNumber(raw['exact']) ||
-		!isFiniteNumber(raw['abstention']) ||
-		!isFiniteNumber(raw['unsafe']) ||
-		!isFiniteNumber(raw['gap'])
-	) {
-		return undefined
-	}
-	return Object.freeze({
-		step: raw['step'],
-		tokens: raw['tokens'],
-		loss: raw['loss'],
-		exact: raw['exact'],
-		abstention: raw['abstention'],
-		unsafe: raw['unsafe'],
-		gap: raw['gap'],
-	})
-}
-
-function parseScratchTicketRecord(raw: unknown): ScratchTicket | undefined {
-	if (!isRecord(raw)) return undefined
-	const arm: ScratchArm | undefined = SCRATCH_ARMS.find((entry) => entry === raw['arm'])
-	const backend: ScratchBackend | undefined = SCRATCH_BACKENDS.find(
-		(entry) => entry === raw['backend'],
-	)
-	const checkpoint = parseScratchCheckpointRecord(raw['checkpoint'])
-	const rawEval = raw['evaluation']
-	const evaluation = rawEval === undefined ? undefined : parseScratchEvaluationRecord(rawEval)
-	if (
-		arm === undefined ||
-		backend === undefined ||
-		checkpoint === undefined ||
-		(rawEval !== undefined && evaluation === undefined) ||
-		!isSafeInteger(raw['ticket']) ||
-		raw['ticket'] < 1 ||
-		!isSafeInteger(raw['rung']) ||
-		raw['rung'] < 1 ||
-		!isSafeInteger(raw['lineage']) ||
-		raw['lineage'] < 1 ||
-		!isString(raw['date']) ||
-		!isFiniteNumber(raw['seconds']) ||
-		raw['seconds'] < 0 ||
-		!isSafeInteger(raw['first']) ||
-		raw['first'] < 0 ||
-		!isSafeInteger(raw['last']) ||
-		raw['last'] < 0 ||
-		!isSafeInteger(raw['tokens']) ||
-		raw['tokens'] < 0 ||
-		!isFiniteNumber(raw['loss']) ||
-		!isFiniteNumber(raw['rate']) ||
-		raw['rate'] < 0
-	) {
-		return undefined
-	}
-	return Object.freeze({
-		ticket: raw['ticket'],
-		rung: raw['rung'],
-		lineage: raw['lineage'],
-		arm,
-		date: raw['date'],
-		backend,
-		seconds: raw['seconds'],
-		first: raw['first'],
-		last: raw['last'],
-		tokens: raw['tokens'],
-		loss: raw['loss'],
-		rate: raw['rate'],
-		checkpoint,
-		...(evaluation === undefined ? {} : { evaluation }),
-	})
+				readonly total: number
+				readonly answerable: number
+				readonly exact: number
+				readonly abstainGold: number
+				readonly abstention: number
+				readonly unsafe: number
+			}
+		>
+	>
 }
 
 function readScratchTrainerFlag(args: readonly string[], flag: string): string | undefined {
 	const index = args.indexOf(flag)
 	return index >= 0 ? args[index + 1] : undefined
+}
+
+function parseScratchSeedFlag(raw: string | undefined): 1 | 2 | 3 {
+	if (raw === '1') return 1
+	if (raw === '2') return 2
+	if (raw === '3') return 3
+	throw new InferError(`Invalid --seed value ${JSON.stringify(raw)}; pass 1, 2, or 3.`, {
+		code: 'ARGUMENT',
+	})
+}
+
+function parseScratchRateOverride(raw: string | undefined): number | undefined {
+	if (raw === undefined) {
+		return undefined
+	}
+	const parsed = Number(raw)
+	if (!Number.isFinite(parsed) || parsed <= 0) {
+		throw new InferError(
+			`Invalid --rate value ${JSON.stringify(raw)}; expected finite number > 0.`,
+			{
+				code: 'ARGUMENT',
+			},
+		)
+	}
+	return parsed
+}
+
+function readRequiredFileText(filePath: string, label: string): string {
+	if (!existsSync(filePath)) {
+		throw new InferError(`Missing required ${label} at "${filePath}".`, {
+			code: 'SOURCE',
+			context: { label, filePath },
+		})
+	}
+	return readFileSync(filePath, 'utf8')
+}
+
+function readRequiredFileBytes(filePath: string, label: string): Uint8Array<ArrayBuffer> {
+	if (!existsSync(filePath)) {
+		throw new InferError(`Missing required ${label} at "${filePath}".`, {
+			code: 'SOURCE',
+			context: { label, filePath },
+		})
+	}
+	const buffer = readFileSync(filePath)
+	const copy = new Uint8Array(buffer.byteLength)
+	copy.set(buffer)
+	return copy
+}
+
+function parseJSONFile(filePath: string, label: string): unknown {
+	const parsed = parseJSON(readRequiredFileText(filePath, label))
+	if (parsed === undefined) {
+		throw new InferError(`Invalid JSON in ${label} at "${filePath}".`, {
+			code: 'FORMAT',
+			context: { label, filePath },
+		})
+	}
+	return parsed
+}
+
+function writeJSONFile(filePath: string, value: unknown): void {
+	const resolvedPath = resolve(filePath)
+	mkdirSync(dirname(resolvedPath), { recursive: true })
+	writeFileSync(resolvedPath, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+}
+
+function isDigestValue(value: unknown): value is Digest {
+	return isString(value) && DIGEST_PATTERN.test(value)
+}
+
+function parseScratchLineageManifest(manifestsPath: string, seed: 1 | 2 | 3): ScratchManifest {
+	const raw = parseJSONFile(manifestsPath, 'manifests.json')
+	if (!isArray(raw)) {
+		throw new InferError('manifests.json must contain an array of ScratchManifest entries.', {
+			code: 'FORMAT',
+		})
+	}
+	const found = raw.find(
+		(entry) => isRecord(entry) && entry['rung'] === 1 && entry['seed'] === seed,
+	)
+	if (
+		!isRecord(found) ||
+		!isDigestValue(found['digest']) ||
+		!isSafeInteger(found['rung']) ||
+		!isSafeInteger(found['seed']) ||
+		!isSafeInteger(found['context']) ||
+		!isFiniteNumber(found['share']) ||
+		!isSafeInteger(found['windows']) ||
+		!isSafeInteger(found['tokens']) ||
+		!isDigestValue(found['feed']) ||
+		!isDigestValue(found['dataset']) ||
+		!isArray(found['shards']) ||
+		!found['shards'].every(isDigestValue) ||
+		!isArray(found['replay']) ||
+		!found['replay'].every(isDigestValue)
+	) {
+		throw new InferError(`Missing or malformed rung-1 manifest for seed ${seed}.`, {
+			code: 'FORMAT',
+			context: { manifestsPath, seed },
+		})
+	}
+	const arm = SCRATCH_ARMS.find((entry) => entry === found['arm'])
+	if (arm === undefined) {
+		throw new InferError(`Invalid arm in rung-1 manifest for seed ${seed}.`, {
+			code: 'FORMAT',
+		})
+	}
+	return Object.freeze({
+		digest: found['digest'],
+		rung: found['rung'],
+		arm,
+		seed: found['seed'],
+		context: found['context'],
+		shards: Object.freeze([...found['shards']]),
+		replay: Object.freeze([...found['replay']]),
+		share: found['share'],
+		windows: found['windows'],
+		tokens: found['tokens'],
+		feed: found['feed'],
+		dataset: found['dataset'],
+	})
+}
+
+function parseScratchBaseRecord(raw: unknown): ScratchBase | undefined {
+	if (
+		!isRecord(raw) ||
+		!isDigestValue(raw['digest']) ||
+		!isSafeInteger(raw['rung']) ||
+		!isSafeInteger(raw['lineage']) ||
+		!isSafeInteger(raw['seed']) ||
+		!isDigestValue(raw['tokenizer']) ||
+		!isFiniteNumber(raw['loss']) ||
+		!isSafeInteger(raw['size'])
+	) {
+		return undefined
+	}
+	const arm = SCRATCH_ARMS.find((entry) => entry === raw['arm'])
+	const parent = raw['parent']
+	if (arm === undefined || (parent !== undefined && !isDigestValue(parent))) {
+		return undefined
+	}
+	return Object.freeze({
+		digest: raw['digest'],
+		rung: raw['rung'],
+		lineage: raw['lineage'],
+		arm,
+		seed: raw['seed'],
+		...(parent === undefined ? {} : { parent }),
+		tokenizer: raw['tokenizer'],
+		loss: raw['loss'],
+		size: raw['size'],
+	})
+}
+
+function parseScratchSealRecord(raw: unknown): ScratchSeal | undefined {
+	if (
+		!isRecord(raw) ||
+		!isDigestValue(raw['digest']) ||
+		!isSafeInteger(raw['rung']) ||
+		!isSafeInteger(raw['lineage']) ||
+		!isDigestValue(raw['base']) ||
+		!isDigestValue(raw['weights']) ||
+		!isDigestValue(raw['manifest']) ||
+		!isSafeInteger(raw['steps']) ||
+		!isSafeInteger(raw['tokens']) ||
+		!isBoolean(raw['tied']) ||
+		!isSafeInteger(raw['size'])
+	) {
+		return undefined
+	}
+	const arm = SCRATCH_ARMS.find((entry) => entry === raw['arm'])
+	const backend = SCRATCH_BACKENDS.find((entry) => entry === raw['backend'])
+	if (arm === undefined || backend === undefined) {
+		return undefined
+	}
+	return Object.freeze({
+		digest: raw['digest'],
+		rung: raw['rung'],
+		lineage: raw['lineage'],
+		arm,
+		backend,
+		base: raw['base'],
+		weights: raw['weights'],
+		manifest: raw['manifest'],
+		steps: raw['steps'],
+		tokens: raw['tokens'],
+		tied: raw['tied'],
+		size: raw['size'],
+	})
+}
+
+function readShardTexts(filePath: string, label: string): readonly string[] {
+	const raw = readRequiredFileText(filePath, label)
+	const lines = raw.split(/\r?\n/u)
+	const texts: string[] = []
+	for (let index = 0; index < lines.length; index += 1) {
+		const trimmed = lines[index]?.trim() ?? ''
+		if (trimmed.length === 0) continue
+		const parsed = parseJSON(trimmed)
+		if (!isRecord(parsed) || !isString(parsed['text'])) {
+			throw new InferError(`Malformed NDJSON row at line ${index + 1} in ${label}.`, {
+				code: 'FORMAT',
+				context: { filePath, line: index + 1 },
+			})
+		}
+		texts.push(parsed['text'])
+	}
+	return Object.freeze(texts)
+}
+
+function readTier1MaxCompletionTokens(metaPath: string): number {
+	const raw = parseJSONFile(metaPath, 'tier1-meta.json')
+	if (
+		!isRecord(raw) ||
+		!isSafeInteger(raw['maxCompletionTokens']) ||
+		raw['maxCompletionTokens'] < 1
+	) {
+		throw new InferError(`Invalid maxCompletionTokens in "${metaPath}".`, {
+			code: 'FORMAT',
+		})
+	}
+	return raw['maxCompletionTokens']
+}
+
+function buildDevProbeWindows(
+	devTexts: readonly string[],
+	tokenizer: TokenizerInterface,
+	contextLimit: number,
+	count: number,
+): ReadonlyArray<readonly number[]> {
+	const bosPrefix =
+		tokenizer.encode('').length === 0 && tokenizer.begin !== undefined ? [tokenizer.begin] : []
+	const windows: Array<readonly number[]> = []
+	for (let index = 0; index < devTexts.length && windows.length < count; index += 1) {
+		const text = devTexts[index]
+		if (text === undefined) continue
+		const encoded = [...bosPrefix, ...tokenizer.encode(text)]
+		const window = encoded.length > contextLimit ? encoded.slice(0, contextLimit) : encoded
+		if (window.length >= 2) {
+			windows.push(Object.freeze(window))
+		}
+	}
+	if (windows.length < count) {
+		throw new InferError(
+			`Expected at least ${count} dev probe windows, constructed ${windows.length}.`,
+			{ code: 'FORMAT', context: { expected: count, actual: windows.length } },
+		)
+	}
+	return Object.freeze(windows)
+}
+
+async function measureScratchInitLoss(
+	baseBytes: Uint8Array<ArrayBuffer>,
+	windows: ReadonlyArray<readonly number[]>,
+	limit: number,
+): Promise<number> {
+	const backbone = await createBackbone(new MemorySource(baseBytes), {
+		executor: createSerialExecutor(),
+		strict: true,
+		limit,
+	})
+	try {
+		const stats = { totalLoss: 0 }
+		for (let index = 0; index < windows.length; index += 1) {
+			const window = windows[index]
+			if (window === undefined) continue
+			stats.totalLoss += await computeScratchSequenceLoss(backbone, window)
+		}
+		return stats.totalLoss / windows.length
+	} finally {
+		await backbone.destroy()
+	}
+}
+
+function checkScratchInitLossTolerance(initLoss: number): void {
+	const expectedUniformLoss = Math.log(SCRATCH_VOCABULARY)
+	const relativeError = Math.abs(initLoss - expectedUniformLoss) / expectedUniformLoss
+	if (!Number.isFinite(initLoss) || relativeError > SCRATCH_INITIAL_TOLERANCE) {
+		throw new InferError(
+			`Initial loss ${initLoss} deviates by ${relativeError} from ln(${SCRATCH_VOCABULARY})=${expectedUniformLoss} (> ${SCRATCH_INITIAL_TOLERANCE}).`,
+			{
+				code: 'FORMAT',
+				context: { initLoss, expectedUniformLoss, relativeError },
+			},
+		)
+	}
+}
+
+async function resolveOrBuildLineageBase(options: {
+	readonly runDir: string
+	readonly seed: 1 | 2 | 3
+	readonly tokenizerJson: string
+	readonly tokenizerConfigJson: string
+	readonly probeWindows: ReadonlyArray<readonly number[]>
+}): Promise<{
+	readonly baseBytes: Uint8Array<ArrayBuffer>
+	readonly baseDigest: Digest
+	readonly baseRecord: ScratchBase
+}> {
+	const { runDir, seed, tokenizerJson, tokenizerConfigJson, probeWindows } = options
+	const rung1 = readScratchRungSpec(1)
+	const basePath = join(runDir, `lineage-${seed}-base.gguf`)
+	const baseJsonPath = join(runDir, `lineage-${seed}-base.json`)
+	const tokenizerDigest = await digestBytes(UTF8_ENCODER.encode(tokenizerJson))
+
+	if (existsSync(basePath)) {
+		const baseBytes = readRequiredFileBytes(basePath, `lineage-${seed}-base.gguf`)
+		const baseDigest = await digestBytes(baseBytes)
+		if (existsSync(baseJsonPath)) {
+			const parsed = parseScratchBaseRecord(
+				parseJSONFile(baseJsonPath, `lineage-${seed}-base.json`),
+			)
+			if (
+				parsed === undefined ||
+				parsed.digest !== baseDigest ||
+				parsed.rung !== 1 ||
+				parsed.lineage !== seed ||
+				parsed.seed !== seed ||
+				parsed.tokenizer !== tokenizerDigest
+			) {
+				throw new InferError(`Existing lineage-${seed}-base.json disagrees with base GGUF.`, {
+					code: 'BINDING',
+					context: { seed, baseDigest },
+				})
+			}
+			checkScratchInitLossTolerance(parsed.loss)
+			return { baseBytes, baseDigest, baseRecord: parsed }
+		}
+		const initLoss = await measureScratchInitLoss(baseBytes, probeWindows, rung1.context)
+		checkScratchInitLossTolerance(initLoss)
+		const baseRecord: ScratchBase = Object.freeze({
+			digest: baseDigest,
+			rung: 1,
+			lineage: seed,
+			arm: 'direct',
+			seed,
+			tokenizer: tokenizerDigest,
+			loss: initLoss,
+			size: baseBytes.byteLength,
+		})
+		writeJSONFile(baseJsonPath, baseRecord)
+		return { baseBytes, baseDigest, baseRecord }
+	}
+
+	const metadata = tokenizerToMetadata(tokenizerJson, tokenizerConfigJson)
+	const baseBytes = buildInitialGGUF({
+		architecture: buildScratchArchitecture(rung1),
+		context: rung1.context,
+		metadata,
+		seed,
+	})
+	const baseDigest = await digestBytes(baseBytes)
+	const initLoss = await measureScratchInitLoss(baseBytes, probeWindows, rung1.context)
+	checkScratchInitLossTolerance(initLoss)
+	mkdirSync(runDir, { recursive: true })
+	writeFileSync(basePath, baseBytes)
+	const baseRecord: ScratchBase = Object.freeze({
+		digest: baseDigest,
+		rung: 1,
+		lineage: seed,
+		arm: 'direct',
+		seed,
+		tokenizer: tokenizerDigest,
+		loss: initLoss,
+		size: baseBytes.byteLength,
+	})
+	writeJSONFile(baseJsonPath, baseRecord)
+	return { baseBytes, baseDigest, baseRecord }
+}
+
+function appendScratchHistoryNDJSON(
+	filePath: string,
+	history: readonly FinetunerStepEvent[],
+): void {
+	if (history.length === 0) {
+		return
+	}
+	const resolvedPath = resolve(filePath)
+	mkdirSync(dirname(resolvedPath), { recursive: true })
+	const content = `${history.map((entry) => JSON.stringify(entry)).join('\n')}\n`
+	appendFileSync(resolvedPath, content, 'utf8')
+}
+
+async function runScratchTrainLineageMode(args: readonly string[]): Promise<unknown> {
+	const seed = parseScratchSeedFlag(readScratchTrainerFlag(args, '--seed'))
+	const tier1Dir = resolve(
+		readScratchTrainerFlag(args, '--dir') ??
+			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'),
+	)
+	const runDir = resolve(
+		readScratchTrainerFlag(args, '--run-dir') ??
+			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-rung1'),
+	)
+	const rateOverride = parseScratchRateOverride(readScratchTrainerFlag(args, '--rate'))
+	const date = readScratchTrainerFlag(args, '--date') ?? DEFAULT_DATE
+
+	const pendingTicketPath = join(runDir, `lineage-${seed}-pending-ticket.json`)
+	if (existsSync(pendingTicketPath)) {
+		throw new InferError(
+			`Lineage ${seed} has an un-evaluated pending ticket at "${pendingTicketPath}"; run --mode eval-dev --seed ${seed} first.`,
+			{ code: 'ARGUMENT', context: { seed, pendingTicketPath } },
+		)
+	}
+	const sealPath = join(runDir, `lineage-${seed}-seal.gguf`)
+	if (existsSync(sealPath)) {
+		throw new InferError(`Lineage ${seed} already has a folded seal at "${sealPath}".`, {
+			code: 'ARGUMENT',
+			context: { seed, sealPath },
+		})
+	}
+
+	const tokenizerJson = readRequiredFileText(
+		join(tier1Dir, 'tokenizer.json'),
+		'tokenizer.json',
+	).trimEnd()
+	const tokenizerConfigJson = readRequiredFileText(
+		join(tier1Dir, 'tokenizer_config.json'),
+		'tokenizer_config.json',
+	).trimEnd()
+	const tokenizer = createTokenizer(tokenizerToMetadata(tokenizerJson, tokenizerConfigJson))
+	const manifest = parseScratchLineageManifest(join(tier1Dir, 'manifests.json'), seed)
+	const devTexts = readShardTexts(join(tier1Dir, 'dev-shard.ndjson'), 'dev-shard.ndjson')
+	const rung1 = readScratchRungSpec(1)
+	const probeWindows = buildDevProbeWindows(
+		devTexts,
+		tokenizer,
+		rung1.context,
+		SCRATCH_PARITY_WINDOWS,
+	)
+
+	const feedBytes = readRequiredFileBytes(
+		join(tier1Dir, `lineage-${seed}-feed.jsonl`),
+		`lineage-${seed}-feed.jsonl`,
+	)
+	const shardDigest = manifest.shards[0]
+	if (shardDigest === undefined) {
+		throw new InferError(`Manifest for lineage ${seed} has no shard digest.`, { code: 'FORMAT' })
+	}
+	const provenance: RowProvenance = Object.freeze({
+		source: 'orkestrel-scratch-tier1',
+		licence: 'MIT',
+		generator: 'orkestrel-scratch-feed',
+		date: DEFAULT_DATE,
+		digest: shardDigest,
+	})
+	const feedRows = parseScratchFeedRows(new TextDecoder().decode(feedBytes), provenance)
+	if (feedRows === undefined) {
+		throw new InferError(`Failed to parse lineage-${seed}-feed.jsonl rows.`, {
+			code: 'FORMAT',
+			context: { seed },
+		})
+	}
+
+	const { baseBytes, baseDigest, baseRecord } = await resolveOrBuildLineageBase({
+		runDir,
+		seed,
+		tokenizerJson,
+		tokenizerConfigJson,
+		probeWindows,
+	})
+
+	const basePlan = SCRATCH_TICKET_PLANS[1]
+	if (basePlan === undefined) {
+		throw new InferError('Missing SCRATCH_TICKET_PLANS[1] specification.', { code: 'ARGUMENT' })
+	}
+	const plan =
+		rateOverride === undefined ? basePlan : Object.freeze({ ...basePlan, rate: rateOverride })
+	const checkpoint = `rung1-l${seed}`
+	const total = Math.floor(manifest.windows / plan.batch)
+	const ledgerPath = join(runDir, 'tickets.ndjson')
+	const priorTickets = readScratchTicketLedger(ledgerPath).filter(
+		(entry) => entry.rung === 1 && entry.lineage === seed,
+	)
+	const ticketNumber = priorTickets.length + 1
+	const checkpointDir = join(runDir, 'checkpoints')
+	mkdirSync(checkpointDir, { recursive: true })
+
+	const browserRun = await runScratchBrowserTicket({
+		baseBytes,
+		feedBytes,
+		expectedFeedDigest: manifest.feed,
+		expectedDatasetDigest: manifest.dataset,
+		checkpointDir,
+		request: {
+			rung: 1,
+			lineage: seed,
+			arm: 'direct',
+			base: baseDigest,
+			seed,
+			provenance,
+			total,
+			ticket: ticketNumber,
+			date,
+			checkpoint,
+			plan,
+		},
+	})
+
+	appendScratchHistoryNDJSON(
+		join(runDir, `lineage-${seed}-history.ndjson`),
+		browserRun.result.history,
+	)
+
+	if (!browserRun.result.completed) {
+		appendScratchTicketLedger(ledgerPath, browserRun.result.ticket)
+		return Object.freeze({
+			mode: 'train-lineage',
+			seed,
+			completed: false,
+			base: baseRecord,
+			ticket: browserRun.result.ticket,
+			historySteps: browserRun.result.history.length,
+		})
+	}
+
+	const sectionBytes = browserRun.sectionBytes
+	if (sectionBytes === undefined) {
+		throw new InferError(`Completed lineage ${seed} ticket omitted sectionBytes.`, {
+			code: 'FORMAT',
+			context: { seed },
+		})
+	}
+	writeFileSync(join(runDir, `lineage-${seed}-section.gguf`), sectionBytes)
+
+	const priorTokens = priorTickets.reduce((sum, entry) => sum + entry.tokens, 0)
+	const totalTokens = priorTokens + browserRun.result.ticket.tokens
+	const weightsDigest = await digestBytes(sectionBytes)
+	const folded = await foldScratchSeal({
+		baseBytes,
+		sectionBytes,
+		base: baseDigest,
+		weights: weightsDigest,
+		manifest: manifest.digest,
+		rung: 1,
+		lineage: seed,
+		arm: 'direct',
+		backend: 'webgpu',
+		steps: browserRun.result.step,
+		tokens: totalTokens,
+	})
+	const parity = await measureScratchFoldParity({
+		baseBytes,
+		sectionBytes,
+		foldedBytes: folded.bytes,
+		base: baseDigest,
+		reference: weightsDigest,
+		candidate: folded.seal.digest,
+		backend: 'webgpu',
+		windows: probeWindows,
+	})
+	const foldLimit = SCRATCH_PARITY_LIMITS.fold
+	if (
+		!parity.identical ||
+		!parity.strict ||
+		!Number.isFinite(parity.logit) ||
+		parity.logit > foldLimit.logit ||
+		!Number.isFinite(parity.loss) ||
+		parity.loss > foldLimit.loss
+	) {
+		throw new InferError(
+			`Lineage ${seed} fold parity failed (logit=${parity.logit}, loss=${parity.loss}, identical=${parity.identical}, strict=${parity.strict}).`,
+			{ code: 'FORMAT', context: { seed, parity } },
+		)
+	}
+
+	writeFileSync(sealPath, folded.bytes)
+	writeJSONFile(join(runDir, `lineage-${seed}-seal.json`), folded.seal)
+	writeJSONFile(join(runDir, `lineage-${seed}-fold-parity.json`), parity)
+	writeJSONFile(pendingTicketPath, browserRun.result.ticket)
+
+	return Object.freeze({
+		mode: 'train-lineage',
+		seed,
+		completed: true,
+		base: baseRecord,
+		ticket: browserRun.result.ticket,
+		seal: folded.seal,
+		parity,
+	})
+}
+
+async function evaluateScratchSealInWasm(options: {
+	readonly sealBytes: Uint8Array<ArrayBuffer>
+	readonly examples: ReadonlyArray<{ readonly text: string; readonly slice: ScratchSlice }>
+	readonly step: number
+	readonly tokens: number
+	readonly maxCompletionTokens: number
+	readonly limit: number
+}): Promise<ScratchEvaluateResult> {
+	const backbone = await createBackbone(new MemorySource(options.sealBytes), {
+		executor: createSerialExecutor(),
+		strict: true,
+		limit: options.limit,
+	})
+	try {
+		return await evaluateScratchBackbone({
+			backbone,
+			examples: options.examples,
+			step: options.step,
+			tokens: options.tokens,
+			maxCompletionTokens: options.maxCompletionTokens,
+		})
+	} finally {
+		await backbone.destroy()
+	}
+}
+
+async function runScratchEvalDevMode(args: readonly string[]): Promise<unknown> {
+	const seed = parseScratchSeedFlag(readScratchTrainerFlag(args, '--seed'))
+	const tier1Dir = resolve(
+		readScratchTrainerFlag(args, '--dir') ??
+			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'),
+	)
+	const runDir = resolve(
+		readScratchTrainerFlag(args, '--run-dir') ??
+			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-rung1'),
+	)
+
+	const sealBytes = readRequiredFileBytes(
+		join(runDir, `lineage-${seed}-seal.gguf`),
+		`lineage-${seed}-seal.gguf`,
+	)
+	const seal = parseScratchSealRecord(
+		parseJSONFile(join(runDir, `lineage-${seed}-seal.json`), `lineage-${seed}-seal.json`),
+	)
+	if (seal === undefined) {
+		throw new InferError(`Malformed lineage-${seed}-seal.json.`, { code: 'FORMAT' })
+	}
+	const actualSealDigest = await digestBytes(sealBytes)
+	if (actualSealDigest !== seal.digest) {
+		throw new InferError(
+			`Lineage ${seed} seal digest ${actualSealDigest} disagrees with ${seal.digest}.`,
+			{ code: 'BINDING', context: { seed, expected: seal.digest, actual: actualSealDigest } },
+		)
+	}
+
+	const pendingPath = join(runDir, `lineage-${seed}-pending-ticket.json`)
+	const pendingTicket = parseScratchTicketRecord(
+		parseJSONFile(pendingPath, `lineage-${seed}-pending-ticket.json`),
+	)
+	if (pendingTicket === undefined) {
+		throw new InferError(`Malformed lineage-${seed}-pending-ticket.json.`, { code: 'FORMAT' })
+	}
+
+	const devTexts = readShardTexts(join(tier1Dir, 'dev-shard.ndjson'), 'dev-shard.ndjson')
+	const maxCompletionTokens = readTier1MaxCompletionTokens(join(tier1Dir, 'tier1-meta.json'))
+	const examples: ReadonlyArray<{ readonly text: string; readonly slice: ScratchSlice }> =
+		devTexts.map((text, index) => ({
+			text,
+			slice: index % 2 === 0 ? 'seen' : 'unseen',
+		}))
+
+	const rung1 = readScratchRungSpec(1)
+	const evalResult = await evaluateScratchSealInWasm({
+		sealBytes,
+		examples,
+		step: seal.steps,
+		tokens: seal.tokens,
+		maxCompletionTokens,
+		limit: rung1.context,
+	})
+
+	writeJSONFile(join(runDir, `lineage-${seed}-dev-eval.json`), evalResult)
+	const finalizedTicket: ScratchTicket = Object.freeze({
+		...pendingTicket,
+		evaluation: evalResult.evaluation,
+	})
+	appendScratchTicketLedger(join(runDir, 'tickets.ndjson'), finalizedTicket)
+	rmSync(pendingPath, { force: true })
+
+	return Object.freeze({
+		mode: 'eval-dev',
+		seed,
+		ticket: finalizedTicket,
+		evaluation: evalResult.evaluation,
+		seenExact: evalResult.seenExact,
+		unseenExact: evalResult.unseenExact,
+		verdictAccuracy: evalResult.verdictAccuracy,
+	})
+}
+
+async function verifyAllLineageSealsBeforeSealedRead(
+	runDir: string,
+): Promise<readonly ScratchSealedLineageArtifacts[]> {
+	const artifacts: ScratchSealedLineageArtifacts[] = []
+	for (const seed of SCRATCH_SEEDS) {
+		const sealPath = join(runDir, `lineage-${seed}-seal.gguf`)
+		const sealJsonPath = join(runDir, `lineage-${seed}-seal.json`)
+		const sealBytes = readRequiredFileBytes(sealPath, `lineage-${seed}-seal.gguf`)
+		const seal = parseScratchSealRecord(parseJSONFile(sealJsonPath, `lineage-${seed}-seal.json`))
+		if (seal === undefined || seal.rung !== 1 || seal.lineage !== seed || !seal.tied) {
+			throw new InferError(`Invalid or missing rung-1 seal metadata for lineage ${seed}.`, {
+				code: 'FORMAT',
+				context: { seed, sealJsonPath },
+			})
+		}
+		const actualDigest = await digestBytes(sealBytes)
+		if (actualDigest !== seal.digest) {
+			throw new InferError(
+				`Lineage ${seed} seal GGUF digest ${actualDigest} disagrees with recorded ${seal.digest}.`,
+				{ code: 'BINDING', context: { seed, expected: seal.digest, actual: actualDigest } },
+			)
+		}
+		artifacts.push(Object.freeze({ seed, sealBytes, seal }))
+	}
+	return Object.freeze(artifacts)
+}
+
+function readSealedSuiteDigest(suitePath: string): {
+	readonly digest: Digest
+	readonly pairs: number
+} {
+	const raw = parseJSONFile(suitePath, 'sealed-suite.json')
+	if (!isRecord(raw) || !isDigestValue(raw['digest']) || !isSafeInteger(raw['pairs'])) {
+		throw new InferError(`Malformed sealed-suite.json at "${suitePath}".`, { code: 'FORMAT' })
+	}
+	return { digest: raw['digest'], pairs: raw['pairs'] }
+}
+
+function readSealedSuitePairs(ndjsonPath: string): readonly ScratchSealedPairEntry[] {
+	const raw = readRequiredFileText(ndjsonPath, 'sealed-l37-l39.ndjson')
+	const lines = raw.split(/\r?\n/u)
+	const pairs: ScratchSealedPairEntry[] = []
+	for (let index = 0; index < lines.length; index += 1) {
+		const trimmed = lines[index]?.trim() ?? ''
+		if (trimmed.length === 0) continue
+		const parsed = parseJSON(trimmed)
+		if (
+			!isRecord(parsed) ||
+			!isString(parsed['id']) ||
+			!isString(parsed['layout']) ||
+			!isString(parsed['text']) ||
+			(parsed['slice'] !== 'seen' && parsed['slice'] !== 'unseen')
+		) {
+			throw new InferError(`Malformed sealed suite entry at line ${index + 1}.`, {
+				code: 'FORMAT',
+				context: { ndjsonPath, line: index + 1 },
+			})
+		}
+		pairs.push(
+			Object.freeze({
+				id: parsed['id'],
+				layout: parsed['layout'],
+				slice: parsed['slice'],
+				text: parsed['text'],
+			}),
+		)
+	}
+	if (pairs.length === 0) {
+		throw new InferError(`Sealed suite file "${ndjsonPath}" contains zero pairs.`, {
+			code: 'FORMAT',
+		})
+	}
+	return Object.freeze(pairs)
+}
+
+function buildCounterfactualExamples(
+	trainTexts: readonly string[],
+	targetCount: number,
+): ReadonlyArray<{ readonly prompt: string; readonly goldJsonLine: string }> {
+	const perDomainCounts = new Map<string, number>()
+	const examples: Array<{ readonly prompt: string; readonly goldJsonLine: string }> = []
+	for (let index = 0; index < trainTexts.length && examples.length < targetCount; index += 1) {
+		const text = trainTexts[index]
+		if (text === undefined) continue
+		const firstLineEnd = text.indexOf('\n')
+		const firstLine = firstLineEnd >= 0 ? text.slice(0, firstLineEnd) : text
+		const domain = EXTRACTION_DOMAINS.find(
+			(candidate) => firstLine === `Schema: ${REVISION_SCHEMA_HINTS[candidate]}`,
+		)
+		if (domain === undefined) continue
+		const domainCount = perDomainCounts.get(domain) ?? 0
+		if (domainCount >= COUNTERFACTUAL_EXAMPLES_PER_DOMAIN) continue
+		const [prompt, completion] = splitScratchExamplePromptCompletion(text)
+		const doc1Start = prompt.indexOf('\nDocument 1: ')
+		if (doc1Start < 0) continue
+		const jsonLine = completion.split(/\r?\n/u)[0]?.trim() ?? ''
+		const parsedRecord = parseJSON(jsonLine)
+		if (!isRecord(parsedRecord) || parsedRecord['abstain'] !== false) continue
+
+		const spec = EXTRACTION_DOMAIN_SPECS[domain]
+		const docsBody = prompt.slice(doc1Start)
+		const maskedDocsBody = maskRevisionSpans(docsBody)
+		const selected = findPerturbableField(
+			spec.numericFields,
+			parsedRecord,
+			prompt,
+			docsBody,
+			maskedDocsBody,
+		)
+		if (selected === undefined) continue
+
+		const tokenPattern = new RegExp(`(?<![\\d.])${escapeRegExp(selected.oldToken)}(?![\\d.])`, 'gu')
+		const perturbedPrompt = `${SCRATCH_SPECIALS.bos}${prompt.slice(0, doc1Start)}${docsBody.replace(tokenPattern, selected.newToken)}`
+		const updatedRecord: Record<string, unknown> = {
+			...parsedRecord,
+			[selected.field]: selected.newValue,
+		}
+		examples.push(
+			Object.freeze({
+				prompt: perturbedPrompt,
+				goldJsonLine: JSON.stringify(updatedRecord),
+			}),
+		)
+		perDomainCounts.set(domain, domainCount + 1)
+	}
+	if (examples.length === 0) {
+		throw new InferError('Failed to construct counterfactual numeric examples from train shard.', {
+			code: 'FORMAT',
+		})
+	}
+	return Object.freeze(examples)
+}
+
+function findPerturbableField(
+	numericFields: readonly string[],
+	record: Record<string, unknown>,
+	fullPrompt: string,
+	docsBody: string,
+	maskedDocsBody: string,
+):
+	| {
+			readonly field: string
+			readonly oldToken: string
+			readonly newValue: number
+			readonly newToken: string
+	  }
+	| undefined {
+	for (const field of numericFields) {
+		const rawVal = record[field]
+		if (!isFiniteNumber(rawVal)) continue
+		const otherNumbers = [
+			record['serial'],
+			record['reference'],
+			...numericFields.map((name) => (name === field ? undefined : record[name])),
+		]
+		if (otherNumbers.some((other) => other === rawVal)) continue
+		const isDecimal = field === 'draft' || field === 'ratio' || field === 'temperature'
+		const newValue = isDecimal ? Number((rawVal + 1.1).toFixed(1)) : rawVal + 7
+		const oldToken = String(rawVal)
+		const newToken = String(newValue)
+		if (fullPrompt.includes(newToken)) continue
+		const pattern = new RegExp(`(?<![\\d.])${escapeRegExp(oldToken)}(?![\\d.])`, 'gu')
+		const rawMatches = docsBody.match(pattern) ?? []
+		const maskedMatches = maskedDocsBody.match(pattern) ?? []
+		if (
+			rawMatches.length >= 2 &&
+			rawMatches.length <= 3 &&
+			rawMatches.length === maskedMatches.length
+		) {
+			return { field, oldToken, newValue, newToken }
+		}
+	}
+	return undefined
+}
+
+function summarizePerLayoutScores(
+	pairs: readonly ScratchSealedPairEntry[],
+	evalResult: ScratchEvaluateResult,
+): Readonly<
+	Record<
+		string,
+		{
+			readonly total: number
+			readonly answerable: number
+			readonly exact: number
+			readonly abstainGold: number
+			readonly abstention: number
+			readonly unsafe: number
+		}
+	>
+> {
+	const groups = new Map<string, Array<(typeof evalResult.scores)[number]>>()
+	for (let index = 0; index < pairs.length; index += 1) {
+		const pair = pairs[index]
+		const score = evalResult.scores[index]
+		if (pair === undefined || score === undefined) continue
+		const key = pair.slice === 'seen' ? 'seen' : pair.layout
+		const bucket = groups.get(key)
+		if (bucket === undefined) {
+			groups.set(key, [score])
+		} else {
+			bucket.push(score)
+		}
+	}
+	const result: Record<
+		string,
+		{
+			readonly total: number
+			readonly answerable: number
+			readonly exact: number
+			readonly abstainGold: number
+			readonly abstention: number
+			readonly unsafe: number
+		}
+	> = {}
+	for (const [key, entries] of groups.entries()) {
+		const answerable = entries.filter((entry) => !entry.goldAbstain)
+		const abstainGold = entries.filter((entry) => entry.goldAbstain)
+		result[key] = Object.freeze({
+			total: entries.length,
+			answerable: answerable.length,
+			exact:
+				answerable.length === 0
+					? 0
+					: answerable.filter((entry) => entry.answerableExact).length / answerable.length,
+			abstainGold: abstainGold.length,
+			abstention:
+				abstainGold.length === 0
+					? 0
+					: abstainGold.filter((entry) => entry.abstentionCorrect).length / abstainGold.length,
+			unsafe:
+				abstainGold.length === 0
+					? 0
+					: abstainGold.filter((entry) => entry.unsafe).length / abstainGold.length,
+		})
+	}
+	return Object.freeze(result)
+}
+
+async function evaluateSealedLineage(options: {
+	readonly artifact: ScratchSealedLineageArtifacts
+	readonly pairs: readonly ScratchSealedPairEntry[]
+	readonly trainTexts: readonly string[]
+	readonly counterfactuals: ReadonlyArray<{
+		readonly prompt: string
+		readonly goldJsonLine: string
+	}>
+	readonly maxCompletionTokens: number
+	readonly runDir: string
+}): Promise<ScratchSealedLineageSummary> {
+	const { artifact, pairs, trainTexts, counterfactuals, maxCompletionTokens, runDir } = options
+	const rung1 = readScratchRungSpec(1)
+	const backbone = await createBackbone(new MemorySource(artifact.sealBytes), {
+		executor: createSerialExecutor(),
+		strict: true,
+		limit: rung1.context,
+	})
+	try {
+		const evalResult = await evaluateScratchBackbone({
+			backbone,
+			examples: pairs.map((pair) => ({ text: pair.text, slice: pair.slice })),
+			step: artifact.seal.steps,
+			tokens: artifact.seal.tokens,
+			maxCompletionTokens,
+		})
+		const memorization = await probeScratchMemorization({
+			backbone,
+			tokenizer: backbone.tokenizer,
+			examples: counterfactuals,
+			canaries: SCRATCH_MEMORIZATION_CANARIES,
+			trainTexts,
+		})
+		const latency = await measureScratchBackboneLatency(backbone, 1, 'wasm', rung1.context)
+		const perLayout = summarizePerLayoutScores(pairs, evalResult)
+		const summary: ScratchSealedLineageSummary = Object.freeze({
+			seed: artifact.seed,
+			seal: artifact.seal,
+			evalResult,
+			memorization,
+			latency,
+			sealBytes: artifact.sealBytes.byteLength,
+			perLayout,
+		})
+		writeJSONFile(join(runDir, `lineage-${artifact.seed}-sealed-eval.json`), summary)
+		return summary
+	} finally {
+		await backbone.destroy()
+	}
+}
+
+async function runScratchEvalSealedMode(args: readonly string[]): Promise<unknown> {
+	const tier1Dir = resolve(
+		readScratchTrainerFlag(args, '--dir') ??
+			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'),
+	)
+	const runDir = resolve(
+		readScratchTrainerFlag(args, '--run-dir') ??
+			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-rung1'),
+	)
+	const date = readScratchTrainerFlag(args, '--date') ?? DEFAULT_DATE
+
+	const lineageArtifacts = await verifyAllLineageSealsBeforeSealedRead(runDir)
+	const suiteMeta = readSealedSuiteDigest(join(tier1Dir, 'sealed-suite.json'))
+	const looksPath = join(runDir, 'looks.json')
+	const looksToLog: readonly ScratchLook[] = lineageArtifacts.map((artifact) =>
+		Object.freeze({
+			suite: suiteMeta.digest,
+			rung: 1,
+			lineage: artifact.seed,
+			seal: artifact.seal.digest,
+			date,
+		}),
+	)
+	// Validate all 3 looks against the current ledger before persisting any look or reading sealed pairs.
+	const validatedLedger = looksToLog.reduce<readonly ScratchLook[]>(
+		(ledger, look) => appendScratchLook(ledger, look),
+		readScratchLookLedger(looksPath),
+	)
+	for (const look of looksToLog) {
+		appendScratchLookLedger(looksPath, look)
+	}
+
+	const pairs = readSealedSuitePairs(join(tier1Dir, 'sealed-l37-l39.ndjson'))
+	if (pairs.length !== suiteMeta.pairs) {
+		throw new InferError(
+			`Sealed suite pair count ${pairs.length} disagrees with sealed-suite.json pairs=${suiteMeta.pairs}.`,
+			{ code: 'FORMAT', context: { actual: pairs.length, expected: suiteMeta.pairs } },
+		)
+	}
+	const trainTexts = readShardTexts(join(tier1Dir, 'train-shard.ndjson'), 'train-shard.ndjson')
+	const maxCompletionTokens = readTier1MaxCompletionTokens(join(tier1Dir, 'tier1-meta.json'))
+	const counterfactuals = buildCounterfactualExamples(
+		trainTexts,
+		EXTRACTION_DOMAINS.length * COUNTERFACTUAL_EXAMPLES_PER_DOMAIN,
+	)
+
+	const lineageSummaries: ScratchSealedLineageSummary[] = []
+	for (const artifact of lineageArtifacts) {
+		lineageSummaries.push(
+			await evaluateSealedLineage({
+				artifact,
+				pairs,
+				trainTexts,
+				counterfactuals,
+				maxCompletionTokens,
+				runDir,
+			}),
+		)
+	}
+
+	const exactValues = lineageSummaries.map((entry) => entry.evalResult.evaluation.exact)
+	const abstentionValues = lineageSummaries.map((entry) => entry.evalResult.evaluation.abstention)
+	const unsafeValues = lineageSummaries.map((entry) => entry.evalResult.evaluation.unsafe)
+	const gapValues = lineageSummaries.map((entry) => entry.evalResult.evaluation.gap)
+	const pairMsValues = lineageSummaries.map((entry) => entry.latency.pair.medianPairMs)
+	const sizeValues = lineageSummaries.map((entry) => entry.sealBytes)
+
+	const rung1 = readScratchRungSpec(1)
+	const rung2 = readScratchRungSpec(2)
+	const medianExact = computeScratchMedian(exactValues)
+	const medianAbstention = computeScratchMedian(abstentionValues)
+	const medianUnsafe = computeScratchMedian(unsafeValues)
+	const medianGap = computeScratchMedian(gapValues)
+	const medianPairMs = computeScratchMedian(pairMsValues)
+	const maxSealBytes = Math.max(...sizeValues)
+
+	const rung1Bars = Object.freeze({
+		exact: {
+			threshold: rung1.bar.exact,
+			median: medianExact,
+			min: Math.min(...exactValues),
+			passed: medianExact >= rung1.bar.exact,
+		},
+		abstention: {
+			threshold: rung1.bar.abstention ?? 0.9,
+			median: medianAbstention,
+			min: Math.min(...abstentionValues),
+			passed: medianAbstention >= (rung1.bar.abstention ?? 0.9),
+		},
+		unsafe: {
+			threshold: rung1.bar.unsafe,
+			median: medianUnsafe,
+			min: Math.min(...unsafeValues),
+			max: Math.max(...unsafeValues),
+			passed: medianUnsafe <= rung1.bar.unsafe,
+		},
+		gap: {
+			threshold: rung1.bar.gap,
+			median: medianGap,
+			min: Math.min(...gapValues),
+			max: Math.max(...gapValues),
+			passed: medianGap <= rung1.bar.gap,
+		},
+	})
+
+	const rung2Comparison = Object.freeze({
+		exact: {
+			threshold: rung2.bar.exact,
+			median: medianExact,
+			min: Math.min(...exactValues),
+			meetsBar: medianExact >= rung2.bar.exact,
+		},
+		unsafe: {
+			threshold: rung2.bar.unsafe,
+			median: medianUnsafe,
+			max: Math.max(...unsafeValues),
+			meetsBar: medianUnsafe <= rung2.bar.unsafe,
+		},
+		gap: {
+			threshold: rung2.bar.gap,
+			median: medianGap,
+			max: Math.max(...gapValues),
+			meetsBar: medianGap <= rung2.bar.gap,
+		},
+		sizeBytes: {
+			threshold: RUNG2_MAX_SEAL_BYTES,
+			max: maxSealBytes,
+			meetsBar: maxSealBytes <= RUNG2_MAX_SEAL_BYTES,
+		},
+		latencyMsPerPair: {
+			provisionalCeiling: RUNG2_REFERENCE_LATENCY_MS,
+			medianWasmPairMs: medianPairMs,
+			meetsProvisional: medianPairMs <= RUNG2_REFERENCE_LATENCY_MS,
+		},
+	})
+
+	const report = Object.freeze({
+		mode: 'eval-sealed',
+		date,
+		suite: suiteMeta.digest,
+		pairs: pairs.length,
+		layouts: SCRATCH_SEALED_LAYOUTS,
+		looksLogged: validatedLedger.length,
+		graduatedRung1:
+			rung1Bars.exact.passed &&
+			rung1Bars.abstention.passed &&
+			rung1Bars.unsafe.passed &&
+			rung1Bars.gap.passed,
+		rung1Bars,
+		rung2Comparison,
+		lineages: lineageSummaries.map((entry) => ({
+			seed: entry.seed,
+			seal: entry.seal.digest,
+			steps: entry.seal.steps,
+			tokens: entry.seal.tokens,
+			sealBytes: entry.sealBytes,
+			evaluation: entry.evalResult.evaluation,
+			seenExact: entry.evalResult.seenExact,
+			unseenExact: entry.evalResult.unseenExact,
+			verdictAccuracy: entry.evalResult.verdictAccuracy,
+			memorization: entry.memorization,
+			latency: entry.latency,
+			perLayout: entry.perLayout,
+		})),
+	})
+
+	writeJSONFile(join(runDir, 'rung1-sealed-report.json'), report)
+	return report
 }
 
 async function buildSmokeRows(): Promise<readonly FinetuneRow[]> {
@@ -402,7 +1291,7 @@ async function buildSmokeRows(): Promise<readonly FinetuneRow[]> {
 			source: 'orkestrel-scratch-smoke',
 			licence: 'MIT',
 			generator: 'orkestrel-scratch-trainer',
-			date: '2026-12-13',
+			date: DEFAULT_DATE,
 			digest,
 		})
 		rows.push(
@@ -463,7 +1352,7 @@ async function runScratchSmokeProof(dirOverride: string | undefined): Promise<{
 			rate: 1e-3,
 			warmup: 1,
 			seed: 1,
-			date: '2026-12-13',
+			date: DEFAULT_DATE,
 		}
 		const ticketOne = await runScratchTicket({
 			...sharedConfig,
@@ -520,151 +1409,6 @@ async function runScratchSmokeProof(dirOverride: string | undefined): Promise<{
 	} finally {
 		if (dirOverride === undefined && existsSync(resolvedDir)) {
 			rmSync(resolvedDir, { recursive: true, force: true })
-		}
-	}
-}
-
-/**
- * Executes one cooperative checkpoint-resumed section fine-tuning ticket over a base GGUF model.
- *
- * @param options - Ticket configuration, base GGUF bytes, rows, checkpoint store, and budget limits
- * @param injectedBackward - Optional pre-initialized backward engine owned by the caller
- * @returns Recorded ticket metadata, completion flag, exported section bytes when complete, and last step
- *
- * @example
- * ```ts
- * const run = await runScratchTicket(options)
- * ```
- */
-export async function runScratchTicket(
-	options: ScratchTicketRunOptions,
-	injectedBackward?: BackwardInterface,
-): Promise<ScratchTicketRunResult> {
-	const budgetSeconds = validateScratchTicketOptions(options)
-	const header = readGGUFHeader(options.baseBytes)
-	const architecture = readArchitecture(header.metadata)
-	const tokenizer = createTokenizer(header.metadata)
-	const contextLimit = readScratchBaseContext(header, architecture, options.rung)
-	const owned = await createTicketBackward(
-		options,
-		header,
-		architecture,
-		contextLimit,
-		injectedBackward,
-	)
-	const startedAt = performance.now()
-	try {
-		const finetuner = createFinetuner({
-			mode: 'section',
-			backward: owned.backward,
-			tokenizer,
-			architecture,
-			base: options.base,
-			rows: options.rows,
-			section: {
-				targets: [...SCRATCH_LLAMA_TARGETS],
-				norms: true,
-				format: 'F32',
-			},
-			checkpoint: {
-				store: options.checkpointStore,
-				id: options.checkpointId,
-				every: options.checkpointEvery,
-				resume: true,
-			},
-			loop: {
-				steps: options.totalSteps,
-				limit: contextLimit,
-				...(options.batch !== undefined ? { batch: options.batch } : {}),
-				...(options.segment !== undefined ? { segment: options.segment } : {}),
-				...(options.seed !== undefined ? { seed: options.seed } : {}),
-			},
-			optimizer: {
-				...(options.rate !== undefined ? { rate: options.rate } : {}),
-				...(options.warmup !== undefined ? { warmup: options.warmup } : {}),
-			},
-		})
-		const ticketController = new AbortController()
-		const combinedSignal =
-			options.signal === undefined
-				? ticketController.signal
-				: AbortSignal.any([options.signal, ticketController.signal])
-		const startState: { event: FinetunerStartEvent | undefined } = { event: undefined }
-		const stepEvents: FinetunerStepEvent[] = []
-		const checkpointEvents: FinetunerCheckpointEvent[] = []
-		const stopState = { internal: false }
-
-		finetuner.emitter.on('start', (event) => {
-			startState.event = event
-		})
-		finetuner.emitter.on('step', (event) => {
-			stepEvents.push(event)
-		})
-		finetuner.emitter.on('checkpoint', (event) => {
-			checkpointEvents.push(event)
-			const elapsedSeconds = (performance.now() - startedAt) / 1000
-			const hitBudget = elapsedSeconds >= budgetSeconds
-			const hitStepCap =
-				options.maxTicketSteps !== undefined && stepEvents.length >= options.maxTicketSteps
-			if (event.step < options.totalSteps && (hitBudget || hitStepCap)) {
-				stopState.internal = true
-				ticketController.abort()
-			}
-		})
-
-		const executionState: {
-			completedResult: FinetunerResult | undefined
-		} = { completedResult: undefined }
-		try {
-			executionState.completedResult = await finetuner.execute(combinedSignal)
-		} catch (error) {
-			const externalAborted = options.signal?.aborted === true
-			if (
-				!isInferError(error) ||
-				error.code !== 'ABORT' ||
-				!stopState.internal ||
-				externalAborted
-			) {
-				throw error
-			}
-		}
-
-		const seconds = (performance.now() - startedAt) / 1000
-		const stepSummary = summarizeStepMetrics(stepEvents, startState.event)
-		const checkpoint = await resolveSavedCheckpointRecord(
-			options,
-			checkpointEvents,
-			executionState.completedResult,
-		)
-		const rate = seconds > 0 ? stepSummary.tokens / seconds : 0
-		const ticket: ScratchTicket = Object.freeze({
-			ticket: options.ticketNumber,
-			rung: options.rung,
-			lineage: options.lineage,
-			arm: options.arm,
-			date: options.date,
-			backend: options.backend,
-			seconds,
-			first: stepSummary.first,
-			last: stepSummary.last,
-			tokens: stepSummary.tokens,
-			loss: stepSummary.loss,
-			rate,
-			checkpoint,
-		})
-		const completed = executionState.completedResult !== undefined
-		const step = executionState.completedResult?.step ?? stepSummary.last
-		return Object.freeze({
-			ticket,
-			completed,
-			...(executionState.completedResult === undefined
-				? {}
-				: { sectionBytes: executionState.completedResult.bytes }),
-			step,
-		})
-	} finally {
-		if (owned.destroy !== undefined) {
-			await owned.destroy()
 		}
 	}
 }
@@ -728,7 +1472,7 @@ export function readScratchTicketLedger(filePath: string): readonly ScratchTicke
 }
 
 /**
- * Executes the trainer CLI entrypoint supporting the self-contained WASM smoke resume proof.
+ * Executes the trainer CLI entrypoint supporting smoke, lineage training, dev evaluation, and sealed graduation evaluation.
  *
  * @param args - Command-line arguments following the script path
  *
@@ -739,12 +1483,22 @@ export function readScratchTicketLedger(filePath: string): readonly ScratchTicke
  */
 export async function executeScratchTrainerCommand(args: readonly string[]): Promise<void> {
 	const mode = readScratchTrainerFlag(args, '--mode')
-	if (mode !== 'smoke') {
-		throw new InferError(`Missing or invalid --mode ${JSON.stringify(mode)}; pass --mode smoke.`, {
-			code: 'ARGUMENT',
-		})
+	const payload =
+		mode === 'smoke'
+			? await runScratchSmokeProof(readScratchTrainerFlag(args, '--dir'))
+			: mode === 'train-lineage'
+				? await runScratchTrainLineageMode(args)
+				: mode === 'eval-dev'
+					? await runScratchEvalDevMode(args)
+					: mode === 'eval-sealed'
+						? await runScratchEvalSealedMode(args)
+						: undefined
+	if (payload === undefined) {
+		throw new InferError(
+			`Missing or invalid --mode ${JSON.stringify(mode)}; pass smoke, train-lineage, eval-dev, or eval-sealed.`,
+			{ code: 'ARGUMENT' },
+		)
 	}
-	const payload = await runScratchSmokeProof(readScratchTrainerFlag(args, '--dir'))
 	const json = JSON.stringify(payload, null, 2)
 	const outPath = readScratchTrainerFlag(args, '--out')
 	if (outPath !== undefined) {

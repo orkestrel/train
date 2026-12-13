@@ -1,13 +1,19 @@
-import type { BackwardInterface, TokenSpan } from '@orkestrel/infer'
+import type { BackwardInterface, Digest, TokenSpan } from '@orkestrel/infer'
+import type { CheckpointEntry, CheckpointStoreInterface } from '@orkestrel/train'
 import type {
+	ScratchAgreementBridgeRequest,
 	ScratchBrowserBridgeInterface,
 	ScratchLatencyProbeRequest,
 	ScratchLatencyProbeResult,
+	ScratchTicketBridgeRequest,
+	ScratchTicketBridgeResult,
 	ScratchTimingProbeRequest,
 	ScratchTimingProbeResult,
 } from './types.ts'
+import { isString } from '@orkestrel/contract'
 import {
 	BACKWARD_SEGMENT,
+	checkSignal,
 	computeMemoryLayout,
 	computeWeightLayout,
 	createBackbone,
@@ -18,16 +24,18 @@ import {
 	InferError,
 	MEMORY_PAGE,
 	MemorySource,
+	readArchitecture,
 	readGGUFHeader,
 	writeWeights,
 } from '@orkestrel/infer'
-import { buildInitialGGUF } from '@orkestrel/train'
+import { buildInitialGGUF, checkCheckpointId } from '@orkestrel/train'
 import {
 	SCRATCH_BRIDGE_KEY,
 	SCRATCH_BRIDGE_READY_KEY,
 	SCRATCH_LLAMA_TARGETS,
 	SCRATCH_VOCABULARY,
 } from './constants.ts'
+import { runScratchLossTrajectory } from './gates.ts'
 import {
 	buildScratchArchitecture,
 	buildScratchProbeMetadata,
@@ -38,6 +46,7 @@ import {
 	measureScratchBackboneLatency,
 	readScratchRungSpec,
 } from './helpers.ts'
+import { parseScratchFeedRows, runScratchTicket } from './ticket.ts'
 
 function buildScratchTimingSpans(
 	rung: 1 | 2,
@@ -81,6 +90,194 @@ async function runScratchBackwardStep(
 		clip: 1,
 		scale: 1 / batch,
 	})
+}
+
+async function fetchScratchStore(
+	url: string,
+	init: RequestInit,
+	label: string,
+	signal?: AbortSignal,
+): Promise<Response> {
+	checkSignal(signal, label)
+	try {
+		const response = await fetch(url, {
+			...init,
+			...(signal === undefined ? {} : { signal }),
+		})
+		checkSignal(signal, label)
+		return response
+	} catch (error) {
+		checkSignal(signal, label)
+		throw error
+	}
+}
+
+async function fetchScratchAssetBytes(path: string): Promise<Uint8Array<ArrayBuffer>> {
+	const response = await fetch(path)
+	if (!response.ok) {
+		throw new InferError(`Failed to fetch scratch asset ${path} (${response.status}).`, {
+			code: 'SOURCE',
+			context: { path, status: response.status },
+		})
+	}
+	return new Uint8Array(await response.arrayBuffer())
+}
+
+async function fetchScratchAssetText(path: string): Promise<string> {
+	const response = await fetch(path)
+	if (!response.ok) {
+		throw new InferError(`Failed to fetch scratch asset ${path} (${response.status}).`, {
+			code: 'SOURCE',
+			context: { path, status: response.status },
+		})
+	}
+	return response.text()
+}
+
+async function postScratchSectionBytes(bytes: Uint8Array<ArrayBuffer>): Promise<Digest> {
+	const sectionDigest = await digestBytes(bytes)
+	const response = await fetch('/scratch-section', {
+		method: 'POST',
+		headers: { 'content-type': 'application/octet-stream' },
+		body: bytes,
+	})
+	if (!response.ok) {
+		throw new InferError(`Failed to upload scratch section bytes (${response.status}).`, {
+			code: 'SOURCE',
+			context: { status: response.status },
+		})
+	}
+	return sectionDigest
+}
+
+/**
+ * Creates a fetch-backed {@link CheckpointStoreInterface} communicating with the local scratch Vite HTTP endpoints.
+ *
+ * @param baseUrl - Origin prefix for checkpoint HTTP requests (pass `''` for same-origin requests)
+ * @returns Asynchronous checkpoint store delegating persistence to `/scratch-checkpoint`
+ *
+ * @example
+ * ```ts
+ * const store = createScratchHttpCheckpointStore('')
+ * ```
+ */
+export function createScratchHttpCheckpointStore(baseUrl: string): CheckpointStoreInterface {
+	const prefix = baseUrl.replace(/\/+$/u, '')
+	return {
+		async save(entry: CheckpointEntry, signal?: AbortSignal): Promise<void> {
+			checkSignal(signal, 'The checkpoint save')
+			checkCheckpointId(entry.id)
+			const response = await fetchScratchStore(
+				`${prefix}/scratch-checkpoint/${encodeURIComponent(entry.id)}`,
+				{
+					method: 'PUT',
+					headers: { 'content-type': 'application/octet-stream' },
+					body: entry.bytes,
+				},
+				'The checkpoint save',
+				signal,
+			)
+			if (!response.ok) {
+				throw new InferError(`Failed to save checkpoint "${entry.id}" (${response.status}).`, {
+					code: 'SOURCE',
+					context: { id: entry.id, status: response.status },
+				})
+			}
+		},
+		async load(id: string, signal?: AbortSignal): Promise<CheckpointEntry | undefined> {
+			checkSignal(signal, 'The checkpoint load')
+			checkCheckpointId(id)
+			const response = await fetchScratchStore(
+				`${prefix}/scratch-checkpoint/${encodeURIComponent(id)}`,
+				{ method: 'GET' },
+				'The checkpoint load',
+				signal,
+			)
+			if (response.status === 404) {
+				return undefined
+			}
+			if (!response.ok) {
+				throw new InferError(`Failed to load checkpoint "${id}" (${response.status}).`, {
+					code: 'SOURCE',
+					context: { id, status: response.status },
+				})
+			}
+			const bytes = new Uint8Array(await response.arrayBuffer())
+			checkSignal(signal, 'The checkpoint load')
+			return { id, bytes }
+		},
+		async has(id: string, signal?: AbortSignal): Promise<boolean> {
+			checkSignal(signal, 'The checkpoint check')
+			checkCheckpointId(id)
+			const response = await fetchScratchStore(
+				`${prefix}/scratch-checkpoint/${encodeURIComponent(id)}`,
+				{ method: 'HEAD' },
+				'The checkpoint check',
+				signal,
+			)
+			if (response.status === 404) {
+				return false
+			}
+			if (response.ok) {
+				return true
+			}
+			throw new InferError(`Failed to check checkpoint "${id}" (${response.status}).`, {
+				code: 'SOURCE',
+				context: { id, status: response.status },
+			})
+		},
+		async list(signal?: AbortSignal): Promise<readonly string[]> {
+			const response = await fetchScratchStore(
+				`${prefix}/scratch-checkpoint`,
+				{ method: 'GET' },
+				'The checkpoint list',
+				signal,
+			)
+			if (!response.ok) {
+				throw new InferError(`Failed to list checkpoints (${response.status}).`, {
+					code: 'SOURCE',
+					context: { status: response.status },
+				})
+			}
+			const parsed: unknown = await response.json()
+			if (!Array.isArray(parsed) || !parsed.every(isString)) {
+				throw new InferError('Checkpoint list endpoint returned a malformed identifier array.', {
+					code: 'FORMAT',
+				})
+			}
+			return Object.freeze([...parsed])
+		},
+		async remove(id: string, signal?: AbortSignal): Promise<void> {
+			checkSignal(signal, 'The checkpoint removal')
+			checkCheckpointId(id)
+			const response = await fetchScratchStore(
+				`${prefix}/scratch-checkpoint/${encodeURIComponent(id)}`,
+				{ method: 'DELETE' },
+				'The checkpoint removal',
+				signal,
+			)
+			if (!response.ok && response.status !== 404) {
+				throw new InferError(`Failed to remove checkpoint "${id}" (${response.status}).`, {
+					code: 'SOURCE',
+					context: { id, status: response.status },
+				})
+			}
+		},
+		async clear(signal?: AbortSignal): Promise<void> {
+			const response = await fetchScratchStore(
+				`${prefix}/scratch-checkpoint`,
+				{ method: 'DELETE' },
+				'The checkpoint clear',
+				signal,
+			)
+			if (!response.ok) {
+				throw new InferError(`Failed to clear checkpoints (${response.status}).`, {
+					code: 'SOURCE',
+					context: { status: response.status },
+				})
+			}
+		},
+	}
 }
 
 /** Measures WebGPU section training throughput and memory/limit telemetry for one rung and batch configuration. */
@@ -236,9 +433,122 @@ export async function probeScratchWebGPULatency(
 	}
 }
 
+/** Executes one WebGPU training ticket inside Chromium using the HTTP asset and checkpoint endpoints. */
+export async function runScratchWebGPUTicket(
+	request: ScratchTicketBridgeRequest,
+): Promise<ScratchTicketBridgeResult> {
+	const baseBytes = await fetchScratchAssetBytes('/scratch-asset/base.gguf')
+	const actualBaseDigest = await digestBytes(baseBytes)
+	if (actualBaseDigest !== request.base) {
+		throw new InferError(
+			`Served base.gguf digest ${actualBaseDigest} disagrees with expected ${request.base}.`,
+			{ code: 'BINDING', context: { expected: request.base, actual: actualBaseDigest } },
+		)
+	}
+	const feedText = await fetchScratchAssetText('/scratch-asset/feed.jsonl')
+	const rows = parseScratchFeedRows(feedText, request.provenance)
+	if (rows === undefined) {
+		throw new InferError(
+			'Failed to parse /scratch-asset/feed.jsonl into valid FinetuneRow records.',
+			{ code: 'FORMAT' },
+		)
+	}
+	const run = await runScratchTicket({
+		rung: request.rung,
+		lineage: request.lineage,
+		arm: request.arm,
+		backend: 'webgpu',
+		baseBytes,
+		base: request.base,
+		rows,
+		totalSteps: request.total,
+		checkpointStore: createScratchHttpCheckpointStore(''),
+		checkpointId: request.checkpoint,
+		checkpointEvery: request.plan.every,
+		budgetSeconds: request.plan.budget,
+		batch: request.plan.batch,
+		segment: request.plan.segment,
+		rate: request.plan.rate,
+		warmup: request.plan.warmup,
+		decay: request.plan.decay,
+		first: request.plan.first,
+		second: request.plan.second,
+		clip: request.plan.clip,
+		schedule: request.plan.schedule,
+		seed: request.seed,
+		ticketNumber: request.ticket,
+		date: request.date,
+	})
+	const sectionDigest =
+		run.sectionBytes === undefined ? undefined : await postScratchSectionBytes(run.sectionBytes)
+	return Object.freeze({
+		ticket: run.ticket,
+		completed: run.completed,
+		step: run.step,
+		...(run.dataset === undefined ? {} : { dataset: run.dataset }),
+		...(sectionDigest === undefined ? {} : { section: sectionDigest }),
+		history: run.history,
+	})
+}
+
+/** Runs a strict `F32` WebGPU section loss trajectory over fixed token spans for cross-engine agreement. */
+export async function probeScratchWebGPUAgreement(
+	request: ScratchAgreementBridgeRequest,
+): Promise<readonly number[]> {
+	const baseBytes = await fetchScratchAssetBytes('/scratch-asset/base.gguf')
+	const actualBaseDigest = await digestBytes(baseBytes)
+	if (actualBaseDigest !== request.base) {
+		throw new InferError(
+			`Served base.gguf digest ${actualBaseDigest} disagrees with expected ${request.base}.`,
+			{ code: 'BINDING', context: { expected: request.base, actual: actualBaseDigest } },
+		)
+	}
+	const header = readGGUFHeader(baseBytes)
+	const architecture = readArchitecture(header.metadata)
+	const limit = Math.max(request.segment, ...request.spans.map((span) => span.length), 2)
+	const weights = computeWeightLayout(architecture, limit, header.tensors)
+	const pages = Math.ceil(weights.length / MEMORY_PAGE)
+	const memory = new WebAssembly.Memory({ initial: pages, maximum: pages })
+	writeWeights(memory, baseBytes, header, weights)
+	const backward = await createGraphicsBackward({
+		context: {
+			memory,
+			strict: true,
+			architecture,
+			limit,
+		},
+		weights,
+		base: request.base,
+		request: { powerPreference: 'high-performance' },
+	})
+	try {
+		const spans: readonly TokenSpan[] = request.spans.map((span) => ({
+			tokens: Uint32Array.from(span),
+			prompt: 1,
+		}))
+		return await runScratchLossTrajectory({
+			backward,
+			spans,
+			limit,
+			configure: true,
+			steps: request.steps,
+			segment: request.segment,
+			rate: request.rate,
+			decay: request.decay,
+			first: request.first,
+			second: request.second,
+			clip: request.clip,
+		})
+	} finally {
+		await backward.destroy()
+	}
+}
+
 const SCRATCH_BRIDGE: ScratchBrowserBridgeInterface = {
 	timing: probeScratchWebGPUTiming,
 	latency: probeScratchWebGPULatency,
+	ticket: runScratchWebGPUTicket,
+	agreement: probeScratchWebGPUAgreement,
 }
 
 Reflect.set(globalThis, SCRATCH_BRIDGE_KEY, SCRATCH_BRIDGE)

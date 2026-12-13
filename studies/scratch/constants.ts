@@ -1,4 +1,9 @@
-import type { ScratchParityLimit, ScratchRung, ScratchTransform } from './types.ts'
+import type {
+	ScratchParityLimit,
+	ScratchRung,
+	ScratchTicketPlan,
+	ScratchTransform,
+} from './types.ts'
 
 /** Lists the measured file transforms. */
 export const SCRATCH_TRANSFORMS = Object.freeze(['fold', 'dimension', 'layers', 'bridge'] as const)
@@ -79,7 +84,7 @@ export const SCRATCH_TIMING_WARMUP = 10
 export const SCRATCH_TIMING_STEPS = 50
 
 /** Lists the candidate tokens per optimizer step, smallest first. */
-export const SCRATCH_STEP_TOKENS = Object.freeze([16_384, 32_768, 65_536] as const)
+export const SCRATCH_STEP_TOKENS = Object.freeze([8_192, 16_384, 32_768, 65_536] as const)
 
 /** Holds the wall-second cap of one lane ticket. */
 export const SCRATCH_TICKET_SECONDS = 900
@@ -267,3 +272,23 @@ export const SCRATCH_GRADIENT_SAMPLES = 24
 
 /** Holds the decode token safety margin added above `maxCompletionTokens` during evaluation. */
 export const SCRATCH_EVALUATION_DECODE_MARGIN = 16
+
+/** Caps HTTP request bodies accepted by the local scratch Vite bridge endpoints at 64 MiB. */
+export const SCRATCH_HTTP_MAX_BODY_BYTES = 64 * 1024 * 1024
+
+/** Maps each scratch rung to the frozen loop and optimizer values shared across all its lineages. */
+export const SCRATCH_TICKET_PLANS: Readonly<Record<number, ScratchTicketPlan>> = Object.freeze({
+	1: Object.freeze({
+		batch: 8,
+		segment: 1024,
+		rate: 2e-3,
+		warmup: 128,
+		decay: 0.01,
+		first: 0.9,
+		second: 0.99,
+		clip: 1,
+		schedule: 'cosine',
+		every: 233,
+		budget: 780,
+	}),
+})

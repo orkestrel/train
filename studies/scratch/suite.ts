@@ -72,6 +72,7 @@ import {
 	SCRATCH_SEALED_LAYOUTS,
 	SCRATCH_SEALED_SEED,
 	SCRATCH_SEALED_SERIAL_OFFSET,
+	SCRATCH_SEEDS,
 	SCRATCH_SUITE_PAIRS,
 	SCRATCH_TIER1_TRAIN_LAYOUTS,
 } from './constants.ts'
@@ -1022,7 +1023,7 @@ export async function buildScratchSealedSuite(options: {
 }
 
 /**
- * Appends one sealed-suite read to the look ledger while enforcing `SCRATCH_LOOK_LIMIT` (`2`) and refusing descendant reads of ancestor-read suites.
+ * Appends one sealed-suite read to the look ledger while enforcing `SCRATCH_SEEDS` membership, per-`(suite, lineage)` `SCRATCH_LOOK_LIMIT` (`2`), unique `(suite, seal)` reads, and refusing descendant reads of ancestor-read suites.
  *
  * @param ledger - Existing ordered look ledger entries
  * @param look - New look record to append
@@ -1043,20 +1044,37 @@ export function appendScratchLook(
 	}
 	checkPositiveSafeInteger(look.rung, 'look.rung', 1)
 	checkPositiveSafeInteger(look.lineage, 'look.lineage', 1)
+	if (!SCRATCH_SEEDS.some((seed) => seed === look.lineage)) {
+		throw new InferError(
+			`Look lineage ${look.lineage} is outside SCRATCH_SEEDS (${SCRATCH_SEEDS.join(', ')}).`,
+			{
+				code: 'ARGUMENT',
+				context: { lineage: look.lineage, seeds: SCRATCH_SEEDS },
+			},
+		)
+	}
 
 	const priorOnSuite = ledger.filter((entry) => entry.suite === look.suite)
-	if (priorOnSuite.length >= SCRATCH_LOOK_LIMIT) {
+	const priorOnLineage = priorOnSuite.filter((entry) => entry.lineage === look.lineage)
+	if (priorOnLineage.length >= SCRATCH_LOOK_LIMIT) {
 		throw new InferError(
-			`Look limit ${SCRATCH_LOOK_LIMIT} reached for suite "${look.suite}" (${priorOnSuite.length} prior looks).`,
+			`Look limit ${SCRATCH_LOOK_LIMIT} reached for suite "${look.suite}" and lineage ${look.lineage} (${priorOnLineage.length} prior looks).`,
 			{
 				code: 'ARGUMENT',
 				context: {
 					suite: look.suite,
-					count: priorOnSuite.length,
+					lineage: look.lineage,
+					count: priorOnLineage.length,
 					limit: SCRATCH_LOOK_LIMIT,
 				},
 			},
 		)
+	}
+	if (priorOnSuite.some((entry) => entry.seal === look.seal)) {
+		throw new InferError(`Seal "${look.seal}" already read suite "${look.suite}".`, {
+			code: 'ARGUMENT',
+			context: { suite: look.suite, seal: look.seal },
+		})
 	}
 	if (priorOnSuite.some((entry) => entry.rung < look.rung)) {
 		throw new InferError(

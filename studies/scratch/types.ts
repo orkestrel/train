@@ -8,6 +8,8 @@ import type {
 	CheckpointStoreInterface,
 	CorpusOverlap,
 	FinetuneRow,
+	FinetunerSchedule,
+	FinetunerStepEvent,
 	ProvenanceRow,
 	RowProvenance,
 } from '@orkestrel/train'
@@ -301,10 +303,65 @@ export interface ScratchLatencyProbeResult {
 	readonly pair: ScratchPairLatency
 }
 
-/** Exposes browser-side WebGPU timing and latency probes on `globalThis`. */
+/** Holds the frozen loop and optimizer values every lineage of one rung trains under. */
+export interface ScratchTicketPlan {
+	readonly batch: number
+	readonly segment: number
+	readonly rate: number
+	readonly warmup: number
+	readonly decay: number
+	readonly first: number
+	readonly second: number
+	readonly clip: number
+	readonly schedule: FinetunerSchedule
+	readonly every: number
+	readonly budget: number
+}
+
+/** Configures one browser ticket; bytes travel over HTTP, never through this record. */
+export interface ScratchTicketBridgeRequest {
+	readonly rung: 1 | 2
+	readonly lineage: number
+	readonly arm: ScratchArm
+	readonly base: Digest
+	readonly seed: number
+	readonly provenance: RowProvenance
+	readonly total: number
+	readonly ticket: number
+	readonly date: string
+	readonly checkpoint: string
+	readonly plan: ScratchTicketPlan
+}
+
+/** Returns one browser ticket's record, digests, and step history. */
+export interface ScratchTicketBridgeResult {
+	readonly ticket: ScratchTicket
+	readonly completed: boolean
+	readonly step: number
+	readonly dataset?: Digest
+	readonly section?: Digest
+	readonly history: readonly FinetunerStepEvent[]
+}
+
+/** Configures one WebGPU loss trajectory for the engine agreement. */
+export interface ScratchAgreementBridgeRequest {
+	readonly base: Digest
+	readonly spans: ReadonlyArray<readonly number[]>
+	readonly steps: number
+	readonly segment: number
+	readonly rate: number
+	readonly decay: number
+	readonly first: number
+	readonly second: number
+	readonly clip: number
+}
+
+/** Exposes browser-side WebGPU probes and ticket training on `globalThis`. */
 export interface ScratchBrowserBridgeInterface {
 	timing(request: ScratchTimingProbeRequest): Promise<ScratchTimingProbeResult>
 	latency(request: ScratchLatencyProbeRequest): Promise<ScratchLatencyProbeResult>
+	ticket(request: ScratchTicketBridgeRequest): Promise<ScratchTicketBridgeResult>
+	agreement(request: ScratchAgreementBridgeRequest): Promise<readonly number[]>
 }
 
 /** Records the `unsloth train --dry-run` config validation check for `P2a` step 1. */
@@ -490,17 +547,24 @@ export interface ScratchTicketRunOptions {
 	readonly segment?: number
 	readonly rate?: number
 	readonly warmup?: number
+	readonly decay?: number
+	readonly first?: number
+	readonly second?: number
+	readonly clip?: number
+	readonly schedule?: FinetunerSchedule
 	readonly seed?: number
 	readonly ticketNumber: number
 	readonly date: string
 }
 
-/** Returns the recorded `ScratchTicket` metadata, whether the target step count completed, the exported section bytes when finished, and the last step reached. */
+/** Returns the recorded `ScratchTicket` metadata, whether the target step count completed, exported section bytes and dataset digest when finished, step count, and per-step history. */
 export interface ScratchTicketRunResult {
 	readonly ticket: ScratchTicket
 	readonly completed: boolean
 	readonly sectionBytes?: Uint8Array<ArrayBuffer>
+	readonly dataset?: Digest
 	readonly step: number
+	readonly history: readonly FinetunerStepEvent[]
 }
 
 /** Holds one generated sealed-suite pair alongside its slice regime, domain, layout, rendered text, raw documents, and provenance. */
@@ -547,4 +611,23 @@ export interface ScratchCanaryResult {
 	readonly passed: boolean
 	readonly steps: number
 	readonly finalLoss: number
+}
+
+/** Configures local HTTP asset, checkpoint, and section endpoints on the Vite probe server. */
+export interface ScratchViteBridgeRoutes {
+	readonly baseBytes?: Uint8Array<ArrayBuffer>
+	readonly feedBytes?: Uint8Array<ArrayBuffer>
+	readonly checkpointStore?: CheckpointStoreInterface
+	readonly section?: (bytes: Uint8Array<ArrayBuffer>) => Promise<void> | void
+	readonly maxBodyBytes?: number
+}
+
+/** Configures one WebGPU training ticket launched in headless Chromium with digest verification. */
+export interface ScratchBrowserTicketOptions {
+	readonly baseBytes: Uint8Array<ArrayBuffer>
+	readonly feedBytes: Uint8Array<ArrayBuffer>
+	readonly expectedFeedDigest: Digest
+	readonly expectedDatasetDigest: Digest
+	readonly checkpointDir: string
+	readonly request: ScratchTicketBridgeRequest
 }

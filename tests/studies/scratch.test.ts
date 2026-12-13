@@ -1,5 +1,16 @@
-import type { ForwardFunction, TokenizerInterface } from '@orkestrel/infer'
-import type { FinetuneRow } from '@orkestrel/train'
+import type {
+	BackwardInterface,
+	Digest,
+	ForwardFunction,
+	OptimizerStep,
+	ParameterState,
+	SectionOptions,
+	StepReading,
+	TokenizerInterface,
+	TokenSpan,
+} from '@orkestrel/infer'
+import type { FinetuneRow, RowProvenance } from '@orkestrel/train'
+import type { ViteDevServer } from 'vite'
 import type {
 	RevisionLayoutContent,
 	RevisionLayoutPairResult,
@@ -27,12 +38,14 @@ import {
 	buildInitialGGUF,
 	buildSectionGGUF,
 	buildTokenizerJSON,
+	computeFinetuneDatasetDigest,
 	Finetuner,
 	mergeGGUF,
 	readSectionGGUF,
 } from '@orkestrel/train'
 import { createFileCheckpointStore } from '@orkestrel/train/server'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -63,12 +76,15 @@ import {
 	foldScratchSeal,
 	generateScratchTier1Examples,
 	measureScratchFoldParity,
+	parseScratchFeedRows,
 	parseScratchWireCompletion,
 	probeScratchMemorization,
 	renderScratchSealedPDFPages,
+	runScratchTicket,
 	scoreScratchCompletion,
 	SCRATCH_EXPOSURE_LIMIT,
 	SCRATCH_GRADIENT_LIMIT,
+	SCRATCH_HTTP_MAX_BODY_BYTES,
 	SCRATCH_INITIAL_TOLERANCE,
 	SCRATCH_LLAMA_TARGETS,
 	SCRATCH_LOOK_LIMIT,
@@ -79,6 +95,8 @@ import {
 	SCRATCH_SEALED_LAYOUTS,
 	SCRATCH_SEEN_SHARE,
 	SCRATCH_SPECIALS,
+	SCRATCH_STEP_TOKENS,
+	SCRATCH_TICKET_PLANS,
 	SCRATCH_TIER1_DEV_UNSEEN_LAYOUTS,
 	SCRATCH_TIER1_SEEDS,
 	SCRATCH_TIER1_TRAIN_LAYOUTS,
@@ -88,10 +106,10 @@ import {
 	sliceScratchWindows,
 	splitScratchExamplePromptCompletion,
 } from '../../studies/scratch/index.ts'
+import { runScratchBrowserTicket, startScratchViteServer } from '../../studies/scratch/probe.ts'
 import {
 	appendScratchTicketLedger,
 	readScratchTicketLedger,
-	runScratchTicket,
 } from '../../studies/scratch/trainer.ts'
 import { createKernelBackwardHandle, FINETUNE_LOCAL_PROVENANCE } from '../setup.js'
 
@@ -1518,45 +1536,94 @@ describe('scratch stage 0 wave 4', () => {
 		}
 
 		const suiteDigest = await digestBytes(UTF8_ENCODER.encode('sealed-suite-look-test'))
-		const sealDigest = await digestBytes(UTF8_ENCODER.encode('sealed-seal-look-test'))
-		const lookOne: ScratchLook = {
+		const sealOneA = await digestBytes(UTF8_ENCODER.encode('sealed-seal-look-test-1a'))
+		const sealTwoA = await digestBytes(UTF8_ENCODER.encode('sealed-seal-look-test-2a'))
+		const sealThreeA = await digestBytes(UTF8_ENCODER.encode('sealed-seal-look-test-3a'))
+		const sealOneB = await digestBytes(UTF8_ENCODER.encode('sealed-seal-look-test-1b'))
+		const sealOneC = await digestBytes(UTF8_ENCODER.encode('sealed-seal-look-test-1c'))
+		const sealFour = await digestBytes(UTF8_ENCODER.encode('sealed-seal-look-test-4'))
+		const sealDescendant = await digestBytes(UTF8_ENCODER.encode('sealed-seal-look-test-desc'))
+
+		const lookOneA: ScratchLook = {
 			suite: suiteDigest,
 			rung: 1,
 			lineage: 1,
-			seal: sealDigest,
+			seal: sealOneA,
 			date: '2026-12-13',
 		}
-		const lookTwo: ScratchLook = {
+		const lookTwoA: ScratchLook = {
 			suite: suiteDigest,
 			rung: 1,
 			lineage: 2,
-			seal: sealDigest,
+			seal: sealTwoA,
 			date: '2026-12-13',
 		}
-		const lookThree: ScratchLook = {
+		const lookThreeA: ScratchLook = {
 			suite: suiteDigest,
 			rung: 1,
 			lineage: 3,
-			seal: sealDigest,
+			seal: sealThreeA,
+			date: '2026-12-13',
+		}
+		const lookOneB: ScratchLook = {
+			suite: suiteDigest,
+			rung: 1,
+			lineage: 1,
+			seal: sealOneB,
+			date: '2026-12-13',
+		}
+		const lookOneC: ScratchLook = {
+			suite: suiteDigest,
+			rung: 1,
+			lineage: 1,
+			seal: sealOneC,
+			date: '2026-12-13',
+		}
+		const lookDuplicateSeal: ScratchLook = {
+			suite: suiteDigest,
+			rung: 1,
+			lineage: 2,
+			seal: sealOneA,
+			date: '2026-12-13',
+		}
+		const lookOutOfRoster: ScratchLook = {
+			suite: suiteDigest,
+			rung: 1,
+			lineage: 4,
+			seal: sealFour,
 			date: '2026-12-13',
 		}
 		const descendantLook: ScratchLook = {
 			suite: suiteDigest,
 			rung: 2,
 			lineage: 1,
-			seal: sealDigest,
+			seal: sealDescendant,
 			date: '2026-12-13',
 		}
 
 		expect(SCRATCH_LOOK_LIMIT).toBe(2)
-		const ledgerAfterOne = appendScratchLook([], lookOne)
-		const ledgerAfterTwo = appendScratchLook(ledgerAfterOne, lookTwo)
-		expect(ledgerAfterTwo).toHaveLength(2)
+		const ledgerAfterOne = appendScratchLook([], lookOneA)
+		const ledgerAfterTwo = appendScratchLook(ledgerAfterOne, lookTwoA)
+		const ledgerAfterThree = appendScratchLook(ledgerAfterTwo, lookThreeA)
+		expect(ledgerAfterThree).toHaveLength(3)
+
+		const ledgerAfterSecondLook = appendScratchLook(ledgerAfterThree, lookOneB)
+		expect(ledgerAfterSecondLook).toHaveLength(4)
 
 		const limitFault = expectSyncScratchArgumentError(() =>
-			appendScratchLook(ledgerAfterTwo, lookThree),
+			appendScratchLook(ledgerAfterSecondLook, lookOneC),
 		)
 		expect(limitFault.code).toBe('ARGUMENT')
+
+		const duplicateSealFault = expectSyncScratchArgumentError(() =>
+			appendScratchLook(ledgerAfterOne, lookDuplicateSeal),
+		)
+		expect(duplicateSealFault.code).toBe('ARGUMENT')
+
+		const rosterFault = expectSyncScratchArgumentError(() =>
+			appendScratchLook(ledgerAfterOne, lookOutOfRoster),
+		)
+		expect(rosterFault.code).toBe('ARGUMENT')
 
 		const descendantFault = expectSyncScratchArgumentError(() =>
 			appendScratchLook(ledgerAfterOne, descendantLook),
@@ -1641,5 +1708,463 @@ describe('scratch stage 0 wave 4', () => {
 			compareScratchBackendAgreement([2.5, 2.2], [2.5], baseDigest),
 		)
 		expect(mismatchFault.code).toBe('ARGUMENT')
+	})
+})
+
+interface RawWireHttpOptions {
+	readonly port: number
+	readonly method: string
+	readonly path: string
+	readonly headers?: Readonly<Record<string, string>>
+	readonly body?: Uint8Array<ArrayBuffer>
+	readonly endAfterHeader?: boolean
+}
+
+function readScratchServerPort(server: ViteDevServer): number {
+	const localUrl = server.resolvedUrls?.local[0]
+	if (localUrl === undefined) {
+		throw new Error('Expected Vite dev server to expose a local URL.')
+	}
+	return Number(new URL(localUrl).port)
+}
+
+function sendRawWireHttp(options: RawWireHttpOptions): Promise<{
+	readonly status: number
+	readonly bodyText: string
+}> {
+	return new Promise((resolvePromise, rejectPromise) => {
+		const socket = createConnection({ host: '127.0.0.1', port: options.port })
+		const chunks: Buffer[] = []
+		const state = { settled: false }
+		socket.on('connect', () => {
+			const headerEntries = Object.entries(options.headers ?? {}).map(
+				([key, value]) => `${key}: ${value}\r\n`,
+			)
+			const headerBlock =
+				`${options.method} ${options.path} HTTP/1.1\r\n` +
+				`Host: 127.0.0.1:${options.port}\r\n` +
+				`Connection: close\r\n` +
+				`${headerEntries.join('')}\r\n`
+			socket.write(headerBlock)
+			if (options.body !== undefined) {
+				socket.write(options.body)
+			}
+			if (options.endAfterHeader !== false && options.body === undefined) {
+				socket.end()
+			}
+		})
+		socket.on('data', (chunk: Buffer) => {
+			chunks.push(chunk)
+		})
+		socket.on('close', () => {
+			if (state.settled) return
+			state.settled = true
+			const raw = Buffer.concat(chunks).toString('utf8')
+			const headerEnd = raw.indexOf('\r\n\r\n')
+			const head = headerEnd === -1 ? raw : raw.slice(0, headerEnd)
+			const bodyText = headerEnd === -1 ? '' : raw.slice(headerEnd + 4)
+			const statusLine = head.split('\r\n')[0] ?? ''
+			const status = Number(statusLine.split(' ')[1] ?? 0)
+			resolvePromise({ status, bodyText })
+		})
+		socket.on('error', (error: Error) => {
+			if (state.settled) return
+			state.settled = true
+			rejectPromise(error)
+		})
+	})
+}
+
+function createRecordingBackwardEngine(options: {
+	readonly baseDigest: Digest
+	readonly dimension: number
+	readonly loss: number
+	readonly norm?: number
+	readonly updates: OptimizerStep[]
+}): BackwardInterface {
+	return {
+		configure() {
+			return Promise.resolve()
+		},
+		zero() {
+			return Promise.resolve()
+		},
+		accumulate(example: TokenSpan): Promise<StepReading> {
+			return Promise.resolve({
+				loss: options.loss,
+				count: Math.max(1, example.tokens.length - example.prompt),
+			})
+		},
+		step(update: OptimizerStep): Promise<number> {
+			options.updates.push(update)
+			return Promise.resolve(options.norm ?? 0.25)
+		},
+		snapshot(): Promise<readonly ParameterState[]> {
+			return Promise.resolve([
+				{
+					name: 'output_norm.weight',
+					shape: [1, options.dimension],
+					values: new Float32Array(options.dimension).fill(1),
+					first: new Float32Array(options.dimension),
+					second: new Float32Array(options.dimension),
+				},
+			])
+		},
+		restore() {
+			return Promise.resolve()
+		},
+		export(): Promise<SectionOptions> {
+			return Promise.resolve({
+				digest: options.baseDigest,
+				family: 'llama',
+				base: options.baseDigest,
+				entries: [
+					{
+						name: 'output_norm.weight',
+						target: 'output_norm',
+						rows: 1,
+						columns: options.dimension,
+						values: new Float32Array(options.dimension).fill(1),
+					},
+				],
+			})
+		},
+		destroy() {
+			return Promise.resolve()
+		},
+	}
+}
+
+describe('scratch stage 0 wave 5', () => {
+	it('parses scratch feed lines matching corpus digests and returns undefined on invalid input', async () => {
+		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
+		const bundle = createExtractionReasonBundle()
+		const generated = await generateScratchTier1Examples({
+			split: 'train',
+			count: 100,
+			bundle,
+			seed: SCRATCH_TIER1_SEEDS.train,
+		})
+		const tokenizerJson = buildTokenizerJSON({
+			texts: generated.texts,
+			vocabulary: SCRATCH_VOCABULARY,
+			specials: [SCRATCH_SPECIALS.bos, SCRATCH_SPECIALS.eos],
+		})
+		const tokenizer = createTokenizer(
+			tokenizerToMetadata(tokenizerJson, buildScratchTokenizerConfig()),
+		)
+		const shardDigest = await digestBytes(UTF8_ENCODER.encode(generated.texts.join('\n')))
+		const slices = sliceScratchWindows({
+			texts: generated.texts.slice(0, 10),
+			shard: shardDigest,
+			context: rung.context,
+			tokenizer,
+		})
+		const feed = buildScratchFeedLines(slices, tokenizer, rung.context)
+		const provenance: RowProvenance = requireValue(
+			feed.rows[0]?.provenance,
+			'feed.rows[0].provenance must exist',
+		)
+		const parsedRows = parseScratchFeedRows(feed.lines.join('\n'), provenance)
+
+		expect(parsedRows).toBeDefined()
+		expect(parsedRows).toHaveLength(feed.rows.length)
+		expect(parsedRows).toEqual(feed.rows)
+
+		const parsedDigest = await computeFinetuneDatasetDigest(
+			requireValue(parsedRows, 'parsedRows must be defined'),
+		)
+		const corpusDigest = await computeFinetuneDatasetDigest(feed.rows)
+		expect(parsedDigest).toBe(corpusDigest)
+
+		expect(parseScratchFeedRows('', provenance)).toBeUndefined()
+		expect(parseScratchFeedRows('  \n\t\n ', provenance)).toBeUndefined()
+		expect(parseScratchFeedRows('{invalid-json', provenance)).toBeUndefined()
+		expect(parseScratchFeedRows('{"text":"missing bos prefix"}', provenance)).toBeUndefined()
+		expect(parseScratchFeedRows(`{"text":"${SCRATCH_SPECIALS.bos}"}`, provenance)).toBeUndefined()
+
+		const hostedProvenance: RowProvenance = {
+			source: 'openai-hosted-dataset',
+			licence: 'MIT',
+			generator: 'orkestrel-scratch-feed',
+			date: '2026-12-13',
+			digest: shardDigest,
+		}
+		expect(parseScratchFeedRows(feed.lines.join('\n'), hostedProvenance)).toBeUndefined()
+	})
+
+	it('forwards optimizer hyperparameters and enforces divergence tripwires in runScratchTicket', async () => {
+		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
+		const baseBytes = buildInitialGGUF({
+			architecture: buildScratchArchitecture(rung),
+			context: 128,
+			metadata: buildScratchProbeMetadata(SCRATCH_VOCABULARY),
+			seed: 29,
+		})
+		const baseDigest = await digestBytes(baseBytes)
+		const rows = buildWave4TicketRows()
+		const expectedDatasetDigest = await computeFinetuneDatasetDigest(rows)
+		const tempDir = mkdtempSync(join(tmpdir(), 'orkestrel-scratch-wave5-ticket-'))
+
+		try {
+			const recordedUpdates: OptimizerStep[] = []
+			const checkpointStore = createFileCheckpointStore({
+				directory: join(tempDir, 'checkpoints'),
+			})
+			const completedRun = await runScratchTicket(
+				{
+					rung: 1,
+					lineage: 1,
+					arm: 'direct',
+					backend: 'wasm',
+					baseBytes,
+					base: baseDigest,
+					rows,
+					totalSteps: 256,
+					checkpointStore,
+					checkpointId: 'wave5-forward-check',
+					checkpointEvery: 233,
+					batch: 2,
+					segment: 32,
+					rate: 2e-3,
+					warmup: 16,
+					decay: 0.01,
+					first: 0.9,
+					second: 0.99,
+					clip: 1,
+					schedule: 'constant',
+					seed: 1,
+					ticketNumber: 1,
+					date: '2026-12-13',
+				},
+				createRecordingBackwardEngine({
+					baseDigest,
+					dimension: rung.dimension,
+					loss: 6.4,
+					updates: recordedUpdates,
+				}),
+			)
+			expect(completedRun.completed).toBe(true)
+			expect(completedRun.step).toBe(256)
+			expect(completedRun.history).toHaveLength(256)
+			expect(completedRun.dataset).toBe(expectedDatasetDigest)
+			expect(completedRun.sectionBytes?.byteLength).toBeGreaterThan(0)
+			expect(recordedUpdates).toHaveLength(256)
+			const firstUpdate = requireValue(
+				recordedUpdates[0],
+				'first optimizer update must be recorded',
+			)
+			expect(firstUpdate.decay).toBe(0.01)
+			expect(firstUpdate.first).toBe(0.9)
+			expect(firstUpdate.second).toBe(0.99)
+			expect(firstUpdate.clip).toBe(1)
+
+			const nonFiniteFault = await expectScratchError(
+				runScratchTicket(
+					{
+						rung: 1,
+						lineage: 1,
+						arm: 'direct',
+						backend: 'wasm',
+						baseBytes,
+						base: baseDigest,
+						rows,
+						totalSteps: 4,
+						checkpointStore,
+						checkpointId: 'wave5-nan-tripwire',
+						checkpointEvery: 1,
+						budgetSeconds: 0.0001,
+						batch: 2,
+						segment: 32,
+						rate: 2e-3,
+						warmup: 1,
+						seed: 1,
+						ticketNumber: 1,
+						date: '2026-12-13',
+					},
+					createRecordingBackwardEngine({
+						baseDigest,
+						dimension: rung.dimension,
+						loss: Number.NaN,
+						updates: [],
+					}),
+				),
+				'FORMAT',
+			)
+			expect(nonFiniteFault.code).toBe('FORMAT')
+
+			const highLossFault = await expectScratchError(
+				runScratchTicket(
+					{
+						rung: 1,
+						lineage: 1,
+						arm: 'direct',
+						backend: 'wasm',
+						baseBytes,
+						base: baseDigest,
+						rows,
+						totalSteps: 256,
+						checkpointStore,
+						checkpointId: 'wave5-rung1-ceiling',
+						checkpointEvery: 233,
+						batch: 2,
+						segment: 32,
+						rate: 2e-3,
+						warmup: 16,
+						schedule: 'constant',
+						seed: 1,
+						ticketNumber: 1,
+						date: '2026-12-13',
+					},
+					createRecordingBackwardEngine({
+						baseDigest,
+						dimension: rung.dimension,
+						loss: 6.6,
+						updates: [],
+					}),
+				),
+				'FORMAT',
+			)
+			expect(highLossFault.code).toBe('FORMAT')
+			expect(highLossFault.message).toContain('256')
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true })
+		}
+	})
+
+	it('exposes rung 1 frozen ticket plan dividing step budget cleanly', () => {
+		expect(SCRATCH_STEP_TOKENS[0]).toBe(8192)
+		const plan = requireValue(SCRATCH_TICKET_PLANS[1], 'SCRATCH_TICKET_PLANS[1] must be defined')
+		expect(plan.batch).toBe(8)
+		expect(plan.segment).toBe(1024)
+		expect(plan.rate).toBe(2e-3)
+		expect(plan.warmup).toBe(128)
+		expect(plan.decay).toBe(0.01)
+		expect(plan.first).toBe(0.9)
+		expect(plan.second).toBe(0.99)
+		expect(plan.clip).toBe(1)
+		expect(plan.schedule).toBe('cosine')
+		expect(plan.every).toBe(233)
+		expect(plan.budget).toBe(780)
+		expect(2563 % plan.every).toBe(0)
+	})
+
+	it('enforces vite bridge security constraints, checkpoint round-trips, and pre-serve digest checks', async () => {
+		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
+		const baseBytes = buildInitialGGUF({
+			architecture: buildScratchArchitecture(rung),
+			context: 128,
+			metadata: buildScratchProbeMetadata(SCRATCH_VOCABULARY),
+			seed: 31,
+		})
+		const baseDigest = await digestBytes(baseBytes)
+		const feedBytes = UTF8_ENCODER.encode(`{"text":"${SCRATCH_SPECIALS.bos}hello"}\n`)
+		const tempDir = mkdtempSync(join(tmpdir(), 'orkestrel-scratch-wave5-vite-'))
+
+		try {
+			const checkpointStore = createFileCheckpointStore({
+				directory: join(tempDir, 'checkpoints'),
+			})
+			const vite = await startScratchViteServer({
+				baseBytes,
+				feedBytes,
+				checkpointStore,
+			})
+			try {
+				const localUrl = vite.resolvedUrls?.local[0] ?? ''
+				expect(localUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/?$/u)
+				const port = readScratchServerPort(vite)
+
+				const traversalResponse = await sendRawWireHttp({
+					port,
+					method: 'GET',
+					path: '/scratch-checkpoint/../foo',
+				})
+				expect(traversalResponse.status).toBe(400)
+
+				const oversizedHeaderResponse = await sendRawWireHttp({
+					port,
+					method: 'PUT',
+					path: '/scratch-checkpoint/rung1-l1',
+					headers: {
+						'content-length': String(SCRATCH_HTTP_MAX_BODY_BYTES + 1),
+					},
+					endAfterHeader: false,
+				})
+				expect(oversizedHeaderResponse.status).toBe(413)
+
+				const missingGet = await fetch(new URL('/scratch-checkpoint/rung1-l1', localUrl))
+				expect(missingGet.status).toBe(404)
+
+				const payload = UTF8_ENCODER.encode('scratch-checkpoint-roundtrip-bytes')
+				const putResponse = await fetch(new URL('/scratch-checkpoint/rung1-l1', localUrl), {
+					method: 'PUT',
+					headers: { 'content-type': 'application/octet-stream' },
+					body: payload,
+				})
+				expect(putResponse.status).toBe(204)
+
+				const headResponse = await fetch(new URL('/scratch-checkpoint/rung1-l1', localUrl), {
+					method: 'HEAD',
+				})
+				expect(headResponse.status).toBe(200)
+
+				const getResponse = await fetch(new URL('/scratch-checkpoint/rung1-l1', localUrl))
+				expect(getResponse.status).toBe(200)
+				expect(new Uint8Array(await getResponse.arrayBuffer())).toEqual(payload)
+
+				const listResponse = await fetch(new URL('/scratch-checkpoint', localUrl))
+				expect(listResponse.status).toBe(200)
+				expect(await listResponse.json()).toEqual(['rung1-l1'])
+			} finally {
+				await vite.close()
+			}
+
+			const cappedVite = await startScratchViteServer({
+				checkpointStore,
+				maxBodyBytes: 32,
+			})
+			try {
+				const cappedPort = readScratchServerPort(cappedVite)
+				const chunkedBody = UTF8_ENCODER.encode(`40\r\n${'a'.repeat(64)}\r\n0\r\n\r\n`)
+				const streamOverflowResponse = await sendRawWireHttp({
+					port: cappedPort,
+					method: 'PUT',
+					path: '/scratch-checkpoint/rung1-l2',
+					headers: { 'transfer-encoding': 'chunked' },
+					body: chunkedBody,
+				})
+				expect(streamOverflowResponse.status).toBe(413)
+			} finally {
+				await cappedVite.close()
+			}
+
+			const mismatchFault = await expectScratchError(
+				runScratchBrowserTicket({
+					baseBytes,
+					feedBytes,
+					expectedFeedDigest: '0'.repeat(64),
+					expectedDatasetDigest: '1'.repeat(64),
+					checkpointDir: join(tempDir, 'browser-checkpoints'),
+					request: {
+						rung: 1,
+						lineage: 1,
+						arm: 'direct',
+						base: baseDigest,
+						seed: 1,
+						provenance: FINETUNE_LOCAL_PROVENANCE,
+						total: 2563,
+						ticket: 1,
+						date: '2026-12-13',
+						checkpoint: 'rung1-l1',
+						plan: requireValue(SCRATCH_TICKET_PLANS[1], 'SCRATCH_TICKET_PLANS[1] must be defined'),
+					},
+				}),
+				'BINDING',
+			)
+			expect(mismatchFault.code).toBe('BINDING')
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true })
+		}
 	})
 })

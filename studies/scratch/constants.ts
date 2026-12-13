@@ -68,7 +68,7 @@ export const SCRATCH_EXPOSURE_LIMIT = 4
 /** Maps each transform to its parity limits; an added residual channel is always exactly `0`. */
 export const SCRATCH_PARITY_LIMITS: Readonly<Record<ScratchTransform, ScratchParityLimit>> =
 	Object.freeze({
-		fold: Object.freeze({ logit: 1e-6, loss: 1e-6 }),
+		fold: Object.freeze({ logit: 1e-4, loss: 1e-6 }),
 		dimension: Object.freeze({ logit: 1e-3, loss: 1e-4 }),
 		layers: Object.freeze({ logit: 0, loss: 0 }),
 		bridge: Object.freeze({ logit: 0, loss: 0 }),

@@ -18,7 +18,7 @@ import {
 } from '@orkestrel/infer'
 import { mergeGGUF, readSectionGGUF } from '@orkestrel/train'
 import { SCRATCH_VOCABULARY } from './constants.ts'
-import { computeScratchSequenceLoss } from './helpers.ts'
+import { checkScratchFoldedWeights, computeScratchSequenceLoss } from './helpers.ts'
 
 const DEFAULT_BACKBONE_LIMIT = 128
 
@@ -153,6 +153,7 @@ export async function foldScratchSeal(input: ScratchFoldInput): Promise<ScratchF
 			{ code: 'FORMAT', context: { hasEmbedding, hasOutput, base: input.base } },
 		)
 	}
+	checkScratchFoldedWeights(input.baseBytes, section, bytes)
 
 	const digest = await digestBytes(bytes)
 	const seal: ScratchSeal = {

@@ -684,6 +684,8 @@ async function runScratchTrainLineageMode(args: readonly string[]): Promise<unkn
 		backend: 'webgpu',
 		windows: probeWindows,
 	})
+	const parityPath = join(runDir, `lineage-${seed}-fold-parity.json`)
+	writeJSONFile(parityPath, parity)
 	const foldLimit = SCRATCH_PARITY_LIMITS.fold
 	if (
 		!parity.identical ||
@@ -701,7 +703,6 @@ async function runScratchTrainLineageMode(args: readonly string[]): Promise<unkn
 
 	writeFileSync(sealPath, folded.bytes)
 	writeJSONFile(join(runDir, `lineage-${seed}-seal.json`), folded.seal)
-	writeJSONFile(join(runDir, `lineage-${seed}-fold-parity.json`), parity)
 	writeJSONFile(pendingTicketPath, browserRun.result.ticket)
 
 	return Object.freeze({

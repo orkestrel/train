@@ -1,5 +1,14 @@
-import type { Architecture, BackboneInterface, ForwardResult, GGUFValue } from '@orkestrel/infer'
+import type {
+	Architecture,
+	BackboneInterface,
+	ForwardResult,
+	GGUFTensor,
+	GGUFValue,
+	SectionEntry,
+	SectionInterface,
+} from '@orkestrel/infer'
 import type { ScratchBackend, ScratchLatencyProbeResult, ScratchRung } from './types.ts'
+import { isRecord } from '@orkestrel/contract'
 import {
 	buildByteTable,
 	computeElements,
@@ -9,6 +18,8 @@ import {
 	isInferError,
 	listLlamaTensors,
 	LLAMA_THETA,
+	readArchitecture,
+	readGGUFHeader,
 	ROUND_ROWS,
 	TOKEN_TYPES,
 } from '@orkestrel/infer'
@@ -515,4 +526,201 @@ export function splitScratchExamplePromptCompletion(
 		})
 	}
 	return Object.freeze([prompt, completion] as const)
+}
+
+function equalScratchStructuredValue(left: unknown, right: unknown): boolean {
+	if (Object.is(left, right)) return true
+	if (Array.isArray(left)) {
+		if (!Array.isArray(right) || left.length !== right.length) return false
+		return left.every((item, index) => equalScratchStructuredValue(item, right[index]))
+	}
+	if (!isRecord(left) || !isRecord(right)) return false
+	const leftKeys = Object.keys(left).filter((key) => left[key] !== undefined)
+	const rightKeys = Object.keys(right).filter((key) => right[key] !== undefined)
+	if (leftKeys.length !== rightKeys.length) return false
+	return leftKeys.every(
+		(key) => Object.hasOwn(right, key) && equalScratchStructuredValue(left[key], right[key]),
+	)
+}
+
+function indexScratchGGUFTensors(
+	tensors: readonly GGUFTensor[],
+	role: string,
+): ReadonlyMap<string, GGUFTensor> {
+	const indexed = new Map<string, GGUFTensor>()
+	for (const tensor of tensors) {
+		if (indexed.has(tensor.name)) {
+			throw new InferError(`${role} GGUF contains duplicate tensor "${tensor.name}".`, {
+				code: 'FORMAT',
+				context: { role, name: tensor.name },
+			})
+		}
+		indexed.set(tensor.name, tensor)
+	}
+	return indexed
+}
+
+function indexScratchSectionEntries(
+	entries: readonly SectionEntry[],
+): ReadonlyMap<string, SectionEntry> {
+	const indexed = new Map<string, SectionEntry>()
+	for (const entry of entries) {
+		if (indexed.has(entry.name)) {
+			throw new InferError(`Section patch contains duplicate entry "${entry.name}".`, {
+				code: 'FORMAT',
+				context: { name: entry.name },
+			})
+		}
+		indexed.set(entry.name, entry)
+	}
+	return indexed
+}
+
+function readScratchTensorWords(
+	bytes: Uint8Array<ArrayBuffer>,
+	dataOffset: number,
+	tensor: GGUFTensor,
+	elements: number,
+	role: string,
+): Uint32Array {
+	const start = dataOffset + tensor.offset
+	const byteLength = elements * 4
+	const slice = bytes.slice(start, start + byteLength)
+	if (slice.byteLength !== byteLength) {
+		throw new InferError(
+			`${role} tensor "${tensor.name}" payload truncated: expected ${byteLength} B, read ${slice.byteLength} B.`,
+			{
+				code: 'FORMAT',
+				context: { role, name: tensor.name, expected: byteLength, actual: slice.byteLength },
+			},
+		)
+	}
+	return new Uint32Array(slice.buffer)
+}
+
+function readScratchSectionWords(entry: SectionEntry, elements: number): Uint32Array {
+	if (entry.values.length !== elements) {
+		throw new InferError(
+			`Section entry "${entry.name}" length ${entry.values.length} mismatches expected ${elements}.`,
+			{
+				code: 'FORMAT',
+				context: { name: entry.name, expected: elements, actual: entry.values.length },
+			},
+		)
+	}
+	return new Uint32Array(entry.values.buffer, entry.values.byteOffset, elements)
+}
+
+/**
+ * Verifies that every tensor in a folded `F32` seal is bitwise identical (`Uint32` patterns) to its
+ * section entry or unpatched `F32` base tensor, that all section entries are consumed, and that the
+ * decoded architectures deep-equal.
+ *
+ * @param baseBytes - Original base GGUF bytes
+ * @param section - Applied section patch interface
+ * @param foldedBytes - Candidate folded `F32` GGUF bytes
+ * @returns Total element count verified bitwise across all tensors
+ */
+export function checkScratchFoldedWeights(
+	baseBytes: Uint8Array<ArrayBuffer>,
+	section: SectionInterface,
+	foldedBytes: Uint8Array<ArrayBuffer>,
+): number {
+	const baseHeader = readGGUFHeader(baseBytes)
+	const foldedHeader = readGGUFHeader(foldedBytes)
+	const baseArchitecture = readArchitecture(baseHeader.metadata)
+	const foldedArchitecture = readArchitecture(foldedHeader.metadata)
+	if (!equalScratchStructuredValue(baseArchitecture, foldedArchitecture)) {
+		throw new InferError('Folded GGUF architecture metadata diverges from base architecture.', {
+			code: 'FORMAT',
+			context: { base: baseArchitecture, folded: foldedArchitecture },
+		})
+	}
+	const baseMap = indexScratchGGUFTensors(baseHeader.tensors, 'Base')
+	const foldedMap = indexScratchGGUFTensors(foldedHeader.tensors, 'Folded')
+	const sectionMap = indexScratchSectionEntries(section.entries)
+	for (const name of sectionMap.keys()) {
+		if (!baseMap.has(name)) {
+			throw new InferError(`Section patch entry "${name}" has no matching tensor in base GGUF.`, {
+				code: 'FORMAT',
+				context: { name },
+			})
+		}
+	}
+	if (foldedMap.size !== baseMap.size) {
+		throw new InferError(
+			`Folded GGUF tensor count ${foldedMap.size} mismatches base count ${baseMap.size}.`,
+			{ code: 'FORMAT', context: { baseCount: baseMap.size, foldedCount: foldedMap.size } },
+		)
+	}
+	const consumed = new Set<string>()
+	const tally = { elements: 0 }
+	for (const [name, foldedTensor] of foldedMap) {
+		const baseTensor = baseMap.get(name)
+		if (baseTensor === undefined) {
+			throw new InferError(`Folded GGUF contains unexpected tensor "${name}".`, {
+				code: 'FORMAT',
+				context: { name },
+			})
+		}
+		if (foldedTensor.format !== 'F32') {
+			throw new InferError(
+				`Folded tensor "${name}" must have F32 format, received ${foldedTensor.format}.`,
+				{ code: 'FORMAT', context: { name, format: foldedTensor.format } },
+			)
+		}
+		const elements = computeElements(foldedTensor.dimensions)
+		const baseElements = computeElements(baseTensor.dimensions)
+		if (elements !== baseElements) {
+			throw new InferError(
+				`Folded tensor "${name}" element count ${elements} mismatches base ${baseElements}.`,
+				{ code: 'FORMAT', context: { name, elements, baseElements } },
+			)
+		}
+		const sectionEntry = sectionMap.get(name)
+		if (sectionEntry !== undefined) {
+			consumed.add(name)
+		} else if (baseTensor.format !== 'F32') {
+			throw new InferError(
+				`Unpatched base tensor "${name}" must have F32 format, received ${baseTensor.format}.`,
+				{ code: 'FORMAT', context: { name, format: baseTensor.format } },
+			)
+		}
+		const expectedWords =
+			sectionEntry === undefined
+				? readScratchTensorWords(baseBytes, baseHeader.offset, baseTensor, elements, 'Base')
+				: readScratchSectionWords(sectionEntry, elements)
+		const foldedWords = readScratchTensorWords(
+			foldedBytes,
+			foldedHeader.offset,
+			foldedTensor,
+			elements,
+			'Folded',
+		)
+		for (let index = 0; index < elements; index += 1) {
+			if (foldedWords[index] !== expectedWords[index]) {
+				throw new InferError(
+					`Folded tensor "${name}" word at index ${index} differs bitwise from expected F32 bits.`,
+					{
+						code: 'FORMAT',
+						context: {
+							name,
+							index,
+							expected: expectedWords[index],
+							actual: foldedWords[index],
+							patched: sectionEntry !== undefined,
+						},
+					},
+				)
+			}
+		}
+		tally.elements += elements
+	}
+	if (consumed.size !== sectionMap.size) {
+		throw new InferError(
+			`Folded GGUF consumed ${consumed.size} of ${sectionMap.size} section entries.`,
+			{ code: 'FORMAT', context: { consumed: consumed.size, expected: sectionMap.size } },
+		)
+	}
+	return tally.elements
 }

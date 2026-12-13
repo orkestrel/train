@@ -26,6 +26,7 @@ import {
 	digestBytes,
 	GGUF_ALIGNMENT,
 	InferError,
+	isInferError,
 	joinBytes,
 	MemorySource,
 	readGGUF,
@@ -117,6 +118,7 @@ import {
 	buildScratchTier1FeedsFromShards,
 	executeScratchDatasetCommand,
 } from '../../studies/scratch/dataset.ts'
+import { checkScratchFoldedWeights } from '../../studies/scratch/helpers.ts'
 import { runScratchBrowserTicket, startScratchViteServer } from '../../studies/scratch/probe.ts'
 import {
 	appendScratchTicketLedger,
@@ -124,6 +126,15 @@ import {
 	readScratchTicketLedger,
 } from '../../studies/scratch/trainer.ts'
 import { createKernelBackwardHandle, FINETUNE_LOCAL_PROVENANCE } from '../setup.js'
+
+function captureSyncError(action: () => unknown): unknown {
+	try {
+		action()
+		return undefined
+	} catch (error) {
+		return error
+	}
+}
 
 function buildSyntheticScratchCorpus(): readonly string[] {
 	const prefixes = [
@@ -802,6 +813,16 @@ describe('scratch stage 0 wave 3', () => {
 		})
 		expect(divergentParity.identical).toBe(false)
 		expect(divergentParity.logit).toBe(0.5)
+
+		const section = await readSectionGGUF(new MemorySource(result.bytes), { base: baseDigest })
+		expect(checkScratchFoldedWeights(baseBytes, section, folded.bytes)).toBeGreaterThan(0)
+		const firstTensor = requireValue(foldedHeader.tensors[0])
+		const corrupted = Uint8Array.from(folded.bytes)
+		const flipAt = foldedHeader.offset + firstTensor.offset
+		corrupted[flipAt] = (corrupted[flipAt] ?? 0) ^ 1
+		const thrown = captureSyncError(() => checkScratchFoldedWeights(baseBytes, section, corrupted))
+		expect(isInferError(thrown)).toBe(true)
+		expect(isInferError(thrown) ? thrown.code : undefined).toBe('FORMAT')
 	})
 
 	it('plans balanced Tier-1 train and split seen/unseen dev cells with disjoint serial bands', () => {

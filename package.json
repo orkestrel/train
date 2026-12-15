@@ -87,10 +87,10 @@
 	"dependencies": {
 		"@orkestrel/agent": "^0.0.59",
 		"@orkestrel/contract": "^0.0.31",
-		"@orkestrel/csv": "^0.0.22",
+		"@orkestrel/csv": "^0.0.23",
 		"@orkestrel/indexeddb": "^0.0.25",
 		"@orkestrel/infer": "^0.0.14",
-		"@orkestrel/ndjson": "^0.0.25",
+		"@orkestrel/ndjson": "^0.0.26",
 		"@orkestrel/template": "^0.0.24",
 		"@orkestrel/worker": "^0.0.34"
 	},

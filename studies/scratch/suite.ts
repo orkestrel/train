@@ -1089,6 +1089,19 @@ export function appendScratchLook(
 	return Object.freeze([...ledger, Object.freeze({ ...look })])
 }
 
+function extractCounterfactualJsonLine(rawCompletion: string): string {
+	const lines = rawCompletion
+		.trim()
+		.split(/\r?\n/u)
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0)
+	const jsonLine = lines.find((line) => !/^Check:/u.test(line))
+	if (jsonLine !== undefined && jsonLine.startsWith('{')) {
+		return jsonLine
+	}
+	return lines[0] ?? ''
+}
+
 /**
  * Probes counterfactual numeric edit sensitivity, canary recall, and longest shared word n-gram memorization against `trainTexts`.
  *
@@ -1136,12 +1149,11 @@ export async function probeScratchMemorization(options: {
 						backbone,
 						tokenizer,
 						tokenizer.encode(example.prompt),
-						Math.max(32, tokenizer.encode(example.goldJsonLine).length + 16),
-						true,
+						Math.max(96, tokenizer.encode(example.goldJsonLine).length + 48),
+						false,
 					)
 		completions.push(rawCompletion)
-		const firstLine = rawCompletion.trim().split(/\r?\n/u)[0]?.trim() ?? ''
-		if (firstLine === example.goldJsonLine.trim()) {
+		if (extractCounterfactualJsonLine(rawCompletion) === example.goldJsonLine.trim()) {
 			stats.counterfactualExact += 1
 		}
 	}

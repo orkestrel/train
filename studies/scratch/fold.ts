@@ -17,7 +17,6 @@ import {
 	readGGUFHeader,
 } from '@orkestrel/infer'
 import { mergeGGUF, readSectionGGUF } from '@orkestrel/train'
-import { SCRATCH_VOCABULARY } from './constants.ts'
 import { checkScratchFoldedWeights, computeScratchSequenceLoss } from './helpers.ts'
 
 const DEFAULT_BACKBONE_LIMIT = 128
@@ -240,16 +239,12 @@ export async function measureScratchFoldParity(
 			...limitOption,
 		})
 		try {
-			if (
-				referenceBackbone.architecture.vocabulary !== SCRATCH_VOCABULARY ||
-				foldedBackbone.architecture.vocabulary !== SCRATCH_VOCABULARY
-			) {
+			if (referenceBackbone.architecture.vocabulary !== foldedBackbone.architecture.vocabulary) {
 				throw new InferError(
-					`Fold parity requires vocabulary ${SCRATCH_VOCABULARY}, received reference ${referenceBackbone.architecture.vocabulary} and folded ${foldedBackbone.architecture.vocabulary}.`,
+					`Fold parity requires matching vocabulary, received reference ${referenceBackbone.architecture.vocabulary} and folded ${foldedBackbone.architecture.vocabulary}.`,
 					{
 						code: 'ARGUMENT',
 						context: {
-							expected: SCRATCH_VOCABULARY,
 							reference: referenceBackbone.architecture.vocabulary,
 							folded: foldedBackbone.architecture.vocabulary,
 						},

@@ -4022,12 +4022,12 @@ export interface TokenizerJSONOptions {
  *
  * @example
  * ```ts
- * const witness: OverlapWitness = { indexed: 0, offset: 4, shingle: 'alpha beta gamma' }
+ * const witness: OverlapWitness = { index: 0, offset: 4, shingle: 'alpha beta gamma' }
  * ```
  */
 export interface OverlapWitness {
 	/** Holds the zero-based index assigned when the matched text entered the index. */
-	readonly indexed: number
+	readonly index: number
 	/** Holds the zero-based word offset of the match inside the scanned text. */
 	readonly offset: number
 	/** Holds the normalized contiguous word-window shingle shared by both texts. */

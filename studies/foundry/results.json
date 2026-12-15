@@ -1,0 +1,48 @@
+{
+	"generatedAt": "2026-12-15T09:54:18.214Z",
+	"gate": "K-1",
+	"looksAbsent": true,
+	"frozenHygieneConfig": "390e3089ae716d9fd790b54f6ffcf95384c848d7e0ccb768c7eb4559584d18a7",
+	"counts": {
+		"knownGoodTotal": 100,
+		"knownGoodRefused": 0,
+		"houseDocsTotal": 50,
+		"houseDocsRefused": 0,
+		"plantedCorruptedTotal": 100,
+		"plantedCorruptedCaught": 100,
+		"naturalLowHygieneTotal": 100,
+		"naturalLowHygieneCaught": 90,
+		"governanceTotal": 60,
+		"governanceFalseAdmissions": 0,
+		"governanceByCategory": {
+			"disallowedLicence": {
+				"total": 15,
+				"falseAdmissions": 0
+			},
+			"leakageOrBurnedMarker": {
+				"total": 15,
+				"falseAdmissions": 0
+			},
+			"tombstonedLineage": {
+				"total": 15,
+				"falseAdmissions": 0
+			},
+			"unverifiedModelLineage": {
+				"total": 15,
+				"falseAdmissions": 0
+			}
+		},
+		"streamingRows": 100000,
+		"streamingCleanRows": 100000,
+		"streamingHeapDeltaBytes": 18097152
+	},
+	"checks": {
+		"knownGoodRefusedOk": true,
+		"houseDocsRefusedOk": true,
+		"plantedCorruptedCaughtOk": true,
+		"naturalLowHygieneCaughtOk": true,
+		"governanceZeroFalseAdmitOk": true,
+		"streamingHeapOk": true
+	},
+	"passed": true
+}

@@ -512,4 +512,80 @@ describe('Foundry F-2 contracts, hygiene, lineage, admission, quotas, and stream
 		expect(summary.clean).toBe(100_000)
 		expect(peakState.maxDelta).toBeLessThan(32 * 1024 * 1024)
 	})
+
+	it('enforces Blueprint Step-5 model lineage requiring a verified ancestor through Foundry.admit', async () => {
+		const hygiene = createHygieneScorer()
+		const policy = makeSymbolicPolicy(hygiene)
+		const foundry = createFoundry({ policy, date: '2026-12-15', scorers: [hygiene] })
+
+		const verifiedParent = await makeSignedRecord({
+			origin: 'symbolic',
+			completion: '{"amount":200,"abstain":false}',
+			group: 'lineage-verified',
+		})
+		const auditedParent = await makeSignedRecord({
+			origin: 'human',
+			completion: '{"amount":210,"abstain":false}',
+			group: 'lineage-audited',
+		})
+		const orphanModel = await makeSignedRecord({
+			origin: 'model',
+			completion: '{"amount":220,"abstain":false}',
+			group: 'lineage-orphan-model',
+		})
+		const modelFromAudited = await makeSignedRecord({
+			parent: auditedParent.id,
+			origin: 'model',
+			transform: {
+				operation: 'paraphrase',
+				generator: 'qwen-paraphrase',
+				version: '1.0.0',
+				date: '2026-12-15',
+			},
+			completion: '{"amount":210,"abstain":false}',
+			group: 'lineage-model-audited',
+		})
+		const modelFromVerified = await makeSignedRecord({
+			parent: verifiedParent.id,
+			origin: 'model',
+			transform: {
+				operation: 'paraphrase',
+				generator: 'qwen-paraphrase',
+				version: '1.0.0',
+				date: '2026-12-15',
+			},
+			completion: '{"amount":200,"abstain":false}',
+			group: 'lineage-model-verified',
+		})
+
+		await foundry.add(verifiedParent)
+		await foundry.add(auditedParent)
+		await foundry.add(orphanModel)
+		await foundry.add(modelFromAudited)
+		await foundry.add(modelFromVerified)
+		for (const rec of [
+			verifiedParent,
+			auditedParent,
+			orphanModel,
+			modelFromAudited,
+			modelFromVerified,
+		]) {
+			await foundry.score(rec.id)
+		}
+
+		expect((await foundry.admit(verifiedParent.id)).tier).toBe('verified')
+		expect((await foundry.admit(auditedParent.id)).tier).toBe('audited')
+
+		const orphanDecision = await foundry.admit(orphanModel.id)
+		expect(orphanDecision.tier).toBeUndefined()
+		expect(orphanDecision.reasons.some((r) => r.cause === 'lineage')).toBe(true)
+
+		const auditedChildDecision = await foundry.admit(modelFromAudited.id)
+		expect(auditedChildDecision.tier).toBeUndefined()
+		expect(auditedChildDecision.reasons.some((r) => r.cause === 'lineage')).toBe(true)
+
+		const verifiedChildDecision = await foundry.admit(modelFromVerified.id)
+		expect(verifiedChildDecision.tier).toBe('synthetic')
+		expect(verifiedChildDecision.reasons).toHaveLength(0)
+	})
 })

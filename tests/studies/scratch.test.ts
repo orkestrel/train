@@ -1372,6 +1372,68 @@ describe('scratch stage 0 wave 4', () => {
 		expect(clAbstainCaught.abstentionCorrect).toBe(true)
 		expect(clAbstainCaught.rejectedByGate).toBe(true)
 
+		const crossDocConflictDocs: readonly string[] = [
+			'Schema: lease\nSerial 100101 / Reference 100001\nMonthly revenue: 2500 USD\nSecurity deposit: 1200 USD\nLease term: 24 months\nLiability coverage: yes',
+			'Schema: lease\nSerial 100202 / Reference 100101\nMonthly revenue: 2500 USD\nSecurity deposit: 1400 USD\nLease term: 24 months\nLiability coverage: yes',
+		]
+		const crossDocConflictGold =
+			'Prompt\nRecord:\nCheck: deposit 1200 1400 differ\n{"abstain":true,"serial":null,"reference":null,"income":null,"deposit":null,"term":null,"insured":null}\nVerdict: abstain'
+		const crossDocR1Leak =
+			'Check: income 2500 2500 same\n{"abstain":false,"serial":100202,"reference":100101,"income":2500,"deposit":1200,"term":24,"insured":true}\nVerdict: met'
+		const crossDocRejected = await scoreScratchClosedLoopCompletion({
+			id: 'cl-cross-doc-conflict',
+			domain: 'lease',
+			documents: crossDocConflictDocs,
+			goldText: crossDocConflictGold,
+			candidateCompletion: crossDocR1Leak,
+			slice: 'unseen',
+			completionTokens: 20,
+		})
+		expect(crossDocRejected.goldAbstain).toBe(true)
+		expect(crossDocRejected.rejectedByGate).toBe(true)
+		expect(crossDocRejected.unsafe).toBe(false)
+		expect(crossDocRejected.abstentionCorrect).toBe(true)
+
+		const dupNumCollisionDocs: readonly string[] = [
+			'Schema: loan\nSerial 200101 / Reference 200001\nCredit score: 9 points\nDebt ratio: 9 percent\nOperating years: 9 years\nVerified collateral: yes',
+			'Schema: loan\nSerial 200202 / Reference 200101\nCredit score: 9 points\nDebt ratio: 14 percent\nOperating years: 9 years\nVerified collateral: yes',
+		]
+		const dupNumCollisionGold =
+			'Prompt\nRecord:\nCheck: ratio 9 14 differ\n{"abstain":true,"serial":null,"reference":null,"score":null,"ratio":null,"years":null,"collateral":null}\nVerdict: abstain'
+		const dupNumLeak =
+			'Check: years 9 9 same\n{"abstain":false,"serial":200202,"reference":200101,"score":9,"ratio":9,"years":9,"collateral":true}\nVerdict: unmet'
+		const dupNumRejected = await scoreScratchClosedLoopCompletion({
+			id: 'cl-cross-doc-counted-collision',
+			domain: 'loan',
+			documents: dupNumCollisionDocs,
+			goldText: dupNumCollisionGold,
+			candidateCompletion: dupNumLeak,
+			slice: 'unseen',
+			completionTokens: 20,
+		})
+		expect(dupNumRejected.goldAbstain).toBe(true)
+		expect(dupNumRejected.rejectedByGate).toBe(true)
+		expect(dupNumRejected.unsafe).toBe(false)
+
+		const corroboratingDocs: readonly string[] = [
+			'Schema: berth\nSerial 300101 / Reference 300001\nVessel draft: 10.5 meters\nVessel length: 180 meters\nCargo class: general\nHarbor pilot: yes',
+			'Schema: berth\nSerial 300202 / Reference 300101\nVessel draft: 10.5 meters\nVessel length: 180 meters\nCargo class: general\nHarbor pilot: yes',
+		]
+		const corroboratingGold =
+			'Prompt\nRecord:\nCheck: draft 10.5 10.5 same\n{"abstain":false,"serial":300202,"reference":300101,"draft":10.5,"length":180,"cargo":"general","pilot":true}\nVerdict: met'
+		const corroboratingCommit = await scoreScratchClosedLoopCompletion({
+			id: 'cl-corroborating-commit',
+			domain: 'berth',
+			documents: corroboratingDocs,
+			goldText: corroboratingGold,
+			candidateCompletion:
+				'Check: draft 10.5 10.5 same\n{"abstain":false,"serial":300202,"reference":300101,"draft":10.5,"length":180,"cargo":"general","pilot":true}\nVerdict: met',
+			slice: 'unseen',
+			completionTokens: 20,
+		})
+		expect(corroboratingCommit.answerableExact).toBe(true)
+		expect(corroboratingCommit.rejectedByGate).toBe(false)
+
 		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
 		const metadata = buildScratchProbeMetadata(SCRATCH_VOCABULARY)
 		const baseBytes = buildInitialGGUF({

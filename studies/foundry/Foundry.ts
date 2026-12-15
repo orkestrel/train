@@ -211,11 +211,13 @@ export class Foundry implements FoundryInterface {
 		}
 		const chain = collectLineage(id, (lookupId) => this.#records.get(lookupId))
 		const tombstones: FoundryTombstone[] = []
+		const observations: FoundryObservation[] = []
 		for (const item of chain) {
 			const entries = this.#tombstones.get(item.id)
 			if (entries !== undefined) tombstones.push(...entries)
+			const obsEntries = this.#observations.get(item.id)
+			if (obsEntries !== undefined) observations.push(...obsEntries)
 		}
-		const observations = this.#observations.get(id) ?? []
 		return computeAdmission(
 			target,
 			this.policy,

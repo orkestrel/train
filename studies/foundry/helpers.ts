@@ -316,6 +316,18 @@ export function computeAdmission(
 		})
 	}
 
+	if (record.origin === 'model' && !reasons.some((r) => r.cause === 'lineage')) {
+		const parentRecord = record.parent !== undefined ? byId.get(record.parent) : undefined
+		if (parentRecord === undefined) {
+			reasons.push(Object.freeze({ cause: 'lineage' }))
+		} else {
+			const parentAdmission = computeAdmission(parentRecord, policy, evidence, policyDigest)
+			if (parentAdmission.tier !== 'verified') {
+				reasons.push(Object.freeze({ cause: 'lineage' }))
+			}
+		}
+	}
+
 	const gradeReasons: FoundryReason[] = []
 	for (const grade of eligibleGrades) {
 		const barFailures = evaluateFoundryBars(grade.bars, evidence.observations, record.id)

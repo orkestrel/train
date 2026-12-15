@@ -24,6 +24,7 @@ import {
 import { computeTopK, InferError } from '@orkestrel/infer'
 import { scanNumbers } from '@orkestrel/interpret'
 import { createMemory } from '@orkestrel/memory'
+import { scanGroundedRecord } from '@orkestrel/train'
 import {
 	EXTRACTION_DOMAINS,
 	EXTRACTION_DOMAIN_SPECS,
@@ -35,6 +36,7 @@ import { REVISION_WIRE_CONTRACTS } from '../revision/contracts.ts'
 import {
 	evaluateRevisionConclusion,
 	evaluateRevisionWire,
+	extractRevisionSlotGroundedNumbers,
 	hasRevisionConflictWitness,
 	scanRevisionDuplicateLabels,
 } from '../revision/helpers.ts'
@@ -341,6 +343,26 @@ async function resolveClosedLoopVerdict(options: {
 	}
 	if (evaluated.result.record === undefined) {
 		return { gateRejected: true, finalVerdict: 'abstain' }
+	}
+	if (documents.length > 1) {
+		const presentNumeric = EXTRACTION_DOMAIN_SPECS[domain].numericFields.filter((field) =>
+			isFiniteNumber(evaluated.result.record?.values[field]),
+		)
+		const slotCandidate: Record<string, unknown> = { abstain: false }
+		for (const field of presentNumeric) {
+			slotCandidate[field] = evaluated.result.record.values[field]
+		}
+		for (const doc of documents) {
+			const docGrounded = scanGroundedRecord({
+				candidate: slotCandidate,
+				source: extractRevisionSlotGroundedNumbers(doc, scratchNumberScanner),
+				fields: presentNumeric,
+				counted: true,
+			})
+			if (!docGrounded.valid) {
+				return { gateRejected: true, finalVerdict: 'abstain' }
+			}
+		}
 	}
 	const candidateSubject = toScratchSubjectCandidate(domain, {
 		...evaluated.result.record.values,

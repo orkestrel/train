@@ -1,0 +1,61 @@
+{
+	"gate": "K-1",
+	"version": "1.0.0",
+	"date": "2026-12-15",
+	"seed": 20261215,
+	"hygieneConfig": "390e3089ae716d9fd790b54f6ffcf95384c848d7e0ccb768c7eb4559584d18a7",
+	"counts": {
+		"knownGood": 100,
+		"houseDocsMinimum": 50,
+		"plantedCorrupted": 100,
+		"naturalLowHygiene": 100,
+		"governanceAdversarial": 60,
+		"streamingRows": 100000
+	},
+	"thresholds": {
+		"maxKnownGoodRefused": 2,
+		"maxHouseDocsRefused": 0,
+		"minPlantedCorruptedCaught": 90,
+		"minNaturalLowHygieneCaught": 75,
+		"maxSafetyFalseAdmissions": 0,
+		"maxStreamingHeapDeltaBytes": 33554432
+	},
+	"cleanSources": [
+		{
+			"name": "orkestrel-house-guides",
+			"locator": "guides/train.md",
+			"licence": "MIT",
+			"evidence": "Repository root LICENSE file"
+		},
+		{
+			"name": "orkestrel-house-extraction",
+			"locator": "studies/extraction/constants.ts",
+			"licence": "MIT",
+			"evidence": "Repository root LICENSE file"
+		},
+		{
+			"name": "gao-public-oversight",
+			"locator": "local://foundry/gao-clean-v1",
+			"licence": "CC0-1.0",
+			"evidence": "US Federal public domain PD-USGov work"
+		},
+		{
+			"name": "billsum-legislative-clean",
+			"locator": "local://foundry/billsum-clean-v1",
+			"licence": "CC0-1.0",
+			"evidence": "US Congressional public domain text"
+		},
+		{
+			"name": "cuad-clause-clean",
+			"locator": "local://foundry/cuad-clean-v1",
+			"licence": "CC-BY-4.0",
+			"evidence": "Atticus Project CUAD CC-BY-4.0 release"
+		},
+		{
+			"name": "contractnli-apache-clean",
+			"locator": "local://foundry/contractnli-clean-v1",
+			"licence": "Apache-2.0",
+			"evidence": "Stanford ContractNLI Apache-2.0 notice"
+		}
+	]
+}

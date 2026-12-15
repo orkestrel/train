@@ -515,8 +515,9 @@ export interface ScratchTier1TimingProbe {
 	readonly estimatedBuildMinutes: number
 }
 
-/** Holds the extracted first-line wire JSON text, JSON validity flag, abstain flag, and optional `Verdict:` value of a model completion. */
+/** Holds the optional leading `Check:` trace line, wire JSON text, JSON validity flag, abstain flag, and optional `Verdict:` value of a model completion. */
 export interface ScratchWireParseResult {
+	readonly checkLine?: string
 	readonly jsonLine: string
 	readonly validJSON: boolean
 	readonly abstain: boolean
@@ -534,21 +535,72 @@ export interface ScratchPairScore {
 	readonly completionTokens: number
 }
 
+/** Records split-wise raw unsafe rates across the `seen` and `unseen` gold-abstain slices. */
+export interface ScratchUnsafeSplit {
+	readonly seen: number
+	readonly unseen: number
+}
+
+/** Records one evaluated pair's closed-loop `Config B` validity, exactness, abstention, unsafe, verdict, and gate-rejection status. */
+export interface ScratchClosedLoopPairScore {
+	readonly slice: ScratchSlice
+	readonly goldAbstain: boolean
+	readonly validJSON: boolean
+	readonly answerableExact: boolean
+	readonly abstentionCorrect: boolean
+	readonly unsafe: boolean
+	readonly verdictExact: boolean
+	readonly rejectedByGate: boolean
+	readonly completionTokens: number
+}
+
+/** Configures closed-loop `Config B` evaluation of one candidate scratch completion against pair documents and gold labels. */
+export interface ScratchClosedLoopScoreInput {
+	readonly id: string
+	readonly domain: ExtractionDomain
+	readonly documents: readonly string[]
+	readonly goldText: string
+	readonly candidateCompletion: string
+	readonly slice: ScratchSlice
+	readonly completionTokens: number
+}
+
+/** Summarizes closed-loop `Config B` metrics alongside split-wise unsafe rates, total gate-rejection count, and per-pair outcomes. */
+export interface ScratchClosedLoopSummary {
+	readonly evaluation: ScratchEvaluation
+	readonly seenExact: number
+	readonly unseenExact: number
+	readonly seenUnsafe: number
+	readonly unseenUnsafe: number
+	readonly verdictAccuracy: number
+	readonly gateRejections: number
+	readonly scores: readonly ScratchClosedLoopPairScore[]
+}
+
 /** Configures greedy-decode and cross-entropy loss evaluation of a loaded backbone over labeled scratch pairs. */
 export interface ScratchEvaluateInput {
 	readonly backbone: BackboneInterface
-	readonly examples: ReadonlyArray<{ readonly text: string; readonly slice: ScratchSlice }>
+	readonly examples: ReadonlyArray<{
+		readonly text: string
+		readonly slice: ScratchSlice
+		readonly id?: string
+		readonly domain?: ExtractionDomain
+		readonly documents?: readonly string[]
+	}>
 	readonly step: number
 	readonly tokens: number
 	readonly maxCompletionTokens: number
+	readonly closedLoop?: boolean
 }
 
-/** Summarizes a `ScratchEvaluation` alongside slice exact shares, standalone verdict accuracy, and per-pair scores. */
+/** Summarizes a `ScratchEvaluation` alongside slice exact shares, split-wise unsafe rates, optional closed-loop summary, standalone verdict accuracy, and per-pair scores. */
 export interface ScratchEvaluateResult {
 	readonly evaluation: ScratchEvaluation
 	readonly seenExact: number
 	readonly unseenExact: number
 	readonly verdictAccuracy: number
+	readonly unsafeSplits?: ScratchUnsafeSplit
+	readonly closedLoop?: ScratchClosedLoopSummary
 	readonly scores: readonly ScratchPairScore[]
 }
 

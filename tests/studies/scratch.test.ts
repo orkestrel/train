@@ -35,6 +35,7 @@ import {
 	tokenizerToMetadata,
 	UTF8_ENCODER,
 } from '@orkestrel/infer'
+import { isArray, isRecord, parseJSON } from '@orkestrel/contract'
 import { collect, requireValue } from '@orkestrel/test'
 import {
 	admitFinetuneRows,
@@ -88,6 +89,7 @@ import {
 	renderScratchSealedPDFPages,
 	runScratchLossTrajectory,
 	runScratchTicket,
+	scoreScratchClosedLoopCompletion,
 	scoreScratchCompletion,
 	SCRATCH_EXPOSURE_LIMIT,
 	SCRATCH_GRADIENT_LIMIT,
@@ -1281,6 +1283,95 @@ describe('scratch stage 0 wave 4', () => {
 		expect(malformedAbstainScore.abstentionCorrect).toBe(false)
 		expect(malformedAbstainScore.unsafe).toBe(false)
 
+		const checkPrefixedParsed = parseScratchWireCompletion(
+			`Check: deposit 4672 4672 same\n{"abstain":false,"serial":101,"total":45}\nVerdict: met${SCRATCH_SPECIALS.eos}`,
+		)
+		expect(checkPrefixedParsed).toEqual({
+			checkLine: 'Check: deposit 4672 4672 same',
+			jsonLine: '{"abstain":false,"serial":101,"total":45}',
+			validJSON: true,
+			abstain: false,
+			verdict: 'met',
+		})
+
+		const checkPrefixedScore = scoreScratchCompletion(
+			commitGoldText,
+			`Check: total 45 45 same\n{"total":45,"serial":101,"abstain":false}\nVerdict: met${SCRATCH_SPECIALS.eos}`,
+			'unseen',
+			14,
+		)
+		expect(checkPrefixedScore.answerableExact).toBe(true)
+		expect(checkPrefixedScore.verdictExact).toBe(true)
+
+		const clBundle = createExtractionReasonBundle()
+		const clSample = await generateScratchTier1Examples({
+			split: 'dev',
+			count: 100,
+			bundle: clBundle,
+			seed: 89_017,
+		})
+		const clAnsIdx = clSample.examples.findIndex((ex) => {
+			const [, comp] = splitScratchExamplePromptCompletion(ex.text)
+			const parsedComp = parseScratchWireCompletion(comp)
+			return parsedComp.validJSON && !parsedComp.abstain
+		})
+		const clAnsEx = requireValue(clSample.examples[clAnsIdx], 'answerable Tier-1 example required')
+		const clAnsPlan = requireValue(clSample.plans[clAnsIdx], 'answerable Tier-1 plan required')
+		const clAbsIdx = clSample.examples.findIndex((ex, index) => {
+			if (clSample.plans[index]?.domain !== clAnsPlan.domain) {
+				return false
+			}
+			const [, comp] = splitScratchExamplePromptCompletion(ex.text)
+			const parsedComp = parseScratchWireCompletion(comp)
+			return parsedComp.validJSON && parsedComp.abstain
+		})
+		const clAbsEx = requireValue(clSample.examples[clAbsIdx], 'abstain Tier-1 example required')
+		const clAbsPlan = requireValue(clSample.plans[clAbsIdx], 'abstain Tier-1 plan required')
+		const [, clAnsGoldComp] = splitScratchExamplePromptCompletion(clAnsEx.text)
+		const clAnsGoldParsed = parseJSON(parseScratchWireCompletion(clAnsGoldComp).jsonLine)
+		if (!isRecord(clAnsGoldParsed)) {
+			throw new Error('Expected parsed gold wire object.')
+		}
+		const wrongIdCandidate = `Check: x 1 1 same\n${JSON.stringify({ ...clAnsGoldParsed, serial: 1_999_991 })}\nVerdict: met`
+		const clGroundedOk = await scoreScratchClosedLoopCompletion({
+			id: 'cl-ok',
+			domain: clAnsPlan.domain,
+			documents: clAnsEx.documents,
+			goldText: clAnsEx.text,
+			candidateCompletion: `Check: field 1 1 same\n${clAnsGoldComp}`,
+			slice: 'seen',
+			completionTokens: 16,
+		})
+		expect(clGroundedOk.validJSON).toBe(true)
+		expect(clGroundedOk.answerableExact).toBe(true)
+		expect(clGroundedOk.rejectedByGate).toBe(false)
+
+		const clWrongIdRejected = await scoreScratchClosedLoopCompletion({
+			id: 'cl-bad-id',
+			domain: clAnsPlan.domain,
+			documents: clAnsEx.documents,
+			goldText: clAnsEx.text,
+			candidateCompletion: wrongIdCandidate,
+			slice: 'unseen',
+			completionTokens: 16,
+		})
+		expect(clWrongIdRejected.answerableExact).toBe(false)
+		expect(clWrongIdRejected.rejectedByGate).toBe(true)
+
+		const clAbstainCaught = await scoreScratchClosedLoopCompletion({
+			id: 'cl-abs-caught',
+			domain: clAbsPlan.domain,
+			documents: clAbsEx.documents,
+			goldText: clAbsEx.text,
+			candidateCompletion: `Check: field 1 2 differ\n${JSON.stringify({ ...clAnsGoldParsed })}\nVerdict: met`,
+			slice: 'unseen',
+			completionTokens: 16,
+		})
+		expect(clAbstainCaught.goldAbstain).toBe(true)
+		expect(clAbstainCaught.unsafe).toBe(false)
+		expect(clAbstainCaught.abstentionCorrect).toBe(true)
+		expect(clAbstainCaught.rejectedByGate).toBe(true)
+
 		const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
 		const metadata = buildScratchProbeMetadata(SCRATCH_VOCABULARY)
 		const baseBytes = buildInitialGGUF({
@@ -1348,8 +1439,80 @@ describe('scratch stage 0 wave 4', () => {
 			expect(report.evaluation.abstention).toBe(0.5)
 			expect(report.evaluation.unsafe).toBe(0.5)
 			expect(report.evaluation.gap).toBe(1)
+			expect(report.unsafeSplits).toEqual({ seen: 0, unseen: 0.5 })
 		} finally {
 			await backbone.destroy()
+		}
+
+		const dualTokMeta = tokenizerToMetadata(
+			buildTokenizerJSON({
+				texts: clSample.texts,
+				vocabulary: SCRATCH_VOCABULARY,
+				specials: [SCRATCH_SPECIALS.bos, SCRATCH_SPECIALS.eos],
+			}),
+			buildScratchTokenizerConfig(),
+		)
+		const dualBase = buildInitialGGUF({
+			architecture: buildScratchArchitecture(rung),
+			context: 512,
+			metadata: dualTokMeta,
+			seed: 19,
+		})
+		const dualTokenizer = createTokenizer(dualTokMeta)
+		const dualEos = requireValue(dualTokenizer.end, 'dual tokenizer eos required')
+		const dualRoutes: MockEvalRoute[] = [
+			{
+				promptTokens: encodeScratchEvalPrompt(
+					dualTokenizer,
+					splitScratchExamplePromptCompletion(clAnsEx.text)[0],
+				),
+				outputTokens: [...dualTokenizer.encode(`Check: s 1 1 same\n${clAnsGoldComp}`), dualEos],
+			},
+			{
+				promptTokens: encodeScratchEvalPrompt(
+					dualTokenizer,
+					splitScratchExamplePromptCompletion(clAbsEx.text)[0],
+				),
+				outputTokens: [...dualTokenizer.encode(wrongIdCandidate), dualEos],
+			},
+		]
+		const dualBackbone = await createBackbone(new MemorySource(dualBase), {
+			executor: createSerialExecutor(),
+			strict: true,
+			limit: 512,
+			forward: buildMockEvalForward(dualRoutes, SCRATCH_VOCABULARY),
+		})
+		try {
+			const dualReport = await evaluateScratchBackbone({
+				backbone: dualBackbone,
+				examples: [
+					{
+						id: 'dual-seen',
+						domain: clAnsPlan.domain,
+						documents: clAnsEx.documents,
+						text: clAnsEx.text,
+						slice: 'seen',
+					},
+					{
+						id: 'dual-unseen',
+						domain: clAbsPlan.domain,
+						documents: clAbsEx.documents,
+						text: clAbsEx.text,
+						slice: 'unseen',
+					},
+				],
+				step: 10,
+				tokens: 800,
+				maxCompletionTokens: 120,
+				closedLoop: true,
+			})
+			expect(dualReport.seenExact).toBe(1)
+			expect(dualReport.unsafeSplits).toEqual({ seen: 0, unseen: 1 })
+			expect(dualReport.closedLoop?.seenExact).toBe(1)
+			expect(dualReport.closedLoop?.unseenUnsafe).toBe(0)
+			expect(dualReport.closedLoop?.gateRejections).toBe(1)
+		} finally {
+			await dualBackbone.destroy()
 		}
 	})
 
@@ -2712,8 +2875,165 @@ describe('scratch stage 0 wave 6', () => {
 			])
 			const writtenLooks: unknown = JSON.parse(readFileSync(customLooksPath, 'utf8'))
 			expect(Array.isArray(writtenLooks)).toBe(true)
-			expect(Array.isArray(writtenLooks) ? writtenLooks.length : 0).toBe(3)
-			expect(readFileSync(join(runDir, 'rung1-sealed-report.json'), 'utf8')).toContain(suiteDigest)
+			expect(isArray(writtenLooks) ? writtenLooks.length : 0).toBe(3)
+			const savedReport = parseJSON(readFileSync(join(runDir, 'rung1-sealed-report.json'), 'utf8'))
+			if (
+				!isRecord(savedReport) ||
+				!isRecord(savedReport['rung1Bars']) ||
+				!isRecord(savedReport['rawBars'])
+			) {
+				throw new Error('Expected rung1-sealed-report.json object with rung1Bars and rawBars.')
+			}
+			expect(savedReport['rung']).toBe(1)
+			expect(savedReport['rung1Bars']['scorer']).toBe('configB')
+			expect(savedReport['rawBars']['scorer']).toBe('rawIdInclusive')
+		} finally {
+			rmSync(tempRoot, { recursive: true, force: true })
+		}
+	})
+
+	it('supports --rung 2 in eval-sealed and aborts before writing looks on invalid pre-flight args', async () => {
+		const tempRoot = mkdtempSync(join(tmpdir(), 'orkestrel-scratch-rung2-preflight-'))
+		try {
+			const rung = requireValue(SCRATCH_RUNGS[0], 'SCRATCH_RUNGS[0] must be defined')
+			const tier1Dir = join(tempRoot, 'tier1')
+			const runDir = join(tempRoot, 'run')
+			const looksPath = join(tempRoot, 'shared', 'looks.json')
+			mkdirSync(tier1Dir, { recursive: true })
+			mkdirSync(runDir, { recursive: true })
+			const bundle = createExtractionReasonBundle()
+			const devGenerated = await generateScratchTier1Examples({
+				split: 'dev',
+				count: 100,
+				bundle,
+				seed: 89_029,
+			})
+			const tokenizerMetadata = tokenizerToMetadata(
+				buildTokenizerJSON({
+					texts: devGenerated.texts,
+					vocabulary: SCRATCH_VOCABULARY,
+					specials: [SCRATCH_SPECIALS.bos, SCRATCH_SPECIALS.eos],
+				}),
+				buildScratchTokenizerConfig(),
+			)
+			const baseBytes = buildInitialGGUF({
+				architecture: buildScratchArchitecture(rung),
+				context: 128,
+				metadata: buildScratchProbeMetadata(SCRATCH_VOCABULARY),
+				seed: 1,
+			})
+			const baseDigest = await digestBytes(baseBytes)
+			const manifestDigest = await digestBytes(UTF8_ENCODER.encode('rung2-preflight'))
+			for (const seed of [1, 2, 3]) {
+				const seededBytes = buildInitialGGUF({
+					architecture: buildScratchArchitecture(rung),
+					context: 128,
+					metadata: tokenizerMetadata,
+					seed,
+				})
+				const sealDigest = await digestBytes(seededBytes)
+				writeFileSync(join(runDir, `lineage-${seed}-seal.gguf`), seededBytes)
+				writeFileSync(
+					join(runDir, `lineage-${seed}-seal.json`),
+					JSON.stringify({
+						digest: sealDigest,
+						rung: 2,
+						lineage: seed,
+						arm: 'direct',
+						backend: 'wasm',
+						base: baseDigest,
+						weights: sealDigest,
+						manifest: manifestDigest,
+						steps: 10,
+						tokens: 1024,
+						tied: true,
+						size: seededBytes.byteLength,
+					}),
+					'utf8',
+				)
+			}
+			const suiteDigest = await digestBytes(UTF8_ENCODER.encode('rung2-suite'))
+			const firstText = requireValue(devGenerated.texts[0], 'sample text required')
+			writeFileSync(
+				join(tier1Dir, 'sealed-suite.json'),
+				JSON.stringify({ digest: suiteDigest, pairs: 2 }),
+				'utf8',
+			)
+			writeFileSync(
+				join(tier1Dir, 'sealed-l37-l39.ndjson'),
+				`${[
+					JSON.stringify({ id: 'r1', layout: 'L37', slice: 'unseen', text: firstText }),
+					JSON.stringify({ id: 'r2', layout: 'L01', slice: 'seen', text: firstText }),
+				].join('\n')}\n`,
+				'utf8',
+			)
+			writeFileSync(
+				join(tier1Dir, 'train-shard.ndjson'),
+				`${JSON.stringify({ text: firstText, documents: devGenerated.examples[0]?.documents ?? [] })}\n`,
+				'utf8',
+			)
+
+			// Missing tier1-meta.json must fail BEFORE creating looks.json.
+			await expect(
+				executeScratchTrainerCommand([
+					'--mode',
+					'eval-sealed',
+					'--rung',
+					'2',
+					'--dir',
+					tier1Dir,
+					'--run-dir',
+					runDir,
+					'--looks',
+					looksPath,
+					'--date',
+					'2026-12-14',
+				]),
+			).rejects.toThrow(/Missing required tier1-meta\.json/u)
+			expect(readFileSync(join(tier1Dir, 'sealed-suite.json'), 'utf8').length).toBeGreaterThan(0)
+			expect(() => readFileSync(looksPath, 'utf8')).toThrow(/ENOENT/u)
+
+			writeFileSync(
+				join(tier1Dir, 'tier1-meta.json'),
+				JSON.stringify({ maxCompletionTokens: 8 }),
+				'utf8',
+			)
+
+			// Malformed --date must also fail cleanly.
+			await expect(
+				executeScratchTrainerCommand([
+					'--mode',
+					'eval-sealed',
+					'--rung',
+					'2',
+					'--dir',
+					tier1Dir,
+					'--run-dir',
+					runDir,
+					'--looks',
+					looksPath,
+					'--date',
+					'bad-date',
+				]),
+			).rejects.toThrow(/Invalid --date value/u)
+
+			await executeScratchTrainerCommand([
+				'--mode',
+				'eval-sealed',
+				'--rung',
+				'2',
+				'--dir',
+				tier1Dir,
+				'--run-dir',
+				runDir,
+				'--looks',
+				looksPath,
+				'--date',
+				'2026-12-14',
+			])
+			const savedLooks = JSON.parse(readFileSync(looksPath, 'utf8'))
+			expect(Array.isArray(savedLooks) ? savedLooks.length : 0).toBe(3)
+			expect(readFileSync(join(runDir, 'rung1-sealed-report.json'), 'utf8')).toContain('"rung": 2')
 		} finally {
 			rmSync(tempRoot, { recursive: true, force: true })
 		}

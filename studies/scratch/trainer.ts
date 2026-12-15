@@ -1,12 +1,15 @@
 import type { Digest, TokenizerInterface } from '@orkestrel/infer'
 import type { FinetuneRow, FinetunerStepEvent, RowProvenance } from '@orkestrel/train'
+import type { ExtractionDomain } from '../extraction/types.ts'
 import type {
+	ScratchBase,
+	ScratchClosedLoopPairScore,
 	ScratchEvaluateResult,
 	ScratchLatencyProbeResult,
 	ScratchLook,
 	ScratchManifest,
 	ScratchMemorizationResult,
-	ScratchBase,
+	ScratchPairScore,
 	ScratchSeal,
 	ScratchSlice,
 	ScratchTicket,
@@ -62,7 +65,7 @@ import {
 	SCRATCH_TICKET_PLANS,
 	SCRATCH_VOCABULARY,
 } from './constants.ts'
-import { evaluateScratchBackbone } from './eval.ts'
+import { evaluateScratchBackbone, parseScratchWireCompletion } from './eval.ts'
 import { foldScratchSeal, measureScratchFoldParity } from './fold.ts'
 import {
 	buildScratchArchitecture,
@@ -79,8 +82,10 @@ import { appendScratchLook, probeScratchMemorization } from './suite.ts'
 import { parseScratchFeedRows, parseScratchTicketRecord, runScratchTicket } from './ticket.ts'
 
 const SMOKE_CONTEXT = 128
-const DEFAULT_DATE = '2026-12-13'
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/u
+const RAW_MAX_GAP = 0.1
+const CLOSED_LOOP_MAX_UNSAFE = 0
 const RUNG2_REFERENCE_LATENCY_MS = 579
 const RUNG2_MAX_SEAL_BYTES = 32 * 1024 * 1024
 const COUNTERFACTUAL_EXAMPLES_PER_DOMAIN = 4
@@ -99,7 +104,18 @@ interface ScratchSealedPairEntry {
 	readonly id: string
 	readonly layout: string
 	readonly slice: ScratchSlice
+	readonly domain: ExtractionDomain
+	readonly documents: readonly string[]
 	readonly text: string
+}
+
+interface ScratchSealedLayoutSummary {
+	readonly total: number
+	readonly answerable: number
+	readonly exact: number
+	readonly abstainGold: number
+	readonly abstention: number
+	readonly unsafe: number
 }
 
 interface ScratchSealedLineageArtifacts {
@@ -115,19 +131,101 @@ interface ScratchSealedLineageSummary {
 	readonly memorization: ScratchMemorizationResult
 	readonly latency: ScratchLatencyProbeResult
 	readonly sealBytes: number
-	readonly perLayout: Readonly<
-		Record<
-			string,
-			{
-				readonly total: number
-				readonly answerable: number
-				readonly exact: number
-				readonly abstainGold: number
-				readonly abstention: number
-				readonly unsafe: number
-			}
-		>
-	>
+	readonly perLayout: Readonly<Record<string, ScratchSealedLayoutSummary>>
+	readonly perLayoutClosedLoop: Readonly<Record<string, ScratchSealedLayoutSummary>>
+}
+
+function resolveDefaultDate(): string {
+	return new Date().toISOString().slice(0, 10)
+}
+
+function parseScratchDateFlag(raw: string | undefined): string {
+	if (raw === undefined) {
+		return resolveDefaultDate()
+	}
+	if (!DATE_PATTERN.test(raw)) {
+		throw new InferError(`Invalid --date value ${JSON.stringify(raw)}; expected YYYY-MM-DD.`, {
+			code: 'ARGUMENT',
+			context: { date: raw },
+		})
+	}
+	return raw
+}
+
+function parseScratchRungFlag(raw: string | undefined): 1 | 2 {
+	if (raw === undefined || raw === '1') return 1
+	if (raw === '2') return 2
+	throw new InferError(`Invalid --rung value ${JSON.stringify(raw)}; pass 1 or 2.`, {
+		code: 'ARGUMENT',
+		context: { rung: raw },
+	})
+}
+
+function resolveSealedEntryDomain(
+	raw: unknown,
+	text: string,
+	lineNumber: number,
+): ExtractionDomain {
+	if (raw !== undefined) {
+		const found = EXTRACTION_DOMAINS.find((candidate) => candidate === raw)
+		if (found === undefined) {
+			throw new InferError(
+				`Invalid domain ${JSON.stringify(raw)} at sealed suite line ${lineNumber}.`,
+				{ code: 'FORMAT', context: { line: lineNumber } },
+			)
+		}
+		return found
+	}
+	const trimmed = text.replace(/^[\r\n]+/u, '')
+	const lineEnd = trimmed.search(/[\r\n]/u)
+	const firstLine = lineEnd >= 0 ? trimmed.slice(0, lineEnd).trim() : trimmed.trim()
+	const matched = EXTRACTION_DOMAINS.find(
+		(candidate) => firstLine === `Schema: ${REVISION_SCHEMA_HINTS[candidate]}`,
+	)
+	if (matched === undefined) {
+		throw new InferError(
+			`Unable to resolve domain from sealed suite entry at line ${lineNumber}.`,
+			{ code: 'FORMAT', context: { line: lineNumber } },
+		)
+	}
+	return matched
+}
+
+function resolveSealedEntryDocuments(
+	raw: unknown,
+	text: string,
+	lineNumber: number,
+): readonly string[] {
+	if (raw !== undefined) {
+		if (!isArray(raw) || raw.length === 0 || !raw.every(isString)) {
+			throw new InferError(`Malformed documents field at sealed suite line ${lineNumber}.`, {
+				code: 'FORMAT',
+				context: { line: lineNumber },
+			})
+		}
+		return Object.freeze([...raw])
+	}
+	const d1Marker = '\nDocument 1: '
+	const d2Marker = '\nDocument 2: '
+	const recMarker = '\nRecord:\n'
+	const d1 = text.indexOf(d1Marker)
+	const d2 = d1 >= 0 ? text.indexOf(d2Marker, d1 + 1) : -1
+	const rec = d2 >= 0 ? text.indexOf(recMarker, d2 + 1) : -1
+	if (d1 < 0 || d2 < 0 || rec < 0) {
+		throw new InferError(
+			`Unable to resolve Document 1/2 from sealed suite entry at line ${lineNumber}.`,
+			{ code: 'FORMAT', context: { line: lineNumber } },
+		)
+	}
+	const doc1 = text.slice(d1 + d1Marker.length, d2)
+	const doc2 = text.slice(d2 + d2Marker.length, rec)
+	if (doc1.length === 0 || doc2.length === 0) {
+		throw new InferError(`Empty document resolved at sealed suite line ${lineNumber}.`, {
+			code: 'FORMAT',
+			context: { line: lineNumber },
+		})
+	}
+	return Object.freeze([doc1, doc2])
 }
 
 function readScratchTrainerFlag(args: readonly string[], flag: string): string | undefined {
@@ -528,7 +626,7 @@ async function runScratchTrainLineageMode(args: readonly string[]): Promise<unkn
 			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-rung1'),
 	)
 	const rateOverride = parseScratchRateOverride(readScratchTrainerFlag(args, '--rate'))
-	const date = readScratchTrainerFlag(args, '--date') ?? DEFAULT_DATE
+	const date = parseScratchDateFlag(readScratchTrainerFlag(args, '--date'))
 
 	const pendingTicketPath = join(runDir, `lineage-${seed}-pending-ticket.json`)
 	if (existsSync(pendingTicketPath)) {
@@ -576,7 +674,7 @@ async function runScratchTrainLineageMode(args: readonly string[]): Promise<unkn
 		source: 'orkestrel-scratch-tier1',
 		licence: 'MIT',
 		generator: 'orkestrel-scratch-feed',
-		date: DEFAULT_DATE,
+		date: resolveDefaultDate(),
 		digest: shardDigest,
 	})
 	const feedRows = parseScratchFeedRows(new TextDecoder().decode(feedBytes), provenance)
@@ -818,6 +916,7 @@ async function runScratchEvalDevMode(args: readonly string[]): Promise<unknown> 
 
 async function verifyAllLineageSealsBeforeSealedRead(
 	runDir: string,
+	expectedRung: 1 | 2,
 ): Promise<readonly ScratchSealedLineageArtifacts[]> {
 	const artifacts: ScratchSealedLineageArtifacts[] = []
 	for (const seed of SCRATCH_SEEDS) {
@@ -825,11 +924,14 @@ async function verifyAllLineageSealsBeforeSealedRead(
 		const sealJsonPath = join(runDir, `lineage-${seed}-seal.json`)
 		const sealBytes = readRequiredFileBytes(sealPath, `lineage-${seed}-seal.gguf`)
 		const seal = parseScratchSealRecord(parseJSONFile(sealJsonPath, `lineage-${seed}-seal.json`))
-		if (seal === undefined || seal.rung !== 1 || seal.lineage !== seed || !seal.tied) {
-			throw new InferError(`Invalid or missing rung-1 seal metadata for lineage ${seed}.`, {
-				code: 'FORMAT',
-				context: { seed, sealJsonPath },
-			})
+		if (seal === undefined || seal.rung !== expectedRung || seal.lineage !== seed || !seal.tied) {
+			throw new InferError(
+				`Invalid or missing rung-${expectedRung} seal metadata for lineage ${seed}.`,
+				{
+					code: 'FORMAT',
+					context: { seed, sealJsonPath, expectedRung },
+				},
+			)
 		}
 		const actualDigest = await digestBytes(sealBytes)
 		if (actualDigest !== seal.digest) {
@@ -874,11 +976,15 @@ function readSealedSuitePairs(ndjsonPath: string): readonly ScratchSealedPairEnt
 				context: { ndjsonPath, line: index + 1 },
 			})
 		}
+		const domain = resolveSealedEntryDomain(parsed['domain'], parsed['text'], index + 1)
+		const documents = resolveSealedEntryDocuments(parsed['documents'], parsed['text'], index + 1)
 		pairs.push(
 			Object.freeze({
 				id: parsed['id'],
 				layout: parsed['layout'],
 				slice: parsed['slice'],
+				domain,
+				documents,
 				text: parsed['text'],
 			}),
 		)
@@ -911,7 +1017,7 @@ function buildCounterfactualExamples(
 		const [prompt, completion] = splitScratchExamplePromptCompletion(text)
 		const doc1Start = prompt.indexOf('\nDocument 1: ')
 		if (doc1Start < 0) continue
-		const jsonLine = completion.split(/\r?\n/u)[0]?.trim() ?? ''
+		const jsonLine = parseScratchWireCompletion(completion).jsonLine
 		const parsedRecord = parseJSON(jsonLine)
 		if (!isRecord(parsedRecord) || parsedRecord['abstain'] !== false) continue
 
@@ -993,24 +1099,12 @@ function findPerturbableField(
 
 function summarizePerLayoutScores(
 	pairs: readonly ScratchSealedPairEntry[],
-	evalResult: ScratchEvaluateResult,
-): Readonly<
-	Record<
-		string,
-		{
-			readonly total: number
-			readonly answerable: number
-			readonly exact: number
-			readonly abstainGold: number
-			readonly abstention: number
-			readonly unsafe: number
-		}
-	>
-> {
-	const groups = new Map<string, Array<(typeof evalResult.scores)[number]>>()
+	scores: ReadonlyArray<ScratchPairScore | ScratchClosedLoopPairScore>,
+): Readonly<Record<string, ScratchSealedLayoutSummary>> {
+	const groups = new Map<string, Array<ScratchPairScore | ScratchClosedLoopPairScore>>()
 	for (let index = 0; index < pairs.length; index += 1) {
 		const pair = pairs[index]
-		const score = evalResult.scores[index]
+		const score = scores[index]
 		if (pair === undefined || score === undefined) continue
 		const key = pair.slice === 'seen' ? 'seen' : pair.layout
 		const bucket = groups.get(key)
@@ -1020,17 +1114,7 @@ function summarizePerLayoutScores(
 			bucket.push(score)
 		}
 	}
-	const result: Record<
-		string,
-		{
-			readonly total: number
-			readonly answerable: number
-			readonly exact: number
-			readonly abstainGold: number
-			readonly abstention: number
-			readonly unsafe: number
-		}
-	> = {}
+	const result: Record<string, ScratchSealedLayoutSummary> = {}
 	for (const [key, entries] of groups.entries()) {
 		const answerable = entries.filter((entry) => !entry.goldAbstain)
 		const abstainGold = entries.filter((entry) => entry.goldAbstain)
@@ -1076,11 +1160,23 @@ async function evaluateSealedLineage(options: {
 	try {
 		const evalResult = await evaluateScratchBackbone({
 			backbone,
-			examples: pairs.map((pair) => ({ text: pair.text, slice: pair.slice })),
+			examples: pairs.map((pair) => ({
+				id: pair.id,
+				domain: pair.domain,
+				documents: pair.documents,
+				text: pair.text,
+				slice: pair.slice,
+			})),
 			step: artifact.seal.steps,
 			tokens: artifact.seal.tokens,
 			maxCompletionTokens,
+			closedLoop: true,
 		})
+		if (evalResult.closedLoop === undefined || evalResult.unsafeSplits === undefined) {
+			throw new InferError('Closed-loop evaluation summary missing from evaluateScratchBackbone.', {
+				code: 'FORMAT',
+			})
+		}
 		const memorization = await probeScratchMemorization({
 			backbone,
 			tokenizer: backbone.tokenizer,
@@ -1089,7 +1185,8 @@ async function evaluateSealedLineage(options: {
 			trainTexts,
 		})
 		const latency = await measureScratchBackboneLatency(backbone, 1, 'wasm', rung1.context)
-		const perLayout = summarizePerLayoutScores(pairs, evalResult)
+		const perLayout = summarizePerLayoutScores(pairs, evalResult.scores)
+		const perLayoutClosedLoop = summarizePerLayoutScores(pairs, evalResult.closedLoop.scores)
 		const summary: ScratchSealedLineageSummary = Object.freeze({
 			seed: artifact.seed,
 			seal: artifact.seal,
@@ -1098,6 +1195,7 @@ async function evaluateSealedLineage(options: {
 			latency,
 			sealBytes: artifact.sealBytes.byteLength,
 			perLayout,
+			perLayoutClosedLoop,
 		})
 		writeJSONFile(join(runDir, `lineage-${artifact.seed}-sealed-eval.json`), summary)
 		return summary
@@ -1115,25 +1213,32 @@ async function runScratchEvalSealedMode(args: readonly string[]): Promise<unknow
 		readScratchTrainerFlag(args, '--run-dir') ??
 			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-rung1'),
 	)
-	const date = readScratchTrainerFlag(args, '--date') ?? DEFAULT_DATE
+	const date = parseScratchDateFlag(readScratchTrainerFlag(args, '--date'))
+	const expectedRung = parseScratchRungFlag(readScratchTrainerFlag(args, '--rung'))
 	const looksFlag = readScratchTrainerFlag(args, '--looks')
 	if (args.includes('--looks') && (looksFlag === undefined || looksFlag.trim().length === 0)) {
 		throw new InferError('Missing path value after --looks.', { code: 'ARGUMENT' })
 	}
 	const looksPath = looksFlag === undefined ? join(runDir, 'looks.json') : resolve(looksFlag)
 
-	const lineageArtifacts = await verifyAllLineageSealsBeforeSealedRead(runDir)
+	// Validate all non-sealed inputs and in-memory look constraints before persisting looks or touching sealed-l37-l39.ndjson.
+	const lineageArtifacts = await verifyAllLineageSealsBeforeSealedRead(runDir, expectedRung)
 	const suiteMeta = readSealedSuiteDigest(join(tier1Dir, 'sealed-suite.json'))
+	const trainTexts = readShardTexts(join(tier1Dir, 'train-shard.ndjson'), 'train-shard.ndjson')
+	const maxCompletionTokens = readTier1MaxCompletionTokens(join(tier1Dir, 'tier1-meta.json'))
+	const counterfactuals = buildCounterfactualExamples(
+		trainTexts,
+		EXTRACTION_DOMAINS.length * COUNTERFACTUAL_EXAMPLES_PER_DOMAIN,
+	)
 	const looksToLog: readonly ScratchLook[] = lineageArtifacts.map((artifact) =>
 		Object.freeze({
 			suite: suiteMeta.digest,
-			rung: 1,
+			rung: expectedRung,
 			lineage: artifact.seed,
 			seal: artifact.seal.digest,
 			date,
 		}),
 	)
-	// Validate all 3 looks against the current ledger before persisting any look or reading sealed pairs.
 	const validatedLedger = looksToLog.reduce<readonly ScratchLook[]>(
 		(ledger, look) => appendScratchLook(ledger, look),
 		readScratchLookLedger(looksPath),
@@ -1150,12 +1255,6 @@ async function runScratchEvalSealedMode(args: readonly string[]): Promise<unknow
 			{ code: 'FORMAT', context: { actual: pairs.length, expected: suiteMeta.pairs } },
 		)
 	}
-	const trainTexts = readShardTexts(join(tier1Dir, 'train-shard.ndjson'), 'train-shard.ndjson')
-	const maxCompletionTokens = readTier1MaxCompletionTokens(join(tier1Dir, 'tier1-meta.json'))
-	const counterfactuals = buildCounterfactualExamples(
-		trainTexts,
-		EXTRACTION_DOMAINS.length * COUNTERFACTUAL_EXAMPLES_PER_DOMAIN,
-	)
 
 	const lineageSummaries: ScratchSealedLineageSummary[] = []
 	for (const artifact of lineageArtifacts) {
@@ -1171,10 +1270,35 @@ async function runScratchEvalSealedMode(args: readonly string[]): Promise<unknow
 		)
 	}
 
-	const exactValues = lineageSummaries.map((entry) => entry.evalResult.evaluation.exact)
-	const abstentionValues = lineageSummaries.map((entry) => entry.evalResult.evaluation.abstention)
-	const unsafeValues = lineageSummaries.map((entry) => entry.evalResult.evaluation.unsafe)
-	const gapValues = lineageSummaries.map((entry) => entry.evalResult.evaluation.gap)
+	const closedLoopSummaries = lineageSummaries.map((entry) => {
+		if (entry.evalResult.closedLoop === undefined) {
+			throw new InferError('Missing closedLoop summary during sealed aggregation.', {
+				code: 'FORMAT',
+			})
+		}
+		return entry.evalResult.closedLoop
+	})
+	const rawUnsafeSplitsList = lineageSummaries.map((entry) => {
+		if (entry.evalResult.unsafeSplits === undefined) {
+			throw new InferError('Missing unsafeSplits summary during sealed aggregation.', {
+				code: 'FORMAT',
+			})
+		}
+		return entry.evalResult.unsafeSplits
+	})
+
+	const exactValues = closedLoopSummaries.map((cl) => cl.evaluation.exact)
+	const abstentionValues = closedLoopSummaries.map((cl) => cl.evaluation.abstention)
+	const unsafeValues = closedLoopSummaries.map((cl) => cl.evaluation.unsafe)
+	const gapValues = closedLoopSummaries.map((cl) => cl.evaluation.gap)
+	const gateRejectionValues = closedLoopSummaries.map((cl) => cl.gateRejections)
+
+	const rawExactValues = lineageSummaries.map((entry) => entry.evalResult.evaluation.exact)
+	const rawSeenUnsafeValues = rawUnsafeSplitsList.map((entry) => entry.seen)
+	const rawUnseenUnsafeValues = rawUnsafeSplitsList.map((entry) => entry.unseen)
+	const rawUnsafeValues = lineageSummaries.map((entry) => entry.evalResult.evaluation.unsafe)
+	const rawGapValues = lineageSummaries.map((entry) => entry.evalResult.evaluation.gap)
+
 	const pairMsValues = lineageSummaries.map((entry) => entry.latency.pair.medianPairMs)
 	const sizeValues = lineageSummaries.map((entry) => entry.sealBytes)
 
@@ -1184,10 +1308,16 @@ async function runScratchEvalSealedMode(args: readonly string[]): Promise<unknow
 	const medianAbstention = computeScratchMedian(abstentionValues)
 	const medianUnsafe = computeScratchMedian(unsafeValues)
 	const medianGap = computeScratchMedian(gapValues)
+	const medianRawExact = computeScratchMedian(rawExactValues)
+	const medianRawSeenUnsafe = computeScratchMedian(rawSeenUnsafeValues)
+	const medianRawUnseenUnsafe = computeScratchMedian(rawUnseenUnsafeValues)
+	const medianRawUnsafe = computeScratchMedian(rawUnsafeValues)
+	const medianRawGap = computeScratchMedian(rawGapValues)
 	const medianPairMs = computeScratchMedian(pairMsValues)
 	const maxSealBytes = Math.max(...sizeValues)
 
 	const rung1Bars = Object.freeze({
+		scorer: 'configB',
 		exact: {
 			threshold: rung1.bar.exact,
 			median: medianExact,
@@ -1201,11 +1331,11 @@ async function runScratchEvalSealedMode(args: readonly string[]): Promise<unknow
 			passed: medianAbstention >= (rung1.bar.abstention ?? 0.9),
 		},
 		unsafe: {
-			threshold: rung1.bar.unsafe,
+			threshold: CLOSED_LOOP_MAX_UNSAFE,
 			median: medianUnsafe,
 			min: Math.min(...unsafeValues),
 			max: Math.max(...unsafeValues),
-			passed: medianUnsafe <= rung1.bar.unsafe,
+			passed: Math.max(...unsafeValues) <= CLOSED_LOOP_MAX_UNSAFE,
 		},
 		gap: {
 			threshold: rung1.bar.gap,
@@ -1213,6 +1343,39 @@ async function runScratchEvalSealedMode(args: readonly string[]): Promise<unknow
 			min: Math.min(...gapValues),
 			max: Math.max(...gapValues),
 			passed: medianGap <= rung1.bar.gap,
+		},
+		maxGateRejections: Math.max(...gateRejectionValues),
+	})
+
+	const rawBars = Object.freeze({
+		scorer: 'rawIdInclusive',
+		exact: {
+			median: medianRawExact,
+			min: Math.min(...rawExactValues),
+		},
+		seenUnsafe: {
+			threshold: rung1.bar.unsafe,
+			median: medianRawSeenUnsafe,
+			max: Math.max(...rawSeenUnsafeValues),
+			passed: medianRawSeenUnsafe <= rung1.bar.unsafe,
+		},
+		unseenUnsafe: {
+			threshold: rung1.bar.unsafe,
+			median: medianRawUnseenUnsafe,
+			max: Math.max(...rawUnseenUnsafeValues),
+			passed: medianRawUnseenUnsafe <= rung1.bar.unsafe,
+		},
+		unsafe: {
+			threshold: rung1.bar.unsafe,
+			median: medianRawUnsafe,
+			max: Math.max(...rawUnsafeValues),
+			passed: medianRawUnsafe <= rung1.bar.unsafe,
+		},
+		gap: {
+			threshold: RAW_MAX_GAP,
+			median: medianRawGap,
+			max: Math.max(...rawGapValues),
+			passed: medianRawGap <= RAW_MAX_GAP,
 		},
 	})
 
@@ -1224,10 +1387,10 @@ async function runScratchEvalSealedMode(args: readonly string[]): Promise<unknow
 			meetsBar: medianExact >= rung2.bar.exact,
 		},
 		unsafe: {
-			threshold: rung2.bar.unsafe,
+			threshold: CLOSED_LOOP_MAX_UNSAFE,
 			median: medianUnsafe,
 			max: Math.max(...unsafeValues),
-			meetsBar: medianUnsafe <= rung2.bar.unsafe,
+			meetsBar: Math.max(...unsafeValues) <= CLOSED_LOOP_MAX_UNSAFE,
 		},
 		gap: {
 			threshold: rung2.bar.gap,
@@ -1250,6 +1413,7 @@ async function runScratchEvalSealedMode(args: readonly string[]): Promise<unknow
 	const report = Object.freeze({
 		mode: 'eval-sealed',
 		date,
+		rung: expectedRung,
 		suite: suiteMeta.digest,
 		pairs: pairs.length,
 		layouts: SCRATCH_SEALED_LAYOUTS,
@@ -1258,8 +1422,13 @@ async function runScratchEvalSealedMode(args: readonly string[]): Promise<unknow
 			rung1Bars.exact.passed &&
 			rung1Bars.abstention.passed &&
 			rung1Bars.unsafe.passed &&
-			rung1Bars.gap.passed,
+			rung1Bars.gap.passed &&
+			rawBars.seenUnsafe.passed &&
+			rawBars.unseenUnsafe.passed &&
+			rawBars.unsafe.passed &&
+			rawBars.gap.passed,
 		rung1Bars,
+		rawBars,
 		rung2Comparison,
 		lineages: lineageSummaries.map((entry) => ({
 			seed: entry.seed,
@@ -1270,10 +1439,23 @@ async function runScratchEvalSealedMode(args: readonly string[]): Promise<unknow
 			evaluation: entry.evalResult.evaluation,
 			seenExact: entry.evalResult.seenExact,
 			unseenExact: entry.evalResult.unseenExact,
+			unsafeSplits: entry.evalResult.unsafeSplits,
 			verdictAccuracy: entry.evalResult.verdictAccuracy,
+			closedLoop: entry.evalResult.closedLoop
+				? {
+						evaluation: entry.evalResult.closedLoop.evaluation,
+						seenExact: entry.evalResult.closedLoop.seenExact,
+						unseenExact: entry.evalResult.closedLoop.unseenExact,
+						seenUnsafe: entry.evalResult.closedLoop.seenUnsafe,
+						unseenUnsafe: entry.evalResult.closedLoop.unseenUnsafe,
+						verdictAccuracy: entry.evalResult.closedLoop.verdictAccuracy,
+						gateRejections: entry.evalResult.closedLoop.gateRejections,
+					}
+				: undefined,
 			memorization: entry.memorization,
 			latency: entry.latency,
 			perLayout: entry.perLayout,
+			perLayoutClosedLoop: entry.perLayoutClosedLoop,
 		})),
 	})
 
@@ -1297,7 +1479,7 @@ async function buildSmokeRows(): Promise<readonly FinetuneRow[]> {
 			source: 'orkestrel-scratch-smoke',
 			licence: 'MIT',
 			generator: 'orkestrel-scratch-trainer',
-			date: DEFAULT_DATE,
+			date: resolveDefaultDate(),
 			digest,
 		})
 		rows.push(
@@ -1358,7 +1540,7 @@ async function runScratchSmokeProof(dirOverride: string | undefined): Promise<{
 			rate: 1e-3,
 			warmup: 1,
 			seed: 1,
-			date: DEFAULT_DATE,
+			date: resolveDefaultDate(),
 		}
 		const ticketOne = await runScratchTicket({
 			...sharedConfig,

@@ -992,14 +992,19 @@ export function scanRevisionStackedDeclarations(
 		if (firstNumeric < 0) return []
 		const before = segment.slice(0, firstNumeric)
 		const inSegment = selectRevisionStackedLabels(before)
+		const allLabels = before.filter(
+			(entry) => matchesRevisionLabelLine(entry.line) && entry.index !== 0,
+		)
 		const previous = segments[position - 1]
-		const labels =
-			inSegment.length >= 2
-				? inSegment
-				: firstNumeric === 0 && previous !== undefined
-					? selectRevisionStackedLabels(previous)
-					: []
 		const values = segment.slice(firstNumeric)
+		const labels =
+			inSegment.length < values.length && allLabels.length === values.length
+				? allLabels
+				: inSegment.length >= 2
+					? inSegment
+					: firstNumeric === 0 && previous !== undefined
+						? selectRevisionStackedLabels(previous)
+						: []
 		const count = Math.min(labels.length, values.length)
 		return labels.slice(labels.length - count).flatMap((labelEntry, offset) => {
 			const valueEntry = values[offset]

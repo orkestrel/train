@@ -108,6 +108,7 @@ import {
 	REVISION_SIGNIFICANCE_ALPHA,
 	REVISION_THINK_LIMIT,
 	scanRevisionCursor,
+	scanRevisionDeclarations,
 	scanRevisionDuplicateLabels,
 	scoreRevisionTrace,
 	selectRevisionMarginThreshold,
@@ -2647,6 +2648,37 @@ describe('revision v5.3 gates, layout corpus, routing, and ladder', () => {
 		const stackedRepeat = M5_LEASE_B.replace('\n\n39\n\n', '\n\n14\n\n')
 		expect(stackedRepeat).not.toBe(M5_LEASE_B)
 		expect(scanRevisionDuplicateLabels('lease', stackedRepeat)).toEqual([])
+
+		const splitStackDoc = [
+			'Lease qualification Swapped Ledger',
+			'Serial',
+			'Reference',
+			'Routine batches stretched over 28 to 51 months.',
+			'Lease term',
+			'Monthly revenue',
+			'Liability coverage',
+			'Security deposit',
+			'Lease term',
+			'6656802',
+			'7286217',
+			'46 months',
+			'16674 USD',
+			'yes',
+			'1134 USD',
+			'46 months',
+		].join('\n\n')
+		const splitDeclarations = scanRevisionDeclarations('lease', splitStackDoc)
+		expect(splitDeclarations).toEqual([
+			{ field: 'term', label: 'lease term', value: 46, index: 0 },
+			{ field: 'income', label: 'monthly revenue', value: 16674, index: 1 },
+			{ field: 'deposit', label: 'security deposit', value: 1134, index: 2 },
+			{ field: 'term', label: 'lease term', value: 46, index: 3 },
+		])
+		expect(scanRevisionDuplicateLabels('lease', splitStackDoc)).toEqual([])
+		const splitConflictDoc = splitStackDoc.replace(/46 months$/u, '24 months')
+		expect(scanRevisionDuplicateLabels('lease', splitConflictDoc)).toEqual([
+			{ field: 'term', label: 'lease term', values: [46, 24] },
+		])
 
 		const rangeText = 'Filing 90101. Shift window lasts between 10 and 20 hours.'
 		expect(scanRevisionDuplicateLabels('permit', rangeText)).toEqual([])

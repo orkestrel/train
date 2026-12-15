@@ -1351,8 +1351,22 @@ export function stepAdam(
 	step: number,
 	rate: number,
 ): AdamState {
-	const firstScale = 1 - Math.pow(ADAM_FIRST.decay, step)
-	const secondScale = 1 - Math.pow(ADAM_SECOND.decay, step)
+	const powers = { first: 1, second: 1, base1: ADAM_FIRST.decay, base2: ADAM_SECOND.decay }
+	if (Number.isSafeInteger(step) && step >= 0) {
+		for (let remaining = step; remaining > 0; remaining = Math.floor(remaining / 2)) {
+			if (remaining % 2 === 1) {
+				powers.first *= powers.base1
+				powers.second *= powers.base2
+			}
+			powers.base1 *= powers.base1
+			powers.base2 *= powers.base2
+		}
+	} else {
+		powers.first = Math.pow(ADAM_FIRST.decay, step)
+		powers.second = Math.pow(ADAM_SECOND.decay, step)
+	}
+	const firstScale = 1 - powers.first
+	const secondScale = 1 - powers.second
 	const first = new Float64Array(gradient.length)
 	const second = new Float64Array(gradient.length)
 	const model = new Float64Array(state.model.length)
@@ -3945,8 +3959,22 @@ export function stepCheckpointAdam(
 		})
 	}
 	const length = target.parameters.length
-	const firstScale = 1 - Math.pow(ADAM_FIRST.decay, step)
-	const secondScale = 1 - Math.pow(ADAM_SECOND.decay, step)
+	const powers = { first: 1, second: 1, base1: ADAM_FIRST.decay, base2: ADAM_SECOND.decay }
+	if (Number.isSafeInteger(step) && step >= 0) {
+		for (let remaining = step; remaining > 0; remaining = Math.floor(remaining / 2)) {
+			if (remaining % 2 === 1) {
+				powers.first *= powers.base1
+				powers.second *= powers.base2
+			}
+			powers.base1 *= powers.base1
+			powers.base2 *= powers.base2
+		}
+	} else {
+		powers.first = Math.pow(ADAM_FIRST.decay, step)
+		powers.second = Math.pow(ADAM_SECOND.decay, step)
+	}
+	const firstScale = 1 - powers.first
+	const secondScale = 1 - powers.second
 	const parameters = new Float32Array(length)
 	const first = new Float32Array(length)
 	const second = new Float32Array(length)

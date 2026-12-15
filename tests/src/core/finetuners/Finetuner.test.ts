@@ -657,6 +657,7 @@ describe('Finetuner', () => {
 					accumulate: (example, signal) => handle.backward.accumulate(example, signal),
 					batch: (examples, signal) => handle.backward.batch(examples, signal),
 					step: (options, signal) => handle.backward.step(options, signal),
+					measure: (options, signal) => handle.backward.measure(options, signal),
 					snapshot: (signal) => handle.backward.snapshot(signal),
 					restore: (states, signal) => handle.backward.restore(states, signal),
 					export: async (signal) => {
@@ -711,6 +712,7 @@ describe('Finetuner', () => {
 						accumulate: (example, signal) => handle.backward.accumulate(example, signal),
 						batch: (examples, signal) => handle.backward.batch(examples, signal),
 						step: (options, signal) => handle.backward.step(options, signal),
+						measure: (options, signal) => handle.backward.measure(options, signal),
 						snapshot: (signal) => handle.backward.snapshot(signal),
 						restore: (states, signal) => handle.backward.restore(states, signal),
 						export: async (signal) => {
@@ -1014,6 +1016,7 @@ describe('Finetuner', () => {
 						accumulate: (example, signal) => handleA.backward.accumulate(example, signal),
 						batch: (examples, signal) => handleA.backward.batch(examples, signal),
 						step: (options, signal) => handleA.backward.step(options, signal),
+						measure: (options, signal) => handleA.backward.measure(options, signal),
 						snapshot: (signal) => handleA.backward.snapshot(signal),
 						restore: (states, signal) => handleA.backward.restore(states, signal),
 						export: (signal) => handleA.backward.export(signal),
@@ -1392,15 +1395,16 @@ describe('Finetuner', () => {
 		const handle = await createKernelBackwardHandle(baseBytes)
 		try {
 			const counts = { accumulate: 0, batch: 0 }
-			const baseRows = buildFinetuneRows(4)
+			const [r0, r1, r2, r3] = buildFinetuneRows(4)
+			const rejectedRow1 = requireValue(r1)
 			const rejectedRows: readonly FinetuneRow[] = [
-				baseRows[0],
+				requireValue(r0),
 				{
-					...baseRows[1],
+					...rejectedRow1,
 					provenance: { ...FINETUNE_LOCAL_PROVENANCE, licence: 'GPL-3.0' },
 				},
-				baseRows[2],
-				baseRows[3],
+				requireValue(r2),
+				requireValue(r3),
 			]
 			const rejectedFinetuner = new Finetuner({
 				mode: 'adapter',

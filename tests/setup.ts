@@ -1190,8 +1190,22 @@ export function stepBaselineAdam(
 	step: number,
 	rate: number,
 ): AdamState {
-	const firstScale = 1 - Math.pow(ADAM_FIRST.decay, step)
-	const secondScale = 1 - Math.pow(ADAM_SECOND.decay, step)
+	const powers = { first: 1, second: 1, base1: ADAM_FIRST.decay, base2: ADAM_SECOND.decay }
+	if (Number.isSafeInteger(step) && step >= 0) {
+		for (let remaining = step; remaining > 0; remaining = Math.floor(remaining / 2)) {
+			if (remaining % 2 === 1) {
+				powers.first *= powers.base1
+				powers.second *= powers.base2
+			}
+			powers.base1 *= powers.base1
+			powers.base2 *= powers.base2
+		}
+	} else {
+		powers.first = Math.pow(ADAM_FIRST.decay, step)
+		powers.second = Math.pow(ADAM_SECOND.decay, step)
+	}
+	const firstScale = 1 - powers.first
+	const secondScale = 1 - powers.second
 	const first = Float64Array.from(
 		gradient,
 		(value, index) => ADAM_FIRST.decay * (state.first[index] ?? 0) + ADAM_FIRST.gain * value,
@@ -2953,6 +2967,7 @@ export function wrapFailingExportBackward(inner: BackwardInterface): BackwardInt
 		accumulate: (example, signal) => inner.accumulate(example, signal),
 		batch: (examples, signal) => inner.batch(examples, signal),
 		step: (update, signal) => inner.step(update, signal),
+		measure: (update, signal) => inner.measure(update, signal),
 		snapshot: (signal) => inner.snapshot(signal),
 		restore: (states, signal) => inner.restore(states, signal),
 		export(): Promise<AdapterOptions | SectionOptions> {
@@ -2979,6 +2994,7 @@ export function createSequentialBatchProxy(inner: BackwardInterface): BackwardIn
 			return readings
 		},
 		step: (update, signal) => inner.step(update, signal),
+		measure: (update, signal) => inner.measure(update, signal),
 		snapshot: (signal) => inner.snapshot(signal),
 		restore: (states, signal) => inner.restore(states, signal),
 		export: (signal) => inner.export(signal),
@@ -3003,6 +3019,7 @@ export function createCountingBatchProxy(
 			return inner.batch(examples, signal)
 		},
 		step: (update, signal) => inner.step(update, signal),
+		measure: (update, signal) => inner.measure(update, signal),
 		snapshot: (signal) => inner.snapshot(signal),
 		restore: (states, signal) => inner.restore(states, signal),
 		export: (signal) => inner.export(signal),

@@ -2081,6 +2081,9 @@ function createRecordingBackwardEngine(options: {
 			stepState.index += 1
 			return Promise.resolve(options.norm ?? 0.25)
 		},
+		measure() {
+			return Promise.resolve([])
+		},
 		snapshot(): Promise<readonly ParameterState[]> {
 			const gradArray = new Float32Array(options.dimension)
 			if (options.gradientValues !== undefined) {

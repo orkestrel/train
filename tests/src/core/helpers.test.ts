@@ -6642,6 +6642,7 @@ describe('Finetuner helpers and traceSections', () => {
 							)
 							return Promise.resolve(0)
 						},
+						measure: () => Promise.resolve([]),
 						snapshot: () =>
 							Promise.resolve(
 								values.map((parameters, layer) => ({

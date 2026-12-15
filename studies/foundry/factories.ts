@@ -1,8 +1,13 @@
 import type { TokenizerInterface } from '@orkestrel/infer'
-import type { FoundryScorerOptions } from './scorers.ts'
-import type { FoundryInterface, FoundryOptions, FoundryScorerInterface } from './types.ts'
-import { Foundry } from './foundry.ts'
-import { HygieneScorer, TokenScorer } from './scorers.ts'
+import type {
+	FoundryInterface,
+	FoundryOptions,
+	FoundryScorerInterface,
+	FoundryScorerOptions,
+} from './types.ts'
+import { Foundry } from './Foundry.ts'
+import { HygieneScorer } from './HygieneScorer.ts'
+import { TokenScorer } from './TokenScorer.ts'
 
 /** Creates a stateful {@link FoundryInterface} curation controller from options. */
 export function createFoundry(options: FoundryOptions): FoundryInterface {

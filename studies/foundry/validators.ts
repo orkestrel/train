@@ -1,3 +1,4 @@
+import type { TokenizerInterface } from '@orkestrel/infer'
 import type {
 	FoundryAdmission,
 	FoundryChunk,
@@ -7,12 +8,15 @@ import type {
 	FoundryReason,
 	FoundryReceipt,
 	FoundryRecord,
+	FoundryScorerInterface,
 	FoundryTombstone,
 } from './types.ts'
 import {
 	holds,
 	isArray,
 	isFiniteNumber,
+	isFunction,
+	isObject,
 	isRecord,
 	isSafeInteger,
 	isString,
@@ -20,7 +24,9 @@ import {
 } from '@orkestrel/contract'
 import {
 	FOUNDRY_CAUSES,
+	FOUNDRY_DATE_PATTERN,
 	FOUNDRY_DIGEST_PATTERN,
+	FOUNDRY_ERROR_CODES,
 	FOUNDRY_FORMATS,
 	FOUNDRY_HYGIENE,
 	FOUNDRY_OPERATIONS,
@@ -32,13 +38,29 @@ import {
 } from './constants.ts'
 import { FOUNDRY_CONTRACTS } from './contracts.ts'
 
-const isFoundryCause = literalOf(FOUNDRY_CAUSES)
+/** Checks whether a value is a declared `FoundryErrorCode` literal. */
+export const isFoundryErrorCode = literalOf(FOUNDRY_ERROR_CODES)
 
-function isFoundryDigestString(value: unknown): value is string {
+/** Checks whether a value is a declared `FoundryCause` literal. */
+export const isFoundryCause = literalOf(FOUNDRY_CAUSES)
+
+/** Checks whether a value is a 64-hex SHA-256 Foundry digest string. */
+export function isFoundryDigestString(value: unknown): value is string {
 	return isString(value) && FOUNDRY_DIGEST_PATTERN.test(value)
 }
 
-function isFoundryReasonEntry(value: unknown): value is FoundryReason {
+/** Checks whether a value is a `YYYY-MM-DD` Foundry calendar date string. */
+export function isFoundryDateString(value: unknown): value is string {
+	return isString(value) && FOUNDRY_DATE_PATTERN.test(value)
+}
+
+/** Checks whether a value is a non-empty string. */
+export function isFoundryNonEmptyText(value: unknown): value is string {
+	return isString(value) && value.length > 0
+}
+
+/** Checks whether a value is a valid `FoundryReason` entry. */
+export function isFoundryReasonEntry(value: unknown): value is FoundryReason {
 	if (!isRecord(value) || !isFoundryCause(value['cause'])) {
 		return false
 	}
@@ -48,6 +70,32 @@ function isFoundryReasonEntry(value: unknown): value is FoundryReason {
 	if (scorer !== undefined && (!isString(scorer) || scorer.length === 0)) return false
 	if (metric !== undefined && (!isString(metric) || metric.length === 0)) return false
 	return val === undefined || isFiniteNumber(val)
+}
+
+/** Checks whether a value implements the subset of `TokenizerInterface` needed by `TokenScorer`. */
+export function isFoundryTokenizer(value: unknown): value is TokenizerInterface {
+	return holds(
+		() =>
+			isObject(value) &&
+			isFiniteNumber(Reflect.get(value, 'span')) &&
+			isArray(Reflect.get(value, 'ends')) &&
+			isObject(Reflect.get(value, 'specials')) &&
+			isFunction(Reflect.get(value, 'encode')) &&
+			isFunction(Reflect.get(value, 'decode')) &&
+			isFunction(Reflect.get(value, 'bytes')),
+	)
+}
+
+/** Checks whether a value implements `FoundryScorerInterface`. */
+export function isFoundryScorer(value: unknown): value is FoundryScorerInterface {
+	return holds(
+		() =>
+			isObject(value) &&
+			isFoundryNonEmptyText(Reflect.get(value, 'name')) &&
+			isFoundryNonEmptyText(Reflect.get(value, 'version')) &&
+			isFoundryDigestString(Reflect.get(value, 'config')) &&
+			isFunction(Reflect.get(value, 'score')),
+	)
 }
 
 /** Checks whether a value is a declared `FoundryTrack` literal. */

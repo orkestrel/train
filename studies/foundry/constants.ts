@@ -1,4 +1,4 @@
-import type { FoundryScope, FoundryTier, FoundryTrack } from './types.ts'
+import type { FoundryHygieneRule, FoundryScope, FoundryTier, FoundryTrack } from './types.ts'
 
 /** Lists supported Foundry curation tracks (`symbolic` vs `language`). */
 export const FOUNDRY_TRACKS = Object.freeze(['symbolic', 'language'] as const)
@@ -127,3 +127,50 @@ export const FOUNDRY_DIGEST_PATTERN = /^[0-9a-f]{64}$/
 
 /** Matches `YYYY-MM-DD` ISO calendar dates recorded in Foundry metadata. */
 export const FOUNDRY_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+
+/** Identifies branded `FoundryError` instances across module boundaries. */
+export const FOUNDRY_ERROR_BRAND = Symbol.for('@orkestrel/train.FoundryError')
+
+/** Lists SPDX licences restricted to evaluation-only scope. */
+export const FOUNDRY_EVALUATION_LICENCES: readonly string[] = Object.freeze([
+	'CC-BY-NC-4.0',
+	'CC-BY-NC-SA-4.0',
+	'CC-BY-ND-4.0',
+])
+
+/** Holds the zero-filled 64-hex SHA-256 placeholder digest used when no policy digest is precomputed. */
+export const FOUNDRY_ZERO_DIGEST = '0'.repeat(64)
+
+/** Holds the default version string reported by `HygieneScorer`. */
+export const FOUNDRY_HYGIENE_VERSION = '1.0.0'
+
+/** Holds the SHA-256 digest of `{ name: "hygiene", version: "1.0.0" }`. */
+export const FOUNDRY_HYGIENE_CONFIG =
+	'390e3089ae716d9fd790b54f6ffcf95384c848d7e0ccb768c7eb4559584d18a7'
+
+/** Holds the default version string reported by `TokenScorer`. */
+export const FOUNDRY_TOKEN_VERSION = '1.0.0'
+
+/** Holds the SHA-256 digest of `{ name: "token", version: "1.0.0" }`. */
+export const FOUNDRY_TOKEN_CONFIG =
+	'2c162ad05a33e316411d141a9e337168b0ea668bafd9c0d519c8088e358c5990'
+
+/** Lists regular-expression hygiene rules evaluated by `scanHygiene`. */
+export const FOUNDRY_HYGIENE_RULES: readonly FoundryHygieneRule[] = Object.freeze([
+	{ code: 'mojibake', pattern: /\uFFFD|Ã[\u0080-\u00BF]/gu },
+	{ code: 'markup', pattern: /<\/?[a-z][a-z0-9]*(?:\s[^>]*)?>/giu },
+	{
+		code: 'boilerplate',
+		pattern:
+			/\b(?:all rights reserved|confidential(?:ity)? notice|do not distribute|page \d+ of \d+|generated automatically)\b/giu,
+	},
+	{ code: 'repetition', pattern: /\b([A-Za-z0-9]{2,})(?:\s+\1){3,}\b/giu },
+	{ code: 'truncation', pattern: /(?:\.\.\.|\[\.\.\.\]|\u2026)\s*$/gu },
+	{ code: 'spacing', pattern: /[ \t]{3,}|\r\n|\n{3,}/gu },
+	{
+		code: 'foreign',
+		pattern: /[\u0400-\u04FF\u0600-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]+/gu,
+	},
+	{ code: 'marker', pattern: /<\|(?:bos|eos|eot|im_start|im_end|pad)\|>/gu },
+	{ code: 'leak', pattern: /\b(?:sealed-l\d+(?:-l\d+)?|looks\.json)\b/giu },
+])

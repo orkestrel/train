@@ -16,8 +16,15 @@ import {
 	isFoundryTombstone,
 } from './validators.ts'
 
-function decodeParseInput(value: unknown): unknown {
-	return isString(value) ? parseJSON(value) : value
+/**
+ * Decodes an optional JSON string input and narrows it through a strict Foundry guard.
+ */
+export function parseFoundryValue<T>(
+	value: unknown,
+	guard: (candidate: unknown) => candidate is T,
+): T | undefined {
+	const decoded = isString(value) ? parseJSON(value) : value
+	return guard(decoded) ? decoded : undefined
 }
 
 /**
@@ -25,46 +32,40 @@ function decodeParseInput(value: unknown): unknown {
  * when decoding or contract validation fails.
  */
 export function parseFoundryRecord(value: unknown): FoundryRecord | undefined {
-	const decoded = decodeParseInput(value)
-	return isFoundryRecord(decoded) ? decoded : undefined
+	return parseFoundryValue(value, isFoundryRecord)
 }
 
 /**
  * Parses an unknown value or JSON string as a strict {@link FoundryObservation}.
  */
 export function parseFoundryObservation(value: unknown): FoundryObservation | undefined {
-	const decoded = decodeParseInput(value)
-	return isFoundryObservation(decoded) ? decoded : undefined
+	return parseFoundryValue(value, isFoundryObservation)
 }
 
 /**
  * Parses an unknown value or JSON string as a strict {@link FoundryTombstone}.
  */
 export function parseFoundryTombstone(value: unknown): FoundryTombstone | undefined {
-	const decoded = decodeParseInput(value)
-	return isFoundryTombstone(decoded) ? decoded : undefined
+	return parseFoundryValue(value, isFoundryTombstone)
 }
 
 /**
  * Parses an unknown value or JSON string as a strict {@link FoundryPolicy}.
  */
 export function parseFoundryPolicy(value: unknown): FoundryPolicy | undefined {
-	const decoded = decodeParseInput(value)
-	return isFoundryPolicy(decoded) ? decoded : undefined
+	return parseFoundryValue(value, isFoundryPolicy)
 }
 
 /**
  * Parses an unknown value or JSON string as a strict {@link FoundryManifest}.
  */
 export function parseFoundryManifest(value: unknown): FoundryManifest | undefined {
-	const decoded = decodeParseInput(value)
-	return isFoundryManifest(decoded) ? decoded : undefined
+	return parseFoundryValue(value, isFoundryManifest)
 }
 
 /**
  * Parses an unknown value or JSON string as a strict {@link FoundryReceipt}.
  */
 export function parseFoundryReceipt(value: unknown): FoundryReceipt | undefined {
-	const decoded = decodeParseInput(value)
-	return isFoundryReceipt(decoded) ? decoded : undefined
+	return parseFoundryValue(value, isFoundryReceipt)
 }

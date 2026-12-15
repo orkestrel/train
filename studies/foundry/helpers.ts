@@ -8,6 +8,7 @@ import type {
 	FoundryChunkInput,
 	FoundryChunkOptions,
 	FoundryEvidence,
+	FoundryFinding,
 	FoundryGrade,
 	FoundryManifest,
 	FoundryManifestInput,
@@ -19,30 +20,39 @@ import type {
 	FoundryRecord,
 	FoundryRecordInput,
 	FoundryScope,
+	FoundryScorerOptions,
 	FoundryTier,
 } from './types.ts'
-import { canonicalStringify, isSafeInteger, seededRandom } from '@orkestrel/contract'
+import {
+	canonicalStringify,
+	defaultOption,
+	isFiniteNumber,
+	isSafeInteger,
+	isString,
+	optionFaultToError,
+	resolveOptions,
+	seededRandom,
+} from '@orkestrel/contract'
 import { renderCSV } from '@orkestrel/csv'
 import { digestBytes, UTF8_ENCODER } from '@orkestrel/infer'
 import {
 	FOUNDRY_ADAPTER_LICENCES,
 	FOUNDRY_DIGEST_PATTERN,
+	FOUNDRY_EVALUATION_LICENCES,
+	FOUNDRY_HYGIENE,
+	FOUNDRY_HYGIENE_RULES,
 	FOUNDRY_ID_WIDTH,
 	FOUNDRY_LOOK_LIMIT,
 	FOUNDRY_SCOPE_RANKS,
 	FOUNDRY_SOVEREIGN_LICENCES,
 	FOUNDRY_TIERS,
+	FOUNDRY_ZERO_DIGEST,
 } from './constants.ts'
 import { FoundryError } from './errors.ts'
+import { isFoundryDigestString, isFoundryNonEmptyText } from './validators.ts'
 
-const EVALUATION_LICENCES: readonly string[] = Object.freeze([
-	'CC-BY-NC-4.0',
-	'CC-BY-NC-SA-4.0',
-	'CC-BY-ND-4.0',
-])
-const ZERO_DIGEST: Digest = '0'.repeat(64)
-
-async function computeCanonicalDigest(payload: unknown): Promise<Digest> {
+/** Computes the canonical SHA-256 hex digest of any JSON-canonicalizable Foundry payload. */
+export async function computeCanonicalDigest(payload: unknown): Promise<Digest> {
 	const encoded = canonicalStringify(payload)
 	if (encoded === undefined) {
 		throw new FoundryError('Payload could not be canonically serialized.', {
@@ -52,7 +62,81 @@ async function computeCanonicalDigest(payload: unknown): Promise<Digest> {
 	return digestBytes(UTF8_ENCODER.encode(encoded))
 }
 
-function shuffleDeterministic<T>(items: readonly T[], seed: number): readonly T[] {
+/** Computes the canonical SHA-256 content address of an unhashed `FoundryRecordInput`. */
+export function computeRecordDigest(input: FoundryRecordInput): Promise<Digest> {
+	return computeCanonicalDigest(input)
+}
+
+/** Computes the canonical SHA-256 digest of a declarative `FoundryPolicy`. */
+export function computePolicyDigest(policy: FoundryPolicy): Promise<Digest> {
+	return computeCanonicalDigest(policy)
+}
+
+/** Computes the canonical SHA-256 digest of a `FoundryChunkInput`. */
+export function computeChunkDigest(input: FoundryChunkInput): Promise<Digest> {
+	return computeCanonicalDigest(input)
+}
+
+/** Produces a deeply frozen immutable copy of a `FoundryRecord`. */
+export function freezeFoundryRecord(record: FoundryRecord): FoundryRecord {
+	const licence = Object.freeze({
+		identifier: record.source.licence.identifier,
+		evidence: record.source.licence.evidence,
+		...(record.source.licence.attribution === undefined
+			? {}
+			: { attribution: record.source.licence.attribution }),
+	})
+	const source = Object.freeze({
+		name: record.source.name,
+		locator: record.source.locator,
+		digest: record.source.digest,
+		date: record.source.date,
+		licence,
+	})
+	const transform = Object.freeze({
+		operation: record.transform.operation,
+		generator: record.transform.generator,
+		version: record.transform.version,
+		date: record.transform.date,
+	})
+	return Object.freeze({
+		id: record.id,
+		...(record.parent === undefined ? {} : { parent: record.parent }),
+		transform,
+		origin: record.origin,
+		source,
+		format: record.format,
+		...(record.prompt === undefined ? {} : { prompt: record.prompt }),
+		completion: record.completion,
+		...(record.group === undefined ? {} : { group: record.group }),
+	})
+}
+
+/** Resolves and validates optional version and SHA-256 config digest metadata for Foundry scorers. */
+export function resolveFoundryScorerOptions(
+	options: FoundryScorerOptions | undefined,
+	fallbackVersion: string,
+	fallbackConfig: Digest,
+): { readonly version: string; readonly config: Digest } {
+	return resolveOptions(
+		options ?? {},
+		{
+			version: defaultOption(isFoundryNonEmptyText, fallbackVersion),
+			config: defaultOption(isFoundryDigestString, fallbackConfig),
+		},
+		{
+			door: 'FoundryScorer',
+			refuse: (fault) =>
+				new FoundryError(optionFaultToError(fault).message, {
+					code: 'ARGUMENT',
+					context: { key: fault.key, reason: fault.reason },
+				}),
+		},
+	)
+}
+
+/** Shuffles a shallow copy of `items` deterministically from a numeric seed. */
+export function shuffleDeterministic<T>(items: readonly T[], seed: number): readonly T[] {
 	const random = seededRandom(seed)
 	const copy = [...items]
 	for (let index = copy.length - 1; index > 0; index -= 1) {
@@ -67,22 +151,30 @@ function shuffleDeterministic<T>(items: readonly T[], seed: number): readonly T[
 	return copy
 }
 
-function evaluateBars(
+/** Evaluates numeric bar requirements against the latest matching scorer observations for `recordId`. */
+export function evaluateFoundryBars(
 	bars: readonly FoundryBar[],
 	observations: readonly FoundryObservation[],
 	recordId: Digest,
 ): readonly FoundryReason[] {
 	const reasons: FoundryReason[] = []
 	for (const bar of bars) {
-		const obs = observations.find(
-			(entry) =>
+		const matchState: { obs: FoundryObservation | undefined } = { obs: undefined }
+		for (let i = observations.length - 1; i >= 0; i -= 1) {
+			const entry = observations[i]
+			if (
+				entry !== undefined &&
 				entry.record === recordId &&
 				entry.scorer === bar.scorer &&
 				entry.version === bar.version &&
-				entry.config === bar.config,
-		)
-		const metricVal = obs?.metrics[bar.metric]
-		if (obs === undefined || metricVal === undefined || !Number.isFinite(metricVal)) {
+				entry.config === bar.config
+			) {
+				matchState.obs = entry
+				break
+			}
+		}
+		const metricVal = matchState.obs?.metrics[bar.metric]
+		if (matchState.obs === undefined || metricVal === undefined || !Number.isFinite(metricVal)) {
 			reasons.push(
 				Object.freeze({
 					cause: 'unread',
@@ -109,56 +201,36 @@ function evaluateBars(
 	return reasons
 }
 
-function selectEligibleGrade(
+/** Returns all policy grades matching `origin`, sorted from highest to lowest precedence. */
+export function selectEligibleGrades(
 	policy: FoundryPolicy,
 	origin: FoundryRecord['origin'],
-): FoundryGrade | undefined {
+): readonly FoundryGrade[] {
+	const matches: FoundryGrade[] = []
 	for (const tier of FOUNDRY_TIERS) {
-		const found = policy.grades.find(
-			(grade) => grade.tier === tier && grade.origins.includes(origin),
-		)
-		if (found !== undefined) {
-			return found
+		for (const grade of policy.grades) {
+			if (grade.tier === tier && grade.origins.includes(origin)) {
+				matches.push(grade)
+			}
 		}
 	}
-	return undefined
+	return Object.freeze(matches)
 }
 
-/** Computes the canonical SHA-256 content address of an unhashed `FoundryRecordInput`. */
-export function computeRecordDigest(input: FoundryRecordInput): Promise<Digest> {
-	return computeCanonicalDigest(input)
-}
-
-/** Computes the canonical SHA-256 digest of a declarative `FoundryPolicy`. */
-export function computePolicyDigest(policy: FoundryPolicy): Promise<Digest> {
-	return computeCanonicalDigest(policy)
-}
-
-/** Computes the canonical SHA-256 digest of a `FoundryChunkInput`. */
-export function computeChunkDigest(input: FoundryChunkInput): Promise<Digest> {
-	return computeCanonicalDigest(input)
-}
-
-/**
- * Infers the Foundry admission licence scope from an explicit SPDX identifier.
- */
+/** Infers the Foundry admission licence scope from an explicit SPDX identifier. */
 export function inferLicenceScope(identifier: string): FoundryScope | undefined {
 	if (FOUNDRY_SOVEREIGN_LICENCES.includes(identifier)) return 'sovereign'
 	if (FOUNDRY_ADAPTER_LICENCES.includes(identifier)) return 'adapter'
-	if (EVALUATION_LICENCES.includes(identifier)) return 'evaluation'
+	if (FOUNDRY_EVALUATION_LICENCES.includes(identifier)) return 'evaluation'
 	return undefined
 }
 
-/**
- * Checks whether a record's inferred licence scope is permissive enough for the target policy scope.
- */
+/** Checks whether a record's inferred licence scope is permissive enough for `policyScope`. */
 export function matchesFoundryScope(recordScope: FoundryScope, policyScope: FoundryScope): boolean {
 	return FOUNDRY_SCOPE_RANKS[recordScope] >= FOUNDRY_SCOPE_RANKS[policyScope]
 }
 
-/**
- * Resolves the root-to-leaf provenance ancestor chain for `id`, rejecting cycles and missing ancestors.
- */
+/** Resolves the root-to-leaf provenance ancestor chain for `id`, rejecting cycles and missing ancestors. */
 export function collectLineage(
 	id: Digest,
 	lookup: (id: Digest) => FoundryRecord | undefined,
@@ -195,14 +267,12 @@ export function collectLineage(
 	return Object.freeze(chainReversed.reverse())
 }
 
-/**
- * Evaluates tombstone, lineage, licence-scope, origin, and metric bar admissibility deterministically.
- */
+/** Evaluates tombstone, lineage, licence-scope, origin, and grade-fallback bar admissibility deterministically. */
 export function computeAdmission(
 	record: FoundryRecord,
 	policy: FoundryPolicy,
 	evidence: FoundryEvidence,
-	policyDigest: Digest = ZERO_DIGEST,
+	policyDigest: Digest = FOUNDRY_ZERO_DIGEST,
 ): FoundryAdmission {
 	const byId = new Map<Digest, FoundryRecord>()
 	byId.set(record.id, record)
@@ -222,8 +292,7 @@ export function computeAdmission(
 	}
 
 	const lineageIds = new Set(lineageState.chain.map((entry) => entry.id))
-	const hasTombstone = evidence.tombstones.some((tomb) => lineageIds.has(tomb.record))
-	if (hasTombstone) {
+	if (evidence.tombstones.some((tomb) => lineageIds.has(tomb.record))) {
 		reasons.push(Object.freeze({ cause: 'tombstone' }))
 	}
 
@@ -235,50 +304,61 @@ export function computeAdmission(
 		reasons.push(Object.freeze({ cause: 'licence' }))
 	}
 
-	const matchedGrade = selectEligibleGrade(policy, record.origin)
-	if (matchedGrade === undefined) {
+	reasons.push(...evaluateFoundryBars(policy.bars, evidence.observations, record.id))
+
+	const eligibleGrades = selectEligibleGrades(policy, record.origin)
+	if (eligibleGrades.length === 0) {
 		reasons.push(Object.freeze({ cause: 'origin' }))
-	}
-
-	const combinedBars =
-		matchedGrade !== undefined ? [...policy.bars, ...matchedGrade.bars] : policy.bars
-	reasons.push(...evaluateBars(combinedBars, evidence.observations, record.id))
-
-	if (reasons.length > 0 || matchedGrade === undefined) {
 		return Object.freeze({
 			record: record.id,
 			policy: policyDigest,
 			reasons: Object.freeze(reasons),
 		})
 	}
+
+	const gradeReasons: FoundryReason[] = []
+	for (const grade of eligibleGrades) {
+		const barFailures = evaluateFoundryBars(grade.bars, evidence.observations, record.id)
+		if (barFailures.length === 0) {
+			if (reasons.length === 0) {
+				return Object.freeze({
+					record: record.id,
+					policy: policyDigest,
+					tier: grade.tier,
+					reasons: Object.freeze([]),
+				})
+			}
+			return Object.freeze({
+				record: record.id,
+				policy: policyDigest,
+				reasons: Object.freeze(reasons),
+			})
+		}
+		gradeReasons.push(...barFailures)
+	}
+
 	return Object.freeze({
 		record: record.id,
 		policy: policyDigest,
-		tier: matchedGrade.tier,
-		reasons: Object.freeze([]),
+		reasons: Object.freeze([...reasons, ...gradeReasons]),
 	})
 }
 
-/**
- * Filters a record list to entries whose computed `FoundryAdmission` assigns a tier.
- */
+/** Filters a record list to entries whose computed `FoundryAdmission` assigns a tier. */
 export function filterAdmitted(
 	records: readonly FoundryRecord[],
 	admissions: ReadonlyMap<Digest, FoundryAdmission>,
 ): readonly FoundryRecord[] {
 	const admitted: FoundryRecord[] = []
 	for (const rec of records) {
-		const decision = admissions.get(rec.id)
-		if (decision?.tier !== undefined) {
+		if (admissions.get(rec.id)?.tier !== undefined) {
 			admitted.push(rec)
 		}
 	}
 	return Object.freeze(admitted)
 }
 
-/**
- * Assembles one deterministic, quota-checked, seed-shuffled training chunk up to `options.budget` tokens.
- */
+/** Assembles one deterministic, quota-checked, seed-shuffled training chunk up to `options.budget` tokens. */
 export async function buildChunk(
 	candidates: readonly FoundryCandidate[],
 	policy: FoundryPolicy,
@@ -296,6 +376,16 @@ export async function buildChunk(
 			context: { seed: options.seed },
 		})
 	}
+	if (
+		options.replay !== undefined &&
+		(!isFiniteNumber(options.replay.share) || options.replay.share < 0 || options.replay.share > 1)
+	) {
+		throw new FoundryError('Replay share must be a finite number between 0 and 1.', {
+			code: 'ARGUMENT',
+			context: { share: options.replay.share },
+		})
+	}
+
 	const spentSet = new Set<Digest>(options.spent ?? [])
 	const freshPool = candidates.filter((cand) => !spentSet.has(cand.record))
 	const replaySet = new Set<Digest>(options.replay?.records ?? [])
@@ -311,17 +401,17 @@ export async function buildChunk(
 	}
 
 	const tierCeilings = new Map<FoundryTier, number>()
-	const tierFloors = new Map<FoundryTier, number>()
+	const gradeShares = new Map<FoundryTier, readonly [floor: number, ceiling: number]>()
 	for (const grade of policy.grades) {
-		tierFloors.set(grade.tier, Math.floor(grade.share[0] * options.budget))
-		tierCeilings.set(grade.tier, Math.ceil(grade.share[1] * options.budget))
+		gradeShares.set(grade.tier, grade.share)
+		tierCeilings.set(grade.tier, Math.floor(grade.share[1] * options.budget))
 	}
 
 	const selectedRecords: Digest[] = []
 	const selectedReplay: Digest[] = []
 	const groupSet = new Set<string>()
 	const tokens: Record<FoundryTier, number> = { verified: 0, audited: 0, synthetic: 0 }
-	const totalState = { used: 0 }
+	const totalState = { used: 0, replayUsed: 0 }
 
 	if (replaySet.size > 0 && replayShare > 0) {
 		const replayCap = Math.floor(options.budget * replayShare)
@@ -332,13 +422,14 @@ export async function buildChunk(
 		for (const cand of replayCandidates) {
 			const ceil = tierCeilings.get(cand.tier) ?? options.budget
 			if (totalState.used + cand.tokens > options.budget) continue
-			if (selectedReplay.length > 0 && totalState.used + cand.tokens > replayCap) continue
+			if (totalState.replayUsed + cand.tokens > replayCap) continue
 			if (tokens[cand.tier] + cand.tokens > ceil) continue
 			selectedRecords.push(cand.record)
 			selectedReplay.push(cand.record)
 			spentSet.add(cand.record)
 			tokens[cand.tier] += cand.tokens
 			totalState.used += cand.tokens
+			totalState.replayUsed += cand.tokens
 			if (cand.group !== undefined && cand.group.length > 0) groupSet.add(cand.group)
 		}
 	}
@@ -364,15 +455,21 @@ export async function buildChunk(
 			context: { budget: options.budget },
 		})
 	}
-	if (totalState.used > 0) {
-		for (const [tier, floorTokens] of tierFloors.entries()) {
-			const expectedMin = Math.floor((floorTokens / options.budget) * totalState.used)
-			if (expectedMin > 0 && tokens[tier] < expectedMin) {
-				throw new FoundryError(`Tier ${tier} failed minimum share quota for assembled chunk.`, {
-					code: 'QUOTA',
-					context: { tier, actualTokens: tokens[tier], requiredTokens: expectedMin },
-				})
-			}
+
+	for (const [tier, [floorShare, ceilingShare]] of gradeShares.entries()) {
+		const minRequired = Math.floor(floorShare * totalState.used)
+		const maxAllowed = Math.ceil(ceilingShare * totalState.used)
+		if (minRequired > 0 && tokens[tier] < minRequired) {
+			throw new FoundryError(`Tier ${tier} failed realized minimum share quota.`, {
+				code: 'QUOTA',
+				context: { tier, actualTokens: tokens[tier], minRequired },
+			})
+		}
+		if (tokens[tier] > maxAllowed) {
+			throw new FoundryError(`Tier ${tier} exceeded realized ceiling share quota.`, {
+				code: 'QUOTA',
+				context: { tier, actualTokens: tokens[tier], maxAllowed },
+			})
 		}
 	}
 
@@ -386,17 +483,13 @@ export async function buildChunk(
 	return Object.freeze({ digest, ...chunkInput })
 }
 
-/**
- * Seals an immutable, content-addressed `FoundryManifest`.
- */
+/** Seals an immutable, content-addressed `FoundryManifest`. */
 export async function buildFoundryManifest(input: FoundryManifestInput): Promise<FoundryManifest> {
 	const digest = await computeCanonicalDigest(input)
 	return Object.freeze({ digest, ...input })
 }
 
-/**
- * Seals an immutable `FoundryReceipt` while failing closed if sealed looks exceed `FOUNDRY_LOOK_LIMIT`.
- */
+/** Seals an immutable `FoundryReceipt` while failing closed if sealed looks exceed `FOUNDRY_LOOK_LIMIT`. */
 export async function buildReceipt(input: FoundryReceiptInput): Promise<FoundryReceipt> {
 	if (!isSafeInteger(input.looks) || input.looks < 0 || input.looks > FOUNDRY_LOOK_LIMIT) {
 		throw new FoundryError(
@@ -411,9 +504,7 @@ export async function buildReceipt(input: FoundryReceiptInput): Promise<FoundryR
 	return Object.freeze({ digest, ...input })
 }
 
-/**
- * Projects a `FoundryRecord` into the `@orkestrel/train` `RowProvenance` descriptor required at training time.
- */
+/** Projects a `FoundryRecord` into the `@orkestrel/train` `RowProvenance` descriptor. */
 export function recordToProvenance(record: FoundryRecord): RowProvenance {
 	return Object.freeze({
 		source: record.source.name,
@@ -424,9 +515,7 @@ export function recordToProvenance(record: FoundryRecord): RowProvenance {
 	})
 }
 
-/**
- * Projects a `FoundryRecord` into a trainer `FinetuneRow` carrying verified provenance.
- */
+/** Projects a `FoundryRecord` into a trainer `FinetuneRow` carrying verified provenance. */
 export function recordToRow(record: FoundryRecord): FinetuneRow {
 	return Object.freeze({
 		prompt: record.prompt ?? '',
@@ -436,9 +525,7 @@ export function recordToRow(record: FoundryRecord): FinetuneRow {
 	})
 }
 
-/**
- * Formats the short canonical prefix of a 64-hex Foundry record digest (`FOUNDRY_ID_WIDTH`).
- */
+/** Formats the short canonical prefix of a 64-hex Foundry record digest (`FOUNDRY_ID_WIDTH`). */
 export function renderRecordId(id: Digest): string {
 	if (!FOUNDRY_DIGEST_PATTERN.test(id)) {
 		throw new FoundryError('Record id must be a 64-hex SHA-256 digest.', {
@@ -449,9 +536,7 @@ export function renderRecordId(id: Digest): string {
 	return id.slice(0, FOUNDRY_ID_WIDTH)
 }
 
-/**
- * Renders deduplicated SPDX attribution rows across records as RFC 4180 CSV through `@orkestrel/csv`.
- */
+/** Renders deduplicated SPDX attribution rows across records as RFC 4180 CSV through `@orkestrel/csv`. */
 export function renderAttribution(records: readonly FoundryRecord[]): string {
 	const seenSources = new Map<Digest, FoundryRecord['source']>()
 	for (const rec of records) {
@@ -467,4 +552,95 @@ export function renderAttribution(records: readonly FoundryRecord[]): string {
 		attribution: src.licence.attribution ?? '',
 	}))
 	return renderCSV(table)
+}
+
+/** Scans text across every deterministic Foundry hygiene dimension and returns sorted findings. */
+export function scanHygiene(text: string): readonly FoundryFinding[] {
+	if (!isString(text)) {
+		throw new FoundryError('Hygiene scan input must be a string.', { code: 'ARGUMENT' })
+	}
+	const findings: FoundryFinding[] = []
+	if (text.trim().length === 0) {
+		findings.push(Object.freeze({ code: 'empty', span: Object.freeze([0, text.length] as const) }))
+		return Object.freeze(findings)
+	}
+	for (let index = 0; index < text.length; index += 1) {
+		const code = text.charCodeAt(index)
+		if (
+			code === 0x7f ||
+			(code >= 0x00 && code <= 0x08) ||
+			code === 0x0b ||
+			code === 0x0c ||
+			(code >= 0x0e && code <= 0x1f)
+		) {
+			findings.push(
+				Object.freeze({ code: 'control', span: Object.freeze([index, index + 1] as const) }),
+			)
+		}
+	}
+	for (const rule of FOUNDRY_HYGIENE_RULES) {
+		rule.pattern.lastIndex = 0
+		for (let match = rule.pattern.exec(text); match !== null; match = rule.pattern.exec(text)) {
+			const start = match.index
+			const matched = match[0] ?? ''
+			const end = start + Math.max(1, matched.length)
+			findings.push(Object.freeze({ code: rule.code, span: Object.freeze([start, end] as const) }))
+			if (matched.length === 0) {
+				rule.pattern.lastIndex = start + 1
+			}
+		}
+	}
+	findings.sort((left, right) => left.span[0] - right.span[0] || left.span[1] - right.span[1])
+	return Object.freeze(findings)
+}
+
+/** Scans a `FoundryRecord` so an empty completion never hides behind a non-empty prompt. */
+export function scanFoundryRecordHygiene(record: FoundryRecord): readonly FoundryFinding[] {
+	const hasPrompt = record.prompt !== undefined && record.prompt.length > 0
+	const prefixOffset = hasPrompt ? (record.prompt?.length ?? 0) + 1 : 0
+	const combinedText = hasPrompt ? `${record.prompt}\n${record.completion}` : record.completion
+	const baseFindings = [...scanHygiene(combinedText)]
+	if (
+		hasPrompt &&
+		record.completion.trim().length === 0 &&
+		!baseFindings.some((item) => item.code === 'empty')
+	) {
+		baseFindings.push(
+			Object.freeze({
+				code: 'empty',
+				span: Object.freeze([prefixOffset, combinedText.length] as const),
+			}),
+		)
+		baseFindings.sort((left, right) => left.span[0] - right.span[0] || left.span[1] - right.span[1])
+	}
+	return Object.freeze(baseFindings)
+}
+
+/** Aggregates scanned hygiene findings and basic length statistics for a `FoundryRecord`. */
+export function computeHygieneMetrics(
+	record: FoundryRecord,
+	findings?: readonly FoundryFinding[],
+): Readonly<Record<string, number>> {
+	const text =
+		record.prompt !== undefined && record.prompt.length > 0
+			? `${record.prompt}\n${record.completion}`
+			: record.completion
+	const activeFindings = findings ?? scanFoundryRecordHygiene(record)
+	const metrics: Record<string, number> = {}
+	for (const code of FOUNDRY_HYGIENE) {
+		metrics[`hygiene.${code}`] = 0
+	}
+	for (const item of activeFindings) {
+		const metricKey = `hygiene.${item.code}`
+		metrics[metricKey] = (metrics[metricKey] ?? 0) + 1
+	}
+	metrics['hygiene.total'] = activeFindings.length
+	metrics['length.chars'] = text.length
+	metrics['length.completion'] = record.completion.length
+	return Object.freeze(metrics)
+}
+
+/** Formats one {@link FoundryFinding} into a concise diagnostic tag without quoting source text. */
+export function describeFinding(finding: FoundryFinding): string {
+	return `${finding.code}@[${finding.span[0]},${finding.span[1]})`
 }

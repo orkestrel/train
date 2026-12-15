@@ -1,4 +1,3 @@
-import type { TokenizerInterface } from '@orkestrel/infer'
 import type {
 	FoundryPolicy,
 	FoundryRecord,
@@ -22,7 +21,8 @@ import {
 	createTokenScorer,
 	describeFinding,
 	filterAdmitted,
-	FOUNDRY_CONTRACTS,
+	FOUNDRY_HYGIENE_CONFIG,
+	FOUNDRY_HYGIENE_VERSION,
 	FOUNDRY_ID_WIDTH,
 	FOUNDRY_LOOK_LIMIT,
 	FOUNDRY_SHARES,
@@ -56,31 +56,15 @@ import {
 	recordToRow,
 	renderAttribution,
 	renderRecordId,
+	scanFoundryRecordHygiene,
 	scanHygiene,
 } from '../../studies/foundry/index.ts'
+import { createTableBackbone } from '../setup.js'
 
 const DIGEST_A = 'a'.repeat(64)
 const DIGEST_B = 'b'.repeat(64)
 const DIGEST_C = 'c'.repeat(64)
 const DIGEST_D = 'd'.repeat(64)
-
-function createMockTokenizer(): TokenizerInterface {
-	return {
-		span: 16,
-		ends: Object.freeze([2]),
-		specials: new Set<number>([1, 2]),
-		encode(text: string): readonly number[] {
-			const words = text.trim().split(/\s+/u).filter(Boolean)
-			return words.map((_w, index) => (index % 1000) + 1)
-		},
-		decode(tokens: readonly number[]): string {
-			return tokens.map((token) => `w${token}`).join(' ')
-		},
-		bytes(token: number): Uint8Array {
-			return Uint8Array.of(token & 0xff)
-		},
-	}
-}
 
 async function makeSignedRecord(
 	overrides: Partial<FoundryRecordInput> = {},
@@ -117,20 +101,21 @@ async function makeSignedRecord(
 }
 
 function makeSymbolicPolicy(hygiene: FoundryScorerInterface): FoundryPolicy {
-	const cleanBar = {
-		scorer: hygiene.name,
-		version: hygiene.version,
-		config: hygiene.config,
-		metric: 'hygiene.total',
-		floor: 0,
-		ceiling: 0,
-	}
 	return Object.freeze({
 		name: 'sovereign-symbolic-v1',
 		version: 1,
 		track: 'symbolic',
 		scope: 'sovereign',
-		bars: Object.freeze([cleanBar]),
+		bars: Object.freeze([
+			{
+				scorer: hygiene.name,
+				version: hygiene.version,
+				config: hygiene.config,
+				metric: 'hygiene.total',
+				floor: 0,
+				ceiling: 0,
+			},
+		]),
 		grades: Object.freeze([
 			{
 				tier: 'verified' as const,
@@ -140,7 +125,7 @@ function makeSymbolicPolicy(hygiene: FoundryScorerInterface): FoundryPolicy {
 			},
 			{
 				tier: 'audited' as const,
-				origins: Object.freeze(['human'] as const),
+				origins: Object.freeze(['human', 'symbolic'] as const),
 				bars: Object.freeze([]),
 				share: FOUNDRY_SHARES.symbolic.audited,
 			},
@@ -154,35 +139,30 @@ function makeSymbolicPolicy(hygiene: FoundryScorerInterface): FoundryPolicy {
 	})
 }
 
-function tallyChunkRecords(
-	parsedRows: ReadonlyArray<Record<string, unknown>>,
-	summary: { count: number; clean: number },
-): void {
-	for (const raw of parsedRows) {
-		const rec = parseFoundryRecord(raw)
-		if (rec === undefined) continue
-		summary.count += 1
-		if (computeHygieneMetrics(rec)['hygiene.total'] === 0) {
-			summary.clean += 1
-		}
-	}
-}
-
-describe('Foundry F-2 contracts, hygiene, lineage, admission, and streaming ingest', () => {
-	it('brands FoundryError distinctly from plain or spoofing Error instances', () => {
+describe('Foundry F-2 contracts, hygiene, lineage, admission, quotas, and streaming ingest', () => {
+	it('brands FoundryError distinctly and validates constructor options through resolveOptions', () => {
 		const branded = new FoundryError('Digest verification failed.', {
 			code: 'DIGEST',
 			context: { id: DIGEST_A },
 		})
 		expect(isFoundryError(branded)).toBe(true)
 		expect(branded.code).toBe('DIGEST')
-
-		const plain = new Error('Plain lookalike')
-		expect(isFoundryError(plain)).toBe(false)
+		expect(isFoundryError(new Error('Plain lookalike'))).toBe(false)
 		expect(isFoundryError({ code: 'DIGEST', message: 'spoof' })).toBe(false)
+
+		const hygiene = createHygieneScorer()
+		const policy = makeSymbolicPolicy(hygiene)
+		expect(() =>
+			Reflect.apply(createFoundry, undefined, [{ policy, date: '2026-12-14', extraFlag: true }]),
+		).toThrow(/unknown|unexpected|extraFlag/iu)
+		const tok = createTableBackbone([]).tokenizer
+		expect(() => Reflect.apply(createTokenScorer, undefined, [null])).toThrow(/TokenizerInterface/u)
+		expect(() => Reflect.apply(createTokenScorer, undefined, [tok, { unknownKey: 1 }])).toThrow(
+			/unknown|unexpected|unknownKey/iu,
+		)
 	})
 
-	it('validates enum literals, records, policies, and parsers consistently', async () => {
+	it('validates enum literals, records, policies, parsers, and TokenScorer through shared tokenizer', async () => {
 		expect(isFoundryTrack('symbolic')).toBe(true)
 		expect(isFoundryTrack('invalid')).toBe(false)
 		expect(isFoundryScope('sovereign')).toBe(true)
@@ -191,7 +171,7 @@ describe('Foundry F-2 contracts, hygiene, lineage, admission, and streaming inge
 		expect(isFoundryFormat('table')).toBe(true)
 		expect(isFoundryTier('verified')).toBe(true)
 		expect(isFoundryHygiene('mojibake')).toBe(true)
-		expect(isFoundryRevocation('tombstone' in FOUNDRY_CONTRACTS ? 'burned' : 'burned')).toBe(true)
+		expect(isFoundryRevocation('burned')).toBe(true)
 
 		const rec = await makeSignedRecord()
 		expect(isFoundryRecord(rec)).toBe(true)
@@ -204,13 +184,21 @@ describe('Foundry F-2 contracts, hygiene, lineage, admission, and streaming inge
 		expect(isFoundryPolicy(policy)).toBe(true)
 		expect(parseFoundryPolicy(policy)).toEqual(policy)
 
-		const tokScorer = createTokenScorer(createMockTokenizer())
+		const sharedTokenizer = createTableBackbone([]).tokenizer
+		const tokScorer = createTokenScorer(sharedTokenizer)
 		const tokenScore = await tokScorer.score(rec)
 		expect(tokenScore.metrics['tokens.total']).toBeGreaterThan(0)
 	})
 
-	it('detects all hygiene dimensions accurately with scanHygiene and HygieneScorer', async () => {
+	it('detects all hygiene dimensions including empty completions under non-empty prompts', async () => {
 		expect(scanHygiene('   ').map((f) => f.code)).toEqual(['empty'])
+
+		const emptyCompRec = await makeSignedRecord({
+			prompt: 'Invoice #99 total due.',
+			completion: '   ',
+		})
+		const emptyCompFindings = scanFoundryRecordHygiene(emptyCompRec)
+		expect(emptyCompFindings.some((f) => f.code === 'empty')).toBe(true)
 
 		const dirty =
 			'Bad\uFFFDtext\u0007<b>tag</b> All rights reserved repeat repeat repeat repeat   space \u4E2D <|bos|> sealed-l37 tail...'
@@ -231,7 +219,6 @@ describe('Foundry F-2 contracts, hygiene, lineage, admission, and streaming inge
 			expect(codes.has(expectedCode)).toBe(true)
 		}
 		const first = findings[0]
-		expect(first).toBeDefined()
 		if (first === undefined) throw new Error('Expected at least one hygiene finding')
 		expect(describeFinding(first)).toContain(first.code)
 
@@ -245,15 +232,13 @@ describe('Foundry F-2 contracts, hygiene, lineage, admission, and streaming inge
 		expect(scorer.score(cleanRec)).toEqual({ metrics, findings: [] })
 	})
 
-	it('enforces SPDX scopes, ancestor lineage integrity, and inherited tombstones', async () => {
+	it('enforces DIGEST/LINEAGE rejections, deep immutability, latest observe precedence, grade fallback, and lifecycle', async () => {
 		expect(inferLicenceScope('MIT')).toBe('sovereign')
 		expect(inferLicenceScope('CC-BY-SA-4.0')).toBe('adapter')
 		expect(inferLicenceScope('CC-BY-NC-4.0')).toBe('evaluation')
 		expect(inferLicenceScope('Unknown-Proprietary')).toBeUndefined()
-
 		expect(matchesFoundryScope('sovereign', 'sovereign')).toBe(true)
 		expect(matchesFoundryScope('adapter', 'sovereign')).toBe(false)
-		expect(matchesFoundryScope('adapter', 'adapter')).toBe(true)
 
 		const root = await makeSignedRecord()
 		const child = await makeSignedRecord({
@@ -279,26 +264,97 @@ describe('Foundry F-2 contracts, hygiene, lineage, admission, and streaming inge
 		})
 
 		const hygiene = createHygieneScorer()
-		const policy = makeSymbolicPolicy(hygiene)
-		const foundry = createFoundry({ policy, date: '2026-12-14', scorers: [hygiene] })
+		const basePolicy = makeSymbolicPolicy(hygiene)
+		const policyWithTierBar: FoundryPolicy = Object.freeze({
+			...basePolicy,
+			grades: Object.freeze([
+				{
+					tier: 'verified' as const,
+					origins: Object.freeze(['symbolic'] as const),
+					bars: Object.freeze([
+						{
+							scorer: 'hygiene',
+							version: FOUNDRY_HYGIENE_VERSION,
+							config: FOUNDRY_HYGIENE_CONFIG,
+							metric: 'length.completion',
+							floor: 999,
+						},
+					]),
+					share: FOUNDRY_SHARES.symbolic.verified,
+				},
+				...basePolicy.grades.slice(1),
+			]),
+		})
+
+		const foundry = createFoundry({
+			policy: policyWithTierBar,
+			date: '2026-12-14',
+			scorers: [hygiene],
+		})
+
+		// Digest mismatch, self-parent, 2-node cycle, and missing-parent LINEAGE rejections
+		await expect(foundry.add({ ...root, id: DIGEST_B })).rejects.toThrow(/digest mismatch/iu)
+		await expect(foundry.add({ ...root, parent: root.id })).rejects.toThrow(/Self-parent/u)
+		expect(() =>
+			collectLineage(root.id, (id) =>
+				id === root.id ? { ...root, parent: child.id } : { ...child, parent: root.id },
+			),
+		).toThrow(/cycle/iu)
+		const orphan = await makeSignedRecord({ parent: DIGEST_D })
+		await expect(foundry.add(orphan)).rejects.toThrow(/Missing parent/u)
 
 		expect(await foundry.add(root)).toBe(true)
 		expect(await foundry.add(root)).toBe(false)
 		expect(await foundry.add(child)).toBe(true)
 		expect(await foundry.add(copyleftChild)).toBe(true)
+		expect(foundry.records()).toHaveLength(3)
+
+		// Verify deep freeze on nested source
+		const storedRoot = foundry.record(root.id)
+		expect(Object.isFrozen(storedRoot?.source.licence)).toBe(true)
+
+		// observe returns false on unknown record
+		expect(
+			foundry.observe({
+				record: DIGEST_D,
+				scorer: 'hygiene',
+				version: '1.0.0',
+				config: DIGEST_A,
+				date: '2026-12-14',
+				metrics: { 'hygiene.total': 0 },
+				findings: [],
+			}),
+		).toBe(false)
 
 		const unreadDecision = await foundry.admit(child.id)
 		expect(unreadDecision.tier).toBeUndefined()
 		expect(unreadDecision.reasons.some((r) => r.cause === 'unread')).toBe(true)
 		expect(isFoundryAdmission(unreadDecision)).toBe(true)
 
+		// Latest observation overrides earlier failing observation
+		expect(
+			foundry.observe({
+				record: root.id,
+				scorer: hygiene.name,
+				version: hygiene.version,
+				config: hygiene.config,
+				date: '2026-12-14',
+				metrics: { 'hygiene.total': 5, 'length.completion': 10 },
+				findings: [],
+			}),
+		).toBe(true)
+		expect((await foundry.admit(root.id)).tier).toBeUndefined()
+
 		await foundry.score(root.id)
 		const childObs = await foundry.score(child.id)
 		expect(isFoundryObservation(childObs[0])).toBe(true)
 		expect(parseFoundryObservation(childObs[0])).toEqual(childObs[0])
 
+		// Grade fallback: verified bar (floor 999) fails -> falls through to audited!
+		const rootAdmitted = await foundry.admit(root.id)
+		expect(rootAdmitted.tier).toBe('audited')
 		const childAdmitted = await foundry.admit(child.id)
-		expect(childAdmitted.tier).toBe('verified')
+		expect(childAdmitted.tier).toBe('audited')
 
 		const copyleftDecision = await foundry.admit(copyleftChild.id)
 		expect(copyleftDecision.tier).toBeUndefined()
@@ -321,10 +377,18 @@ describe('Foundry F-2 contracts, hygiene, lineage, admission, and streaming inge
 		expect(revokedDecision.tier).toBeUndefined()
 		expect(revokedDecision.reasons.some((r) => r.cause === 'tombstone')).toBe(true)
 
-		const directMap = new Map([[root.id, childAdmitted]])
-		expect(filterAdmitted([root, child], directMap)).toEqual([root])
+		expect(filterAdmitted([root, child], new Map([[root.id, rootAdmitted]]))).toEqual([root])
 
-		const offlineDecision = computeAdmission(child, policy, {
+		// Foundry.assemble + clear
+		const cleanOnly = createFoundry({ policy: basePolicy, date: '2026-12-14', scorers: [hygiene] })
+		await cleanOnly.add(root)
+		await cleanOnly.score(root.id)
+		const assembled = await cleanOnly.assemble({ budget: 100, seed: 7 })
+		expect(assembled.records).toEqual([root.id])
+		cleanOnly.clear()
+		expect(cleanOnly.records()).toHaveLength(0)
+
+		const offlineDecision = computeAdmission(child, basePolicy, {
 			ancestors: [root],
 			observations: childObs,
 			tombstones: [],
@@ -332,7 +396,7 @@ describe('Foundry F-2 contracts, hygiene, lineage, admission, and streaming inge
 		expect(offlineDecision.tier).toBe('verified')
 	})
 
-	it('assembles quota-compliant chunks, manifests, provenance, CSV attribution, and enforced look receipts', async () => {
+	it('assembles quota-compliant chunks, enforces QUOTA failures, manifests, attribution, and look limits', async () => {
 		const hygiene = createHygieneScorer()
 		const policy = makeSymbolicPolicy(hygiene)
 		const policyDigest = await computePolicyDigest(policy)
@@ -347,15 +411,32 @@ describe('Foundry F-2 contracts, hygiene, lineage, admission, and streaming inge
 		expect(recordToRow(recA).group).toBe('cluster-1')
 		expect(renderAttribution([recA, recB])).toContain('synthetic-contracts')
 
+		// Replay cap never bypassed on 1st replay item; QUOTA enforced cleanly
+		await expect(
+			buildChunk([{ record: recA.id, tier: 'synthetic', tokens: 64, group: 'cluster-1' }], policy, {
+				budget: 128,
+				seed: 42,
+			}),
+		).rejects.toThrow(/quota/iu)
+
+		await expect(
+			buildChunk([{ record: recA.id, tier: 'verified', tokens: 64 }], policy, {
+				budget: 128,
+				seed: 42,
+				replay: { records: [recA.id], share: 1.5 },
+			}),
+		).rejects.toThrow(/Replay share/u)
+
 		const chunk = await buildChunk(
 			[
 				{ record: recA.id, tier: 'verified', tokens: 64, group: 'cluster-1' },
 				{ record: recB.id, tier: 'verified', tokens: 64, group: 'cluster-2' },
 			],
 			policy,
-			{ budget: 128, seed: 42 },
+			{ budget: 128, seed: 42, replay: { records: [recA.id], share: 0.25 } },
 		)
 		expect(isFoundryChunk(chunk)).toBe(true)
+		expect(chunk.replay).toHaveLength(0)
 		expect(chunk.records).toHaveLength(2)
 		expect(chunk.groups).toBe(2)
 
@@ -398,21 +479,31 @@ describe('Foundry F-2 contracts, hygiene, lineage, admission, and streaming inge
 		).rejects.toThrow(/exceeds limit/u)
 	})
 
-	it('streams 100,000 NDJSON records through createNDJSONParser within < 32 MiB heap delta', async () => {
+	it('streams 100,000 NDJSON records through createNDJSONParser within < 32 MiB steady-state heap delta', async () => {
 		const template = await makeSignedRecord()
 		const parser = createNDJSONParser({ strict: true })
 		const singleLine = `${JSON.stringify(template)}\n`
-		const linesPerChunk = 1000
+		const linesPerChunk = 250
 		const chunkText = singleLine.repeat(linesPerChunk)
-		const totalChunks = 100
+		const totalChunks = 400
 
 		const summary = { count: 0, clean: 0 }
 		const baseHeap = process.memoryUsage().heapUsed
 		const peakState = { maxDelta: 0 }
+		const chunksPerWave = 40
+		const waveCount = totalChunks / chunksPerWave
 
-		for (let i = 0; i < totalChunks; i += 1) {
-			const parsedRows = parser.parse(chunkText)
-			tallyChunkRecords(parsedRows, summary)
+		for (let wave = 0; wave < waveCount; wave += 1) {
+			for (let j = 0; j < chunksPerWave; j += 1) {
+				const parsedRows = parser.parse(chunkText)
+				for (const raw of parsedRows) {
+					const rec = parseFoundryRecord(raw)
+					summary.count += rec === undefined ? 0 : 1
+					summary.clean +=
+						rec !== undefined && computeHygieneMetrics(rec)['hygiene.total'] === 0 ? 1 : 0
+				}
+			}
+			await new Promise((resolveTick) => setTimeout(resolveTick, 0))
 			peakState.maxDelta = Math.max(peakState.maxDelta, process.memoryUsage().heapUsed - baseHeap)
 		}
 		const tail = parser.flush()

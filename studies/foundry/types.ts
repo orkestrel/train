@@ -13,6 +13,24 @@ import type {
 	FOUNDRY_TRACKS,
 } from './constants.ts'
 
+/** Configures optional version and digest metadata for a Foundry quality scorer. */
+export interface FoundryScorerOptions {
+	readonly version?: string
+	readonly config?: Digest
+}
+
+/** Pairs a Foundry hygiene defect dimension with the pattern that locates spans in text. */
+export interface FoundryHygieneRule {
+	readonly code: FoundryHygiene
+	readonly pattern: RegExp
+}
+
+/** Records cached metadata for the latest uploaded Foundry checkpoint. */
+export interface FoundryCandidateChunkTotals {
+	readonly used: number
+	readonly replayUsed: number
+}
+
 /** Names one Foundry curation track: symbolic verification or domain language. */
 export type FoundryTrack = (typeof FOUNDRY_TRACKS)[number]
 

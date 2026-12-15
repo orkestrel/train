@@ -11,8 +11,14 @@ import type {
 	FoundryScorerInterface,
 	FoundryTombstone,
 } from './types.ts'
-import { isArray, isString } from '@orkestrel/contract'
-import { FOUNDRY_DATE_PATTERN, FOUNDRY_DIGEST_PATTERN } from './constants.ts'
+import {
+	arrayOf,
+	defaultOption,
+	optionFaultToError,
+	requiredOption,
+	resolveOptions,
+} from '@orkestrel/contract'
+import { FOUNDRY_DIGEST_PATTERN } from './constants.ts'
 import { FoundryError } from './errors.ts'
 import {
 	buildChunk,
@@ -20,12 +26,15 @@ import {
 	computeAdmission,
 	computePolicyDigest,
 	computeRecordDigest,
+	freezeFoundryRecord,
 } from './helpers.ts'
-import { HygieneScorer } from './scorers.ts'
+import { HygieneScorer } from './HygieneScorer.ts'
 import {
+	isFoundryDateString,
 	isFoundryObservation,
 	isFoundryPolicy,
 	isFoundryRecord,
+	isFoundryScorer,
 	isFoundryTombstone,
 } from './validators.ts'
 
@@ -44,22 +53,26 @@ export class Foundry implements FoundryInterface {
 	readonly #policyDigestState: { value: Digest | undefined } = { value: undefined }
 
 	constructor(options: FoundryOptions) {
-		if (!isFoundryPolicy(options.policy)) {
-			throw new FoundryError('Foundry policy failed contract validation.', { code: 'ARGUMENT' })
-		}
-		if (!isString(options.date) || !FOUNDRY_DATE_PATTERN.test(options.date)) {
-			throw new FoundryError('Foundry date must follow YYYY-MM-DD.', {
-				code: 'ARGUMENT',
-				context: { date: options.date },
-			})
-		}
-		if (options.scorers !== undefined && !isArray(options.scorers)) {
-			throw new FoundryError('Foundry scorers must be an array.', { code: 'ARGUMENT' })
-		}
-		this.policy = options.policy
-		this.#date = options.date
+		const resolved = resolveOptions(
+			options,
+			{
+				policy: requiredOption(isFoundryPolicy),
+				date: requiredOption(isFoundryDateString),
+				scorers: defaultOption(arrayOf(isFoundryScorer), []),
+			},
+			{
+				door: 'Foundry',
+				refuse: (fault) =>
+					new FoundryError(optionFaultToError(fault).message, {
+						code: 'ARGUMENT',
+						context: { key: fault.key, reason: fault.reason },
+					}),
+			},
+		)
+		this.policy = resolved.policy
+		this.#date = resolved.date
 		this.#scorers = Object.freeze(
-			options.scorers && options.scorers.length > 0 ? [...options.scorers] : [new HygieneScorer()],
+			resolved.scorers.length > 0 ? [...resolved.scorers] : [new HygieneScorer()],
 		)
 	}
 
@@ -73,9 +86,7 @@ export class Foundry implements FoundryInterface {
 		return Object.freeze([...this.#records.values()])
 	}
 
-	/**
-	 * Verifies content digest and lineage references, then stores `record` if not already present.
-	 */
+	/** Verifies content digest and acyclic lineage references, then stores a deep-frozen record. */
 	async add(record: FoundryRecord): Promise<boolean> {
 		if (!isFoundryRecord(record)) {
 			throw new FoundryError('Invalid FoundryRecord supplied to Foundry.add().', {
@@ -83,6 +94,12 @@ export class Foundry implements FoundryInterface {
 			})
 		}
 		const { id, ...input } = record
+		if (record.parent === id) {
+			throw new FoundryError(`Self-parent lineage cycle refused for record ${id}.`, {
+				code: 'LINEAGE',
+				context: { id, parent: record.parent },
+			})
+		}
 		const computed = await computeRecordDigest(input)
 		if (computed !== id) {
 			throw new FoundryError(`FoundryRecord digest mismatch: expected ${computed}, got ${id}.`, {
@@ -90,19 +107,25 @@ export class Foundry implements FoundryInterface {
 				context: { expected: computed, actual: id },
 			})
 		}
-		if (record.parent !== undefined && !this.#records.has(record.parent) && record.parent !== id) {
-			throw new FoundryError(`Missing parent record ${record.parent} for ${id}.`, {
-				code: 'LINEAGE',
-				context: { id, parent: record.parent },
-			})
+		if (record.parent !== undefined) {
+			if (!this.#records.has(record.parent)) {
+				throw new FoundryError(`Missing parent record ${record.parent} for ${id}.`, {
+					code: 'LINEAGE',
+					context: { id, parent: record.parent },
+				})
+			}
+			collectLineage(record.parent, (lookupId) =>
+				lookupId === id ? undefined : this.#records.get(lookupId),
+			)
 		}
 		if (this.#records.has(id)) {
 			return false
 		}
-		this.#records.set(id, Object.freeze(record))
+		const frozen = freezeFoundryRecord(record)
+		this.#records.set(id, frozen)
 		const approxTokens = Math.max(
 			1,
-			Math.ceil(((record.prompt?.length ?? 0) + record.completion.length) / 4),
+			Math.ceil(((frozen.prompt?.length ?? 0) + frozen.completion.length) / 4),
 		)
 		this.#tokenCounts.set(id, approxTokens)
 		return true
@@ -141,7 +164,7 @@ export class Foundry implements FoundryInterface {
 		return true
 	}
 
-	/** Runs every registered scorer against stored record `id` and records the resulting observations. */
+	/** Runs registered scorers against stored record `id` and records the resulting observations. */
 	async score(id: Digest): Promise<readonly FoundryObservation[]> {
 		const target = this.#records.get(id)
 		if (target === undefined) {

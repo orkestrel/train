@@ -1,9 +1,7 @@
 import type { FoundryErrorCode, FoundryErrorOptions } from './types.ts'
-import { holds, INTRINSICS, isFunction, isInstance, isObject, literalOf } from '@orkestrel/contract'
-import { FOUNDRY_ERROR_CODES } from './constants.ts'
-
-const FOUNDRY_ERROR_BRAND = Symbol.for('@orkestrel/train.FoundryError')
-const isFoundryErrorCode = literalOf(FOUNDRY_ERROR_CODES)
+import { holds, INTRINSICS, isFunction, isInstance, isObject } from '@orkestrel/contract'
+import { FOUNDRY_ERROR_BRAND } from './constants.ts'
+import { isFoundryErrorCode } from './validators.ts'
 
 /**
  * Represents a structured refusal raised during Foundry corpus ingestion, lineage verification,

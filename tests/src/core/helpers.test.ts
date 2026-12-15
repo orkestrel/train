@@ -99,6 +99,7 @@ import {
 	checkLabels,
 	checkPEFTConfig,
 	checkPEFTFamily,
+	checkRowLicence,
 	checkRowProvenance,
 	CHECKPOINT_KEYS,
 	CHECKPOINT_TENSOR_PREFIXES,
@@ -221,6 +222,9 @@ import {
 	stepAdam,
 	stepCheckpointAdam,
 	stepRandom,
+	streamProvenanceRows,
+	streamTrainerCSV,
+	streamTrainerRows,
 	targetToState,
 	traceHead,
 	traceSections,
@@ -9686,5 +9690,101 @@ describe('buildInitialGGUF', () => {
 			}),
 		)
 		expect(isInferError(alignmentError) && alignmentError.code === 'ARGUMENT').toBe(true)
+	})
+})
+
+describe('checkRowLicence', () => {
+	it('accepts allowed licences case-insensitively and refuses disallowed or empty lists', () => {
+		expect(() => checkRowLicence(FINETUNE_LOCAL_PROVENANCE, ['mit', 'Apache-2.0'])).not.toThrow()
+		const disallowed = captureError(() =>
+			checkRowLicence(FINETUNE_LOCAL_PROVENANCE, ['Apache-2.0']),
+		)
+		expect(isInferError(disallowed) && disallowed.code).toBe('ARGUMENT')
+		const emptyAllowed = captureError(() => checkRowLicence(FINETUNE_LOCAL_PROVENANCE, []))
+		expect(isInferError(emptyAllowed) && emptyAllowed.code).toBe('ARGUMENT')
+	})
+})
+
+describe('streaming row helpers', () => {
+	it('streams NDJSON trainer rows across split chunks including a trailing record and aborts cleanly', async () => {
+		const collected: TrainerRow[] = []
+		const chunks = [
+			'{"state":"first","label":"ok"}\n{"state":"sec',
+			'ond","label":"no","group":"g2"}\n{"state":"third","label":"ok"}',
+		]
+		for await (const row of streamTrainerRows(chunks)) {
+			collected.push(row)
+		}
+		expect(collected).toStrictEqual([
+			{ state: 'first', label: 'ok' },
+			{ state: 'second', label: 'no', group: 'g2' },
+			{ state: 'third', label: 'ok' },
+		])
+
+		const controller = new AbortController()
+		controller.abort()
+		const aborted = await captureProduction(async () => {
+			for await (const row of streamTrainerRows(chunks, controller.signal)) {
+				collected.push(row)
+			}
+		})
+		expect(extractCode(aborted)).toBe('ABORT')
+	})
+
+	it('streams CSV trainer rows with custom column mappings and rejects invalid headers', async () => {
+		const collected: TrainerRow[] = []
+		const csvChunks = ['prompt_text,outcome,bucket\n"hi, world",pass,b1\n', '"bye",fail,']
+		for await (const row of streamTrainerCSV(csvChunks, {
+			columns: { state: 'prompt_text', label: 'outcome', group: 'bucket' },
+		})) {
+			collected.push(row)
+		}
+		expect(collected).toStrictEqual([
+			{ state: 'hi, world', label: 'pass', group: 'b1' },
+			{ state: 'bye', label: 'fail' },
+		])
+
+		const invalidHeader = await captureProduction(async () => {
+			for await (const row of streamTrainerCSV(['wrong,header\na,b\n'])) {
+				collected.push(row)
+			}
+		})
+		expect(extractCode(invalidHeader)).toBe('FORMAT')
+	})
+
+	it('streams provenance rows, checks allowed licences, and aborts on signal', async () => {
+		const row1: FinetuneRow = {
+			prompt: 'P1',
+			completion: 'C1',
+			group: 'g1',
+			provenance: FINETUNE_LOCAL_PROVENANCE,
+		}
+		const row2: FinetuneRow = {
+			prompt: 'P2',
+			completion: 'C2',
+			provenance: { ...FINETUNE_LOCAL_PROVENANCE, licence: 'Apache-2.0' },
+		}
+		const ndjsonChunks = [`${JSON.stringify(row1)}\n`, `${JSON.stringify(row2)}`]
+		const collected: FinetuneRow[] = []
+		for await (const row of streamProvenanceRows(ndjsonChunks, {
+			licences: ['MIT', 'Apache-2.0'],
+		})) {
+			collected.push(row)
+		}
+		expect(collected).toStrictEqual([row1, row2])
+
+		const disallowed = await captureProduction(async () => {
+			for await (const row of streamProvenanceRows(ndjsonChunks, { licences: ['MIT'] })) {
+				collected.push(row)
+			}
+		})
+		expect(extractCode(disallowed)).toBe('ARGUMENT')
+
+		const aborted = await captureProduction(async () => {
+			for await (const row of streamProvenanceRows(ndjsonChunks, {}, AbortSignal.abort())) {
+				collected.push(row)
+			}
+		})
+		expect(extractCode(aborted)).toBe('ABORT')
 	})
 })

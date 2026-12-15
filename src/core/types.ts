@@ -2009,6 +2009,8 @@ export interface FinetunerOptions {
 	readonly checkpoint?: FinetunerCheckpointOptions
 	/** Holds optional reference-free preference loss configuration (`orpo` or `simpo`). */
 	readonly preference?: FinetunerPreferenceOptions
+	/** Holds optional allowed provenance SPDX licence identifiers enforced before step 1. */
+	readonly licences?: readonly string[]
 	/** Holds optional initial event listeners wired at construction. */
 	readonly on?: EmitterHooks<FinetunerEventMap>
 	/** Holds the optional emitter listener-error handler. */
@@ -2063,6 +2065,8 @@ export interface FinetunerSettings {
 	}
 	/** Holds resolved preference optimization settings when configured. */
 	readonly preference?: FinetunerPreferenceSettings
+	/** Holds deduplicated allowed provenance SPDX licence identifiers when configured. */
+	readonly licences?: readonly string[]
 }
 
 /**
@@ -2162,6 +2166,29 @@ export interface FinetunerCheckpointEvent {
 }
 
 /**
+ * Carries per-example forward cross-entropy loss emitted during an optimizer batch when a `row` listener subscribes.
+ *
+ * @example
+ * ```ts
+ * const event: FinetunerRowEvent = { step: 1, index: 4, loss: 0.42, count: 18, group: 'chunk-0' }
+ * ```
+ */
+export interface FinetunerRowEvent {
+	/** Holds the 1-based optimizer step number that consumed the batch. */
+	readonly step: number
+	/** Holds the zero-based index of the example in `options.rows`. */
+	readonly index: number
+	/** Holds the mean cross-entropy loss returned for this example. */
+	readonly loss: number
+	/** Holds the scored completion token count returned for this example. */
+	readonly count: number
+	/** Holds the optional row stratum label copied from `row.label`. */
+	readonly label?: string
+	/** Holds the optional row group identifier copied from `row.group`. */
+	readonly group?: string
+}
+
+/**
  * Maps each `Finetuner` lifecycle event name to its listener argument tuple.
  *
  * @example
@@ -2174,6 +2201,8 @@ export type FinetunerEventMap = {
 	readonly start: readonly [event: FinetunerStartEvent]
 	/** Emitted after each completed optimizer step. */
 	readonly step: readonly [event: FinetunerStepEvent]
+	/** Emitted for each example in an optimizer batch while a listener holds `row`. */
+	readonly row: readonly [event: FinetunerRowEvent]
 	/** Emitted after each completed epoch. */
 	readonly epoch: readonly [event: FinetunerEpochEvent]
 	/** Emitted after each persisted checkpoint. */
@@ -3986,4 +4015,134 @@ export interface TokenizerJSONOptions {
 	readonly vocabulary: number
 	/** Holds the special token texts, added as control tokens after the learned tokens. */
 	readonly specials?: readonly string[]
+}
+
+/**
+ * Carries one exact contiguous normalized word-window overlap witness matched inside an `OverlapIndex`.
+ *
+ * @example
+ * ```ts
+ * const witness: OverlapWitness = { indexed: 0, offset: 4, shingle: 'alpha beta gamma' }
+ * ```
+ */
+export interface OverlapWitness {
+	/** Holds the zero-based index assigned when the matched text entered the index. */
+	readonly indexed: number
+	/** Holds the zero-based word offset of the match inside the scanned text. */
+	readonly offset: number
+	/** Holds the normalized contiguous word-window shingle shared by both texts. */
+	readonly shingle: string
+}
+
+/**
+ * Configures an incremental normalized word-window overlap index (`createOverlapIndex`).
+ *
+ * @example
+ * ```ts
+ * const options: OverlapIndexOptions = { window: 13 }
+ * ```
+ */
+export interface OverlapIndexOptions {
+	/** Holds the contiguous normalized word window length. Default: `OVERLAP_WINDOW`. */
+	readonly window?: number
+}
+
+/**
+ * Indexes sealed or reference texts once and scans incoming candidate texts for exact word-window overlap.
+ *
+ * @example
+ * ```ts
+ * const index = createOverlapIndex({ window: 13 })
+ * index.add('sealed example text spanning thirteen normalized words for overlap testing')
+ * index.count // 1
+ * ```
+ */
+export interface OverlapIndexInterface {
+	/** Holds the configured contiguous normalized word window length. */
+	readonly window: number
+	/** Holds the count of indexed texts stored in insertion order. */
+	readonly count: number
+	/**
+	 * Indexes every `window`-word shingle of `text` under the next insertion index and returns that index.
+	 *
+	 * @param text - Reference text to add to the index
+	 * @returns Zero-based index assigned to `text`
+	 */
+	add(text: string): number
+	/**
+	 * Scans `text` against indexed shingles and returns structured overlap witnesses.
+	 *
+	 * @param text - Candidate text to inspect
+	 * @returns Matched witnesses in ascending word-offset order
+	 */
+	scan(text: string): readonly OverlapWitness[]
+	/** Clears all indexed texts and shingles and resets `count` to zero. */
+	clear(): void
+}
+
+/**
+ * Carries one near-duplicate match found inside a `MinHashIndex` above the Jaccard threshold.
+ *
+ * @example
+ * ```ts
+ * const match: MinHashMatch = { index: 0, similarity: 0.92 }
+ * ```
+ */
+export interface MinHashMatch {
+	/** Holds the zero-based index assigned when the matched text entered the index. */
+	readonly index: number
+	/** Holds the verified shingle Jaccard similarity in `[0, 1]`. */
+	readonly similarity: number
+}
+
+/**
+ * Configures an incremental MinHash/LSH near-duplicate index (`createMinHashIndex`).
+ *
+ * @example
+ * ```ts
+ * const options: MinHashIndexOptions = {
+ * 	signature: { shingle: 5, permutations: 64, seed: 0 },
+ * 	bands: 16,
+ * 	threshold: 0.8,
+ * }
+ * ```
+ */
+export interface MinHashIndexOptions {
+	/** Holds MinHash signature settings (`shingle`, `permutations`, and `seed`). */
+	readonly signature?: MinHashOptions
+	/** Holds the locality-sensitive hashing band count dividing `permutations`. Default: `MINHASH_BANDS`. */
+	readonly bands?: number
+	/** Holds the minimum verified Jaccard similarity in `(0, 1]` reported by `query`. Default: `MINHASH_THRESHOLD`. */
+	readonly threshold?: number
+}
+
+/**
+ * Indexes texts incrementally into locality-sensitive MinHash bands and queries verified near-duplicates.
+ *
+ * @example
+ * ```ts
+ * const index = createMinHashIndex()
+ * index.add('alpha beta gamma delta epsilon')
+ * index.count // 1
+ * ```
+ */
+export interface MinHashIndexInterface {
+	/** Holds the count of indexed texts stored in insertion order. */
+	readonly count: number
+	/**
+	 * Indexes `text` under its MinHash LSH bands and verified shingle set, returning its insertion index.
+	 *
+	 * @param text - Document text to add to the index
+	 * @returns Zero-based index assigned to `text`
+	 */
+	add(text: string): number
+	/**
+	 * Queries indexed texts sharing any LSH band bucket with `text` and returns verified matches at or above `threshold`.
+	 *
+	 * @param text - Candidate document text to query
+	 * @returns Verified matches ordered by descending similarity, then ascending index
+	 */
+	query(text: string): readonly MinHashMatch[]
+	/** Clears all indexed texts, LSH buckets, and shingles and resets `count` to zero. */
+	clear(): void
 }

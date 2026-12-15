@@ -48,6 +48,9 @@ import {
 import { computeScratchSequenceLoss, splitScratchExamplePromptCompletion } from './helpers.ts'
 
 const SCRATCH_CHECK_PREFIX = 'Check:'
+const SCRATCH_CHECK_LINE_PATTERN =
+	/^Check:\s*([A-Za-z_][A-Za-z0-9_]*)\s+([^\s]+)\s+([^\s]+)\s+(same|differ)\s*$/u
+const SCRATCH_CHECK_TOLERANCE = 1e-6
 
 const cachedReasonBundles = new Map<'default', ReturnType<typeof createExtractionReasonBundle>>()
 
@@ -323,13 +326,72 @@ export function scoreScratchCompletion(
 	})
 }
 
+/**
+ * Checks whether an optional leading `Check:` trace line agrees internally (`same`) with the parsed JSON wire values for `domain`.
+ *
+ * @param domain - Target extraction domain schema
+ * @param checkLine - Optional first-line `Check:` string emitted before the JSON payload
+ * @param values - Parsed JSON wire record values
+ * @returns `true` when `checkLine` is absent or agrees with `values`; `false` on any discrepancy or malformation
+ *
+ * @example
+ * ```ts
+ * isScratchCheckLineConsistent('permit', 'Check: hours 6 6 same', { hours: 6 }) // true
+ * ```
+ */
+export function isScratchCheckLineConsistent(
+	domain: ExtractionDomain,
+	checkLine: string | undefined,
+	values: Readonly<Record<string, number | string | boolean>>,
+): boolean {
+	if (checkLine === undefined) return true
+	const match = SCRATCH_CHECK_LINE_PATTERN.exec(checkLine.trim())
+	if (match === null) return false
+	const field = match[1]
+	const rawLeft = match[2]
+	const rawRight = match[3]
+	const decision = match[4]
+	if (
+		field === undefined ||
+		rawLeft === undefined ||
+		rawRight === undefined ||
+		decision !== 'same'
+	) {
+		return false
+	}
+	const meta = EXTRACTION_DOMAIN_SPECS[domain]
+	if (meta.numericFields.some((entry) => entry === field)) {
+		const leftNum = Number(rawLeft)
+		const rightNum = Number(rawRight)
+		const wireVal = values[field]
+		return (
+			isFiniteNumber(leftNum) &&
+			isFiniteNumber(rightNum) &&
+			isFiniteNumber(wireVal) &&
+			Math.abs(leftNum - rightNum) <= SCRATCH_CHECK_TOLERANCE &&
+			Math.abs(leftNum - wireVal) <= SCRATCH_CHECK_TOLERANCE &&
+			Math.abs(rightNum - wireVal) <= SCRATCH_CHECK_TOLERANCE
+		)
+	}
+	if (meta.enumField?.field === field) {
+		const wireVal = values[field]
+		return isString(wireVal) && rawLeft === rawRight && rawLeft === wireVal
+	}
+	if (meta.booleanField.field === field) {
+		const wireVal = values[field]
+		return isBoolean(wireVal) && rawLeft === rawRight && rawLeft === String(wireVal)
+	}
+	return false
+}
+
 async function resolveClosedLoopVerdict(options: {
 	readonly id: string
 	readonly domain: ExtractionDomain
 	readonly documents: readonly string[]
 	readonly evaluated: ReturnType<typeof evaluateRevisionWire>
+	readonly checkLine?: string
 }): Promise<{ readonly gateRejected: boolean; readonly finalVerdict: RevisionVerdict }> {
-	const { id, domain, documents, evaluated } = options
+	const { id, domain, documents, evaluated, checkLine } = options
 	if (!evaluated.result.valid || evaluated.result.abstained || evaluated.wire === undefined) {
 		return { gateRejected: true, finalVerdict: 'abstain' }
 	}
@@ -342,6 +404,9 @@ async function resolveClosedLoopVerdict(options: {
 		}
 	}
 	if (evaluated.result.record === undefined) {
+		return { gateRejected: true, finalVerdict: 'abstain' }
+	}
+	if (!isScratchCheckLineConsistent(domain, checkLine, evaluated.result.record.values)) {
 		return { gateRejected: true, finalVerdict: 'abstain' }
 	}
 	if (documents.length > 1) {
@@ -483,6 +548,7 @@ export async function scoreScratchClosedLoopCompletion(
 		domain: input.domain,
 		documents: input.documents,
 		evaluated,
+		...(candidate.parsed.checkLine === undefined ? {} : { checkLine: candidate.parsed.checkLine }),
 	})
 
 	const goldAbstain = gold.parsed.validJSON && gold.parsed.abstain

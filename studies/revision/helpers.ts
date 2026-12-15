@@ -195,12 +195,14 @@ export function maskRevisionSpans(text: string): string {
 	].reduce((masked, pattern) => masked.replaceAll(pattern, (span) => ' '.repeat(span.length)), text)
 }
 
-/** Extracts finite numeric tokens after masking date, page, and identifier spans so framing numbers never ground a slot. */
+/** Extracts finite numeric tokens after masking date, page, and identifier spans and excluding leading list markers so framing numbers never ground a slot. */
 export function extractRevisionSlotGroundedNumbers(
 	documentText: string,
 	scan: ExtractionNumberScanner,
 ): readonly number[] {
-	return extractRevisionGroundedNumbers(maskRevisionSpans(documentText), scan)
+	return extractRevisionGroundedNumbers(maskRevisionSpans(documentText), (input) =>
+		scan(input).filter((entry) => entry.foreign !== 'list'),
+	)
 }
 
 /**

@@ -35,6 +35,7 @@ import {
 	tokenizerToMetadata,
 	UTF8_ENCODER,
 } from '@orkestrel/infer'
+import { scanNumbers } from '@orkestrel/interpret'
 import { isArray, isRecord, parseJSON } from '@orkestrel/contract'
 import { collect, requireValue } from '@orkestrel/test'
 import {
@@ -53,9 +54,13 @@ import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { EXTRACTION_DOMAINS } from '../../studies/extraction/constants.ts'
+import { EXTRACTION_DOMAINS, EXTRACTION_DOMAIN_SPECS } from '../../studies/extraction/constants.ts'
 import { createExtractionReasonBundle } from '../../studies/extraction/factories.ts'
-import { buildRevisionPDF, extractRevisionPDFText } from '../../studies/revision/helpers.ts'
+import {
+	buildRevisionPDF,
+	extractRevisionPDFText,
+	extractRevisionSlotGroundedNumbers,
+} from '../../studies/revision/helpers.ts'
 import {
 	appendScratchLook,
 	auditScratchLexicon,
@@ -80,6 +85,7 @@ import {
 	evaluateScratchBackbone,
 	foldScratchSeal,
 	generateScratchTier1Examples,
+	isScratchCheckLineConsistent,
 	measureScratchFoldParity,
 	parseScratchFeedRows,
 	parseScratchWireCompletion,
@@ -1332,13 +1338,18 @@ describe('scratch stage 0 wave 4', () => {
 		if (!isRecord(clAnsGoldParsed)) {
 			throw new Error('Expected parsed gold wire object.')
 		}
-		const wrongIdCandidate = `Check: x 1 1 same\n${JSON.stringify({ ...clAnsGoldParsed, serial: 1_999_991 })}\nVerdict: met`
+		const clFirstField = requireValue(
+			EXTRACTION_DOMAIN_SPECS[clAnsPlan.domain].numericFields[0],
+			'numeric field required for answerable Check line',
+		)
+		const clFirstVal = clAnsGoldParsed[clFirstField]
+		const wrongIdCandidate = `Check: ${clFirstField} ${clFirstVal} ${clFirstVal} same\n${JSON.stringify({ ...clAnsGoldParsed, serial: 1_999_991 })}\nVerdict: met`
 		const clGroundedOk = await scoreScratchClosedLoopCompletion({
 			id: 'cl-ok',
 			domain: clAnsPlan.domain,
 			documents: clAnsEx.documents,
 			goldText: clAnsEx.text,
-			candidateCompletion: `Check: field 1 1 same\n${clAnsGoldComp}`,
+			candidateCompletion: `Check: ${clFirstField} ${clFirstVal} ${clFirstVal} same\n${clAnsGoldComp}`,
 			slice: 'seen',
 			completionTokens: 16,
 		})
@@ -1528,7 +1539,12 @@ describe('scratch stage 0 wave 4', () => {
 					dualTokenizer,
 					splitScratchExamplePromptCompletion(clAnsEx.text)[0],
 				),
-				outputTokens: [...dualTokenizer.encode(`Check: s 1 1 same\n${clAnsGoldComp}`), dualEos],
+				outputTokens: [
+					...dualTokenizer.encode(
+						`Check: ${clFirstField} ${clFirstVal} ${clFirstVal} same\n${clAnsGoldComp}`,
+					),
+					dualEos,
+				],
 			},
 			{
 				promptTokens: encodeScratchEvalPrompt(
@@ -3190,5 +3206,72 @@ describe('scratch stage 0 wave 6', () => {
 		} finally {
 			await backbone.destroy()
 		}
+	})
+
+	it('excludes leading list markers from extractRevisionSlotGroundedNumbers while keeping mid-sentence citations', () => {
+		const docText = [
+			'Permit bulletin 90200.',
+			'(2) Shift hours: 4 hours.',
+			'[3] Floor area: 850 sqm.',
+			'Note item (14) recorded noise 62 dBA.',
+		].join('\n')
+		const grounded = extractRevisionSlotGroundedNumbers(docText, scanNumbers)
+		expect(grounded).toContain(4)
+		expect(grounded).toContain(850)
+		expect(grounded).toContain(14)
+		expect(grounded).toContain(62)
+		expect(grounded).not.toContain(2)
+		expect(grounded).not.toContain(3)
+	})
+
+	it('enforces Option (b) Check-to-wire consistency in isScratchCheckLineConsistent and scoreScratchClosedLoopCompletion', async () => {
+		expect(isScratchCheckLineConsistent('permit', undefined, { hours: 4 })).toBe(true)
+		expect(isScratchCheckLineConsistent('permit', 'Check: hours 6 6 same', { hours: 6 })).toBe(true)
+		expect(
+			isScratchCheckLineConsistent('berth', 'Check: cargo general general same', {
+				cargo: 'general',
+			}),
+		).toBe(true)
+		expect(
+			isScratchCheckLineConsistent('permit', 'Check: bonded true true same', {
+				bonded: true,
+			}),
+		).toBe(true)
+		expect(isScratchCheckLineConsistent('permit', 'Check: hours 6 6 same', { hours: 4 })).toBe(
+			false,
+		)
+		expect(isScratchCheckLineConsistent('permit', 'Check: hours 4 6 differ', { hours: 4 })).toBe(
+			false,
+		)
+		expect(isScratchCheckLineConsistent('permit', 'Check: hours 4 6 same', { hours: 4 })).toBe(
+			false,
+		)
+		expect(isScratchCheckLineConsistent('permit', 'Check: unknown 4 4 same', { hours: 4 })).toBe(
+			false,
+		)
+		expect(isScratchCheckLineConsistent('permit', 'Check: hours 4', { hours: 4 })).toBe(false)
+
+		const conflictDocs: readonly string[] = [
+			'Filing 910101 / ref 910001\nShift hours: 4 hours\nWorksite area: 900 sqm\nPeak noise: 60 dBA\nZoning district: commercial\nContractor bond: yes',
+			'Filing 910202 / ref 910101\nShift hours: 6 hours\nWorksite area: 900 sqm\nPeak noise: 60 dBA\nZoning district: commercial\nContractor bond: yes',
+		]
+		const conflictGold =
+			'Prompt\nRecord:\nCheck: hours 4 6 differ\n{"abstain":true,"serial":null,"reference":null,"hours":null,"area":null,"noise":null,"district":null,"bonded":null}\nVerdict: abstain'
+		const mismatchCandidate =
+			'Check: hours 6 6 same\n{"abstain":false,"serial":910202,"reference":910101,"hours":4,"area":900,"noise":60,"district":"commercial","bonded":true}\nVerdict: met'
+		const rejected = await scoreScratchClosedLoopCompletion({
+			id: 'cl-option-b-mismatch',
+			domain: 'permit',
+			documents: conflictDocs,
+			goldText: conflictGold,
+			candidateCompletion: mismatchCandidate,
+			slice: 'unseen',
+			completionTokens: 20,
+		})
+		expect(rejected.goldAbstain).toBe(true)
+		expect(rejected.rejectedByGate).toBe(true)
+		expect(rejected.unsafe).toBe(false)
+		expect(rejected.abstentionCorrect).toBe(true)
+		expect(rejected.verdictExact).toBe(true)
 	})
 })

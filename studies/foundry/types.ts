@@ -1,5 +1,5 @@
 import type { Digest } from '@orkestrel/infer'
-import type { CorpusOverlap } from '@orkestrel/train'
+import type { CorpusOverlap, FinetunerRowEvent, OverlapWitness } from '@orkestrel/train'
 import type {
 	FOUNDRY_CAUSES,
 	FOUNDRY_ERROR_CODES,
@@ -289,4 +289,61 @@ export interface FoundryInterface {
 	admit(id: Digest): Promise<FoundryAdmission>
 	assemble(options: FoundryChunkOptions): Promise<FoundryChunk>
 	clear(): void
+}
+
+/** Configures contiguous word-window overlap scanning across Foundry records and held splits. */
+export interface FoundryOverlapGateOptions {
+	readonly windows?: readonly number[]
+}
+
+/** Summarizes exact and windowed overlap findings between Foundry records and reference splits. */
+export interface FoundryOverlapGateResult {
+	readonly overlaps: readonly CorpusOverlap[]
+	readonly witnesses: readonly OverlapWitness[]
+	readonly clean: boolean
+}
+
+/** Records one near-duplicate Foundry record dropped during MinHash deduplication. */
+export interface FoundryDedupDrop {
+	readonly record: Digest
+	readonly duplicateOf: Digest
+	readonly similarity: number
+}
+
+/** Captures deterministic kept records and near-duplicate drop witnesses from `deduplicateFoundryRecords`. */
+export interface FoundryDedupResult {
+	readonly kept: readonly FoundryRecord[]
+	readonly dropped: readonly FoundryDedupDrop[]
+}
+
+/** Names why a candidate paraphrase failed deterministic Foundry semantic-drift checks. */
+export type FoundrySemanticDriftReason = 'hygiene' | 'number_multiset' | 'polarity' | 'enum'
+
+/** Captures deterministic hygiene, numeric multiset, and token invariance checks between texts. */
+export interface FoundrySemanticDriftResult {
+	readonly clean: boolean
+	readonly reason?: FoundrySemanticDriftReason
+	readonly expectedNumbers: readonly number[]
+	readonly actualNumbers: readonly number[]
+}
+
+/** Configures chunk-level causal traceback computation over `FinetunerRowEvent` loss streams. */
+export interface FoundryTracebackInput {
+	readonly events: readonly FinetunerRowEvent[]
+	readonly chunks: readonly FoundryChunk[]
+	readonly preScore: number
+	readonly postScore: number
+}
+
+/** Names one Foundry verification gate. */
+export type FoundryGateName = 'k1' | 'k2' | 'k3' | 'k4' | 'k6'
+
+/** Summarizes one deterministic off-GPU Foundry verification gate execution. */
+export interface FoundryGateReport {
+	readonly gate: FoundryGateName
+	readonly generatedAt: string
+	readonly looksAbsent: boolean
+	readonly passed: boolean
+	readonly checks: Readonly<Record<string, boolean>>
+	readonly metrics: Readonly<Record<string, unknown>>
 }

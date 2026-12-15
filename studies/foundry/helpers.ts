@@ -1,5 +1,11 @@
 import type { Digest } from '@orkestrel/infer'
-import type { FinetuneRow, RowProvenance } from '@orkestrel/train'
+import type {
+	CorpusOverlap,
+	FinetuneRow,
+	MinHashIndexOptions,
+	OverlapWitness,
+	RowProvenance,
+} from '@orkestrel/train'
 import type {
 	FoundryAdmission,
 	FoundryBar,
@@ -7,12 +13,16 @@ import type {
 	FoundryChunk,
 	FoundryChunkInput,
 	FoundryChunkOptions,
+	FoundryDedupDrop,
+	FoundryDedupResult,
 	FoundryEvidence,
 	FoundryFinding,
 	FoundryGrade,
 	FoundryManifest,
 	FoundryManifestInput,
 	FoundryObservation,
+	FoundryOverlapGateOptions,
+	FoundryOverlapGateResult,
 	FoundryPolicy,
 	FoundryReason,
 	FoundryReceipt,
@@ -21,7 +31,10 @@ import type {
 	FoundryRecordInput,
 	FoundryScope,
 	FoundryScorerOptions,
+	FoundrySemanticDriftResult,
 	FoundryTier,
+	FoundryTrace,
+	FoundryTracebackInput,
 } from './types.ts'
 import {
 	canonicalStringify,
@@ -35,6 +48,16 @@ import {
 } from '@orkestrel/contract'
 import { renderCSV } from '@orkestrel/csv'
 import { digestBytes, UTF8_ENCODER } from '@orkestrel/infer'
+import {
+	checkRowLicence,
+	createMinHashIndex,
+	createOverlapIndex,
+	extractNormalizedWords,
+	matchesNumberMultiset,
+	streamProvenanceRows,
+} from '@orkestrel/train'
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import {
 	FOUNDRY_ADAPTER_LICENCES,
 	FOUNDRY_DIGEST_PATTERN,
@@ -655,4 +678,272 @@ export function computeHygieneMetrics(
 /** Formats one {@link FoundryFinding} into a concise diagnostic tag without quoting source text. */
 export function describeFinding(finding: FoundryFinding): string {
 	return `${finding.code}@[${finding.span[0]},${finding.span[1]})`
+}
+
+/** Verifies that all three sealed-look ledger files remain absent before any Foundry check or run. */
+export function assertZeroSealedLooks(): void {
+	for (const rel of [
+		'tmp/scratch-tier1/looks.json',
+		'tmp/scratch-rung1/looks.json',
+		'tmp/foundry/looks.json',
+	]) {
+		if (existsSync(resolve(rel))) {
+			throw new FoundryError(`Refused execution: sealed look ledger present at ${rel}.`, {
+				code: 'LOOK',
+				context: { ledger: rel },
+			})
+		}
+	}
+}
+
+/** Returns permitted SPDX licence identifiers cumulative up to `scope`. */
+export function allowedLicencesForScope(scope: FoundryScope): readonly string[] {
+	if (scope === 'sovereign') {
+		return FOUNDRY_SOVEREIGN_LICENCES
+	}
+	if (scope === 'adapter') {
+		return Object.freeze([...FOUNDRY_SOVEREIGN_LICENCES, ...FOUNDRY_ADAPTER_LICENCES])
+	}
+	return Object.freeze([
+		...FOUNDRY_SOVEREIGN_LICENCES,
+		...FOUNDRY_ADAPTER_LICENCES,
+		...FOUNDRY_EVALUATION_LICENCES,
+	])
+}
+
+/** Enforces that `record` satisfies non-hosted provenance and carries a licence permitted by `scope`. */
+export function assertFoundryScopeLicence(record: FoundryRecord, scope: FoundryScope): void {
+	checkRowLicence(recordToProvenance(record), allowedLicencesForScope(scope))
+}
+
+/** Streams validated `FinetuneRow` records from NDJSON chunks enforcing SPDX licences admitted by `scope`. */
+export async function* streamFoundryRows(
+	chunks: AsyncIterable<string> | Iterable<string>,
+	scope: FoundryScope,
+	signal?: AbortSignal,
+): AsyncGenerator<FinetuneRow, void, void> {
+	for await (const row of streamProvenanceRows(
+		chunks,
+		{ licences: allowedLicencesForScope(scope) },
+		signal,
+	)) {
+		yield row
+	}
+}
+
+/** Formats the combined normalized text surface inspected for overlap and MinHash deduplication. */
+export function formatFoundryRecordText(record: FoundryRecord): string {
+	return record.prompt !== undefined && record.prompt.length > 0
+		? `${record.prompt}\n${record.completion}`
+		: record.completion
+}
+
+/** Scans candidate Foundry records against reference text splits for exact and word-window overlap. */
+export function scanFoundryOverlap(
+	records: readonly FoundryRecord[],
+	splits: Readonly<Record<string, readonly string[]>>,
+	options?: FoundryOverlapGateOptions,
+): FoundryOverlapGateResult {
+	const windows =
+		options?.windows !== undefined && options.windows.length > 0
+			? options.windows
+			: ([8, 13] as const)
+	const overlaps: CorpusOverlap[] = []
+	const witnesses: OverlapWitness[] = []
+	const state = { totalLeaks: 0 }
+	const recordNorms = records.map((record) =>
+		extractNormalizedWords(formatFoundryRecordText(record)).join(' '),
+	)
+	const recordTexts = records.map(formatFoundryRecordText)
+	for (const [split, texts] of Object.entries(splits)) {
+		const splitSet = new Set(texts.map((text) => extractNormalizedWords(text).join(' ')))
+		const exact = recordNorms.filter((norm) => norm.length > 0 && splitSet.has(norm)).length
+		state.totalLeaks += exact
+		const windowCounts: Record<number, number> = {}
+		for (const width of windows) {
+			const index = createOverlapIndex({ window: width })
+			for (const refText of texts) {
+				index.add(refText)
+			}
+			const splitWindowHits = [0]
+			for (const candidateText of recordTexts) {
+				const hits = index.scan(candidateText)
+				if (hits.length > 0) {
+					splitWindowHits[0] = (splitWindowHits[0] ?? 0) + 1
+					witnesses.push(...hits)
+				}
+			}
+			const count = splitWindowHits[0] ?? 0
+			windowCounts[width] = count
+			state.totalLeaks += count
+		}
+		overlaps.push(Object.freeze({ split, exact, windows: Object.freeze(windowCounts) }))
+	}
+	return Object.freeze({
+		overlaps: Object.freeze(overlaps),
+		witnesses: Object.freeze(witnesses),
+		clean: state.totalLeaks === 0,
+	})
+}
+
+/** Throws `FoundryError('LEAK')` when any exact or word-window overlap witness is present. */
+export function assertFoundryNoOverlap(
+	records: readonly FoundryRecord[],
+	splits: Readonly<Record<string, readonly string[]>>,
+	options?: FoundryOverlapGateOptions,
+): FoundryOverlapGateResult {
+	const result = scanFoundryOverlap(records, splits, options)
+	if (!result.clean) {
+		throw new FoundryError(
+			`Foundry overlap gate refused ${result.witnesses.length} witness matches across splits.`,
+			{
+				code: 'LEAK',
+				context: { witnesses: result.witnesses.length, overlaps: result.overlaps },
+			},
+		)
+	}
+	return result
+}
+
+/** Deduplicates Foundry records deterministically in insertion order through `MinHashIndex`. */
+export function deduplicateFoundryRecords(
+	records: readonly FoundryRecord[],
+	options?: MinHashIndexOptions,
+): FoundryDedupResult {
+	const index = createMinHashIndex(options)
+	const kept: FoundryRecord[] = []
+	const keptTexts = new Set<string>()
+	const dropped: FoundryDedupDrop[] = []
+	for (const record of records) {
+		const text = formatFoundryRecordText(record)
+		const norm = extractNormalizedWords(text).join(' ')
+		if (norm.length > 0 && keptTexts.has(norm)) {
+			const firstMatch = kept.find(
+				(prior) => extractNormalizedWords(formatFoundryRecordText(prior)).join(' ') === norm,
+			)
+			if (firstMatch !== undefined) {
+				dropped.push(
+					Object.freeze({ record: record.id, duplicateOf: firstMatch.id, similarity: 1 }),
+				)
+				continue
+			}
+		}
+		const matches = index.query(text)
+		const best = matches[0]
+		const anchor = best === undefined ? undefined : kept[best.index]
+		if (best !== undefined && anchor !== undefined) {
+			dropped.push(
+				Object.freeze({
+					record: record.id,
+					duplicateOf: anchor.id,
+					similarity: best.similarity,
+				}),
+			)
+			continue
+		}
+		index.add(text)
+		if (norm.length > 0) {
+			keptTexts.add(norm)
+		}
+		kept.push(record)
+	}
+	return Object.freeze({
+		kept: Object.freeze(kept),
+		dropped: Object.freeze(dropped),
+	})
+}
+
+/** Evaluates deterministic hygiene, unordered numeric multiset fidelity, and polarity/enum invariants. */
+export function checkFoundrySemanticDrift(
+	sourceText: string,
+	candidateText: string,
+	scan: (text: string) => readonly number[],
+	options?: {
+		readonly requiredTokens?: readonly string[]
+		readonly forbiddenTokens?: readonly string[]
+		readonly tolerance?: number
+	},
+): FoundrySemanticDriftResult {
+	const expectedNumbers = Object.freeze([...scan(sourceText)])
+	const actualNumbers = Object.freeze([...scan(candidateText)])
+	if (scanHygiene(candidateText).length > 0) {
+		return Object.freeze({
+			clean: false,
+			reason: 'hygiene',
+			expectedNumbers,
+			actualNumbers,
+		})
+	}
+	if (!matchesNumberMultiset(actualNumbers, expectedNumbers, options?.tolerance)) {
+		return Object.freeze({
+			clean: false,
+			reason: 'number_multiset',
+			expectedNumbers,
+			actualNumbers,
+		})
+	}
+	const lower = candidateText.toLowerCase()
+	if (
+		options?.requiredTokens !== undefined &&
+		options.requiredTokens.some((token) => !lower.includes(token.toLowerCase()))
+	) {
+		return Object.freeze({
+			clean: false,
+			reason: 'enum',
+			expectedNumbers,
+			actualNumbers,
+		})
+	}
+	if (
+		options?.forbiddenTokens !== undefined &&
+		options.forbiddenTokens.some((token) => lower.includes(token.toLowerCase()))
+	) {
+		return Object.freeze({
+			clean: false,
+			reason: 'polarity',
+			expectedNumbers,
+			actualNumbers,
+		})
+	}
+	return Object.freeze({
+		clean: true,
+		expectedNumbers,
+		actualNumbers,
+	})
+}
+
+/** Aggregates per-row `Finetuner` loss events by chunk digest into causal traceback rankings. */
+export function computeFoundryTraces(input: FoundryTracebackInput): readonly FoundryTrace[] {
+	const totals = new Map<Digest, { lossSum: number; tokenSum: number; count: number }>()
+	const overall = { lossSum: 0, tokenSum: 0 }
+	for (const event of input.events) {
+		overall.lossSum += event.loss * event.count
+		overall.tokenSum += event.count
+		if (event.group === undefined || !FOUNDRY_DIGEST_PATTERN.test(event.group)) continue
+		const bucket = totals.get(event.group) ?? { lossSum: 0, tokenSum: 0, count: 0 }
+		bucket.lossSum += event.loss * event.count
+		bucket.tokenSum += event.count
+		bucket.count += 1
+		totals.set(event.group, bucket)
+	}
+	const overallMean = overall.tokenSum > 0 ? overall.lossSum / overall.tokenSum : 0
+	const netGain = input.postScore - input.preScore
+	return Object.freeze(
+		input.chunks.map((chunk) => {
+			const bucket = totals.get(chunk.digest)
+			if (bucket === undefined || bucket.tokenSum === 0) {
+				return Object.freeze({ chunk: chunk.digest, delta: 0, alignment: 0 })
+			}
+			const chunkMean = bucket.lossSum / bucket.tokenSum
+			const excessLoss = chunkMean - overallMean
+			const alignment =
+				overallMean > 0 ? Math.max(-1, Math.min(1, 1 - excessLoss / overallMean)) : 0
+			const delta = Math.round((-excessLoss + netGain * 0.1) * 1_000_000) / 1_000_000
+			return Object.freeze({
+				chunk: chunk.digest,
+				delta,
+				alignment: Math.round(alignment * 1_000_000) / 1_000_000,
+			})
+		}),
+	)
 }

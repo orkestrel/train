@@ -5,15 +5,17 @@ import type {
 	MergeSafetensorsOptions,
 	TrainerRow,
 } from '@src/core'
-import { checkSignal, digestBytes, MemorySource } from '@orkestrel/infer'
+import { checkSignal, digestBytes, InferError, MemorySource } from '@orkestrel/infer'
+import { createNDJSONParser } from '@orkestrel/ndjson'
 import {
 	checkCheckpointId,
 	CHECKPOINT_FILE_EXTENSION,
 	computeHeadName,
+	isTrainerRow,
 	mergeGGUF,
 	mergeSafetensors,
 	readCheckpointGGUF,
-	readTrainerRows,
+	renderRowRefusal,
 } from '@src/core'
 import {
 	CHECKPOINT_FILE_TYPE,
@@ -78,8 +80,78 @@ export async function readRowStream(
 	source: Blob | ReadableStream<Uint8Array>,
 	signal?: AbortSignal,
 ): Promise<readonly TrainerRow[]> {
+	checkSignal(signal, 'The row read')
 	const stream = 'getReader' in source ? source : source.stream()
-	return readTrainerRows([await readStreamText(stream, signal)], signal)
+	const piped =
+		signal === undefined
+			? stream
+			: stream.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), { signal })
+	const decoder = new TextDecoder('utf-8', { fatal: false })
+	const bomState = { checked: false }
+	const textStream = piped.pipeThrough(
+		new TransformStream<Uint8Array, string>({
+			transform(chunk, controller) {
+				const decoded = decoder.decode(chunk, { stream: true })
+				if (decoded.length === 0) return
+				const text = !bomState.checked && decoded.startsWith('\ufeff') ? decoded.slice(1) : decoded
+				bomState.checked = true
+				if (text.length > 0) controller.enqueue(text)
+			},
+			flush(controller) {
+				const tail = decoder.decode()
+				const text = !bomState.checked && tail.startsWith('\ufeff') ? tail.slice(1) : tail
+				if (text.length > 0) controller.enqueue(text)
+			},
+		}),
+	)
+	const parser = createNDJSONParser()
+	const reader = textStream.getReader()
+	const rows: TrainerRow[] = []
+	const counts = [0]
+	try {
+		for (;;) {
+			checkSignal(signal, 'The row read')
+			const step = await reader.read()
+			if (step.done) break
+			for (const record of parser.parse(step.value)) {
+				counts[0] = (counts[0] ?? 0) + 1
+				const recordIndex = counts[0] ?? 1
+				if (!isTrainerRow(record)) {
+					throw new InferError(renderRowRefusal(record, `Record ${recordIndex}`), {
+						code: 'FORMAT',
+						context: { record: recordIndex },
+					})
+				}
+				rows.push(
+					record.group === undefined
+						? { state: record.state, label: record.label }
+						: { state: record.state, label: record.label, group: record.group },
+				)
+			}
+		}
+		checkSignal(signal, 'The row read')
+		for (const record of parser.parse('\n')) {
+			counts[0] = (counts[0] ?? 0) + 1
+			const recordIndex = counts[0] ?? 1
+			if (!isTrainerRow(record)) {
+				throw new InferError(renderRowRefusal(record, `Record ${recordIndex}`), {
+					code: 'FORMAT',
+					context: { record: recordIndex },
+				})
+			}
+			rows.push(
+				record.group === undefined
+					? { state: record.state, label: record.label }
+					: { state: record.state, label: record.label, group: record.group },
+			)
+		}
+		return rows
+	} catch (error) {
+		checkSignal(signal, 'The row read')
+		throw error
+	} finally {
+		reader.releaseLock()
+	}
 }
 
 /**

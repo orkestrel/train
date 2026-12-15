@@ -2,6 +2,7 @@ import type { AdapterOptions, SectionOptions, TrainPlan } from '@orkestrel/infer
 import type {
 	FinetuneRow,
 	FinetunerCheckpointEvent,
+	FinetunerRowEvent,
 	FinetunerStepEvent,
 	TrainMetricName,
 } from '@src/core'
@@ -1383,6 +1384,117 @@ describe('Finetuner', () => {
 		} finally {
 			await hSimpo.destroy()
 			await hOrpo.destroy()
+		}
+	})
+
+	it('refuses disallowed provenance licences before step 1 with zero backward invocations', async () => {
+		const baseBytes = buildTinyBase()
+		const handle = await createKernelBackwardHandle(baseBytes)
+		try {
+			const counts = { accumulate: 0, batch: 0 }
+			const baseRows = buildFinetuneRows(4)
+			const rejectedRows: readonly FinetuneRow[] = [
+				baseRows[0],
+				{
+					...baseRows[1],
+					provenance: { ...FINETUNE_LOCAL_PROVENANCE, licence: 'GPL-3.0' },
+				},
+				baseRows[2],
+				baseRows[3],
+			]
+			const rejectedFinetuner = new Finetuner({
+				mode: 'adapter',
+				backward: createCountingBatchProxy(handle.backward, counts),
+				tokenizer: handle.tokenizer,
+				architecture: handle.architecture,
+				base: handle.base,
+				rows: rejectedRows,
+				licences: ['MIT', 'Apache-2.0'],
+				adapter: { rank: 4, alpha: 8, targets: ['attn_q', 'attn_v'] },
+				optimizer: { rate: 0.01, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 1, batch: 2, steps: 2, seed: 5 },
+			})
+			const outcome = await captureProduction(() => rejectedFinetuner.execute())
+			expect(extractCode(outcome)).toBe('ARGUMENT')
+			expect(counts.batch).toBe(0)
+			expect(counts.accumulate).toBe(0)
+		} finally {
+			await handle.destroy()
+		}
+	})
+
+	it('emits row events with label and group across supervised and SimPO runs', async () => {
+		const baseBytes = buildTinyBase()
+		const handleSup = await createKernelBackwardHandle(baseBytes)
+		const handleSimpo = await createKernelBackwardHandle(baseBytes)
+		try {
+			const baseRows = buildFinetuneRows(4)
+			const supervisedEvents: FinetunerRowEvent[] = []
+			const supervised = new Finetuner({
+				mode: 'adapter',
+				backward: handleSup.backward,
+				tokenizer: handleSup.tokenizer,
+				architecture: handleSup.architecture,
+				base: handleSup.base,
+				rows: baseRows,
+				adapter: { rank: 4, alpha: 8, targets: ['attn_q', 'attn_v'] },
+				optimizer: { rate: 0.01, warmup: 0, schedule: 'constant', clip: 1, decay: 0 },
+				loop: { epochs: 1, batch: 2, steps: 2, seed: 7 },
+				on: {
+					row(event) {
+						supervisedEvents.push(event)
+					},
+				},
+			})
+			await supervised.execute()
+			expect(supervisedEvents.length).toBeGreaterThanOrEqual(4)
+			expect(supervisedEvents[0]?.step).toBe(1)
+			expect(supervisedEvents[0]?.count).toBeGreaterThanOrEqual(4)
+			expect(supervisedEvents.every((event) => event.index >= 0)).toBe(true)
+			expect(supervisedEvents.every((event) => Number.isFinite(event.loss))).toBe(true)
+			expect(supervisedEvents.every((event) => typeof event.group === 'string')).toBe(true)
+
+			const prefRows = [
+				{
+					prompt: 'A:',
+					completion: ' 1 2',
+					rejected: ' 9 8',
+					group: 'pref-a',
+					provenance: FINETUNE_LOCAL_PROVENANCE,
+				},
+				{
+					prompt: 'B:',
+					completion: ' 3 4',
+					rejected: ' 7 6',
+					group: 'pref-b',
+					provenance: FINETUNE_LOCAL_PROVENANCE,
+				},
+			] as const
+			const simpoEvents: FinetunerRowEvent[] = []
+			const simpoWithEvents = new Finetuner({
+				mode: 'adapter',
+				backward: handleSimpo.backward,
+				tokenizer: handleSimpo.tokenizer,
+				architecture: handleSimpo.architecture,
+				base: handleSimpo.base,
+				rows: prefRows,
+				adapter: { rank: 4, alpha: 8, targets: ['attn_q', 'attn_v'] },
+				optimizer: { rate: 5e-3, warmup: 0, schedule: 'constant', decay: 0 },
+				loop: { epochs: 1, batch: 1, steps: 2, segment: 8, limit: 32, seed: 11 },
+				preference: { loss: 'simpo', margin: 0.5, beta: 2 },
+				on: {
+					row(event) {
+						simpoEvents.push(event)
+					},
+				},
+			})
+			await simpoWithEvents.execute()
+			expect(simpoEvents).toHaveLength(2)
+			expect(simpoEvents.every((event) => typeof event.group === 'string')).toBe(true)
+			expect(simpoEvents.every((event) => Number.isFinite(event.loss))).toBe(true)
+		} finally {
+			await handleSup.destroy()
+			await handleSimpo.destroy()
 		}
 	})
 })

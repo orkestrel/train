@@ -79,7 +79,7 @@ import {
 	seededRandom,
 } from '@orkestrel/contract'
 import { InferError } from '@orkestrel/infer'
-import { scanNumbers } from '@orkestrel/interpret'
+import { scanDeclarations, scanNumbers } from '@orkestrel/interpret'
 import { recallToSubject } from '@orkestrel/memory'
 import {
 	createPDFDocument,
@@ -1153,11 +1153,28 @@ export function scanRevisionDeclarations(
 	domain: ExtractionDomain,
 	documentText: string,
 ): readonly RevisionDeclaration[] {
+	const units = REVISION_DOMAIN_UNITS[domain]
+	const masked = maskRevisionSpans(documentText)
+	const declarations = scanDeclarations(masked, {
+		units,
+		signed: true,
+		interrupted: true,
+	})
 	return Object.freeze(
-		[
-			...scanRevisionStackedDeclarations(domain, documentText),
-			...scanRevisionInlineDeclarations(domain, documentText),
-		].map((declaration, index) => Object.freeze({ ...declaration, index })),
+		declarations
+			.flatMap((entry) => {
+				const key = normalizeRevisionLabel(entry.label)
+				if (matchesRevisionHeaderLabel(key)) return []
+				const field = inferRevisionDeclarationField(domain, key, entry.unit ?? '')
+				return [
+					Object.freeze({
+						...(field === undefined ? {} : { field }),
+						label: key,
+						value: entry.value,
+					}),
+				]
+			})
+			.map((declaration, index) => Object.freeze({ ...declaration, index })),
 	)
 }
 

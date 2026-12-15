@@ -99,7 +99,7 @@
 		"@orkestrel/browser": "^0.0.45",
 		"@orkestrel/guide": "^0.0.41",
 		"@orkestrel/interpret": "^0.0.45",
-		"@orkestrel/markdown": "^0.0.33",
+		"@orkestrel/markdown": "^0.0.34",
 		"@orkestrel/memory": "^0.0.5",
 		"@orkestrel/pdf": "^0.0.11",
 		"@orkestrel/probe": "^0.0.38",

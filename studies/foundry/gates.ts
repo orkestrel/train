@@ -100,34 +100,33 @@ async function verifyK6FinetunerTelemetry(
 		return true
 	}
 	const rowEvents: FinetunerRowEvent[] = []
-	const trainRows: readonly FinetuneRow[] = [
-		{
-			prompt: 'P1',
-			completion: ' C1',
-			group: 'g1',
-			label: 'l1',
-			provenance: {
-				source: 'foundry-k6',
-				licence: 'MIT',
-				generator: 'orkestrel-symbolic',
-				date: '2026-12-15',
-				digest,
-			},
+	const firstRow: FinetuneRow = {
+		prompt: 'P1',
+		completion: ' C1',
+		group: 'g1',
+		label: 'l1',
+		provenance: {
+			source: 'foundry-k6',
+			licence: 'MIT',
+			generator: 'orkestrel-symbolic',
+			date: '2026-12-15',
+			digest,
 		},
-		{
-			prompt: 'P2',
-			completion: ' C2',
-			group: 'g2',
-			label: 'l2',
-			provenance: {
-				source: 'foundry-k6',
-				licence: 'Apache-2.0',
-				generator: 'orkestrel-symbolic',
-				date: '2026-12-15',
-				digest,
-			},
+	}
+	const secondRow: FinetuneRow = {
+		prompt: 'P2',
+		completion: ' C2',
+		group: 'g2',
+		label: 'l2',
+		provenance: {
+			source: 'foundry-k6',
+			licence: 'Apache-2.0',
+			generator: 'orkestrel-symbolic',
+			date: '2026-12-15',
+			digest,
 		},
-	]
+	}
+	const trainRows: readonly FinetuneRow[] = [firstRow, secondRow]
 	const blocked = await new Finetuner({
 		mode: 'adapter',
 		backward: options.backward,
@@ -136,10 +135,10 @@ async function verifyK6FinetunerTelemetry(
 		base: options.base,
 		rows: [
 			{
-				...trainRows[0],
-				provenance: { ...trainRows[0].provenance, licence: 'GPL-3.0-only' },
+				...firstRow,
+				provenance: { ...firstRow.provenance, licence: 'GPL-3.0-only' },
 			},
-			trainRows[1],
+			secondRow,
 		],
 		licences: FOUNDRY_SOVEREIGN_LICENCES,
 		adapter: { rank: 4, alpha: 8, targets: ['attn_q', 'attn_v'] },

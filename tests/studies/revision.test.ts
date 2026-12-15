@@ -1980,7 +1980,7 @@ describe('revision v5 closed-loop study', () => {
 				domain: 'permit',
 				wire: { abstain: false, serial: 90101, reference: null, hours: null },
 				text: 'Filing 90101. Shift window lasts 8 hours to 33 hours.',
-				expect: 'omitted',
+				expect: 'clean',
 			},
 			{
 				id: 'T13',
@@ -3454,8 +3454,9 @@ describe('revision v5.3 gates, layout corpus, routing, and ladder', () => {
 			expect(entries).toHaveLength(2)
 			const [first, second] = entries
 			if (first === undefined || second === undefined) throw new Error('Expected two endpoints')
-			// interpret leaves unit-repeated ranges unbound (`bound === undefined`), so Gate 3B/3C must strip units to detect them.
-			expect(first.bound).toBeUndefined()
+			expect(first.unreadable).toBe('range')
+			expect(first.bound).toEqual({ relation: 'between', minimum: 8, maximum: 33 })
+			expect(second.unreadable).toBe('range')
 			expect(second.bound).toBeUndefined()
 			expect(matchesRevisionRangeEndpoint('hours', clause, first, second)).toBe(true)
 			expect(matchesRevisionRangeEndpoint('hours', clause, second, first)).toBe(true)

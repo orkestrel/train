@@ -819,9 +819,8 @@ export function scanRevisionClauseGrounding(
 	const faults: RevisionClauseFault[] = []
 	for (const clause of clauses) {
 		const clauseLower = clause.toLowerCase()
-		const numbers = scanNumbers(clause, { units, signed: true }).filter(
-			(entry) => !matchesIgnoredClauseNumber(clause, entry, units),
-		)
+		const rawNumbers = scanNumbers(clause, { units, signed: true })
+		const numbers = rawNumbers.filter((entry) => !matchesIgnoredClauseNumber(clause, entry, units))
 		const matchedSlots: Array<{
 			readonly field: string
 			readonly value: number
@@ -840,6 +839,33 @@ export function scanRevisionClauseGrounding(
 				matchedSlots.push({ ...slotHit, entry })
 			} else {
 				unclaimed.push(entry)
+			}
+		}
+		if (unclaimed.length > 0) {
+			for (const entry of rawNumbers) {
+				if (entry.bound?.relation !== 'between') continue
+				for (const endpoint of [entry.bound.minimum, entry.bound.maximum]) {
+					if (!isFiniteNumber(endpoint)) continue
+					const slotHit = extracted.find(
+						(slot) => Math.abs(slot.value - endpoint) <= GROUNDED_TOLERANCE,
+					)
+					if (
+						slotHit === undefined ||
+						matchedSlots.some(
+							(existing) =>
+								existing.field === slotHit.field &&
+								Math.abs(existing.value - slotHit.value) <= GROUNDED_TOLERANCE,
+						)
+					) {
+						continue
+					}
+					const endpointEntry =
+						rawNumbers.find((item) => {
+							const parsed = Number(item.raw.replace(/,/gu, ''))
+							return Number.isFinite(parsed) && Math.abs(parsed - endpoint) <= GROUNDED_TOLERANCE
+						}) ?? entry
+					matchedSlots.push({ ...slotHit, entry: endpointEntry })
+				}
 			}
 		}
 		if (matchedSlots.length > 0 && unclaimed.length > 0) {
@@ -1092,7 +1118,7 @@ export function scanRevisionInlineDeclarations(
 			const prefix = clause.slice(0, entry.start)
 			const trailing = clause.slice(entry.end)
 			const punctuated =
-				/((?:[A-Za-z][A-Za-z0-9']*\s+){0,5}[A-Za-z][A-Za-z0-9']*)\s*(?::|=|\s[-–—]\s)\s*$/u.exec(
+				/((?:[A-Za-z][A-Za-z0-9']*[ ]){0,5}[A-Za-z][A-Za-z0-9']*)(?:\s*(?::|=|\s[-–—]\s)\s*|[ \t]{2,})$/u.exec(
 					prefix,
 				)
 			const worded =

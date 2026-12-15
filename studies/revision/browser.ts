@@ -26,12 +26,11 @@ import {
 	createSerialExecutor,
 	createSpanMask,
 	createTokenizer,
-	digestBytes,
 	MEMORY_PAGE,
 	MemorySource,
 	readAdapter,
 	readArchitecture,
-	readGGUFHeader,
+	readGGUFFile,
 	writeWeights,
 } from '@orkestrel/infer'
 import { THINK_CLOSE } from '@orkestrel/agent'
@@ -161,10 +160,10 @@ export async function ensureRevisionModel(url: string, limit: number): Promise<R
 		return existing
 	}
 	await releaseRevisionBackbone()
-	const response = await fetch(url)
-	const bytes = new Uint8Array(await response.arrayBuffer())
-	const digest = await digestBytes(bytes)
-	const header = readGGUFHeader(bytes)
+	const [bytes, digest, header] = await readGGUFFile(
+		await createHTTPSource(url),
+		'The revision model load',
+	)
 	const architecture = readArchitecture(header.metadata)
 	const tokenizer = createTokenizer(header.metadata)
 	const weights = computeWeightLayout(architecture, limit, header.tensors)

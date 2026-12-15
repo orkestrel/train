@@ -2,6 +2,10 @@ import type { QueueInterface } from '@orkestrel/queue'
 import type {
 	FinetunerInterface,
 	FinetunerOptions,
+	MinHashIndexInterface,
+	MinHashIndexOptions,
+	OverlapIndexInterface,
+	OverlapIndexOptions,
 	TrainQueueJob,
 	TrainQueueOptions,
 	TrainQueueResource,
@@ -11,6 +15,8 @@ import { pickDefined } from '@orkestrel/contract'
 import { checkSignal, joinBytes, InferError } from '@orkestrel/infer'
 import { createWorker } from '@orkestrel/worker'
 import { Finetuner } from './finetuners/Finetuner.js'
+import { MinHashIndex } from './indexes/MinHashIndex.js'
+import { OverlapIndex } from './indexes/OverlapIndex.js'
 import {
 	buildCheckpointGGUF,
 	calibrateAdapter,
@@ -45,6 +51,38 @@ import {
  */
 export function createFinetuner(options: FinetunerOptions): FinetunerInterface {
 	return new Finetuner(options)
+}
+
+/**
+ * Creates an incremental contiguous normalized word-window overlap index (`OverlapIndex`).
+ *
+ * @param options - Optional overlap window configuration (`window`, default `OVERLAP_WINDOW`)
+ * @returns An `OverlapIndexInterface` instance
+ *
+ * @example
+ * ```ts
+ * const index = createOverlapIndex({ window: 13 })
+ * index.count // 0
+ * ```
+ */
+export function createOverlapIndex(options?: OverlapIndexOptions): OverlapIndexInterface {
+	return new OverlapIndex(options)
+}
+
+/**
+ * Creates an incremental locality-sensitive MinHash near-duplicate index (`MinHashIndex`).
+ *
+ * @param options - Optional MinHash signature, LSH band count, and Jaccard threshold settings
+ * @returns A `MinHashIndexInterface` instance
+ *
+ * @example
+ * ```ts
+ * const index = createMinHashIndex({ threshold: 0.8 })
+ * index.count // 0
+ * ```
+ */
+export function createMinHashIndex(options?: MinHashIndexOptions): MinHashIndexInterface {
+	return new MinHashIndex(options)
 }
 
 /**

@@ -44,6 +44,7 @@ import {
 	buildCheckpointGGUF,
 	buildSectionGGUF,
 	checkFolds,
+	checkRowLicence,
 	computeFinetuneDatasetDigest,
 	computeFinetunerRate,
 	computePreferenceScale,
@@ -136,6 +137,11 @@ export class Finetuner implements FinetunerInterface {
 	async execute(signal?: AbortSignal): Promise<FinetunerResult> {
 		checkSignal(signal, 'The fine-tuning')
 		const settings = this.#settings
+		if (settings.licences !== undefined) {
+			for (const row of this.#rows) {
+				checkRowLicence(row.provenance, settings.licences)
+			}
+		}
 		const spans = admitFinetuneRows(
 			this.#rows,
 			this.#tokenizer,
@@ -199,6 +205,7 @@ export class Finetuner implements FinetunerInterface {
 		for (let stepOffset = 0; stepOffset < remainingSteps; stepOffset += 1) {
 			checkSignal(signal, 'The fine-tuning')
 			const metered = this.#emitter.count('metric') > 0
+			const emitRow = this.#emitter.count('row') > 0
 			const begun = metered ? performance.now() : 0
 			const [batch, epochFinished] = this.#drawBatch(trainIndices, settings.loop.batch)
 			const batchStats =
@@ -208,12 +215,14 @@ export class Finetuner implements FinetunerInterface {
 							spans,
 							rejectedSpans,
 							preference: settings.preference,
+							emitRow,
 							metered,
 							signal,
 						})
 					: await this.#accumulateSupervisedBatch({
 							batch,
 							spans,
+							emitRow,
 							metered,
 							signal,
 						})
@@ -269,6 +278,18 @@ export class Finetuner implements FinetunerInterface {
 			}
 			history.push(event)
 			this.#emitter.emit('step', event)
+			if (batchStats.rowMetrics !== undefined) {
+				for (const metric of batchStats.rowMetrics) {
+					const row = this.#rows[metric.index]
+					this.#emitter.emit('row', {
+						step: this.#step,
+						index: metric.index,
+						loss: metric.loss,
+						count: metric.count,
+						...pickDefined({ label: row?.label, group: row?.group }),
+					})
+				}
+			}
 			if (epochFinished) {
 				this.#emitter.emit('epoch', {
 					epoch: this.#epoch,
@@ -304,6 +325,7 @@ export class Finetuner implements FinetunerInterface {
 	async #accumulateSupervisedBatch(options: {
 		readonly batch: readonly number[]
 		readonly spans: readonly TokenSpan[]
+		readonly emitRow: boolean
 		readonly metered: boolean
 		readonly signal: AbortSignal | undefined
 	}): Promise<{
@@ -312,17 +334,37 @@ export class Finetuner implements FinetunerInterface {
 		readonly stepScale: number
 		readonly preference?: number
 		readonly wins?: number
+		readonly rowMetrics?: ReadonlyArray<{
+			readonly index: number
+			readonly loss: number
+			readonly count: number
+		}>
 	}> {
 		await this.#backward.zero()
-		const batchSpans = options.batch.flatMap((rowIndex) => {
+		const batchItems = options.batch.flatMap((rowIndex) => {
 			const span = options.spans[rowIndex]
-			return span === undefined ? [] : [span]
+			return span === undefined ? [] : [{ rowIndex, span }]
 		})
-		const readings = await this.#runAccumulateBatch(batchSpans, options.metered, options.signal)
+		const readings = await this.#runAccumulateBatch(
+			batchItems.map((item) => item.span),
+			options.metered,
+			options.signal,
+		)
+		const rowMetrics = options.emitRow
+			? batchItems.map((item, slot) => {
+					const reading = readings[slot]
+					return {
+						index: item.rowIndex,
+						loss: reading?.loss ?? 0,
+						count: reading?.count ?? 0,
+					}
+				})
+			: undefined
 		return {
 			lossWeighted: readings.reduce((sum, reading) => sum + reading.loss * reading.count, 0),
 			tokens: readings.reduce((sum, reading) => sum + reading.count, 0),
 			stepScale: 1 / Math.max(1, options.batch.length),
+			...pickDefined({ rowMetrics }),
 		}
 	}
 
@@ -332,6 +374,7 @@ export class Finetuner implements FinetunerInterface {
 		readonly spans: readonly TokenSpan[]
 		readonly rejectedSpans: readonly TokenSpan[]
 		readonly preference: NonNullable<FinetunerSettings['preference']>
+		readonly emitRow: boolean
 		readonly metered: boolean
 		readonly signal: AbortSignal | undefined
 	}): Promise<{
@@ -340,12 +383,17 @@ export class Finetuner implements FinetunerInterface {
 		readonly stepScale: number
 		readonly preference: number
 		readonly wins: number
+		readonly rowMetrics?: ReadonlyArray<{
+			readonly index: number
+			readonly loss: number
+			readonly count: number
+		}>
 	}> {
 		if (options.preference.loss === 'simpo' && options.batch.length === 1) {
 			const rowIndex = options.batch[0]
 			const chosenSpan = rowIndex === undefined ? undefined : options.spans[rowIndex]
 			const rejectedSpan = rowIndex === undefined ? undefined : options.rejectedSpans[rowIndex]
-			if (chosenSpan !== undefined && rejectedSpan !== undefined) {
+			if (rowIndex !== undefined && chosenSpan !== undefined && rejectedSpan !== undefined) {
 				await this.#backward.zero()
 				const readings = await this.#runAccumulateBatch(
 					[chosenSpan, { ...rejectedSpan, scale: -1 }],
@@ -372,6 +420,11 @@ export class Finetuner implements FinetunerInterface {
 					stepScale: scaled.chosen === 0 ? 1 : scaled.chosen,
 					preference: scaled.loss,
 					wins: chosenLoss < rejectedLoss ? 1 : 0,
+					...pickDefined({
+						rowMetrics: options.emitRow
+							? [{ index: rowIndex, loss: chosenLoss, count: chosenReading.count }]
+							: undefined,
+					}),
 				}
 			}
 		}
@@ -383,7 +436,7 @@ export class Finetuner implements FinetunerInterface {
 			const rejectedSpan = options.rejectedSpans[rowIndex]
 			return chosenSpan === undefined || rejectedSpan === undefined
 				? []
-				: [{ chosenSpan, rejectedSpan }]
+				: [{ rowIndex, chosenSpan, rejectedSpan }]
 		})
 		const phase1Readings = await this.#runAccumulateBatch(
 			pairs.flatMap((pair) => [pair.chosenSpan, pair.rejectedSpan]),
@@ -396,6 +449,7 @@ export class Finetuner implements FinetunerInterface {
 			if (chosenReading === undefined || rejectedReading === undefined) return []
 			return [
 				{
+					rowIndex: pair.rowIndex,
 					chosenSpan: pair.chosenSpan,
 					rejectedSpan: pair.rejectedSpan,
 					scale: computePreferenceScale(
@@ -425,6 +479,15 @@ export class Finetuner implements FinetunerInterface {
 			stepScale: 1 / pairCount,
 			preference: measured.reduce((sum, item) => sum + item.scale.loss, 0) / pairCount,
 			wins: measured.filter((item) => item.chosenLoss < item.rejectedLoss).length / pairCount,
+			...pickDefined({
+				rowMetrics: options.emitRow
+					? measured.map((item) => ({
+							index: item.rowIndex,
+							loss: item.chosenLoss,
+							count: item.chosenCount,
+						}))
+					: undefined,
+			}),
 		}
 	}
 

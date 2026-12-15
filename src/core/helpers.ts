@@ -187,7 +187,7 @@ import {
 	resolveOptions,
 	seededRandom,
 } from '@orkestrel/contract'
-import { isCSVError, parseCSV } from '@orkestrel/csv'
+import { createCSVParser, isCSVError, parseCSV } from '@orkestrel/csv'
 import {
 	Adapter,
 	ADAPTER_KEYS,
@@ -2069,6 +2069,69 @@ export async function computeHeadName(bytes: Uint8Array<ArrayBuffer>): Promise<s
 }
 
 /**
+ * Streams validated training rows incrementally from UTF-8 NDJSON text chunks through `@orkestrel/ndjson`,
+ * validating every record against `isTrainerRow`.
+ *
+ * @param chunks - The iterable or async iterable of NDJSON text chunks
+ * @param signal - Cancels the stream read; rejects with the `ABORT` code
+ * @returns An async generator yielding validated `TrainerRow` records in stream order
+ *
+ * @example
+ * ```ts
+ * for await (const row of streamTrainerRows(['{"state":"user: hi","label":"chatter"}\n'])) {
+ * 	row.label // 'chatter'
+ * }
+ * ```
+ */
+export async function* streamTrainerRows(
+	chunks: AsyncIterable<string> | Iterable<string>,
+	signal?: AbortSignal,
+): AsyncGenerator<TrainerRow, void, void> {
+	checkSignal(signal, 'The row read')
+	if (
+		typeof chunks !== 'object' ||
+		chunks === null ||
+		(!(Symbol.asyncIterator in chunks) && !(Symbol.iterator in chunks))
+	) {
+		throw new InferError('The row chunks must be an iterable or async iterable of strings.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const parser = createNDJSONParser()
+	const counts = [0]
+	for await (const chunk of chunks) {
+		checkSignal(signal, 'The row read')
+		for (const record of parser.parse(chunk)) {
+			counts[0] = (counts[0] ?? 0) + 1
+			const recordIndex = counts[0] ?? 1
+			if (!isTrainerRow(record)) {
+				throw new InferError(renderRowRefusal(record, `Record ${recordIndex}`), {
+					code: 'FORMAT',
+					context: { record: recordIndex },
+				})
+			}
+			yield record.group === undefined
+				? { state: record.state, label: record.label }
+				: { state: record.state, label: record.label, group: record.group }
+		}
+	}
+	checkSignal(signal, 'The row read')
+	for (const record of parser.parse('\n')) {
+		counts[0] = (counts[0] ?? 0) + 1
+		const recordIndex = counts[0] ?? 1
+		if (!isTrainerRow(record)) {
+			throw new InferError(renderRowRefusal(record, `Record ${recordIndex}`), {
+				code: 'FORMAT',
+				context: { record: recordIndex },
+			})
+		}
+		yield record.group === undefined
+			? { state: record.state, label: record.label }
+			: { state: record.state, label: record.label, group: record.group }
+	}
+}
+
+/**
  * Reads training rows from NDJSON text chunks, each line one row.
  *
  * @remarks
@@ -2091,52 +2154,32 @@ export async function readTrainerRows(
 	chunks: AsyncIterable<string> | Iterable<string>,
 	signal?: AbortSignal,
 ): Promise<readonly TrainerRow[]> {
-	checkSignal(signal, 'The row read')
-	const parser = createNDJSONParser()
-	const batches: Array<ReadonlyArray<Record<string, unknown>>> = []
-	for await (const chunk of chunks) {
-		checkSignal(signal, 'The row read')
-		batches.push(parser.parse(chunk))
+	const out: TrainerRow[] = []
+	for await (const row of streamTrainerRows(chunks, signal)) {
+		out.push(row)
 	}
-	const records = [...batches.flat(), ...parser.parse('\n')]
-	return records.map((record, index) => {
-		if (isTrainerRow(record)) {
-			return record.group === undefined
-				? { state: record.state, label: record.label }
-				: { state: record.state, label: record.label, group: record.group }
-		}
-		throw new InferError(renderRowRefusal(record, `Record ${index + 1}`), {
-			code: 'FORMAT',
-			context: { record: index + 1 },
-		})
-	})
+	return out
 }
 
 /**
- * Reads training rows from CSV text through `@orkestrel/csv`, validating every row against
- * `isTrainerRow`.
+ * Validates CSV reader options and emits normalized column settings and `@orkestrel/csv` parse
+ * options.
  *
- * @remarks
- * Parses with `header: true`, `blanks: false`, `ragged: 'error'`, and `strict: true`, admitting
- * `(state, label)` or `(state, label, group)` headers by default, or custom header mappings through
- * `options.columns`. An empty `group` cell omits `group` on that row so mixed grouped and ungrouped
- * CSVs produce valid `TrainerRow` values. Throws `InferError` with code `ARGUMENT` for invalid
- * arguments, column mappings, or delimiters, and code `FORMAT` for malformed CSV syntax, missing
- * required headers, unexpected default columns, or rows failing `isTrainerRow`.
- *
- * @param text - The UTF-8 CSV text (leading BOM optional)
  * @param options - Optional column mapping and field delimiter
- * @returns The validated rows, in source order
+ * @returns Normalized column names and `ParseOptions`
  *
  * @example
  * ```ts
- * readTrainerCSV('state,label\n"user: hi",chatter\n') // [{ state: 'user: hi', label: 'chatter' }]
+ * resolveTrainerCSVOptions({ delimiter: '\t' }).parseOptions.delimiter // '\t'
  * ```
  */
-export function readTrainerCSV(text: string, options?: TrainerCSVOptions): readonly TrainerRow[] {
-	if (!isString(text)) {
-		throw new InferError('The CSV input must be a string.', { code: 'ARGUMENT' })
-	}
+export function resolveTrainerCSVOptions(options?: TrainerCSVOptions): {
+	readonly stateColumn: string
+	readonly labelColumn: string
+	readonly explicitGroup: string | undefined
+	readonly hasCustomColumns: boolean
+	readonly parseOptions: ParseOptions
+} {
 	const resolved = resolveOptions(
 		options,
 		{
@@ -2214,17 +2257,262 @@ export function readTrainerCSV(text: string, options?: TrainerCSVOptions): reado
 			},
 		},
 	)
-	const stateColumn = resolved.columns?.state ?? 'state'
-	const labelColumn = resolved.columns?.label ?? 'label'
-	const explicitGroup = resolved.columns?.group
-	const parseOptions: ParseOptions = {
-		header: true,
-		blanks: false,
-		ragged: 'error',
-		strict: true,
-		...pickDefined({ delimiter: resolved.delimiter }),
+	return {
+		stateColumn: resolved.columns?.state ?? 'state',
+		labelColumn: resolved.columns?.label ?? 'label',
+		explicitGroup: resolved.columns?.group,
+		hasCustomColumns: resolved.columns !== undefined,
+		parseOptions: {
+			header: true,
+			blanks: false,
+			ragged: 'error',
+			strict: true,
+			...pickDefined({ delimiter: resolved.delimiter }),
+		},
 	}
-	const parsedOutcome = attempt<CSVParseResult>(() => parseCSV(text, parseOptions))
+}
+
+/**
+ * Streams validated training rows incrementally from UTF-8 CSV text chunks through `@orkestrel/csv`,
+ * enforcing the same header, column-mapping, delimiter, and `isTrainerRow` rules as `readTrainerCSV`.
+ *
+ * @param chunks - The iterable or async iterable of CSV text chunks
+ * @param options - Optional column mapping and field delimiter
+ * @param signal - Cancels the stream read; rejects with the `ABORT` code
+ * @returns An async generator yielding validated `TrainerRow` records in source order
+ *
+ * @example
+ * ```ts
+ * for await (const row of streamTrainerCSV(['state,label\n"user: hi",chatter\n'])) {
+ * 	row.label // 'chatter'
+ * }
+ * ```
+ */
+export async function* streamTrainerCSV(
+	chunks: AsyncIterable<string> | Iterable<string>,
+	options?: TrainerCSVOptions,
+	signal?: AbortSignal,
+): AsyncGenerator<TrainerRow, void, void> {
+	checkSignal(signal, 'The CSV stream')
+	if (
+		typeof chunks !== 'object' ||
+		chunks === null ||
+		(!(Symbol.asyncIterator in chunks) && !(Symbol.iterator in chunks))
+	) {
+		throw new InferError('The CSV chunks must be an iterable or async iterable of strings.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const settings = resolveTrainerCSVOptions(options)
+	const parserOutcome = attempt(() => createCSVParser(settings.parseOptions))
+	if (!parserOutcome.success) {
+		const caught = parserOutcome.error
+		if (isCSVError(caught)) {
+			throw new InferError(caught.message, {
+				code: caught.code === 'INVALID_OPTION' ? 'ARGUMENT' : 'FORMAT',
+				cause: caught,
+				context: {
+					code: caught.code,
+					...pickDefined({ line: caught.line, column: caught.column }),
+				},
+			})
+		}
+		throw parserOutcome.error
+	}
+	const parser = parserOutcome.value
+	const state: {
+		columns?: {
+			readonly stateColumn: string
+			readonly labelColumn: string
+			readonly groupColumn: string | undefined
+		}
+	} = {}
+	const counts = [0]
+	for await (const chunk of chunks) {
+		checkSignal(signal, 'The CSV stream')
+		const parsedOutcome = attempt(() => parser.parse(chunk))
+		if (!parsedOutcome.success) {
+			const caught = parsedOutcome.error
+			if (isCSVError(caught)) {
+				throw new InferError(caught.message, {
+					code: caught.code === 'INVALID_OPTION' ? 'ARGUMENT' : 'FORMAT',
+					cause: caught,
+					context: {
+						code: caught.code,
+						...pickDefined({ line: caught.line, column: caught.column }),
+					},
+				})
+			}
+			throw parsedOutcome.error
+		}
+		if (state.columns === undefined && parser.columns.length > 0) {
+			const requiredColumns =
+				settings.explicitGroup === undefined
+					? [settings.stateColumn, settings.labelColumn]
+					: [settings.stateColumn, settings.labelColumn, settings.explicitGroup]
+			const missingColumns = requiredColumns.filter((column) => !parser.columns.includes(column))
+			if (missingColumns.length > 0) {
+				throw new InferError(
+					`The CSV header lacks required column ${missingColumns.map(quoteFaultText).join(', ')}.`,
+					{ code: 'FORMAT', context: { missing: missingColumns } },
+				)
+			}
+			const groupColumn =
+				settings.explicitGroup ??
+				(settings.stateColumn !== 'group' &&
+				settings.labelColumn !== 'group' &&
+				parser.columns.includes('group')
+					? 'group'
+					: undefined)
+			if (!settings.hasCustomColumns) {
+				const admitted =
+					groupColumn === undefined
+						? [settings.stateColumn, settings.labelColumn]
+						: [settings.stateColumn, settings.labelColumn, groupColumn]
+				const unexpected = parser.columns.filter((column) => !admitted.includes(column))
+				if (unexpected.length > 0) {
+					throw new InferError(
+						`The CSV header carries unsupported column ${unexpected.map(quoteFaultText).join(', ')}.`,
+						{ code: 'FORMAT', context: { columns: unexpected } },
+					)
+				}
+			}
+			state.columns = {
+				stateColumn: settings.stateColumn,
+				labelColumn: settings.labelColumn,
+				groupColumn,
+			}
+		}
+		if (state.columns !== undefined) {
+			for (const record of parsedOutcome.value) {
+				counts[0] = (counts[0] ?? 0) + 1
+				const rowNumber = counts[0] ?? 1
+				const stateValue = record[state.columns.stateColumn]
+				const labelValue = record[state.columns.labelColumn]
+				const groupValue =
+					state.columns.groupColumn === undefined ? undefined : record[state.columns.groupColumn]
+				const candidate =
+					state.columns.groupColumn === undefined || groupValue === ''
+						? { state: stateValue, label: labelValue }
+						: { state: stateValue, label: labelValue, group: groupValue }
+				if (!isTrainerRow(candidate)) {
+					throw new InferError(renderRowRefusal(candidate, `Row ${rowNumber}`), {
+						code: 'FORMAT',
+						context: { row: rowNumber },
+					})
+				}
+				yield candidate.group === undefined
+					? { state: candidate.state, label: candidate.label }
+					: { state: candidate.state, label: candidate.label, group: candidate.group }
+			}
+		}
+	}
+	checkSignal(signal, 'The CSV stream')
+	const flushedOutcome = attempt(() => parser.flush())
+	if (!flushedOutcome.success) {
+		const caught = flushedOutcome.error
+		if (isCSVError(caught)) {
+			throw new InferError(caught.message, {
+				code: caught.code === 'INVALID_OPTION' ? 'ARGUMENT' : 'FORMAT',
+				cause: caught,
+				context: {
+					code: caught.code,
+					...pickDefined({ line: caught.line, column: caught.column }),
+				},
+			})
+		}
+		throw flushedOutcome.error
+	}
+	if (state.columns === undefined && parser.columns.length > 0) {
+		const requiredColumns =
+			settings.explicitGroup === undefined
+				? [settings.stateColumn, settings.labelColumn]
+				: [settings.stateColumn, settings.labelColumn, settings.explicitGroup]
+		const missingColumns = requiredColumns.filter((column) => !parser.columns.includes(column))
+		if (missingColumns.length > 0) {
+			throw new InferError(
+				`The CSV header lacks required column ${missingColumns.map(quoteFaultText).join(', ')}.`,
+				{ code: 'FORMAT', context: { missing: missingColumns } },
+			)
+		}
+		const groupColumn =
+			settings.explicitGroup ??
+			(settings.stateColumn !== 'group' &&
+			settings.labelColumn !== 'group' &&
+			parser.columns.includes('group')
+				? 'group'
+				: undefined)
+		if (!settings.hasCustomColumns) {
+			const admitted =
+				groupColumn === undefined
+					? [settings.stateColumn, settings.labelColumn]
+					: [settings.stateColumn, settings.labelColumn, groupColumn]
+			const unexpected = parser.columns.filter((column) => !admitted.includes(column))
+			if (unexpected.length > 0) {
+				throw new InferError(
+					`The CSV header carries unsupported column ${unexpected.map(quoteFaultText).join(', ')}.`,
+					{ code: 'FORMAT', context: { columns: unexpected } },
+				)
+			}
+		}
+		state.columns = {
+			stateColumn: settings.stateColumn,
+			labelColumn: settings.labelColumn,
+			groupColumn,
+		}
+	}
+	if (state.columns !== undefined) {
+		for (const record of flushedOutcome.value) {
+			counts[0] = (counts[0] ?? 0) + 1
+			const rowNumber = counts[0] ?? 1
+			const stateValue = record[state.columns.stateColumn]
+			const labelValue = record[state.columns.labelColumn]
+			const groupValue =
+				state.columns.groupColumn === undefined ? undefined : record[state.columns.groupColumn]
+			const candidate =
+				state.columns.groupColumn === undefined || groupValue === ''
+					? { state: stateValue, label: labelValue }
+					: { state: stateValue, label: labelValue, group: groupValue }
+			if (!isTrainerRow(candidate)) {
+				throw new InferError(renderRowRefusal(candidate, `Row ${rowNumber}`), {
+					code: 'FORMAT',
+					context: { row: rowNumber },
+				})
+			}
+			yield candidate.group === undefined
+				? { state: candidate.state, label: candidate.label }
+				: { state: candidate.state, label: candidate.label, group: candidate.group }
+		}
+	}
+}
+
+/**
+ * Reads training rows from CSV text through `@orkestrel/csv`, validating every row against
+ * `isTrainerRow`.
+ *
+ * @remarks
+ * Parses with `header: true`, `blanks: false`, `ragged: 'error'`, and `strict: true`, admitting
+ * `(state, label)` or `(state, label, group)` headers by default, or custom header mappings through
+ * `options.columns`. An empty `group` cell omits `group` on that row so mixed grouped and ungrouped
+ * CSVs produce valid `TrainerRow` values. Throws `InferError` with code `ARGUMENT` for invalid
+ * arguments, column mappings, or delimiters, and code `FORMAT` for malformed CSV syntax, missing
+ * required headers, unexpected default columns, or rows failing `isTrainerRow`.
+ *
+ * @param text - The UTF-8 CSV text (leading BOM optional)
+ * @param options - Optional column mapping and field delimiter
+ * @returns The validated rows, in source order
+ *
+ * @example
+ * ```ts
+ * readTrainerCSV('state,label\n"user: hi",chatter\n') // [{ state: 'user: hi', label: 'chatter' }]
+ * ```
+ */
+export function readTrainerCSV(text: string, options?: TrainerCSVOptions): readonly TrainerRow[] {
+	if (!isString(text)) {
+		throw new InferError('The CSV input must be a string.', { code: 'ARGUMENT' })
+	}
+	const settings = resolveTrainerCSVOptions(options)
+	const parsedOutcome = attempt<CSVParseResult>(() => parseCSV(text, settings.parseOptions))
 	if (!parsedOutcome.success) {
 		const caught = parsedOutcome.error
 		if (isCSVError(caught)) {
@@ -2237,14 +2525,14 @@ export function readTrainerCSV(text: string, options?: TrainerCSVOptions): reado
 				},
 			})
 		}
-		throw caught
+		throw parsedOutcome.error
 	}
 	const { columns, rows } = parsedOutcome.value.table
 	if (columns.length === 0 && rows.length === 0) return []
 	const requiredColumns =
-		explicitGroup === undefined
-			? [stateColumn, labelColumn]
-			: [stateColumn, labelColumn, explicitGroup]
+		settings.explicitGroup === undefined
+			? [settings.stateColumn, settings.labelColumn]
+			: [settings.stateColumn, settings.labelColumn, settings.explicitGroup]
 	const missingColumns = requiredColumns.filter((column) => !columns.includes(column))
 	if (missingColumns.length > 0) {
 		throw new InferError(
@@ -2253,15 +2541,17 @@ export function readTrainerCSV(text: string, options?: TrainerCSVOptions): reado
 		)
 	}
 	const groupColumn =
-		explicitGroup ??
-		(stateColumn !== 'group' && labelColumn !== 'group' && columns.includes('group')
+		settings.explicitGroup ??
+		(settings.stateColumn !== 'group' &&
+		settings.labelColumn !== 'group' &&
+		columns.includes('group')
 			? 'group'
 			: undefined)
-	if (resolved.columns === undefined) {
+	if (!settings.hasCustomColumns) {
 		const admitted =
 			groupColumn === undefined
-				? [stateColumn, labelColumn]
-				: [stateColumn, labelColumn, groupColumn]
+				? [settings.stateColumn, settings.labelColumn]
+				: [settings.stateColumn, settings.labelColumn, groupColumn]
 		const unexpected = columns.filter((column) => !admitted.includes(column))
 		if (unexpected.length > 0) {
 			throw new InferError(
@@ -2271,8 +2561,8 @@ export function readTrainerCSV(text: string, options?: TrainerCSVOptions): reado
 		}
 	}
 	return rows.map((record, index) => {
-		const stateValue = record[stateColumn]
-		const labelValue = record[labelColumn]
+		const stateValue = record[settings.stateColumn]
+		const labelValue = record[settings.labelColumn]
 		const groupValue = groupColumn === undefined ? undefined : record[groupColumn]
 		const candidate =
 			groupColumn === undefined || groupValue === ''
@@ -8193,6 +8483,13 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 				(value): value is NonNullable<FinetunerSettings['preference']> => isRecord(value),
 				{ normalize: (value) => resolveFinetunerPreference(value) },
 			),
+			licences: optionalOption(
+				(value): value is readonly string[] =>
+					isArray(value) &&
+					value.length > 0 &&
+					value.every((entry) => isString(entry) && entry.trim().length > 0),
+				{ normalize: (value) => Object.freeze([...new Set(value.map((entry) => entry.trim()))]) },
+			),
 			on: optionalGroupOption({
 				start: optionalOption(
 					(value): value is NonNullable<NonNullable<FinetunerOptions['on']>['start']> =>
@@ -8200,6 +8497,10 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 				),
 				step: optionalOption(
 					(value): value is NonNullable<NonNullable<FinetunerOptions['on']>['step']> =>
+						isFunction(value),
+				),
+				row: optionalOption(
+					(value): value is NonNullable<NonNullable<FinetunerOptions['on']>['row']> =>
 						isFunction(value),
 				),
 				epoch: optionalOption(
@@ -8475,6 +8776,12 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 						code: 'ARGUMENT',
 					})
 				}
+				if (fault.key === 'licences') {
+					return new InferError(
+						'The allowed licences must be a non-empty array of non-empty SPDX strings.',
+						{ code: 'ARGUMENT' },
+					)
+				}
 				const pathText = isString(fault.path) ? fault.path : fault.path.join('.')
 				return new InferError(
 					`The finetuner options failed validation at ${pathText || 'options'}.`,
@@ -8554,6 +8861,7 @@ export function resolveFinetunerSettings(options: FinetunerOptions): FinetunerSe
 			section: resolved.section,
 			checkpoint: resolved.checkpoint,
 			preference: resolved.preference,
+			licences: resolved.licences,
 		}),
 	}
 }
@@ -12014,4 +12322,216 @@ export function buildInitialGGUF(options: InitialGGUFOptions): Uint8Array<ArrayB
 		metadata.set(key, entry)
 	}
 	return buildGGUF(metadata, descriptors, data)
+}
+
+/**
+ * Verifies that a local provenance record carries both valid non-hosted provenance and a licence
+ * identifier admitted by `allowed`.
+ *
+ * @param provenance - The provenance metadata record to validate
+ * @param allowed - The non-empty list of permitted SPDX licence identifiers
+ *
+ * @example
+ * ```ts
+ * checkRowLicence(
+ * 	{ source: 'synth', licence: 'MIT', generator: 'local', date: '2026-12-15', digest: '0'.repeat(64) },
+ * 	['MIT', 'Apache-2.0'],
+ * )
+ * ```
+ */
+export function checkRowLicence(provenance: RowProvenance, allowed: readonly string[]): void {
+	checkRowProvenance(provenance)
+	if (
+		!isArray(allowed) ||
+		allowed.length === 0 ||
+		!allowed.every((entry) => isString(entry) && entry.trim().length > 0)
+	) {
+		throw new InferError(
+			'The allowed licences must be a non-empty array of non-empty SPDX identifiers.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const admitted = allowed.map((entry) => entry.trim().toLowerCase())
+	if (!admitted.includes(provenance.licence.trim().toLowerCase())) {
+		throw new InferError(
+			`The provenance licence ${quoteFaultText(provenance.licence)} is not admitted; expected one of ${allowed.map((entry) => quoteFaultText(entry.trim())).join(', ')}.`,
+			{ code: 'ARGUMENT', context: { licence: provenance.licence } },
+		)
+	}
+}
+
+/**
+ * Builds the deduplicated contiguous normalized word-shingle set of width `shingle` from
+ * normalized words.
+ *
+ * @param words - Normalized lowercase words
+ * @param shingle - Positive integer shingle word width
+ * @returns Immutable set of space-joined word shingles (empty when `words` is empty)
+ *
+ * @example
+ * ```ts
+ * buildWordShingleSet(['alpha', 'beta', 'gamma'], 2) // Set { 'alpha beta', 'beta gamma' }
+ * ```
+ */
+export function buildWordShingleSet(
+	words: readonly string[],
+	shingle: number,
+): ReadonlySet<string> {
+	if (words.length === 0) return new Set<string>()
+	if (words.length <= shingle) return new Set<string>([words.join(' ')])
+	return new Set<string>(
+		Array.from({ length: words.length - shingle + 1 }, (_, start) =>
+			words.slice(start, start + shingle).join(' '),
+		),
+	)
+}
+
+/**
+ * Computes exact Jaccard similarity (`|A ∩ B| / |A ∪ B|`) between two word-shingle sets, returning `0`
+ * when either set is empty.
+ *
+ * @param left - First shingle set
+ * @param right - Second shingle set
+ * @returns Jaccard similarity in `[0, 1]`
+ *
+ * @example
+ * ```ts
+ * computeShingleJaccard(new Set(['a b']), new Set(['a b', 'b c'])) // 0.5
+ * ```
+ */
+export function computeShingleJaccard(
+	left: ReadonlySet<string>,
+	right: ReadonlySet<string>,
+): number {
+	const [small, large] = left.size <= right.size ? [left, right] : [right, left]
+	if (small.size === 0) return 0
+	const intersection = [...small].filter((token) => large.has(token)).length
+	const union = left.size + right.size - intersection
+	return union === 0 ? 0 : intersection / union
+}
+
+/**
+ * Streams validated `FinetuneRow` records from UTF-8 NDJSON text chunks through `@orkestrel/ndjson`,
+ * verifying inline provenance (and optional SPDX `licences`) per row as it arrives.
+ *
+ * @param chunks - The iterable or async iterable of NDJSON text chunks
+ * @param options - Optional licence filter (`{ licences }`)
+ * @param signal - Cancels the stream read; rejects with the `ABORT` code
+ * @returns An async generator yielding owned validated `FinetuneRow` records
+ *
+ * @example
+ * ```ts
+ * for await (const row of streamProvenanceRows(['{"prompt":"hi","completion":"ok","provenance":{"source":"s","licence":"MIT","generator":"g","date":"2026-12-15","digest":"' + '0'.repeat(64) + '"}}\n'])) {
+ * 	row.provenance.licence // 'MIT'
+ * }
+ * ```
+ */
+export async function* streamProvenanceRows(
+	chunks: AsyncIterable<string> | Iterable<string>,
+	options?: { readonly licences?: readonly string[] },
+	signal?: AbortSignal,
+): AsyncGenerator<FinetuneRow, void, void> {
+	checkSignal(signal, 'The provenance stream')
+	if (
+		typeof chunks !== 'object' ||
+		chunks === null ||
+		(!(Symbol.asyncIterator in chunks) && !(Symbol.iterator in chunks))
+	) {
+		throw new InferError(
+			'The provenance chunks must be an iterable or async iterable of strings.',
+			{ code: 'ARGUMENT' },
+		)
+	}
+	const resolved = resolveOptions(
+		options,
+		{
+			licences: optionalOption(
+				(value): value is readonly string[] =>
+					isArray(value) &&
+					value.length > 0 &&
+					value.every((entry) => isString(entry) && entry.trim().length > 0),
+				{ normalize: (value) => Object.freeze([...new Set(value.map((entry) => entry.trim()))]) },
+			),
+		},
+		{
+			door: 'streamProvenanceRows',
+			refuse: (fault) =>
+				fault.key === 'licences'
+					? new InferError(
+							'The allowed licences must be a non-empty array of non-empty SPDX strings.',
+							{ code: 'ARGUMENT' },
+						)
+					: new InferError('The provenance stream options must be a plain object.', {
+							code: 'ARGUMENT',
+						}),
+		},
+	)
+	const parser = createNDJSONParser()
+	const counts = [0]
+	for await (const chunk of chunks) {
+		checkSignal(signal, 'The provenance stream')
+		for (const record of parser.parse(chunk)) {
+			counts[0] = (counts[0] ?? 0) + 1
+			const recordIndex = counts[0] ?? 1
+			if (!isFinetuneRow(record)) {
+				throw new InferError(
+					`The provenance stream record ${recordIndex} is malformed; every row requires "prompt" or "messages", "completion", and valid "provenance".`,
+					{ code: 'FORMAT', context: { record: recordIndex } },
+				)
+			}
+			checkRowProvenance(record.provenance)
+			if (resolved.licences !== undefined) {
+				checkRowLicence(record.provenance, resolved.licences)
+			}
+			yield {
+				...(record.prompt === undefined ? {} : { prompt: record.prompt }),
+				...(record.messages === undefined
+					? {}
+					: { messages: record.messages.map((message) => ({ ...message })) }),
+				completion: record.completion,
+				...(record.rejected === undefined ? {} : { rejected: record.rejected }),
+				...(record.group === undefined ? {} : { group: record.group }),
+				...(record.label === undefined ? {} : { label: record.label }),
+				provenance: {
+					source: record.provenance.source,
+					licence: record.provenance.licence,
+					generator: record.provenance.generator,
+					date: record.provenance.date,
+					digest: record.provenance.digest,
+				},
+			}
+		}
+	}
+	checkSignal(signal, 'The provenance stream')
+	for (const record of parser.parse('\n')) {
+		counts[0] = (counts[0] ?? 0) + 1
+		const recordIndex = counts[0] ?? 1
+		if (!isFinetuneRow(record)) {
+			throw new InferError(
+				`The provenance stream record ${recordIndex} is malformed; every row requires "prompt" or "messages", "completion", and valid "provenance".`,
+				{ code: 'FORMAT', context: { record: recordIndex } },
+			)
+		}
+		checkRowProvenance(record.provenance)
+		if (resolved.licences !== undefined) {
+			checkRowLicence(record.provenance, resolved.licences)
+		}
+		yield {
+			...(record.prompt === undefined ? {} : { prompt: record.prompt }),
+			...(record.messages === undefined
+				? {}
+				: { messages: record.messages.map((message) => ({ ...message })) }),
+			completion: record.completion,
+			...(record.rejected === undefined ? {} : { rejected: record.rejected }),
+			...(record.group === undefined ? {} : { group: record.group }),
+			...(record.label === undefined ? {} : { label: record.label }),
+			provenance: {
+				source: record.provenance.source,
+				licence: record.provenance.licence,
+				generator: record.provenance.generator,
+				date: record.provenance.date,
+				digest: record.provenance.digest,
+			},
+		}
+	}
 }

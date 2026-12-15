@@ -98,6 +98,26 @@ describe('readRowStream', () => {
 			{ state: 'user: no', label: 'refund' },
 		])
 	})
+
+	it('decodes multi-byte UTF-8 characters split across ReadableStream chunks with leading BOM', async () => {
+		const encoded = new TextEncoder().encode(
+			'\uFEFF{"state":"café 🚀","label":"ok"}\n{"state":"next","label":"done"}\n',
+		)
+		const stream = new ReadableStream<Uint8Array>({
+			start(source) {
+				source.enqueue(encoded.slice(0, 2))
+				source.enqueue(encoded.slice(2, 18))
+				source.enqueue(encoded.slice(18, 22))
+				source.enqueue(encoded.slice(22))
+				source.close()
+			},
+		})
+		const rows = await readRowStream(stream)
+		expect(rows).toStrictEqual([
+			{ state: 'café 🚀', label: 'ok' },
+			{ state: 'next', label: 'done' },
+		])
+	})
 })
 
 describe('buildHeadFile', () => {

@@ -2100,15 +2100,19 @@ The proofs behind this guide, by subject:
 - [`tests/src/core/factories.test.ts`](../tests/src/core/factories.test.ts): `createFinetuner` and
   `createTrainQueue` over `@orkestrel/worker` with `pause`/`resume`, `AbortSignal` resource release,
   idempotent `destroy()`, and the ignored-signal negative control.
-- [`tests/src/core/indexes.test.ts`](../tests/src/core/indexes.test.ts): incremental `OverlapIndex`
-  and `MinHashIndex` lifecycle, `checkRowLicence`, and streaming NDJSON/CSV/provenance row readers.
+- [`tests/src/core/indexes/OverlapIndex.test.ts`](../tests/src/core/indexes/OverlapIndex.test.ts):
+  incremental `OverlapIndex` lifecycle, shingle witness ordering, and invalid-window refusals.
+- [`tests/src/core/indexes/MinHashIndex.test.ts`](../tests/src/core/indexes/MinHashIndex.test.ts):
+  incremental `MinHashIndex` near-duplicate recall, deterministic ordering, and invalid-option
+  refusals.
 - [`tests/src/core/helpers.test.ts`](../tests/src/core/helpers.test.ts): the settings, the folds
   and group-preserving fold checks, the class weights, the gradients against their definitions, the
   AUC, the operating table, the calibration, the digests, the NDJSON row reader, the rows and the
   labels read from recorded judgments, per-token head tracing, flip and change counts, provenance
-  checks, conversation-row collection, the GGUF v3 checkpoint codec, Adam steps, explicit generator
-  steps, PEFT and GGUF LoRA bijection (`C7` rectangular rank-4 round-trips, 4B value-head
-  permutation, and planted negative controls), and streaming `mergeSafetensors` and `mergeGGUF`.
+  checks, `checkRowLicence`, streaming NDJSON/CSV/provenance row readers, conversation-row
+  collection, the GGUF v3 checkpoint codec, Adam steps, explicit generator steps, PEFT and GGUF LoRA
+  bijection (`C7` rectangular rank-4 round-trips, 4B value-head permutation, and planted negative
+  controls), and streaming `mergeSafetensors` and `mergeGGUF`.
 - [`tests/src/core/integration.test.ts`](../tests/src/core/integration.test.ts): judgments that
   stored conversations recorded, a reviewer's corrections included, read as rows that train a head
   `@orkestrel/infer`'s judge answers with; a head on a two-block Qwen3.5 base at a depth ending on its Gated

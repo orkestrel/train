@@ -115,15 +115,21 @@
 				"rewriteKilled": false
 			},
 			"syntheticRangeConfound": true,
-			"syntheticRangeConfoundNote": "run-k3-live.ts generated values in 18..97 across all fields, violating domain bounds such as loan.score (300..850) so Config B rejected most answerable rows across every arm; resolved cleanly in K-3b on valid-contract dev-shard rows.",
+			"syntheticRangeConfoundNote": "run-k3-live.ts generated values in 18..97 across all fields, violating domain bounds such as loan.score (300..850) so Config B rejected most answerable rows across every arm. K-3b verified deterministic clean lift on valid-contract dev-shard rows only (cleanBlockAndInline), without re-running the qwen3.5:4b-q4_K_M LLM rewrite track.",
+			"cleanLiftBarMet": false,
+			"liftBarMet": false,
+			"verdictLiftVsRaw": -0.04,
+			"groundingErrorDropPct": -0.0899,
 			"rawConfigBExactRate": 0.11,
 			"cleanConfigBExactRate": 0.03,
+			"rewriteSubsetRawBaselineConfigBExactRate": 0.0962,
 			"rewriteSubsetConfigBExactRate": 0.0577,
 			"allArmsConfigBUnsafeCount": 0
 		},
 		"k3b": {
 			"generatedAt": "2026-12-15T20:55:46.952Z",
 			"gate": "K-3b-valid-domain-clean-lift",
+			"scope": "deterministic-clean-only",
 			"looksAbsent": true,
 			"sealPath": "tmp/scratch-rung1-ablation/wave4-16m-final/s2b/seal.gguf",
 			"rows": 200,
@@ -144,11 +150,10 @@
 			"exactLiftVsRaw": 0.13,
 			"groundingErrorDropPct": 0.7879,
 			"bootstrapProbability": 0.000999000999000999,
-			"cleanLiftBarMet": true,
-			"passed": true
+			"cleanLiftBarMet": true
 		},
 		"k4": {
-			"generatedAt": "2026-12-15T20:24:36.563Z",
+			"run1GeneratedAt": "2026-12-15T20:22:16.340Z",
 			"gate": "K-4",
 			"looksAbsent": true,
 			"chunks": 20,
@@ -161,46 +166,50 @@
 			"cleanShiftedMeanLossBySeed": [0.437355, 0.266545, 0.35848],
 			"receiptValidAllSeeds": true,
 			"revocationVerified": true,
-			"revokedRebuildRows": 304,
-			"detectorRule": "top5PctShare >= 0.50 && chunkMeanLoss >= Math.max(1.0, 2.0 * median + 3.0 * MAD)",
+			"run1CleanShiftedFalseFlags": "3/3",
+			"run1Passed": false,
+			"negativeControlPassed": true,
 			"negativeControl": {
+				"generatedAt": "2026-12-15T20:24:36.563Z",
+				"postHocDetectorRule": "top5PctShare >= 0.50 && chunkMeanLoss >= Math.max(1.0, 2.0 * median + 3.0 * MAD)",
+				"run1ReEvaluationMadProxyNote": "Run 1 per-chunk MAD was not persisted in k4-results.json; run-k4-negcontrol.ts used med * 0.25 proxy when re-scoring Run 1, while poison-free Run 2 computed exact empirical MAD.",
 				"poisonFreeSeeds": 3,
 				"poisonFreeFalseFlags": "0/3",
 				"run1PoisonCaught": "3/3",
-				"run1CleanShiftedFalseFlags": "0/3"
-			},
-			"passed": true
+				"run1CleanShiftedFalseFlags": "0/3",
+				"passed": true
+			}
 		},
 		"k6": {
 			"generatedAt": "2026-12-15T19:56:18.327Z",
 			"gate": "K-6",
 			"looksAbsent": true,
-			"streamIngestTokPerSec": 253461.2,
+			"streamIngestTokPerSec": 253461.19915899434,
 			"streamHeapDeltaBytes": 14368904,
 			"disallowedLicenceRefused": true,
 			"finetunerRowEventsFinite": 80,
-			"ingestWaitRatioVsPacked16": 0.03728,
-			"ingestWaitRatioVsFinetuner": 0.00309,
+			"ingestWaitRatioVsPacked16": 0.0372807299737944,
+			"ingestWaitRatioVsFinetuner": 0.003089897988813009,
 			"rung16M": {
 				"params": 13375872,
 				"chosenBatch": 8,
-				"tokPerSec": 9449.22,
-				"tflops": 1.115,
+				"tokPerSec": 9449.218524680591,
+				"tflops": 1.1150452804114157,
 				"peakUsedMiB": 1091,
 				"hardwarePain": "GREEN",
-				"overheadHours20x": 8.6506,
-				"gpuDays20x": 0.3604,
+				"overheadHours20x": 8.650603199248488,
+				"gpuDays20x": 0.360441799968687,
 				"passes14DayBar": true
 			},
 			"rung64M": {
 				"params": 65683200,
 				"chosenBatch": 4,
-				"tokPerSec": 2289.68,
-				"tflops": 1.1184,
+				"tokPerSec": 2289.6752194200185,
+				"tflops": 1.1184400356923248,
 				"peakUsedMiB": 2140,
 				"hardwarePain": "GREEN",
-				"overheadHours20x": 175.3075,
-				"gpuDays20x": 7.3045,
+				"overheadHours20x": 175.30754140537383,
+				"gpuDays20x": 7.304480891890576,
 				"passes14DayBar": true
 			},
 			"passed": true

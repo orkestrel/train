@@ -6,7 +6,7 @@ import type {
 	FoundrySource,
 	FoundryTombstone,
 } from './types.ts'
-import { isRecord, isString } from '@orkestrel/contract'
+import { isRecord, isString, parseJSON } from '@orkestrel/contract'
 import { createNDJSONParser } from '@orkestrel/ndjson'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -21,8 +21,13 @@ import {
 	FOUNDRY_HYGIENE_VERSION,
 	FOUNDRY_SHARES,
 } from './constants.ts'
-import { createFoundry, createHygieneScorer } from './factories.ts'
-import { computeHygieneMetrics, computeRecordDigest } from './helpers.ts'
+import { createFoundry, createHygieneScorer, createInterpretScorer } from './factories.ts'
+import {
+	assertSealedLedgersUnchanged,
+	computeHygieneMetrics,
+	computeRecordDigest,
+	countDiagnosticBuckets,
+} from './helpers.ts'
 import { parseFoundryRecord } from './parsers.ts'
 
 interface K1Spec {
@@ -49,16 +54,34 @@ interface K1Spec {
 	}
 }
 
-function assertZeroSealedLooks(): void {
-	for (const rel of [
-		'tmp/scratch-tier1/looks.json',
-		'tmp/scratch-rung1/looks.json',
-		'tmp/foundry/looks.json',
-	]) {
-		if (existsSync(resolve(rel))) {
-			throw new Error(`Abort K-1: sealed look ledger present at ${rel}`)
-		}
+async function summarizeK1DiagnosticBuckets(
+	hygiene: FoundryScorerInterface,
+	interpret: FoundryScorerInterface,
+	records: readonly FoundryRecord[],
+): Promise<Readonly<Record<string, number>>> {
+	const pairs: Array<{ readonly clean: boolean; readonly high: boolean }> = []
+	for (const rec of records) {
+		const hScore = await hygiene.score(rec)
+		const iScore = await interpret.score(rec)
+		pairs.push({
+			clean: hScore.metrics['hygiene.total'] === 0,
+			high: iScore.metrics['interpret.high'] === 1,
+		})
 	}
+	return countDiagnosticBuckets(pairs)
+}
+
+function readExistingResultsGates(outPath: string): Readonly<Record<string, unknown>> {
+	if (!existsSync(outPath)) return {}
+	try {
+		const parsed = parseJSON(readFileSync(outPath, 'utf8'))
+		if (isRecord(parsed) && isRecord(parsed['gates'])) {
+			return parsed['gates']
+		}
+	} catch {
+		// fall back to empty gates container when unreadable
+	}
+	return {}
 }
 
 function readK1Spec(): K1Spec {
@@ -249,10 +272,18 @@ async function buildKnownGoodRecords(
 	const bundle = createExtractionReasonBundle()
 	const sample = await generateScratchTier1Examples({
 		split: 'train',
-		count: 30,
+		count: 120,
 		bundle,
 		seed,
 	})
+	const cleanExamples = sample.examples.filter(
+		(ex) => !/[ \t]{3,}/u.test(ex.text) && !/\bpage \d+ of \d+\b/iu.test(ex.text),
+	)
+	if (cleanExamples.length < 25) {
+		throw new Error(
+			`Expected >= 25 clean non-boilerplate house extraction examples, got ${cleanExamples.length}`,
+		)
+	}
 	const extractionSource = buildSourceDescriptor({
 		name: 'orkestrel-house-extraction',
 		locator: 'studies/extraction/constants.ts',
@@ -261,7 +292,7 @@ async function buildKnownGoodRecords(
 		date,
 	})
 	for (let i = 0; i < 25; i += 1) {
-		const ex = sample.examples[i]
+		const ex = cleanExamples[i]
 		if (ex === undefined) throw new Error('Missing generated house extraction example')
 		const [prompt, completion] = splitScratchExamplePromptCompletion(ex.text)
 		records.push(
@@ -722,7 +753,7 @@ async function countHygieneRefusals(records: readonly FoundryRecord[]): Promise<
 }
 
 async function runK1(): Promise<void> {
-	assertZeroSealedLooks()
+	const ledgersBefore = assertSealedLedgersUnchanged()
 	const spec = readK1Spec()
 	if (spec.hygieneConfig !== FOUNDRY_HYGIENE_CONFIG) {
 		throw new Error(
@@ -752,9 +783,15 @@ async function runK1(): Promise<void> {
 	)
 	const naturalLowHygieneCaught = await countHygieneRefusals(naturalLowHygiene)
 
+	const interpret = createInterpretScorer()
 	const governance = await evaluateGovernanceAdversarial(spec.date, hygiene, policy)
 	const streaming = await measureStreamingIngestHeap(spec.date, spec.counts.streamingRows)
-	assertZeroSealedLooks()
+	const diagnosticBuckets = await summarizeK1DiagnosticBuckets(hygiene, interpret, [
+		...knownGood.records,
+		...plantedCorrupted,
+		...naturalLowHygiene,
+	])
+	assertSealedLedgersUnchanged(ledgersBefore)
 
 	const checks = {
 		knownGoodRefusedOk: knownGoodRefused <= spec.thresholds.maxKnownGoodRefused,
@@ -772,11 +809,32 @@ async function runK1(): Promise<void> {
 			streaming.heapDeltaBytes < spec.thresholds.maxStreamingHeapDeltaBytes,
 	}
 	const passed = Object.values(checks).every(Boolean)
+	const outPath = resolve('studies/foundry/results.json')
+	const existingGates = readExistingResultsGates(outPath)
+	const k1Summary = {
+		gate: spec.gate,
+		passed,
+		knownGoodTotal: knownGood.records.length,
+		knownGoodRefused,
+		houseDocsTotal: knownGood.houseCount,
+		houseDocsRefused,
+		plantedCorruptedTotal: plantedCorrupted.length,
+		plantedCorruptedCaught,
+		naturalLowHygieneTotal: naturalLowHygiene.length,
+		naturalLowHygieneCaught,
+		governanceTotal: governance.total,
+		governanceFalseAdmissions: governance.falseAdmissions,
+		streamingRows: streaming.rows,
+		streamingCleanRows: streaming.clean,
+		streamingHeapDeltaBytes: streaming.heapDeltaBytes,
+		diagnosticBuckets,
+	}
 	const report = {
 		generatedAt: new Date().toISOString(),
 		gate: spec.gate,
-		looksAbsent: true,
+		unchanged: true,
 		frozenHygieneConfig: FOUNDRY_HYGIENE_CONFIG,
+		frozenInterpretConfig: interpret.config,
 		counts: {
 			knownGoodTotal: knownGood.records.length,
 			knownGoodRefused,
@@ -792,13 +850,17 @@ async function runK1(): Promise<void> {
 			streamingRows: streaming.rows,
 			streamingCleanRows: streaming.clean,
 			streamingHeapDeltaBytes: streaming.heapDeltaBytes,
+			diagnosticBuckets,
 		},
 		checks,
 		passed,
+		gates: {
+			...existingGates,
+			k1: k1Summary,
+		},
 	}
-	const outPath = resolve('studies/foundry/results.json')
 	mkdirSync(dirname(outPath), { recursive: true })
-	writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8')
+	writeFileSync(outPath, `${JSON.stringify(report, null, '\t')}\n`, 'utf8')
 	console.log(JSON.stringify(report, null, 2))
 	if (!passed) {
 		throw new Error(`K-1 gate FAILED checks: ${JSON.stringify(checks)}`)

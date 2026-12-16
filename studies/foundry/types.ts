@@ -2,6 +2,7 @@ import type { Digest } from '@orkestrel/infer'
 import type { CorpusOverlap, FinetunerRowEvent, OverlapWitness } from '@orkestrel/train'
 import type {
 	FOUNDRY_CAUSES,
+	FOUNDRY_DIAGNOSTIC_BUCKETS,
 	FOUNDRY_ERROR_CODES,
 	FOUNDRY_FORMATS,
 	FOUNDRY_HYGIENE,
@@ -338,12 +339,39 @@ export interface FoundryTracebackInput {
 /** Names one Foundry verification gate. */
 export type FoundryGateName = 'k1' | 'k2' | 'k3' | 'k4' | 'k6'
 
-/** Summarizes one deterministic off-GPU Foundry verification gate execution. */
+/** Summarizes one deterministic off-GPU Foundry verification gate execution, confirming sealed-look ledger integrity. */
 export interface FoundryGateReport {
 	readonly gate: FoundryGateName
 	readonly generatedAt: string
-	readonly looksAbsent: boolean
+	readonly unchanged: boolean
 	readonly passed: boolean
 	readonly checks: Readonly<Record<string, boolean>>
 	readonly metrics: Readonly<Record<string, unknown>>
+}
+
+/** Names one orthogonal diagnostic bucket pairing text hygiene with structural `interpret` coverage. */
+export type FoundryDiagnosticBucket = (typeof FOUNDRY_DIAGNOSTIC_BUCKETS)[number]
+
+/**
+ * Configures optional version, digest, coverage, and length limit metadata for `InterpretScorer`.
+ *
+ * @remarks
+ * `coverage` sets the minimum declaration-to-eligible-number ratio in `[0, 1]` (default `0.5`);
+ * `length` sets the maximum input character length accepted before failing closed (default `32_768`).
+ */
+export interface FoundryInterpretScorerOptions extends FoundryScorerOptions {
+	readonly coverage?: number
+	readonly length?: number
+}
+
+/** Records non-sealed numeric diagnostic witness metadata emitted for structural or hygiene review. */
+export interface FoundryInterpretWitness {
+	readonly record: Digest
+	readonly bucket: FoundryDiagnosticBucket
+	readonly reason: string
+	readonly numbers: number
+	readonly declarations: number
+	readonly coverage: number
+	readonly expected: number
+	readonly unexplained: number
 }

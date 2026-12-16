@@ -1,8 +1,9 @@
 {
-	"generatedAt": "2026-12-15T09:54:18.214Z",
+	"generatedAt": "2026-12-16T11:02:34.166Z",
 	"gate": "K-1",
-	"looksAbsent": true,
-	"frozenHygieneConfig": "390e3089ae716d9fd790b54f6ffcf95384c848d7e0ccb768c7eb4559584d18a7",
+	"unchanged": true,
+	"frozenHygieneConfig": "bf9ca190c1979db0227019221c1da893b2cf5e8982dcd3e5458b6dd014b25a9a",
+	"frozenInterpretConfig": "aab9273ef216a7790d7c6e11330e9f48c58b7a959bd23d8afb5fbb0e60a43ce7",
 	"counts": {
 		"knownGoodTotal": 100,
 		"knownGoodRefused": 0,
@@ -34,7 +35,13 @@
 		},
 		"streamingRows": 100000,
 		"streamingCleanRows": 100000,
-		"streamingHeapDeltaBytes": 18097152
+		"streamingHeapDeltaBytes": 16597848,
+		"diagnosticBuckets": {
+			"clean_high": 19,
+			"clean_low": 91,
+			"dirty_high": 0,
+			"dirty_low": 190
+		}
 	},
 	"checks": {
 		"knownGoodRefusedOk": true,
@@ -61,7 +68,13 @@
 			"governanceFalseAdmissions": 0,
 			"streamingRows": 100000,
 			"streamingCleanRows": 100000,
-			"streamingHeapDeltaBytes": 18097152
+			"streamingHeapDeltaBytes": 16597848,
+			"diagnosticBuckets": {
+				"clean_high": 19,
+				"clean_low": 91,
+				"dirty_high": 0,
+				"dirty_low": 190
+			}
 		},
 		"k2": {
 			"generatedAt": "2026-12-15T19:54:10.662Z",

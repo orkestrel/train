@@ -21,6 +21,7 @@ import {
 import { FOUNDRY_DIGEST_PATTERN } from './constants.ts'
 import { FoundryError } from './errors.ts'
 import {
+	assertFoundryInterpretBars,
 	buildChunk,
 	collectLineage,
 	computeAdmission,
@@ -69,6 +70,7 @@ export class Foundry implements FoundryInterface {
 					}),
 			},
 		)
+		assertFoundryInterpretBars(resolved.policy)
 		this.policy = resolved.policy
 		this.#date = resolved.date
 		this.#scorers = Object.freeze(

@@ -1,9 +1,9 @@
 {
 	"gate": "K-1",
-	"version": "1.0.0",
+	"version": "1.1.0",
 	"date": "2026-12-15",
 	"seed": 20261215,
-	"hygieneConfig": "390e3089ae716d9fd790b54f6ffcf95384c848d7e0ccb768c7eb4559584d18a7",
+	"hygieneConfig": "bf9ca190c1979db0227019221c1da893b2cf5e8982dcd3e5458b6dd014b25a9a",
 	"counts": {
 		"knownGood": 100,
 		"houseDocsMinimum": 50,

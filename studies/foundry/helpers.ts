@@ -15,9 +15,11 @@ import type {
 	FoundryChunkOptions,
 	FoundryDedupDrop,
 	FoundryDedupResult,
+	FoundryDiagnosticBucket,
 	FoundryEvidence,
 	FoundryFinding,
 	FoundryGrade,
+	FoundryInterpretScorerOptions,
 	FoundryManifest,
 	FoundryManifestInput,
 	FoundryObservation,
@@ -39,10 +41,12 @@ import type {
 import {
 	canonicalStringify,
 	defaultOption,
+	isArray,
 	isFiniteNumber,
 	isSafeInteger,
 	isString,
 	optionFaultToError,
+	parseJSON,
 	resolveOptions,
 	seededRandom,
 } from '@orkestrel/contract'
@@ -56,7 +60,8 @@ import {
 	matchesNumberMultiset,
 	streamProvenanceRows,
 } from '@orkestrel/train'
-import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
 	FOUNDRY_ADAPTER_LICENCES,
@@ -64,7 +69,11 @@ import {
 	FOUNDRY_EVALUATION_LICENCES,
 	FOUNDRY_HYGIENE,
 	FOUNDRY_HYGIENE_RULES,
+	FOUNDRY_HYGIENE_VERSION,
 	FOUNDRY_ID_WIDTH,
+	FOUNDRY_INTERPRET_COVERAGE,
+	FOUNDRY_INTERPRET_LENGTH,
+	FOUNDRY_INTERPRET_VERSION,
 	FOUNDRY_LOOK_LIMIT,
 	FOUNDRY_SCOPE_RANKS,
 	FOUNDRY_SOVEREIGN_LICENCES,
@@ -98,6 +107,84 @@ export function computePolicyDigest(policy: FoundryPolicy): Promise<Digest> {
 /** Computes the canonical SHA-256 digest of a `FoundryChunkInput`. */
 export function computeChunkDigest(input: FoundryChunkInput): Promise<Digest> {
 	return computeCanonicalDigest(input)
+}
+
+/** Computes the canonical SHA-256 config digest for `HygieneScorer`. */
+export function computeHygieneConfigDigest(version = FOUNDRY_HYGIENE_VERSION): Promise<Digest> {
+	return computeCanonicalDigest({ name: 'hygiene', version })
+}
+
+/** Computes the canonical SHA-256 config digest for `InterpretScorer`. */
+export function computeInterpretConfigDigest(
+	options?: Pick<FoundryInterpretScorerOptions, 'version' | 'coverage' | 'length'>,
+): Promise<Digest> {
+	return computeCanonicalDigest({
+		coverage: options?.coverage ?? FOUNDRY_INTERPRET_COVERAGE,
+		length: options?.length ?? FOUNDRY_INTERPRET_LENGTH,
+		name: 'interpret',
+		version: options?.version ?? FOUNDRY_INTERPRET_VERSION,
+	})
+}
+
+/** Maps `(clean, high)` booleans into one orthogonal `FoundryDiagnosticBucket`. */
+export function classifyDiagnosticBucket(clean: boolean, high: boolean): FoundryDiagnosticBucket {
+	if (clean) return high ? 'clean_high' : 'clean_low'
+	return high ? 'dirty_high' : 'dirty_low'
+}
+
+/** Tallies orthogonal diagnostic buckets and asserts exact total row conservation. */
+export function countDiagnosticBuckets(
+	entries: ReadonlyArray<{ readonly clean: boolean; readonly high: boolean }>,
+): Readonly<Record<FoundryDiagnosticBucket, number>> {
+	const counts = {
+		clean_high: 0,
+		clean_low: 0,
+		dirty_high: 0,
+		dirty_low: 0,
+	}
+	for (const entry of entries) {
+		const bucket = classifyDiagnosticBucket(entry.clean, entry.high)
+		counts[bucket] += 1
+	}
+	const sum = counts.clean_high + counts.clean_low + counts.dirty_high + counts.dirty_low
+	if (sum !== entries.length) {
+		throw new FoundryError(`Diagnostic bucket total ${sum} !== ${entries.length}.`, {
+			code: 'ARGUMENT',
+		})
+	}
+	return Object.freeze(counts)
+}
+
+/** Refuses any `FoundryPolicy` containing a policy or grade admission bar sourced from `interpret`. */
+export function assertFoundryInterpretBars(policy: FoundryPolicy): void {
+	for (const bar of policy.bars) {
+		if (bar.scorer === 'interpret') {
+			throw new FoundryError('InterpretScorer may not gate Foundry admission policy bars.', {
+				code: 'ARGUMENT',
+			})
+		}
+	}
+	for (const grade of policy.grades) {
+		for (const bar of grade.bars) {
+			if (bar.scorer === 'interpret') {
+				throw new FoundryError('InterpretScorer may not gate Foundry admission grade bars.', {
+					code: 'ARGUMENT',
+				})
+			}
+		}
+	}
+}
+
+/** Checks that assembled `clean_low` share remains at least `0.9x` of its admitted pool share. */
+export function checkCleanLowShare(
+	poolCleanLow: number,
+	poolAdmitted: number,
+	assembledCleanLow: number,
+	assembledTotal: number,
+): boolean {
+	if (poolAdmitted <= 0 || poolCleanLow <= 0) return true
+	if (assembledTotal <= 0) return false
+	return assembledCleanLow * poolAdmitted * 10 >= 9 * poolCleanLow * assembledTotal
 }
 
 /** Produces a deeply frozen immutable copy of a `FoundryRecord`. */
@@ -680,20 +767,46 @@ export function describeFinding(finding: FoundryFinding): string {
 	return `${finding.code}@[${finding.span[0]},${finding.span[1]})`
 }
 
-/** Verifies that all three sealed-look ledger files remain absent before any Foundry check or run. */
-export function assertZeroSealedLooks(): void {
-	for (const rel of [
+/** Validates sealed-look ledgers without reading sealed evaluation splits and asserts hash stability. */
+export function assertSealedLedgersUnchanged(
+	before?: Readonly<Record<string, string | null>>,
+	ledgerPaths: readonly string[] = [
 		'tmp/scratch-tier1/looks.json',
 		'tmp/scratch-rung1/looks.json',
 		'tmp/foundry/looks.json',
-	]) {
-		if (existsSync(resolve(rel))) {
-			throw new FoundryError(`Refused execution: sealed look ledger present at ${rel}.`, {
+	],
+): Readonly<Record<string, string | null>> {
+	const snapshot: Record<string, string | null> = {}
+	for (const rel of ledgerPaths) {
+		const fullPath = resolve(rel)
+		if (!existsSync(fullPath)) {
+			if (before !== undefined && before[rel] !== null && before[rel] !== undefined) {
+				throw new FoundryError(`Sealed look ledger disappeared during run at ${rel}.`, {
+					code: 'LOOK',
+					context: { ledger: rel },
+				})
+			}
+			snapshot[rel] = null
+			continue
+		}
+		const raw = readFileSync(fullPath, 'utf8')
+		const parsed = parseJSON(raw)
+		if (!isArray(parsed) || parsed.length > FOUNDRY_LOOK_LIMIT) {
+			throw new FoundryError(`Sealed look ledger exceeded limit or malformed at ${rel}.`, {
+				code: 'LOOK',
+				context: { ledger: rel, limit: FOUNDRY_LOOK_LIMIT },
+			})
+		}
+		const hash = createHash('sha256').update(raw, 'utf8').digest('hex')
+		if (before !== undefined && before[rel] !== hash) {
+			throw new FoundryError(`Sealed look ledger changed during run at ${rel}.`, {
 				code: 'LOOK',
 				context: { ledger: rel },
 			})
 		}
+		snapshot[rel] = hash
 	}
+	return Object.freeze(snapshot)
 }
 
 /** Returns permitted SPDX licence identifiers cumulative up to `scope`. */

@@ -1,3 +1,4 @@
+import type { NumberUnreadable } from '@orkestrel/interpret'
 import type { FoundryHygieneRule, FoundryScope, FoundryTier, FoundryTrack } from './types.ts'
 
 /** Lists supported Foundry curation tracks (`symbolic` vs `language`). */
@@ -95,14 +96,17 @@ export const FOUNDRY_LOOK_LIMIT = 2
 /** Holds the short hexadecimal width used when rendering stable Foundry record identifiers. */
 export const FOUNDRY_ID_WIDTH = 16
 
-/** Lists permissive SPDX identifiers eligible for `sovereign` scratch training. */
+/** Lists permissive SPDX identifiers (plus SPDX Annex D `LicenseRef-US-Gov-PD` citing `17 U.S.C. s.105`) eligible for `sovereign` scratch training. */
 export const FOUNDRY_SOVEREIGN_LICENCES: readonly string[] = Object.freeze([
 	'Apache-2.0',
 	'BSD-2-Clause',
 	'BSD-3-Clause',
 	'CC-BY-4.0',
 	'CC0-1.0',
+	'CDLA-Permissive-1.0',
+	'CDLA-Permissive-2.0',
 	'ISC',
+	'LicenseRef-US-Gov-PD',
 	'MIT',
 	'Unlicense',
 ])
@@ -142,11 +146,39 @@ export const FOUNDRY_EVALUATION_LICENCES: readonly string[] = Object.freeze([
 export const FOUNDRY_ZERO_DIGEST = '0'.repeat(64)
 
 /** Holds the default version string reported by `HygieneScorer`. */
-export const FOUNDRY_HYGIENE_VERSION = '1.0.0'
+export const FOUNDRY_HYGIENE_VERSION = '1.1.0'
 
-/** Holds the SHA-256 digest of `{ name: "hygiene", version: "1.0.0" }`. */
+/** Holds the SHA-256 digest of `{ name: "hygiene", version: "1.1.0" }`. */
 export const FOUNDRY_HYGIENE_CONFIG =
-	'390e3089ae716d9fd790b54f6ffcf95384c848d7e0ccb768c7eb4559584d18a7'
+	'bf9ca190c1979db0227019221c1da893b2cf5e8982dcd3e5458b6dd014b25a9a'
+
+/** Holds the default maximum character length accepted before `InterpretScorer` fails closed. */
+export const FOUNDRY_INTERPRET_LENGTH = 32_768
+
+/** Holds the default minimum declaration-to-eligible-number coverage required for `interpret.high`. */
+export const FOUNDRY_INTERPRET_COVERAGE = 0.5
+
+/** Lists intentional `NumberUnreadable` codes treated as expected non-errors by `InterpretScorer`. */
+export const FOUNDRY_INTERPRET_EXPECTED_UNREADABLE: readonly NumberUnreadable[] = Object.freeze([
+	'undeclared',
+	'grouping',
+	'range',
+])
+
+/** Holds the default version string reported by `InterpretScorer`. */
+export const FOUNDRY_INTERPRET_VERSION = '1.0.0'
+
+/** Holds the SHA-256 digest of `{ coverage: 0.5, length: 32768, name: "interpret", version: "1.0.0" }`. */
+export const FOUNDRY_INTERPRET_CONFIG =
+	'aab9273ef216a7790d7c6e11330e9f48c58b7a959bd23d8afb5fbb0e60a43ce7'
+
+/** Lists the four orthogonal diagnostic buckets crossing text hygiene with structural `interpret` coverage. */
+export const FOUNDRY_DIAGNOSTIC_BUCKETS = Object.freeze([
+	'clean_high',
+	'clean_low',
+	'dirty_high',
+	'dirty_low',
+] as const)
 
 /** Holds the default version string reported by `TokenScorer`. */
 export const FOUNDRY_TOKEN_VERSION = '1.0.0'
@@ -157,20 +189,26 @@ export const FOUNDRY_TOKEN_CONFIG =
 
 /** Lists regular-expression hygiene rules evaluated by `scanHygiene`. */
 export const FOUNDRY_HYGIENE_RULES: readonly FoundryHygieneRule[] = Object.freeze([
-	{ code: 'mojibake', pattern: /\uFFFD|Ã[\u0080-\u00BF]/gu },
-	{ code: 'markup', pattern: /<\/?[a-z][a-z0-9]*(?:\s[^>]*)?>/giu },
-	{
+	Object.freeze({ code: 'mojibake', pattern: /\uFFFD|Ã[\u0080-\u00BF]/gu }),
+	Object.freeze({ code: 'mojibake', pattern: /(?<![\d.,])201[cd]/giu }),
+	Object.freeze({ code: 'mojibake', pattern: /(?<![\w.])20ac\s?(?=\d)/giu }),
+	Object.freeze({
+		code: 'mojibake',
+		pattern: /(?<![a-z])a0(?=(?:million|billion|thousand|percent)\b)/giu,
+	}),
+	Object.freeze({ code: 'markup', pattern: /<\/?[a-z][a-z0-9]*(?:\s[^>]*)?>/giu }),
+	Object.freeze({
 		code: 'boilerplate',
 		pattern:
 			/\b(?:all rights reserved|confidential(?:ity)? notice|do not distribute|page \d+ of \d+|generated automatically)\b/giu,
-	},
-	{ code: 'repetition', pattern: /\b([A-Za-z0-9]{2,})(?:\s+\1){3,}\b/giu },
-	{ code: 'truncation', pattern: /(?:\.\.\.|\[\.\.\.\]|\u2026)\s*$/gu },
-	{ code: 'spacing', pattern: /[ \t]{3,}|\r\n|\n{3,}/gu },
-	{
+	}),
+	Object.freeze({ code: 'repetition', pattern: /\b([A-Za-z0-9]{2,})(?:\s+\1){3,}\b/giu }),
+	Object.freeze({ code: 'truncation', pattern: /(?:\.\.\.|\[\.\.\.\]|\u2026)\s*$/gu }),
+	Object.freeze({ code: 'spacing', pattern: /[ \t]{3,}|\r\n|\n{3,}/gu }),
+	Object.freeze({
 		code: 'foreign',
 		pattern: /[\u0400-\u04FF\u0600-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]+/gu,
-	},
-	{ code: 'marker', pattern: /<\|(?:bos|eos|eot|im_start|im_end|pad)\|>/gu },
-	{ code: 'leak', pattern: /\b(?:sealed-l\d+(?:-l\d+)?|looks\.json)\b/giu },
+	}),
+	Object.freeze({ code: 'marker', pattern: /<\|(?:bos|eos|eot|im_start|im_end|pad)\|>/gu }),
+	Object.freeze({ code: 'leak', pattern: /\b(?:sealed-l\d+(?:-l\d+)?|looks\.json)\b/giu }),
 ])

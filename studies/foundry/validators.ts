@@ -25,6 +25,7 @@ import {
 import {
 	FOUNDRY_CAUSES,
 	FOUNDRY_DATE_PATTERN,
+	FOUNDRY_DIAGNOSTIC_BUCKETS,
 	FOUNDRY_DIGEST_PATTERN,
 	FOUNDRY_ERROR_CODES,
 	FOUNDRY_FORMATS,
@@ -118,6 +119,9 @@ export const isFoundryTier = literalOf(FOUNDRY_TIERS)
 
 /** Checks whether a value is a declared `FoundryHygiene` literal. */
 export const isFoundryHygiene = literalOf(FOUNDRY_HYGIENE)
+
+/** Checks whether a value is a declared `FoundryDiagnosticBucket` literal. */
+export const isFoundryDiagnosticBucket = literalOf(FOUNDRY_DIAGNOSTIC_BUCKETS)
 
 /** Checks whether a value is a declared `FoundryRevocation` literal. */
 export const isFoundryRevocation = literalOf(FOUNDRY_REVOCATIONS)

@@ -3,11 +3,15 @@ import type { FoundryChunk, FoundryRecord } from '../../studies/foundry/index.ts
 import { isInferError } from '@orkestrel/infer'
 import { scanNumbers } from '@orkestrel/interpret'
 import { captureError, captureProduction } from '@orkestrel/test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
 	allowedLicencesForScope,
 	assertFoundryNoOverlap,
 	assertFoundryScopeLicence,
+	assertSealedLedgersUnchanged,
 	buildReceipt,
 	checkFoundrySemanticDrift,
 	computeFoundryTraces,
@@ -224,14 +228,39 @@ describe('Foundry F-3 & F-4 off-GPU seams', () => {
 		}
 
 		const k3 = await runFoundryK3OffGpu()
+		expect(k3.unchanged).toBe(true)
 		expect(k3.passed).toBe(true)
 		expect(k3.metrics['cleanPassed']).toBe(200)
 		expect(k3.metrics['driftRejected']).toBe(150)
 
 		const k4 = await runFoundryK4OffGpu()
+		expect(k4.unchanged).toBe(true)
 		expect(k4.passed).toBe(true)
 
 		const k2 = await runFoundryK2OffGpu()
+		expect(k2.unchanged).toBe(true)
 		expect(k2.passed).toBe(true)
+	})
+
+	it('validates sealed-look ledgers unchanged and refuses > limit or mutated hashes', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'foundry-looks-'))
+		try {
+			const ledger1 = join(dir, 'one.json')
+			writeFileSync(ledger1, JSON.stringify([{ look: 1 }]), 'utf8')
+			const snap = assertSealedLedgersUnchanged(undefined, [ledger1])
+			expect(snap[ledger1]).toBeTypeOf('string')
+			expect(() => assertSealedLedgersUnchanged(snap, [ledger1])).not.toThrow()
+
+			writeFileSync(ledger1, JSON.stringify([{ look: 1 }, { look: 2 }]), 'utf8')
+			const mutatedErr = captureError(() => assertSealedLedgersUnchanged(snap, [ledger1]))
+			expect(isFoundryError(mutatedErr) && mutatedErr.code).toBe('LOOK')
+
+			const overLimit = join(dir, 'three.json')
+			writeFileSync(overLimit, JSON.stringify([{ look: 1 }, { look: 2 }, { look: 3 }]), 'utf8')
+			const limitErr = captureError(() => assertSealedLedgersUnchanged(undefined, [overLimit]))
+			expect(isFoundryError(limitErr) && limitErr.code).toBe('LOOK')
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
 	})
 })

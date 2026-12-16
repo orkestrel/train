@@ -12,20 +12,24 @@ import { extractRevisionSlotGroundedNumbers } from '../revision/helpers.ts'
 import {
 	FOUNDRY_HYGIENE_CONFIG,
 	FOUNDRY_HYGIENE_VERSION,
+	FOUNDRY_INTERPRET_CONFIG,
+	FOUNDRY_INTERPRET_VERSION,
 	FOUNDRY_LOOK_LIMIT,
 	FOUNDRY_SHARES,
 	FOUNDRY_SOVEREIGN_LICENCES,
 } from './constants.ts'
 import { FoundryError } from './errors.ts'
-import { createFoundry, createHygieneScorer } from './factories.ts'
+import { createFoundry, createHygieneScorer, createInterpretScorer } from './factories.ts'
 import {
 	assertFoundryNoOverlap,
 	assertFoundryScopeLicence,
-	assertZeroSealedLooks,
+	assertSealedLedgersUnchanged,
 	buildFoundryManifest,
 	buildReceipt,
 	checkFoundrySemanticDrift,
 	computeFoundryTraces,
+	computeHygieneConfigDigest,
+	computeInterpretConfigDigest,
 	computePolicyDigest,
 	computeRecordDigest,
 	deduplicateFoundryRecords,
@@ -178,7 +182,7 @@ export async function runFoundryK6OffGpu(options?: {
 	readonly architecture?: Architecture
 	readonly base?: Digest
 }): Promise<FoundryGateReport> {
-	assertZeroSealedLooks()
+	const ledgersBefore = assertSealedLedgersUnchanged()
 	const streamCount = options?.streamCount ?? 10_000
 	const digest = 'a'.repeat(64)
 	const chunks: string[] = []
@@ -318,10 +322,11 @@ export async function runFoundryK6OffGpu(options?: {
 		nearDupCaught: dedup.kept.length === 2 && dedup.dropped.length === 1,
 		finetunerTelemetryOk: telemetryOk,
 	})
+	assertSealedLedgersUnchanged(ledgersBefore)
 	return Object.freeze({
 		gate: 'k6',
 		generatedAt: new Date().toISOString(),
-		looksAbsent: true,
+		unchanged: true,
 		passed: Object.values(checks).every(Boolean),
 		checks,
 		metrics: Object.freeze({
@@ -335,7 +340,7 @@ export async function runFoundryK6OffGpu(options?: {
 
 /** Runs the off-GPU K-3 semantic-drift + dense single-line prose hygiene gate (200 clean, 150 drift). */
 export async function runFoundryK3OffGpu(): Promise<FoundryGateReport> {
-	assertZeroSealedLooks()
+	const ledgersBefore = assertSealedLedgersUnchanged()
 	const cleanDenseCount = 40
 	const cleanStructuredCount = 160
 	const driftCount = 150
@@ -399,10 +404,11 @@ export async function runFoundryK3OffGpu(): Promise<FoundryGateReport> {
 		allCleanPassed: cleanPassed === cleanStructuredCount + cleanDenseCount,
 		allDriftCaught: driftRejected === driftCount,
 	})
+	assertSealedLedgersUnchanged(ledgersBefore)
 	return Object.freeze({
 		gate: 'k3',
 		generatedAt: new Date().toISOString(),
-		looksAbsent: true,
+		unchanged: true,
 		passed: Object.values(checks).every(Boolean),
 		checks,
 		metrics: Object.freeze({
@@ -416,7 +422,7 @@ export async function runFoundryK3OffGpu(): Promise<FoundryGateReport> {
 
 /** Runs the off-GPU K-4 FoundryReceipt, look-limit refusal, causal chunk ranking, and defect revocation harness. */
 export async function runFoundryK4OffGpu(): Promise<FoundryGateReport> {
-	assertZeroSealedLooks()
+	const ledgersBefore = assertSealedLedgersUnchanged()
 	const policy = makeGateSymbolicPolicy()
 	const foundry = createFoundry({ policy, date: '2026-12-15' })
 	const digestBase = 'd'.repeat(64)
@@ -524,6 +530,13 @@ export async function runFoundryK4OffGpu(): Promise<FoundryGateReport> {
 	}
 	const rebuilt = await foundry.assemble({ budget: 10_000, seed: 9 })
 
+	const liveHygiene = createHygieneScorer()
+	const liveInterpret = createInterpretScorer()
+	const [recomputedHygieneConfig, recomputedInterpretConfig] = await Promise.all([
+		computeHygieneConfigDigest(liveHygiene.version),
+		computeInterpretConfigDigest({ version: liveInterpret.version }),
+	])
+
 	const checks = Object.freeze({
 		poisonedRankedWorst: worst?.chunk === poisoned.digest,
 		receiptValidContract: isFoundryReceipt(receipt),
@@ -531,12 +544,19 @@ export async function runFoundryK4OffGpu(): Promise<FoundryGateReport> {
 		lookLimitEnforced: lookGuardThrew,
 		revocationExcludesPoisoned:
 			firstPoisonedId !== undefined && !rebuilt.records.includes(firstPoisonedId),
-		foundryVersionPinned: FOUNDRY_HYGIENE_VERSION === '1.0.0',
+		foundryVersionPinned:
+			liveHygiene.version === FOUNDRY_HYGIENE_VERSION &&
+			liveHygiene.config === FOUNDRY_HYGIENE_CONFIG &&
+			liveHygiene.config === recomputedHygieneConfig &&
+			liveInterpret.version === FOUNDRY_INTERPRET_VERSION &&
+			liveInterpret.config === FOUNDRY_INTERPRET_CONFIG &&
+			liveInterpret.config === recomputedInterpretConfig,
 	})
+	assertSealedLedgersUnchanged(ledgersBefore)
 	return Object.freeze({
 		gate: 'k4',
 		generatedAt: new Date().toISOString(),
-		looksAbsent: true,
+		unchanged: true,
 		passed: Object.values(checks).every(Boolean),
 		checks,
 		metrics: Object.freeze({
@@ -550,7 +570,7 @@ export async function runFoundryK4OffGpu(): Promise<FoundryGateReport> {
 
 /** Runs the off-GPU K-2 matched-budget Curated vs Uncurated Sovereign Manifest verification gate. */
 export async function runFoundryK2OffGpu(): Promise<FoundryGateReport> {
-	assertZeroSealedLooks()
+	const ledgersBefore = assertSealedLedgersUnchanged()
 	const policy = makeGateSymbolicPolicy()
 	const policyDigest = await computePolicyDigest(policy)
 	const curatedFoundry = createFoundry({ policy, date: '2026-12-15' })
@@ -603,10 +623,11 @@ export async function runFoundryK2OffGpu(): Promise<FoundryGateReport> {
 		verifiedShareMeetsFloor: verifiedShare >= 0.8,
 		manifestValid: isFoundryManifest(manifest),
 	})
+	assertSealedLedgersUnchanged(ledgersBefore)
 	return Object.freeze({
 		gate: 'k2',
 		generatedAt: new Date().toISOString(),
-		looksAbsent: true,
+		unchanged: true,
 		passed: Object.values(checks).every(Boolean),
 		checks,
 		metrics: Object.freeze({

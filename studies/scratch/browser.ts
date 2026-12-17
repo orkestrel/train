@@ -1,5 +1,4 @@
 import type { BackwardInterface, Digest, TokenSpan } from '@orkestrel/infer'
-import type { CheckpointEntry, CheckpointStoreInterface } from '@orkestrel/train'
 import type {
 	ScratchAgreementBridgeRequest,
 	ScratchBrowserBridgeInterface,
@@ -12,10 +11,8 @@ import type {
 	ScratchTimingProbeRequest,
 	ScratchTimingProbeResult,
 } from './types.ts'
-import { isString } from '@orkestrel/contract'
 import {
 	BACKWARD_SEGMENT,
-	checkSignal,
 	computeMemoryLayout,
 	computeWeightLayout,
 	createBackbone,
@@ -30,7 +27,8 @@ import {
 	readGGUFHeader,
 	writeWeights,
 } from '@orkestrel/infer'
-import { buildInitialGGUF, checkCheckpointId } from '@orkestrel/train'
+import { buildInitialGGUF } from '@orkestrel/train'
+import { createStudyHTTPCheckpointStore } from '../shared/factories.ts'
 import {
 	SCRATCH_BRIDGE_KEY,
 	SCRATCH_BRIDGE_READY_KEY,
@@ -92,26 +90,6 @@ async function runScratchBackwardStep(
 	})
 }
 
-async function fetchScratchStore(
-	url: string,
-	init: RequestInit,
-	label: string,
-	signal?: AbortSignal,
-): Promise<Response> {
-	checkSignal(signal, label)
-	try {
-		const response = await fetch(url, {
-			...init,
-			...(signal === undefined ? {} : { signal }),
-		})
-		checkSignal(signal, label)
-		return response
-	} catch (error) {
-		checkSignal(signal, label)
-		throw error
-	}
-}
-
 async function fetchScratchAssetBytes(path: string): Promise<Uint8Array<ArrayBuffer>> {
 	const response = await fetch(path)
 	if (!response.ok) {
@@ -148,136 +126,6 @@ async function postScratchSectionBytes(bytes: Uint8Array<ArrayBuffer>): Promise<
 		})
 	}
 	return sectionDigest
-}
-
-/**
- * Creates a fetch-backed {@link CheckpointStoreInterface} communicating with the local scratch Vite HTTP endpoints.
- *
- * @param baseUrl - Origin prefix for checkpoint HTTP requests (pass `''` for same-origin requests)
- * @returns Asynchronous checkpoint store delegating persistence to `/scratch-checkpoint`
- *
- * @example
- * ```ts
- * const store = createScratchHttpCheckpointStore('')
- * ```
- */
-export function createScratchHttpCheckpointStore(baseUrl: string): CheckpointStoreInterface {
-	const prefix = baseUrl.replace(/\/+$/u, '')
-	return {
-		async save(entry: CheckpointEntry, signal?: AbortSignal): Promise<void> {
-			checkSignal(signal, 'The checkpoint save')
-			checkCheckpointId(entry.id)
-			const response = await fetchScratchStore(
-				`${prefix}/scratch-checkpoint/${encodeURIComponent(entry.id)}`,
-				{
-					method: 'PUT',
-					headers: { 'content-type': 'application/octet-stream' },
-					body: entry.bytes,
-				},
-				'The checkpoint save',
-				signal,
-			)
-			if (!response.ok) {
-				throw new InferError(`Failed to save checkpoint "${entry.id}" (${response.status}).`, {
-					code: 'SOURCE',
-					context: { id: entry.id, status: response.status },
-				})
-			}
-		},
-		async load(id: string, signal?: AbortSignal): Promise<CheckpointEntry | undefined> {
-			checkSignal(signal, 'The checkpoint load')
-			checkCheckpointId(id)
-			const response = await fetchScratchStore(
-				`${prefix}/scratch-checkpoint/${encodeURIComponent(id)}`,
-				{ method: 'GET' },
-				'The checkpoint load',
-				signal,
-			)
-			if (response.status === 404) {
-				return undefined
-			}
-			if (!response.ok) {
-				throw new InferError(`Failed to load checkpoint "${id}" (${response.status}).`, {
-					code: 'SOURCE',
-					context: { id, status: response.status },
-				})
-			}
-			const bytes = new Uint8Array(await response.arrayBuffer())
-			checkSignal(signal, 'The checkpoint load')
-			return { id, bytes }
-		},
-		async has(id: string, signal?: AbortSignal): Promise<boolean> {
-			checkSignal(signal, 'The checkpoint check')
-			checkCheckpointId(id)
-			const response = await fetchScratchStore(
-				`${prefix}/scratch-checkpoint/${encodeURIComponent(id)}`,
-				{ method: 'HEAD' },
-				'The checkpoint check',
-				signal,
-			)
-			if (response.status === 404) {
-				return false
-			}
-			if (response.ok) {
-				return true
-			}
-			throw new InferError(`Failed to check checkpoint "${id}" (${response.status}).`, {
-				code: 'SOURCE',
-				context: { id, status: response.status },
-			})
-		},
-		async list(signal?: AbortSignal): Promise<readonly string[]> {
-			const response = await fetchScratchStore(
-				`${prefix}/scratch-checkpoint`,
-				{ method: 'GET' },
-				'The checkpoint list',
-				signal,
-			)
-			if (!response.ok) {
-				throw new InferError(`Failed to list checkpoints (${response.status}).`, {
-					code: 'SOURCE',
-					context: { status: response.status },
-				})
-			}
-			const parsed: unknown = await response.json()
-			if (!Array.isArray(parsed) || !parsed.every(isString)) {
-				throw new InferError('Checkpoint list endpoint returned a malformed identifier array.', {
-					code: 'FORMAT',
-				})
-			}
-			return Object.freeze([...parsed])
-		},
-		async remove(id: string, signal?: AbortSignal): Promise<void> {
-			checkSignal(signal, 'The checkpoint removal')
-			checkCheckpointId(id)
-			const response = await fetchScratchStore(
-				`${prefix}/scratch-checkpoint/${encodeURIComponent(id)}`,
-				{ method: 'DELETE' },
-				'The checkpoint removal',
-				signal,
-			)
-			if (!response.ok && response.status !== 404) {
-				throw new InferError(`Failed to remove checkpoint "${id}" (${response.status}).`, {
-					code: 'SOURCE',
-					context: { id, status: response.status },
-				})
-			}
-		},
-		async clear(signal?: AbortSignal): Promise<void> {
-			const response = await fetchScratchStore(
-				`${prefix}/scratch-checkpoint`,
-				{ method: 'DELETE' },
-				'The checkpoint clear',
-				signal,
-			)
-			if (!response.ok) {
-				throw new InferError(`Failed to clear checkpoints (${response.status}).`, {
-					code: 'SOURCE',
-					context: { status: response.status },
-				})
-			}
-		},
-	}
 }
 
 /** Measures WebGPU section training throughput and memory/limit telemetry for one rung and batch configuration. */
@@ -462,7 +310,7 @@ export async function runScratchWebGPUTicket(
 		base: request.base,
 		rows,
 		totalSteps: request.total,
-		checkpointStore: createScratchHttpCheckpointStore(''),
+		checkpointStore: createStudyHTTPCheckpointStore(),
 		checkpointId: request.checkpoint,
 		checkpointEvery: request.plan.every,
 		budgetSeconds: request.plan.budget,

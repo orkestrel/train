@@ -36,7 +36,7 @@ import { buildInitialGGUF, FINETUNER_RATE } from '@orkestrel/train'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { STUDY_SHARED_WORKSPACE_ROOT } from '../shared/constants.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
 import {
 	SCRATCH_AGREEMENT_LIMIT,
 	SCRATCH_AGREEMENT_STEPS,
@@ -801,8 +801,7 @@ function buildAgreementResult(options: {
 
 async function runScratchVerifyAgreement(args: readonly string[]): Promise<unknown> {
 	const tier1Dir = resolve(
-		readScratchVerifyFlag(args, '--dir') ??
-			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'),
+		readScratchVerifyFlag(args, '--dir') ?? join(TRAIN_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'),
 	)
 	const engine = parseScratchVerifyEngine(readScratchVerifyFlag(args, '--engine'))
 	const wasmInFlag = readScratchVerifyFlag(args, '--wasm-in')

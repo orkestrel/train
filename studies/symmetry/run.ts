@@ -39,7 +39,7 @@ import { chromium } from 'playwright'
 import { fileURLToPath } from 'node:url'
 import { createServer as createViteServer } from 'vite'
 import { resolveBrowser, resolvePinnedBrowser } from '../../configs/browsers.ts'
-import { resolveOllamaQwen35Path } from '../../tests/setupOllama.ts'
+import { resolveOllamaQwen35Path, TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
 import {
 	computeExtractionOverlap,
 	evaluateExtractionConclusion,
@@ -47,7 +47,6 @@ import {
 	EXTRACTION_THINK_LIMIT,
 	EXTRACTION_THINK_TOTAL_LIMIT,
 } from '../extraction/index.ts'
-import { STUDY_SHARED_WORKSPACE_ROOT } from '../shared/constants.ts'
 import {
 	computeStudyBytesSHA256,
 	computeStudyTextSHA256,
@@ -235,16 +234,16 @@ export async function openSymmetryBrowserSession(
 
 	const vite: ViteDevServer = await createViteServer({
 		configFile: false,
-		root: STUDY_SHARED_WORKSPACE_ROOT,
+		root: TRAIN_WORKSPACE_ROOT,
 		resolve: {
 			alias: {
-				'@src/core': join(STUDY_SHARED_WORKSPACE_ROOT, 'src/core/index.ts'),
-				'@orkestrel/train': join(STUDY_SHARED_WORKSPACE_ROOT, 'src/core/index.ts'),
+				'@src/core': join(TRAIN_WORKSPACE_ROOT, 'src/core/index.ts'),
+				'@orkestrel/train': join(TRAIN_WORKSPACE_ROOT, 'src/core/index.ts'),
 			},
 		},
 		optimizeDeps: { noDiscovery: true },
 		publicDir: false,
-		cacheDir: join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp/harness-vite'),
+		cacheDir: join(TRAIN_WORKSPACE_ROOT, 'tmp/harness-vite'),
 		logLevel: 'error',
 		plugins: [
 			{
@@ -266,7 +265,7 @@ export async function openSymmetryBrowserSession(
 		server: {
 			host: '127.0.0.1',
 			port: 0,
-			fs: { allow: [STUDY_SHARED_WORKSPACE_ROOT] },
+			fs: { allow: [TRAIN_WORKSPACE_ROOT] },
 			hmr: false,
 			watch: null,
 		},
@@ -1262,7 +1261,7 @@ export async function finalizeSymmetryStudyReport(
 		version: SYMMETRY_STUDY_VERSION,
 		timestamp: new Date().toISOString(),
 		pageErrors: [...pageErrors],
-		packages: readSymmetryInstalledPackages(STUDY_SHARED_WORKSPACE_ROOT),
+		packages: readSymmetryInstalledPackages(TRAIN_WORKSPACE_ROOT),
 		config: {
 			thinkLimit: EXTRACTION_THINK_LIMIT,
 			directGenerationLimit: EXTRACTION_DIRECT_LIMIT,
@@ -1568,9 +1567,9 @@ export async function executeSymmetryCommand(args: readonly string[]): Promise<v
 	}
 
 	const modelPath = resolveOllamaQwen35Path()
-	const adapterDirectory = join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp/studies/symmetry')
+	const adapterDirectory = join(TRAIN_WORKSPACE_ROOT, 'tmp/studies/symmetry')
 	mkdirSync(adapterDirectory, { recursive: true })
-	const v2Candidate = join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp/studies/extraction/direct.gguf')
+	const v2Candidate = join(TRAIN_WORKSPACE_ROOT, 'tmp/studies/extraction/direct.gguf')
 	const v2AdapterPath = existsSync(v2Candidate) ? v2Candidate : undefined
 
 	const session = await openSymmetryBrowserSession(modelPath, adapterDirectory, v2AdapterPath)

@@ -52,7 +52,7 @@ import { fileURLToPath } from 'node:url'
 import { EXTRACTION_DOMAINS, EXTRACTION_DOMAIN_SPECS } from '../extraction/constants.ts'
 import { REVISION_SCHEMA_HINTS } from '../revision/constants.ts'
 import { maskRevisionSpans } from '../revision/helpers.ts'
-import { STUDY_SHARED_WORKSPACE_ROOT } from '../shared/constants.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
 import {
 	SCRATCH_ARMS,
 	SCRATCH_BACKENDS,
@@ -618,12 +618,10 @@ function appendScratchHistoryNDJSON(
 async function runScratchTrainLineageMode(args: readonly string[]): Promise<unknown> {
 	const seed = parseScratchSeedFlag(readScratchTrainerFlag(args, '--seed'))
 	const tier1Dir = resolve(
-		readScratchTrainerFlag(args, '--dir') ??
-			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'),
+		readScratchTrainerFlag(args, '--dir') ?? join(TRAIN_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'),
 	)
 	const runDir = resolve(
-		readScratchTrainerFlag(args, '--run-dir') ??
-			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-rung1'),
+		readScratchTrainerFlag(args, '--run-dir') ?? join(TRAIN_WORKSPACE_ROOT, 'tmp', 'scratch-rung1'),
 	)
 	const rateOverride = parseScratchRateOverride(readScratchTrainerFlag(args, '--rate'))
 	const date = parseScratchDateFlag(readScratchTrainerFlag(args, '--date'))
@@ -843,12 +841,10 @@ async function evaluateScratchSealInWasm(options: {
 async function runScratchEvalDevMode(args: readonly string[]): Promise<unknown> {
 	const seed = parseScratchSeedFlag(readScratchTrainerFlag(args, '--seed'))
 	const tier1Dir = resolve(
-		readScratchTrainerFlag(args, '--dir') ??
-			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'),
+		readScratchTrainerFlag(args, '--dir') ?? join(TRAIN_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'),
 	)
 	const runDir = resolve(
-		readScratchTrainerFlag(args, '--run-dir') ??
-			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-rung1'),
+		readScratchTrainerFlag(args, '--run-dir') ?? join(TRAIN_WORKSPACE_ROOT, 'tmp', 'scratch-rung1'),
 	)
 
 	const sealBytes = readRequiredFileBytes(
@@ -1206,12 +1202,10 @@ async function evaluateSealedLineage(options: {
 
 async function runScratchEvalSealedMode(args: readonly string[]): Promise<unknown> {
 	const tier1Dir = resolve(
-		readScratchTrainerFlag(args, '--dir') ??
-			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'),
+		readScratchTrainerFlag(args, '--dir') ?? join(TRAIN_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'),
 	)
 	const runDir = resolve(
-		readScratchTrainerFlag(args, '--run-dir') ??
-			join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-rung1'),
+		readScratchTrainerFlag(args, '--run-dir') ?? join(TRAIN_WORKSPACE_ROOT, 'tmp', 'scratch-rung1'),
 	)
 	const date = parseScratchDateFlag(readScratchTrainerFlag(args, '--date'))
 	const expectedRung = parseScratchRungFlag(readScratchTrainerFlag(args, '--rung'))

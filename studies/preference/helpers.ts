@@ -698,7 +698,7 @@ export async function fitPreferenceAdapterArm(options: {
 	})
 	writeFileSync(join(options.tmpDir, `${options.arm}.gguf`), fitRes.bytes)
 	console.log(
-		`[preference] fit ${options.arm} ms=${fitRes.trainMs} loss=${fitRes.firstLoss.toFixed(4)}->${fitRes.lastLoss.toFixed(4)} pref=${(fitRes.firstPreferenceLoss ?? 0).toFixed(4)}->${(fitRes.lastPreferenceLoss ?? 0).toFixed(4)} wins=${(fitRes.meanStepWinRate ?? 0).toFixed(3)}`,
+		`[preference] fit ${options.arm} ms=${fitRes.trainMs} loss=${fitRes.firstLoss?.toFixed(4) ?? 'n/a'}->${fitRes.lastLoss?.toFixed(4) ?? 'n/a'} pref=${(fitRes.firstPreferenceLoss ?? 0).toFixed(4)}->${(fitRes.lastPreferenceLoss ?? 0).toFixed(4)} wins=${(fitRes.meanStepWinRate ?? 0).toFixed(3)}`,
 	)
 	return {
 		arm: options.arm,
@@ -709,8 +709,8 @@ export async function fitPreferenceAdapterArm(options: {
 		trainMs: fitRes.trainMs,
 		meanStepMs: fitRes.meanStepMs,
 		peakVramBytes: fitRes.peakVramBytes,
-		firstLoss: roundStudyMetric(fitRes.firstLoss),
-		lastLoss: roundStudyMetric(fitRes.lastLoss),
+		firstLoss: fitRes.firstLoss === undefined ? null : roundStudyMetric(fitRes.firstLoss),
+		lastLoss: fitRes.lastLoss === undefined ? null : roundStudyMetric(fitRes.lastLoss),
 		firstPreferenceLoss:
 			fitRes.firstPreferenceLoss === undefined
 				? null

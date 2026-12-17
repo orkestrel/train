@@ -1,9 +1,12 @@
 import type { ChildProcess } from 'node:child_process'
-import type { Browser, Page } from 'playwright'
-import type { ViteDevServer } from 'vite'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Page } from 'playwright'
 import type {
 	StudyCalibrationStats,
+	StudyHTTPBodyResult,
 	StudyModelKey,
+	StudyResumePlan,
+	StudyResumeState,
 	StudySystemOneDaemon,
 	StudySystemOneDevice,
 	StudySystemOneOptions,
@@ -16,52 +19,53 @@ import type {
 	StudyWebGpuJudgeOutcome,
 	StudyWebGpuScorePairEntry,
 	StudyWebGpuScorePairsOutcome,
-	StudyWebGpuSession,
 	StudyWebGpuTrainHeadResult,
 } from './types.ts'
 import { createSystemOneJudge } from '@orkestrel/agent'
 import {
+	attempt,
 	isArray,
+	isBoolean,
 	isFiniteNumber,
+	isNonNegativeInteger,
 	isNumber,
 	isRecord,
+	isSafeInteger,
 	isString,
+	isSuccess,
 	parseJSON,
 } from '@orkestrel/contract'
+import { InferError, joinBytes, UTF8_ENCODER } from '@orkestrel/infer'
+import { createNDJSONParser, renderNDJSON } from '@orkestrel/ndjson'
 import { waitForCondition } from '@orkestrel/test'
 import { removeTree, terminateChild, terminatePid } from '@orkestrel/test/server'
 import { execFile, spawn, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
+	appendFileSync,
 	copyFileSync,
-	createReadStream,
 	existsSync,
 	linkSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
-	statSync,
+	truncateSync,
 } from 'node:fs'
-import { createServer as createHttpServer } from 'node:http'
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
-import { chromium } from 'playwright'
-import { createServer as createViteServer } from 'vite'
-import { resolveBrowser, resolvePinnedBrowser } from '../../configs/browsers.ts'
 import {
 	checkIsolatedOrigin,
 	findEphemeralLoopbackPort,
 	resolveOllamaExecutable,
-	resolveOllamaQwen35Path,
-	resolveOllamaSmolLM2Path,
 } from '../../tests/setupOllama.ts'
 import {
 	STUDY_CALIBRATION_BINS,
-	STUDY_GPU_BROWSER_HTML,
+	STUDY_HTTP_CHECKPOINT_MAX_BODY_BYTES,
+	STUDY_HTTP_CONTENT_LENGTH_PATTERN,
 	STUDY_MICA_MANIFEST_SEGMENTS,
 	STUDY_MICA_MODEL,
-	STUDY_SHARED_WORKSPACE_ROOT,
 	STUDY_TEV1_MANIFEST_SEGMENTS,
 	STUDY_TEV1_MANIFEST_V2_SEGMENTS,
 	STUDY_TEV1_MODEL,
@@ -72,6 +76,7 @@ import {
 	isStudySha256,
 	isStudyTrainerLabelArray,
 	isStudyTrainerSelectionArray,
+	isStudyWebGpuGenerateEntry,
 } from './validators.ts'
 
 /** Samples current GPU memory usage in MiB using `nvidia-smi`, or returns `null` when unavailable. */
@@ -169,8 +174,6 @@ export function parseStudyWebGpuFinetuneResult(value: unknown): StudyWebGpuFinet
 		!isString(value['handle']) ||
 		!isString(value['base64']) ||
 		!isFiniteNumber(value['trainMs']) ||
-		!isFiniteNumber(value['firstLoss']) ||
-		!isFiniteNumber(value['lastLoss']) ||
 		!isArray(value['held'])
 	) {
 		throw new Error('Malformed WebGPU finetune reply.')
@@ -178,9 +181,25 @@ export function parseStudyWebGpuFinetuneResult(value: unknown): StudyWebGpuFinet
 	const peakVramBytes = assertNullableFiniteNumber(value['peakVramBytes'], 'peakVramBytes')
 	const meanStepMs = assertNullableFiniteNumber(value['meanStepMs'], 'meanStepMs')
 	const meanAccumulateMs = assertNullableFiniteNumber(value['meanAccumulateMs'], 'meanAccumulateMs')
+	const firstLoss = value['firstLoss']
+	const lastLoss = value['lastLoss']
+	const step = value['step']
+	const resumed = value['resumed']
 	const firstPreferenceLoss = value['firstPreferenceLoss']
 	const lastPreferenceLoss = value['lastPreferenceLoss']
 	const meanStepWinRate = value['meanStepWinRate']
+	if (firstLoss !== undefined && !isFiniteNumber(firstLoss)) {
+		throw new Error('Malformed WebGPU finetune firstLoss.')
+	}
+	if (lastLoss !== undefined && !isFiniteNumber(lastLoss)) {
+		throw new Error('Malformed WebGPU finetune lastLoss.')
+	}
+	if (step !== undefined && !isNonNegativeInteger(step)) {
+		throw new Error('Malformed WebGPU finetune step.')
+	}
+	if (resumed !== undefined && !isBoolean(resumed)) {
+		throw new Error('Malformed WebGPU finetune resumed flag.')
+	}
 	if (firstPreferenceLoss !== undefined && !isFiniteNumber(firstPreferenceLoss)) {
 		throw new Error('Malformed WebGPU finetune firstPreferenceLoss.')
 	}
@@ -202,8 +221,10 @@ export function parseStudyWebGpuFinetuneResult(value: unknown): StudyWebGpuFinet
 		peakVramBytes,
 		meanStepMs,
 		meanAccumulateMs,
-		firstLoss: value['firstLoss'],
-		lastLoss: value['lastLoss'],
+		...(firstLoss === undefined ? {} : { firstLoss }),
+		...(lastLoss === undefined ? {} : { lastLoss }),
+		...(step === undefined ? {} : { step }),
+		...(resumed === undefined ? {} : { resumed }),
 		...(firstPreferenceLoss === undefined ? {} : { firstPreferenceLoss }),
 		...(lastPreferenceLoss === undefined ? {} : { lastPreferenceLoss }),
 		...(meanStepWinRate === undefined ? {} : { meanStepWinRate }),
@@ -627,256 +648,394 @@ export async function startStudySystemOneDaemon(
 	}
 }
 
-/**
- * Opens a headless Chromium WebGPU study session hosting local `SmolLM2-135M` and `Qwen3.5-0.8B`
- * GGUF models with `Finetuner`, `InferJudge(readout: true)`, `generate`, and `embed` endpoints.
- */
-export async function openStudyWebGpuSession(): Promise<StudyWebGpuSession> {
-	const files: Readonly<Record<string, string>> = {
-		'/smollm2.gguf': resolveOllamaSmolLM2Path(),
-		'/qwen35.gguf': resolveOllamaQwen35Path(),
+/** Validates an optional HTTP body byte limit as a positive safe integer. */
+export function resolveStudyMaxBodyBytes(
+	limit: number | undefined,
+	fallback: number = STUDY_HTTP_CHECKPOINT_MAX_BODY_BYTES,
+): number {
+	const value = limit ?? fallback
+	if (!isSafeInteger(value) || value < 1) {
+		throw new InferError(
+			`Study HTTP maximum body limit must be a positive safe integer, received ${String(value)}.`,
+			{ code: 'ARGUMENT', context: { limit: value } },
+		)
 	}
-	const fileServer = createHttpServer((req, res) => {
-		const filePath = files[req.url ?? '']
-		if (filePath === undefined) {
-			res.statusCode = 404
-			res.end('not found')
-			return
-		}
-		const size = statSync(filePath).size
-		res.writeHead(200, {
-			'content-type': 'application/octet-stream',
-			'content-length': size,
-			'access-control-allow-origin': '*',
-		})
-		createReadStream(filePath).pipe(res)
-	})
-	await new Promise<void>((resolveReady) => fileServer.listen(0, '127.0.0.1', () => resolveReady()))
-	const address = fileServer.address()
-	if (address === null || typeof address === 'string') {
-		fileServer.close()
-		throw new Error('Failed to bind local GGUF file server.')
-	}
-	const fileOrigin = `http://127.0.0.1:${address.port}`
-	const vite: ViteDevServer = await createViteServer({
-		configFile: false,
-		root: STUDY_SHARED_WORKSPACE_ROOT,
-		resolve: {
-			alias: {
-				'@src/core': join(STUDY_SHARED_WORKSPACE_ROOT, 'src/core/index.ts'),
-				'@orkestrel/train': join(STUDY_SHARED_WORKSPACE_ROOT, 'src/core/index.ts'),
-			},
-		},
-		optimizeDeps: { noDiscovery: true },
-		publicDir: false,
-		cacheDir: join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp/harness-vite'),
-		logLevel: 'error',
-		plugins: [
-			{
-				name: 'study-shared-webgpu-html',
-				configureServer(server) {
-					server.middlewares.use((req, res, next) => {
-						if (req.url === '/' || req.url === '/index.html') {
-							server.transformIndexHtml(req.url, STUDY_GPU_BROWSER_HTML).then((html) => {
-								res.setHeader('content-type', 'text/html; charset=utf-8')
-								res.end(html)
-							}, next)
-							return
-						}
-						next()
-					})
-				},
-			},
-		],
-		server: {
-			host: '127.0.0.1',
-			port: 0,
-			fs: { allow: [STUDY_SHARED_WORKSPACE_ROOT] },
-			hmr: false,
-			watch: null,
-		},
-	})
-	await vite.listen()
-	const viteOrigin = (vite.resolvedUrls?.local[0] ?? '').replace(/\/$/u, '')
-	const launchOpts = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
-	const browser: Browser = await chromium.launch({
-		headless: true,
-		...(launchOpts.launchOptions ?? {}),
-		args: ['--force_high_performance_gpu'],
-	})
-	const page: Page = await browser.newPage()
-	page.on('pageerror', (error) => {
-		console.error('[study-shared:pageerror]', error.message)
-	})
-	await page.goto(`${viteOrigin}/`, { waitUntil: 'load' })
-	await page.waitForFunction('globalThis.studySharedGpuReady === true', undefined, {
-		timeout: 60_000,
-	})
+	return value
+}
 
-	return {
-		finetune: async (req) => {
-			const baselineMiB = await sampleNvidiaVramMiB()
-			const samplesMiB: number[] = baselineMiB === null ? [] : [baselineMiB]
-			const timer =
-				baselineMiB === null
-					? undefined
-					: setInterval(() => {
-							void sampleNvidiaVramMiB().then((current) => {
-								if (current !== null) {
-									samplesMiB.push(current)
-								}
-							})
-						}, 500)
-			try {
-				const parsed = parseStudyWebGpuFinetuneResult(
-					await dispatchStudySharedGpu(page, {
-						op: 'finetune',
-						modelKey: req.modelKey,
-						modelUrl: buildStudyModelUrl(fileOrigin, req.modelKey),
-						mode: req.mode,
-						rows: req.rows,
-						...(req.adapter === undefined ? {} : { adapter: req.adapter }),
-						...(req.section === undefined ? {} : { section: req.section }),
-						...(req.preference === undefined ? {} : { preference: req.preference }),
-						optimizer: req.optimizer,
-						loop: req.loop,
-					}),
-				)
-				const afterMiB = await sampleNvidiaVramMiB()
-				if (afterMiB !== null) {
-					samplesMiB.push(afterMiB)
-				}
-				const maxMiB = samplesMiB.reduce((best, sample) => Math.max(best, sample), 0)
-				const measuredPeakVramBytes =
-					baselineMiB === null
-						? parsed.peakVramBytes
-						: Math.max(0, maxMiB - baselineMiB) * 1024 * 1024
-				return {
-					...parsed,
-					peakVramBytes: measuredPeakVramBytes,
-				}
-			} finally {
-				if (timer !== undefined) clearInterval(timer)
-			}
-		},
-		registerAdapter: async (bytes) => {
-			const reply = await dispatchStudySharedGpu(page, {
-				op: 'registerAdapter',
-				base64: encodeStudyBase64(bytes),
+/** Extracts the URL pathname without any query component. */
+export function readStudyRequestPathname(url: string | undefined): string {
+	const raw = url ?? '/'
+	const q = raw.indexOf('?')
+	return q >= 0 ? raw.slice(0, q) : raw
+}
+
+/** Sends a plain-text HTTP error or refusal response, optionally closing and destroying the socket. */
+export function sendStudyTextResponse(
+	req: IncomingMessage,
+	res: ServerResponse,
+	status: number,
+	message: string,
+	closeSocket = false,
+	extraHeaders?: Readonly<Record<string, string>>,
+): void {
+	if (res.headersSent) {
+		if (closeSocket && !req.destroyed) req.destroy()
+		return
+	}
+	res.statusCode = status
+	res.setHeader('content-type', 'text/plain; charset=utf-8')
+	if (extraHeaders !== undefined) {
+		for (const [name, value] of Object.entries(extraHeaders)) {
+			res.setHeader(name, value)
+		}
+	}
+	if (closeSocket) {
+		res.setHeader('connection', 'close')
+		res.end(message, () => {
+			if (!req.destroyed) req.destroy()
+		})
+		return
+	}
+	res.end(message)
+}
+
+/** Sends binary bytes with `200` status and explicit `Content-Length`. */
+export function sendStudyBytesResponse(
+	res: ServerResponse,
+	contentType: string,
+	bytes: Uint8Array<ArrayBuffer>,
+): void {
+	res.statusCode = 200
+	res.setHeader('content-type', contentType)
+	res.setHeader('content-length', String(bytes.byteLength))
+	res.end(bytes)
+}
+
+/** Serializes a JSON value with explicit status code and `Content-Length`. */
+export function sendStudyJSONResponse(res: ServerResponse, status: number, payload: unknown): void {
+	const body = UTF8_ENCODER.encode(JSON.stringify(payload))
+	res.statusCode = status
+	res.setHeader('content-type', 'application/json; charset=utf-8')
+	res.setHeader('content-length', String(body.byteLength))
+	res.end(body)
+}
+
+/**
+ * Reads an incoming Node HTTP body up to `maxBytes`, enforcing strict single-header
+ * `Content-Length` framing, exact declared-length completion, and client abort propagation.
+ */
+export function readStudyHTTPBody(
+	req: IncomingMessage,
+	maxBytes: number,
+): Promise<StudyHTTPBodyResult> {
+	const limit = resolveStudyMaxBodyBytes(maxBytes)
+	const rawLength = req.headers['content-length']
+	const declaredLengthBox: { value?: number } = {}
+	if (rawLength !== undefined) {
+		if (Array.isArray(rawLength) || !STUDY_HTTP_CONTENT_LENGTH_PATTERN.test(rawLength)) {
+			return Promise.resolve({
+				ok: false,
+				status: 400,
+				message: 'Invalid content-length header.',
+				aborted: false,
 			})
-			if (!isRecord(reply) || !isString(reply['handle'])) {
-				throw new Error('Malformed WebGPU registerAdapter reply.')
+		}
+		const parsedLength = Number(rawLength)
+		if (!Number.isSafeInteger(parsedLength) || parsedLength < 0) {
+			return Promise.resolve({
+				ok: false,
+				status: 400,
+				message: 'Invalid content-length header.',
+				aborted: false,
+			})
+		}
+		if (parsedLength > limit) {
+			return Promise.resolve({
+				ok: false,
+				status: 413,
+				message: `Request body length ${parsedLength} exceeds ${limit} bytes.`,
+				aborted: false,
+			})
+		}
+		declaredLengthBox.value = parsedLength
+	}
+	return new Promise((resolvePromise, rejectPromise) => {
+		const chunks: Array<Uint8Array<ArrayBuffer>> = []
+		const totalBox = { bytes: 0 }
+		const controller = new AbortController()
+		req.on('aborted', () => {
+			if (controller.signal.aborted) return
+			controller.abort()
+			resolvePromise({ ok: false, aborted: true })
+		})
+		req.on('close', () => {
+			if (controller.signal.aborted || req.complete) return
+			controller.abort()
+			resolvePromise({ ok: false, aborted: true })
+		})
+		req.on('data', (chunk: unknown) => {
+			if (controller.signal.aborted) return
+			const part =
+				typeof chunk === 'string'
+					? UTF8_ENCODER.encode(chunk)
+					: chunk instanceof Uint8Array
+						? Uint8Array.from(chunk)
+						: undefined
+			if (part === undefined) {
+				controller.abort()
+				req.pause()
+				resolvePromise({
+					ok: false,
+					status: 400,
+					message: 'Unsupported request body chunk type.',
+					aborted: false,
+				})
+				return
 			}
-			return reply['handle']
-		},
-		trainHead: async (req) =>
-			parseStudyWebGpuTrainHeadResult(
-				await dispatchStudySharedGpu(page, {
-					op: 'trainHead',
-					modelKey: req.modelKey,
-					modelUrl: buildStudyModelUrl(fileOrigin, req.modelKey),
-					depth: req.depth,
-					limit: req.limit,
-					question: req.question,
-					...(req.target === undefined ? {} : { target: req.target }),
-					...(req.folds === undefined ? {} : { folds: req.folds }),
-					...(req.repeats === undefined ? {} : { repeats: req.repeats }),
-					...(req.seed === undefined ? {} : { seed: req.seed }),
-					...(req.penalties === undefined ? {} : { penalties: req.penalties }),
-					...(req.handle === undefined ? {} : { handle: req.handle }),
-					...(req.scale === undefined ? {} : { scale: req.scale }),
-					rows: req.rows,
-				}),
-			),
-		calibrateHead: async (req) =>
-			parseStudyWebGpuCalibrateHeadResult(
-				await dispatchStudySharedGpu(page, {
-					op: 'calibrateHead',
-					modelKey: req.modelKey,
-					modelUrl: buildStudyModelUrl(fileOrigin, req.modelKey),
-					limit: req.limit,
-					headBase64: encodeStudyBase64(req.headBytes),
-					question: req.question,
-					...(req.target === undefined ? {} : { target: req.target }),
-					...(req.handle === undefined ? {} : { handle: req.handle }),
-					...(req.scale === undefined ? {} : { scale: req.scale }),
-					rows: req.rows,
-				}),
-			),
-		evalHead: async (req) =>
-			parseStudyWebGpuJudgeOutcome(
-				await dispatchStudySharedGpu(page, {
-					op: 'evalHead',
-					modelKey: req.modelKey,
-					modelUrl: buildStudyModelUrl(fileOrigin, req.modelKey),
-					limit: req.limit,
-					headBase64: encodeStudyBase64(req.headBytes),
-					...(req.handle === undefined ? {} : { handle: req.handle }),
-					...(req.scale === undefined ? {} : { scale: req.scale }),
-					strict: req.strict === true,
-					items: req.items,
-				}),
-			),
-		judgeReadout: async (req) =>
-			parseStudyWebGpuJudgeOutcome(
-				await dispatchStudySharedGpu(page, {
-					op: 'judgeReadout',
-					modelKey: req.modelKey,
-					modelUrl: buildStudyModelUrl(fileOrigin, req.modelKey),
-					...(req.handle === undefined ? {} : { handle: req.handle }),
-					...(req.scale === undefined ? {} : { scale: req.scale }),
-					limit: req.limit,
-					strict: req.strict === true,
-					items: req.items,
-				}),
-			),
-		generate: async (req) =>
-			parseStudyWebGpuGenerateOutcome(
-				await dispatchStudySharedGpu(page, {
-					op: 'generate',
-					modelKey: req.modelKey,
-					modelUrl: buildStudyModelUrl(fileOrigin, req.modelKey),
-					...(req.handle === undefined ? {} : { handle: req.handle }),
-					...(req.scale === undefined ? {} : { scale: req.scale }),
-					limit: req.limit,
-					strict: req.strict === true,
-					items: req.items,
-				}),
-			),
-		scorePairs: async (req) =>
-			parseStudyWebGpuScorePairsOutcome(
-				await dispatchStudySharedGpu(page, {
-					op: 'scorePairs',
-					modelKey: req.modelKey,
-					modelUrl: buildStudyModelUrl(fileOrigin, req.modelKey),
-					...(req.handle === undefined ? {} : { handle: req.handle }),
-					...(req.scale === undefined ? {} : { scale: req.scale }),
-					limit: req.limit,
-					strict: req.strict === true,
-					items: req.items,
-				}),
-			),
-		embed: async (req) =>
-			parseStudyWebGpuEmbedOutcome(
-				await dispatchStudySharedGpu(page, {
-					op: 'embed',
-					modelKey: req.modelKey,
-					modelUrl: buildStudyModelUrl(fileOrigin, req.modelKey),
-					depth: req.depth,
-					limit: req.limit,
-					...(req.handle === undefined ? {} : { handle: req.handle }),
-					states: req.states,
-				}),
-			),
-		clear: async () => {
-			await dispatchStudySharedGpu(page, { op: 'clear' })
-		},
-		destroy: async () => {
-			await dispatchStudySharedGpu(page, { op: 'clear' }).catch(() => undefined)
-			await browser.close()
-			await vite.close()
-			fileServer.close()
-		},
+			if (totalBox.bytes + part.byteLength > limit) {
+				controller.abort()
+				req.pause()
+				resolvePromise({
+					ok: false,
+					status: 413,
+					message: `Streaming request body exceeds ${limit} bytes.`,
+					aborted: false,
+				})
+				return
+			}
+			chunks.push(part)
+			totalBox.bytes += part.byteLength
+		})
+		req.on('end', () => {
+			if (controller.signal.aborted) return
+			controller.abort()
+			if (declaredLengthBox.value !== undefined && totalBox.bytes !== declaredLengthBox.value) {
+				resolvePromise({
+					ok: false,
+					status: 400,
+					message: `Request body ended after ${totalBox.bytes} bytes, expected ${declaredLengthBox.value}.`,
+					aborted: false,
+				})
+				return
+			}
+			resolvePromise({ ok: true, bytes: joinBytes(chunks) })
+		})
+		req.on('error', (error) => {
+			if (controller.signal.aborted) return
+			controller.abort()
+			rejectPromise(error)
+		})
+	})
+}
+
+/**
+ * Writes a file atomically through an exclusive sibling `.part` temporary file and `rename`,
+ * removing any leftover `.part` file on error.
+ */
+export async function writeStudyFileAtomic(
+	filePath: string,
+	content: Uint8Array | string,
+): Promise<void> {
+	await mkdir(dirname(filePath), { recursive: true })
+	const partPath = `${filePath}.${process.pid}.${randomUUID()}.part`
+	try {
+		await writeFile(partPath, content, {
+			flag: 'wx',
+			...(typeof content === 'string' ? { encoding: 'utf8' } : {}),
+		})
+		await rename(partPath, filePath)
+	} catch (error) {
+		await rm(partPath, { force: true, maxRetries: 3 }).catch(() => undefined)
+		throw error
+	}
+}
+
+/**
+ * Reads completed evaluation progress entries from an NDJSON log through `@orkestrel/ndjson`.
+ * Refuses corrupt interior lines or malformed entries with `InferError('FORMAT')`, while
+ * tolerating a single incomplete unterminated trailing line left by a mid-write kill.
+ */
+export function readStudyEvaluationProgress(
+	filePath: string,
+): ReadonlyMap<string, StudyWebGpuGenerateEntry> {
+	const out = new Map<string, StudyWebGpuGenerateEntry>()
+	if (!existsSync(filePath)) return out
+	const text = readFileSync(filePath, 'utf8')
+	if (text.length === 0) return out
+	const parser = createNDJSONParser({ strict: true })
+	const parsedComplete = attempt(() => parser.parse(text))
+	if (!isSuccess(parsedComplete)) {
+		throw new InferError(`Corrupt interior record in evaluation progress log ${filePath}.`, {
+			code: 'FORMAT',
+			cause: parsedComplete.error,
+			context: { filePath },
+		})
+	}
+	for (const record of parsedComplete.value) {
+		if (!isStudyWebGpuGenerateEntry(record)) {
+			throw new InferError(`Invalid evaluation progress entry in ${filePath}.`, {
+				code: 'FORMAT',
+				context: { filePath },
+			})
+		}
+		out.set(record.id, record)
+	}
+	const flushedTail = attempt(() => parser.flush())
+	if (isSuccess(flushedTail)) {
+		for (const record of flushedTail.value) {
+			if (!isStudyWebGpuGenerateEntry(record)) {
+				throw new InferError(`Invalid trailing evaluation progress entry in ${filePath}.`, {
+					code: 'FORMAT',
+					context: { filePath },
+				})
+			}
+			out.set(record.id, record)
+		}
+	}
+	return out
+}
+
+/**
+ * Appends validated evaluation progress entries as NDJSON lines, healing any missing trailing
+ * newline or truncated partial trailing line before appending.
+ */
+export function appendStudyEvaluationProgress(
+	filePath: string,
+	entries: readonly StudyWebGpuGenerateEntry[],
+): void {
+	for (const entry of entries) {
+		if (!isStudyWebGpuGenerateEntry(entry)) {
+			throw new InferError('Cannot append malformed evaluation progress entry.', {
+				code: 'ARGUMENT',
+			})
+		}
+	}
+	if (existsSync(filePath)) {
+		readStudyEvaluationProgress(filePath)
+		const raw = readFileSync(filePath)
+		if (raw.byteLength > 0 && raw[raw.byteLength - 1] !== 0x0a) {
+			const lastNewline = raw.lastIndexOf(0x0a)
+			const tailText = raw.subarray(lastNewline + 1).toString('utf8')
+			const tailParser = createNDJSONParser({ strict: true })
+			const parsedTail = attempt(() => [...tailParser.parse(tailText), ...tailParser.flush()])
+			const validTail =
+				isSuccess(parsedTail) &&
+				parsedTail.value.length === 1 &&
+				isStudyWebGpuGenerateEntry(parsedTail.value[0])
+			if (validTail) {
+				appendFileSync(filePath, '\n', 'utf8')
+			} else {
+				truncateSync(filePath, lastNewline + 1)
+			}
+		}
+	}
+	if (entries.length === 0) return
+	mkdirSync(dirname(filePath), { recursive: true })
+	const serialized = renderNDJSON(entries.map((entry) => ({ ...entry })))
+	appendFileSync(filePath, serialized, 'utf8')
+}
+
+/** Resolves the deterministic train/eval resume stage from inspected filesystem state. */
+export function resolveStudyResumePlan(state: StudyResumeState): StudyResumePlan {
+	if (!state.resume) {
+		return {
+			stage: 'trainFresh',
+			progress: 'clear',
+			action: 'execute',
+			reason: 'Fresh run requested (--fresh); clearing cached artifacts and restarting training.',
+		}
+	}
+	if (
+		state.adapter === 'corrupt' ||
+		state.adapter === 'mismatched' ||
+		state.metadata === 'corrupt' ||
+		state.metadata === 'mismatched'
+	) {
+		return {
+			stage: 'refuse',
+			progress: 'refuse',
+			action: 'refuse',
+			reason:
+				'Persisted adapter or training metadata is corrupt or mismatched; pass --fresh to rebuild.',
+		}
+	}
+	if (
+		(state.adapter === 'valid' && state.metadata === 'absent') ||
+		(state.adapter === 'absent' && state.metadata === 'valid')
+	) {
+		return {
+			stage: 'refuse',
+			progress: 'refuse',
+			action: 'refuse',
+			reason:
+				'Found partial adapter/metadata pair on disk without its verified counterpart; pass --fresh.',
+		}
+	}
+	if (state.adapter === 'absent' && state.metadata === 'absent') {
+		if (state.checkpoint === 'final') {
+			return {
+				stage: 'exportOnly',
+				progress: 'clear',
+				action: 'execute',
+				reason:
+					'Found final training checkpoint without exported adapter; completing adapter export.',
+			}
+		}
+		if (state.checkpoint === 'partial') {
+			return {
+				stage: 'trainResume',
+				progress: 'clear',
+				action: 'execute',
+				reason: 'Resuming interrupted training from verified step checkpoint.',
+			}
+		}
+		return {
+			stage: 'trainFresh',
+			progress: 'clear',
+			action: 'execute',
+			reason: 'No persisted checkpoint or adapter found; starting fresh training.',
+		}
+	}
+	if (state.progress === 'corruptInterior') {
+		return {
+			stage: 'refuse',
+			progress: 'refuse',
+			action: 'refuse',
+			reason:
+				'Evaluation progress log contains a corrupt interior record; inspect log or pass --fresh.',
+		}
+	}
+	if (state.progress === 'complete') {
+		return {
+			stage: 'evalDone',
+			progress: 'loadComplete',
+			action: 'execute',
+			reason: 'Verified adapter, metadata, and complete evaluation progress loaded from disk.',
+		}
+	}
+	if (state.progress === 'truncatedTail') {
+		return {
+			stage: 'evalResume',
+			progress: 'loadPartial',
+			action: 'heal',
+			reason:
+				'Verified adapter and metadata found; healing truncated trailing NDJSON line before resume.',
+		}
+	}
+	if (state.progress === 'partial') {
+		return {
+			stage: 'evalResume',
+			progress: 'loadPartial',
+			action: 'execute',
+			reason: 'Verified adapter and metadata found; resuming evaluation from cached rows.',
+		}
+	}
+	return {
+		stage: 'evalResume',
+		progress: 'clear',
+		action: 'execute',
+		reason: 'Verified adapter and metadata found; starting evaluation.',
 	}
 }
 

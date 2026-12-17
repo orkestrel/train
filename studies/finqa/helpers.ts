@@ -1979,7 +1979,7 @@ export async function runFinQAFitEvalPhase(
 						meanStepMs: fit.meanStepMs,
 						meanAccumulateMs: fit.meanAccumulateMs,
 						peakVramBytes: fit.peakVramBytes,
-						lastLoss: fit.lastLoss,
+						lastLoss: fit.lastLoss ?? null,
 					},
 				)
 				const cached: CachedFinQAArm = {

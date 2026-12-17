@@ -1,5 +1,39 @@
 import type { AdapterTarget } from '@orkestrel/infer'
-import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
+import type {
+	StudyResumeArtifactState,
+	StudyResumeCheckpointState,
+	StudyResumeProgressState,
+} from './types.ts'
+
+/** Lists the HTTP route prefix mounting `/scratch-checkpoint` persistence endpoints. */
+export const STUDY_HTTP_CHECKPOINT_PREFIX = '/scratch-checkpoint'
+
+/** Validates a single decimal HTTP `Content-Length` header string. */
+export const STUDY_HTTP_CONTENT_LENGTH_PATTERN: RegExp = Object.freeze(/^[0-9]+$/u)
+
+/** Lists canonical checkpoint states modeled by {@link resolveStudyResumePlan}. */
+export const STUDY_RESUME_CHECKPOINT_STATES: readonly StudyResumeCheckpointState[] = Object.freeze([
+	'absent',
+	'partial',
+	'final',
+])
+
+/** Lists canonical artifact integrity states modeled by {@link resolveStudyResumePlan}. */
+export const STUDY_RESUME_ARTIFACT_STATES: readonly StudyResumeArtifactState[] = Object.freeze([
+	'absent',
+	'valid',
+	'corrupt',
+	'mismatched',
+])
+
+/** Lists canonical evaluation progress log states modeled by {@link resolveStudyResumePlan}. */
+export const STUDY_RESUME_PROGRESS_STATES: readonly StudyResumeProgressState[] = Object.freeze([
+	'absent',
+	'partial',
+	'complete',
+	'truncatedTail',
+	'corruptInterior',
+])
 
 /** Lists the canonical LoRA projection targets used across `Qwen3.5-0.8B` studies. */
 export const STUDY_QWEN35_LORA_TARGETS: readonly AdapterTarget[] = Object.freeze([
@@ -50,13 +84,14 @@ export const STUDY_SYSTEMONE_DEVICES = Object.freeze(['cpu', 'gpu'] as const)
 /** Holds the default bin count used when computing binned Expected Calibration Error. */
 export const STUDY_CALIBRATION_BINS = 5
 
-/** Resolves the repository root for Vite dev-server hosting. */
-export const STUDY_SHARED_WORKSPACE_ROOT = TRAIN_WORKSPACE_ROOT
+/** Holds the default maximum checkpoint HTTP PUT body limit (`256 MiB`, sufficient for 4B LoRA + AdamW state). */
+export const STUDY_HTTP_CHECKPOINT_MAX_BODY_BYTES = 256 * 1024 * 1024
 
 /** Serves the in-page WebGPU runner HTML driving `Finetuner`, `InferJudge(readout)`, `generate`, and `embed`. */
 export const STUDY_GPU_BROWSER_HTML = `<!doctype html><html><body><script type="module">
 import * as infer from '@orkestrel/infer'
 import * as train from '@src/core'
+import { createStudyHTTPCheckpointStore } from '/studies/shared/factories.ts'
 
 const models = new Map()
 const artifacts = new Map()
@@ -163,8 +198,25 @@ async function runFinetune(req) {
 			...(req.adapter === undefined ? {} : { adapter: req.adapter }),
 			...(req.section === undefined ? {} : { section: req.section }),
 			...(req.preference === undefined ? {} : { preference: req.preference }),
+			...(req.checkpoint === undefined
+				? {}
+				: {
+						checkpoint: {
+							store: createStudyHTTPCheckpointStore(),
+							id: req.checkpoint.id,
+							every: req.checkpoint.every,
+							resume: req.checkpoint.resume,
+						},
+					}),
 			optimizer: req.optimizer,
 			loop: req.loop,
+		})
+		const startState = { resumed: false }
+		finetuner.emitter.on('start', (event) => {
+			startState.resumed = event.resumed
+		})
+		finetuner.emitter.on('checkpoint', (event) => {
+			console.log('[study-shared:checkpoint] id=' + event.id + ' step=' + event.step + ' bytes=' + event.bytes)
 		})
 		finetuner.emitter.on('metric', (name, value) => {
 			if (name === 'step' && Number.isFinite(value)) {
@@ -194,8 +246,10 @@ async function runFinetune(req) {
 			peakVramBytes: null,
 			meanStepMs: stepStats.count > 0 ? Math.round((stepStats.total / stepStats.count) * 1000) / 1000 : null,
 			meanAccumulateMs: accStats.count > 0 ? Math.round((accStats.total / accStats.count) * 1000) / 1000 : null,
-			firstLoss: result.history[0] ? result.history[0].loss : 0,
-			lastLoss: result.history.length > 0 ? result.history[result.history.length - 1].loss : 0,
+			...(startState.resumed || result.history.length === 0 ? {} : { firstLoss: result.history[0].loss }),
+			...(result.history.length === 0 ? {} : { lastLoss: result.history[result.history.length - 1].loss }),
+			step: result.step,
+			resumed: startState.resumed,
 			...(prefSteps.length > 0
 				? {
 						firstPreferenceLoss: prefSteps[0].preference,

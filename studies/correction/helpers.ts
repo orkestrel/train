@@ -814,7 +814,7 @@ export async function runLiveCorrectionStudy(studyDir: string): Promise<Correcti
 				})
 				roundFitTelemetry.set(round, telemetry)
 				console.log(
-					`[correction] round ${round} refit rate=${rate} scale=${scale} ms=${fitRes.trainMs} stepMs=${fitRes.meanStepMs} vramBytes=${fitRes.peakVramBytes} lastLoss=${fitRes.lastLoss}`,
+					`[correction] round ${round} refit rate=${rate} scale=${scale} ms=${fitRes.trainMs} stepMs=${fitRes.meanStepMs} vramBytes=${fitRes.peakVramBytes} lastLoss=${fitRes.lastLoss ?? 'n/a'}`,
 				)
 				return { model: { handle: fitRes.handle, scale }, base: fitRes.base }
 			},

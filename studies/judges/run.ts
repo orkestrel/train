@@ -31,7 +31,11 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { checkIsolatedOrigin, findEphemeralLoopbackPort } from '../../tests/setupOllama.ts'
+import {
+	checkIsolatedOrigin,
+	findEphemeralLoopbackPort,
+	TRAIN_WORKSPACE_ROOT,
+} from '../../tests/setupOllama.ts'
 import { createExtractionReasonBundle } from '../extraction/index.ts'
 import { isRevisionBundle } from '../revision/validators.ts'
 import {
@@ -45,7 +49,6 @@ import {
 import {
 	STUDY_MICA_MANIFEST_SEGMENTS,
 	STUDY_MICA_MODEL,
-	STUDY_SHARED_WORKSPACE_ROOT,
 	STUDY_TEV1_MODEL,
 } from '../shared/constants.ts'
 import {
@@ -105,7 +108,7 @@ export function loadJudgeCorpusBundle(): {
 	readonly bundle: RevisionBundle
 	readonly narrowDigest: string
 } {
-	const corpusPath = join(STUDY_SHARED_WORKSPACE_ROOT, JUDGE_ARTIFACT_PATHS.corpus)
+	const corpusPath = join(TRAIN_WORKSPACE_ROOT, JUDGE_ARTIFACT_PATHS.corpus)
 	const parsed = parseJSON(readFileSync(corpusPath, 'utf8'))
 	if (!isRevisionBundle(parsed)) {
 		throw new Error(`Invalid revision corpus bundle at ${corpusPath}.`)
@@ -120,7 +123,7 @@ export function loadSealedBaselineTraces(): {
 	readonly dualEscalation: readonly RevisionTrace[]
 	readonly dualThink: readonly RevisionTrace[]
 } {
-	const resultsPath = join(STUDY_SHARED_WORKSPACE_ROOT, JUDGE_ARTIFACT_PATHS.revisionResults)
+	const resultsPath = join(TRAIN_WORKSPACE_ROOT, JUDGE_ARTIFACT_PATHS.revisionResults)
 	const parsed = parseJSON(readFileSync(resultsPath, 'utf8'))
 	if (
 		!isRecord(parsed) ||
@@ -415,7 +418,7 @@ export function writeSufficiencyArtifact(
 	goldByPair: ReadonlyMap<string, RevisionGold>,
 	specs: ReadonlyMap<RevisionPair['domain'], StudyDomainSpec>,
 ): void {
-	const outPath = join(STUDY_SHARED_WORKSPACE_ROOT, JUDGE_ARTIFACT_PATHS.sufficiency)
+	const outPath = join(TRAIN_WORKSPACE_ROOT, JUDGE_ARTIFACT_PATHS.sufficiency)
 	mkdirSync(dirname(outPath), { recursive: true })
 	const sufficiencyPairs = selectJudgeSufficiencyPairs(bundle.train, goldByPair)
 	const blocks = sufficiencyPairs.map(({ pair, gold }, idx) => {
@@ -575,7 +578,7 @@ export async function runJudgeSmoke(modelKey: JudgeModelKey): Promise<JudgeSmoke
 			rows,
 		})
 		const outPath = join(
-			STUDY_SHARED_WORKSPACE_ROOT,
+			TRAIN_WORKSPACE_ROOT,
 			JUDGE_ARTIFACT_PATHS.cacheRoot,
 			`smoke-${modelKey}.json`,
 		)
@@ -778,7 +781,7 @@ export function resolveJudgeCachePath(
 	variant: JudgeVariant,
 ): string {
 	return join(
-		STUDY_SHARED_WORKSPACE_ROOT,
+		TRAIN_WORKSPACE_ROOT,
 		JUDGE_ARTIFACT_PATHS.cacheRoot,
 		modelKey,
 		`${split}-${variant}.json`,
@@ -1258,8 +1261,8 @@ export function runJudgeReport(devOnly = false): {
 		flags,
 	})
 
-	const resultsPath = join(STUDY_SHARED_WORKSPACE_ROOT, JUDGE_ARTIFACT_PATHS.results)
-	const summaryPath = join(STUDY_SHARED_WORKSPACE_ROOT, JUDGE_ARTIFACT_PATHS.summary)
+	const resultsPath = join(TRAIN_WORKSPACE_ROOT, JUDGE_ARTIFACT_PATHS.results)
+	const summaryPath = join(TRAIN_WORKSPACE_ROOT, JUDGE_ARTIFACT_PATHS.summary)
 	mkdirSync(dirname(summaryPath), { recursive: true })
 	writeFileSync(resultsPath, `${JSON.stringify(report, null, '\t')}\n`, 'utf8')
 	writeFileSync(summaryPath, formatJudgeSummaryText(report), 'utf8')

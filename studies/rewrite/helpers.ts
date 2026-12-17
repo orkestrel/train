@@ -1974,8 +1974,8 @@ export async function fitRewriteAdapterArm(
 		trainMs: fitRes.trainMs,
 		meanStepMs: fitRes.meanStepMs,
 		peakVramBytes: fitRes.peakVramBytes,
-		firstLoss: fitRes.firstLoss,
-		lastLoss: fitRes.lastLoss,
+		firstLoss: fitRes.firstLoss ?? null,
+		lastLoss: fitRes.lastLoss ?? null,
 	}
 }
 

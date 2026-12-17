@@ -540,8 +540,8 @@ export interface RewriteFitBundle {
 	readonly meanStepMs: number | null
 	/** Holds peak WebGPU VRAM allocation delta in bytes when metered. */
 	readonly peakVramBytes: number | null
-	/** Holds initial step cross-entropy loss. */
-	readonly firstLoss: number
-	/** Holds final step cross-entropy loss. */
-	readonly lastLoss: number
+	/** Holds initial step cross-entropy loss (`null` when unavailable). */
+	readonly firstLoss: number | null
+	/** Holds final step cross-entropy loss (`null` when unavailable). */
+	readonly lastLoss: number | null
 }

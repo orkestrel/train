@@ -16,8 +16,7 @@ import { chromium } from 'playwright'
 import { fileURLToPath } from 'node:url'
 import { createServer as createViteServer } from 'vite'
 import { resolveBrowser, resolvePinnedBrowser } from '../../configs/browsers.ts'
-import { resolveOllamaQwen35Path } from '../../tests/setupOllama.ts'
-import { STUDY_SHARED_WORKSPACE_ROOT } from '../shared/constants.ts'
+import { resolveOllamaQwen35Path, TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
 import { findStudyHostedMarkers } from '../shared/helpers.ts'
 import {
 	EXTRACTION_BRIDGE_KEY,
@@ -187,16 +186,16 @@ export async function executeLiveExtractionSmoke(studyDirectory: string): Promis
 
 	const vite: ViteDevServer = await createViteServer({
 		configFile: false,
-		root: STUDY_SHARED_WORKSPACE_ROOT,
+		root: TRAIN_WORKSPACE_ROOT,
 		resolve: {
 			alias: {
-				'@src/core': join(STUDY_SHARED_WORKSPACE_ROOT, 'src/core/index.ts'),
-				'@orkestrel/train': join(STUDY_SHARED_WORKSPACE_ROOT, 'src/core/index.ts'),
+				'@src/core': join(TRAIN_WORKSPACE_ROOT, 'src/core/index.ts'),
+				'@orkestrel/train': join(TRAIN_WORKSPACE_ROOT, 'src/core/index.ts'),
 			},
 		},
 		optimizeDeps: { noDiscovery: true },
 		publicDir: false,
-		cacheDir: join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp/harness-vite'),
+		cacheDir: join(TRAIN_WORKSPACE_ROOT, 'tmp/harness-vite'),
 		logLevel: 'error',
 		plugins: [
 			{
@@ -218,7 +217,7 @@ export async function executeLiveExtractionSmoke(studyDirectory: string): Promis
 		server: {
 			host: '127.0.0.1',
 			port: 0,
-			fs: { allow: [STUDY_SHARED_WORKSPACE_ROOT] },
+			fs: { allow: [TRAIN_WORKSPACE_ROOT] },
 			hmr: false,
 			watch: null,
 		},

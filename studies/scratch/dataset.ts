@@ -31,7 +31,7 @@ import { EXTRACTION_DOMAINS } from '../extraction/constants.ts'
 import { createExtractionReasonBundle } from '../extraction/factories.ts'
 import { REVISION_SCHEMA_HINTS } from '../revision/constants.ts'
 import { buildRevisionFillerNarrator, buildRevisionLayoutPair } from '../revision/seeders.ts'
-import { STUDY_SHARED_WORKSPACE_ROOT } from '../shared/constants.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
 import {
 	SCRATCH_EXPOSURE_LIMIT,
 	SCRATCH_RUNGS,
@@ -540,7 +540,7 @@ export async function buildScratchTier1Dataset(options?: {
 	}
 	readonly manifests: readonly ScratchManifest[]
 }> {
-	const outDir = resolve(options?.dir ?? join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'))
+	const outDir = resolve(options?.dir ?? join(TRAIN_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'))
 	const trainTargetTokens = options?.trainTokens ?? SCRATCH_TIER_TOKENS[1] ?? 12_000_000
 	const devTargetTokens = options?.devTokens ?? SCRATCH_TIER1_DEV_TOKENS
 	const tokenizerPairCount = options?.tokenizerPairs ?? SCRATCH_TOKENIZER_PAIRS
@@ -931,7 +931,7 @@ export function refreshScratchTier1Meta(dir?: string): {
 		readonly seen: ScratchLeakageResult
 	}
 } {
-	const outDir = resolve(dir ?? join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'))
+	const outDir = resolve(dir ?? join(TRAIN_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'))
 	const tokenizerJson = readRequiredTier1File(
 		join(outDir, 'tokenizer.json'),
 		'tokenizer.json',
@@ -1037,7 +1037,7 @@ export async function buildScratchTier1FeedsFromShards(
 	}
 	readonly manifests: readonly ScratchManifest[]
 }> {
-	const outDir = resolve(dir ?? join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'))
+	const outDir = resolve(dir ?? join(TRAIN_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'))
 	const rung1 = SCRATCH_RUNGS[0]
 	if (rung1 === undefined) {
 		throw new InferError('Missing rung 1 specification in SCRATCH_RUNGS.', { code: 'ARGUMENT' })

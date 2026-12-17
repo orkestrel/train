@@ -8,6 +8,7 @@ import type {
 } from '@orkestrel/infer'
 import type {
 	FinetuneRow,
+	FinetunerCheckpointOptions,
 	FinetunerOptions,
 	TrainerLabel,
 	TrainerRow,
@@ -16,6 +17,107 @@ import type {
 
 /** Names one of the two study base models evaluated in `studies/`. */
 export type StudyModelKey = 'smollm2' | 'qwen35'
+
+/** Configures HTTP checkpoint saving and explicit resume behavior for study fine-tuning. */
+export type StudyCheckpointOptions = Omit<FinetunerCheckpointOptions, 'store' | 'resume'> & {
+	/** Holds whether training resumes from an existing checkpoint matching `id`. */
+	readonly resume: boolean
+}
+
+/** Configures the target HTTP origin for {@link StudyHTTPCheckpointStore}. */
+export interface StudyHTTPCheckpointStoreOptions {
+	/** Holds the origin prefix for `/scratch-checkpoint` requests (`undefined` for same-origin). */
+	readonly origin?: string
+}
+
+/** Configures persistent checkpoint hosting on `openStudyWebGpuSession`. */
+export interface StudyWebGpuSessionOptions {
+	/** Holds checkpoint persistence settings mounted under `/scratch-checkpoint`. */
+	readonly checkpoint?: {
+		/** Holds the directory on disk where `FileCheckpointStore` saves GGUF training checkpoints. */
+		readonly directory: string
+	}
+}
+
+/** Describes the outcome of reading a bounded HTTP request body from an incoming Node stream. */
+export type StudyHTTPBodyResult =
+	| {
+			/** Indicates the full request body was read within the configured byte limit. */
+			readonly ok: true
+			/** Holds the copied contiguous `ArrayBuffer`-backed payload bytes. */
+			readonly bytes: Uint8Array<ArrayBuffer>
+	  }
+	| {
+			/** Indicates the request headers or body violated framing or byte limits. */
+			readonly ok: false
+			/** Holds the HTTP refusal status code (`400` malformed, `413` oversized). */
+			readonly status: 400 | 413
+			/** Holds the human-readable refusal reason returned to the caller. */
+			readonly message: string
+			/** Indicates the refusal completed without premature client socket destruction. */
+			readonly aborted: false
+	  }
+	| {
+			/** Indicates the client disconnected or aborted mid-transfer before completion. */
+			readonly ok: false
+			/** Indicates the transfer aborted prematurely and must not mutate store state. */
+			readonly aborted: true
+	  }
+
+/** Describes the persisted GGUF training checkpoint state on disk. */
+export type StudyResumeCheckpointState = 'absent' | 'partial' | 'final'
+
+/** Describes the presence and cryptographic integrity state of an exported artifact or metadata file. */
+export type StudyResumeArtifactState = 'absent' | 'valid' | 'corrupt' | 'mismatched'
+
+/** Describes the persisted NDJSON evaluation progress log state on disk. */
+export type StudyResumeProgressState =
+	| 'absent'
+	| 'partial'
+	| 'complete'
+	| 'truncatedTail'
+	| 'corruptInterior'
+
+/** Captures the observed resume inputs used by {@link resolveStudyResumePlan}. */
+export interface StudyResumeState {
+	/** Holds whether existing checkpoint, adapter, metadata, and progress state are resumed. */
+	readonly resume: boolean
+	/** Holds the observed step-checkpoint state on disk. */
+	readonly checkpoint: StudyResumeCheckpointState
+	/** Holds the observed exported adapter file integrity against expected metadata. */
+	readonly adapter: StudyResumeArtifactState
+	/** Holds the observed training metadata integrity against feed/config/step expectations. */
+	readonly metadata: StudyResumeArtifactState
+	/** Holds the observed evaluation progress log state under the verified adapter and evaluation digest. */
+	readonly progress: StudyResumeProgressState
+}
+
+/** Identifies the next stage selected for a resumable study run. */
+export type StudyResumeStage =
+	| 'trainFresh'
+	| 'trainResume'
+	| 'exportOnly'
+	| 'evalResume'
+	| 'evalDone'
+	| 'refuse'
+
+/** Identifies how cached evaluation rows initialize the next pass. */
+export type StudyResumeProgressMode = 'clear' | 'loadPartial' | 'loadComplete' | 'refuse'
+
+/** Identifies the operational action accompanying a resolved study resume plan. */
+export type StudyResumeAction = 'execute' | 'heal' | 'refuse'
+
+/** Carries the deterministic next stage, progress initialization, and action returned by {@link resolveStudyResumePlan}. */
+export interface StudyResumePlan {
+	/** Holds the selected execution stage. */
+	readonly stage: StudyResumeStage
+	/** Holds how cached evaluation progress rows initialize the next pass. */
+	readonly progress: StudyResumeProgressMode
+	/** Holds whether execution proceeds normally, heals a truncated tail, or refuses. */
+	readonly action: StudyResumeAction
+	/** Holds the concise human-readable rationale explaining the chosen transition. */
+	readonly reason: string
+}
 
 /** Configures shared LoRA adapter architecture and optimization hyperparameters across studies. */
 export interface StudyLoRASpec {
@@ -70,6 +172,8 @@ export interface StudyWebGpuFinetuneRequest {
 	}
 	/** Configures optional reference-free preference loss (`orpo` or `simpo`). */
 	readonly preference?: FinetunerOptions['preference']
+	/** Configures optional HTTP checkpoint saving and resume for long runs. */
+	readonly checkpoint?: StudyCheckpointOptions
 }
 
 /** Carries the exported artifact handle, base digest, serialized GGUF bytes, and loss summary from WebGPU training. */
@@ -88,10 +192,14 @@ export interface StudyWebGpuFinetuneResult {
 	readonly meanStepMs: number | null
 	/** Holds mean backward accumulate duration in milliseconds from `Finetuner` telemetry. */
 	readonly meanAccumulateMs: number | null
-	/** Holds the initial step training loss. */
-	readonly firstLoss: number
-	/** Holds the final step training loss. */
-	readonly lastLoss: number
+	/** Holds the initial step training loss when steps ran from scratch (`undefined` on resume or `0` steps). */
+	readonly firstLoss?: number
+	/** Holds the final step training loss when optimization steps ran (`undefined` when `0` steps ran). */
+	readonly lastLoss?: number
+	/** Holds the optimizer step index reached at the end of execution when reported. */
+	readonly step?: number
+	/** Holds whether execution resumed from a persisted checkpoint when reported. */
+	readonly resumed?: boolean
 	/** Holds the initial step preference objective loss when preference optimization ran. */
 	readonly firstPreferenceLoss?: number
 	/** Holds the final step preference objective loss when preference optimization ran. */

@@ -4,7 +4,7 @@ import { InferError } from '@orkestrel/infer'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { STUDY_SHARED_WORKSPACE_ROOT } from '../shared/constants.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
 import { SCRATCH_OVERLAP_WINDOWS, SCRATCH_SEALED_SEED, SCRATCH_SUITE_PAIRS } from './constants.ts'
 import { appendScratchLook, buildScratchSealedSuite } from './suite.ts'
 
@@ -184,7 +184,7 @@ export async function buildScratchSealedArtifacts(options?: {
 		readonly leakagePath: string
 	}
 > {
-	const dir = resolve(options?.dir ?? join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'))
+	const dir = resolve(options?.dir ?? join(TRAIN_WORKSPACE_ROOT, 'tmp', 'scratch-tier1'))
 	const trainShard = readScratchShardNdjson(join(dir, 'train-shard.ndjson'))
 	const devShard = readScratchShardNdjson(join(dir, 'dev-shard.ndjson'))
 	const meta = readScratchTier1Meta(join(dir, 'tier1-meta.json'))

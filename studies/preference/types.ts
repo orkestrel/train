@@ -298,10 +298,10 @@ export interface PreferenceFitBundle {
 	readonly meanStepMs: number | null
 	/** Holds peak WebGPU VRAM allocation delta in bytes when metered. */
 	readonly peakVramBytes: number | null
-	/** Holds initial step chosen cross-entropy loss. */
-	readonly firstLoss: number
-	/** Holds final step chosen cross-entropy loss. */
-	readonly lastLoss: number
+	/** Holds initial step chosen cross-entropy loss (`null` when unavailable). */
+	readonly firstLoss: number | null
+	/** Holds final step chosen cross-entropy loss (`null` when unavailable). */
+	readonly lastLoss: number | null
 	/** Holds initial step preference objective loss when metered. */
 	readonly firstPreferenceLoss: number | null
 	/** Holds final step preference objective loss when metered. */

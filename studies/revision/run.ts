@@ -67,9 +67,8 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { createServer as createViteServer } from 'vite'
 import { resolveBrowser, resolvePinnedBrowser } from '../../configs/browsers.ts'
-import { resolveOllamaQwen35Path } from '../../tests/setupOllama.ts'
+import { resolveOllamaQwen35Path, TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
 import { createExtractionReasonBundle } from '../extraction/index.ts'
-import { STUDY_SHARED_WORKSPACE_ROOT } from '../shared/constants.ts'
 import {
 	REVISION_ACTIVE_ARMS,
 	REVISION_BRIDGE_KEY,
@@ -331,8 +330,8 @@ export function buildRevisionStudyContext(
 				: [...bundle.seen, ...bundle.unseen]
 	const baseDir =
 		input.tag === undefined || input.tag.length === 0
-			? join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'revision-run')
-			: join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'revision-run', input.tag)
+			? join(TRAIN_WORKSPACE_ROOT, 'tmp', 'revision-run')
+			: join(TRAIN_WORKSPACE_ROOT, 'tmp', 'revision-run', input.tag)
 	const runDir = join(baseDir, input.phase)
 	const adapterDir = join(baseDir, 'adapters')
 	mkdirSync(runDir, { recursive: true })
@@ -1773,16 +1772,16 @@ export async function startRevisionFileServer(
 export async function startRevisionViteServer(): Promise<ViteDevServer> {
 	const vite = await createViteServer({
 		configFile: false,
-		root: STUDY_SHARED_WORKSPACE_ROOT,
+		root: TRAIN_WORKSPACE_ROOT,
 		resolve: {
 			alias: {
-				'@src/core': join(STUDY_SHARED_WORKSPACE_ROOT, 'src/core/index.ts'),
-				'@orkestrel/train': join(STUDY_SHARED_WORKSPACE_ROOT, 'src/core/index.ts'),
+				'@src/core': join(TRAIN_WORKSPACE_ROOT, 'src/core/index.ts'),
+				'@orkestrel/train': join(TRAIN_WORKSPACE_ROOT, 'src/core/index.ts'),
 			},
 		},
 		optimizeDeps: { noDiscovery: true },
 		publicDir: false,
-		cacheDir: join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp/harness-vite'),
+		cacheDir: join(TRAIN_WORKSPACE_ROOT, 'tmp/harness-vite'),
 		logLevel: 'error',
 		plugins: [
 			{
@@ -1809,7 +1808,7 @@ export async function startRevisionViteServer(): Promise<ViteDevServer> {
 		server: {
 			host: '127.0.0.1',
 			port: 0,
-			fs: { allow: [STUDY_SHARED_WORKSPACE_ROOT] },
+			fs: { allow: [TRAIN_WORKSPACE_ROOT] },
 			hmr: false,
 			watch: null,
 		},

@@ -1,5 +1,4 @@
-import type { Digest } from '@orkestrel/infer'
-import type { CheckpointStoreInterface, FinetunerStepEvent } from '@orkestrel/train'
+import type { FinetunerStepEvent } from '@orkestrel/train'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Browser, Page } from 'playwright'
 import type { ViteDevServer } from 'vite'
@@ -22,9 +21,7 @@ import {
 	createSerialExecutor,
 	digestBytes,
 	InferError,
-	joinBytes,
 	MemorySource,
-	UTF8_ENCODER,
 } from '@orkestrel/infer'
 import { buildInitialGGUF, isCheckpointId } from '@orkestrel/train'
 import { createFileCheckpointStore } from '@orkestrel/train/server'
@@ -35,7 +32,16 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { createServer as createViteServer } from 'vite'
 import { resolveBrowser, resolvePinnedBrowser } from '../../configs/browsers.ts'
-import { STUDY_SHARED_WORKSPACE_ROOT } from '../shared/constants.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
+import {
+	handleStudyHTTPCheckpointRequest,
+	isStudySha256,
+	readStudyHTTPBody,
+	readStudyRequestPathname,
+	resolveStudyMaxBodyBytes,
+	sendStudyBytesResponse,
+	sendStudyTextResponse,
+} from '../shared/index.ts'
 import {
 	SCRATCH_BRIDGE_KEY,
 	SCRATCH_BRIDGE_READY_KEY,
@@ -53,9 +59,6 @@ import {
 	readScratchRungSpec,
 } from './helpers.ts'
 import { parseScratchTicketRecord } from './ticket.ts'
-
-const SCRATCH_HTTP_CHECKPOINT_ID_PATTERN = /^[a-z0-9-]+$/u
-const SCRATCH_DIGEST_PATTERN = /^[0-9a-f]{64}$/u
 
 const SCRATCH_P2A_PROBE_KEYS = Object.freeze([
 	'optim',
@@ -88,281 +91,71 @@ const SCRATCH_P2A_PROBE_YAML = [
 	'',
 ].join('\n')
 
-function resolveMaxBodyBytes(routes?: ScratchViteBridgeRoutes): number {
-	const limit = routes?.maxBodyBytes
-	if (limit === undefined) {
-		return SCRATCH_HTTP_MAX_BODY_BYTES
-	}
-	if (!Number.isSafeInteger(limit) || limit < 1) {
-		throw new InferError(
-			`Vite bridge maxBodyBytes must be a positive safe integer, received ${limit}.`,
-			{ code: 'ARGUMENT', context: { maxBodyBytes: limit } },
-		)
-	}
-	return limit
-}
-
-function readRequestPathname(url: string | undefined): string {
-	const raw = url ?? '/'
-	const queryIndex = raw.indexOf('?')
-	return queryIndex >= 0 ? raw.slice(0, queryIndex) : raw
-}
-
-function isValidHttpCheckpointId(id: string): boolean {
-	return SCRATCH_HTTP_CHECKPOINT_ID_PATTERN.test(id) && isCheckpointId(id)
-}
-
-function sendTextResponse(
-	req: IncomingMessage,
-	res: ServerResponse,
-	status: number,
-	message: string,
-	closeSocket = false,
-): void {
-	if (res.headersSent) {
-		return
-	}
-	res.statusCode = status
-	res.setHeader('content-type', 'text/plain; charset=utf-8')
-	if (closeSocket) {
-		res.setHeader('connection', 'close')
-		res.end(message, () => {
-			req.destroy()
-		})
-		return
-	}
-	res.end(message)
-}
-
-function sendBytesResponse(
-	res: ServerResponse,
-	contentType: string,
-	bytes: Uint8Array<ArrayBuffer>,
-): void {
-	res.statusCode = 200
-	res.setHeader('content-type', contentType)
-	res.setHeader('content-length', String(bytes.byteLength))
-	res.end(bytes)
-}
-
-function sendJSONResponse(res: ServerResponse, status: number, payload: unknown): void {
-	const body = UTF8_ENCODER.encode(JSON.stringify(payload))
-	res.statusCode = status
-	res.setHeader('content-type', 'application/json; charset=utf-8')
-	res.setHeader('content-length', String(body.byteLength))
-	res.end(body)
-}
-
-function copyRequestChunk(chunk: unknown): Uint8Array<ArrayBuffer> | undefined {
-	if (typeof chunk === 'string') {
-		return UTF8_ENCODER.encode(chunk)
-	}
-	if (chunk instanceof Uint8Array) {
-		const copy = new Uint8Array(chunk.byteLength)
-		copy.set(chunk)
-		return copy
-	}
-	return undefined
-}
-
-function readBoundedRequestBody(
-	req: IncomingMessage,
-	maxBytes: number,
-): Promise<
-	| { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer> }
-	| { readonly ok: false; readonly status: 400 | 413; readonly message: string }
-> {
-	const rawLength = req.headers['content-length']
-	if (rawLength !== undefined) {
-		const headerText = Array.isArray(rawLength) ? rawLength[0] : rawLength
-		const parsedLength = Number(headerText)
-		if (!Number.isSafeInteger(parsedLength) || parsedLength < 0) {
-			return Promise.resolve({
-				ok: false,
-				status: 400,
-				message: 'Invalid content-length header.',
-			})
-		}
-		if (parsedLength > maxBytes) {
-			return Promise.resolve({
-				ok: false,
-				status: 413,
-				message: `Request body length ${parsedLength} exceeds ${maxBytes} bytes.`,
-			})
-		}
-	}
-	return new Promise((resolvePromise, rejectPromise) => {
-		const chunks: Array<Uint8Array<ArrayBuffer>> = []
-		const state = { bytes: 0, settled: false }
-		req.on('data', (chunk: unknown) => {
-			if (state.settled) {
-				return
-			}
-			const part = copyRequestChunk(chunk)
-			if (part === undefined) {
-				state.settled = true
-				req.pause()
-				resolvePromise({
-					ok: false,
-					status: 400,
-					message: 'Unsupported request body chunk type.',
-				})
-				return
-			}
-			if (state.bytes + part.byteLength > maxBytes) {
-				state.settled = true
-				req.pause()
-				resolvePromise({
-					ok: false,
-					status: 413,
-					message: `Streaming request body exceeds ${maxBytes} bytes.`,
-				})
-				return
-			}
-			chunks.push(part)
-			state.bytes += part.byteLength
-		})
-		req.on('end', () => {
-			if (state.settled) {
-				return
-			}
-			state.settled = true
-			resolvePromise({ ok: true, bytes: joinBytes(chunks) })
-		})
-		req.on('error', (error) => {
-			if (state.settled) {
-				return
-			}
-			state.settled = true
-			rejectPromise(error)
-		})
-	})
-}
-
-async function handleScratchCheckpointItemRoute(
-	req: IncomingMessage,
-	res: ServerResponse,
-	id: string,
-	checkpointStore: CheckpointStoreInterface | undefined,
-	maxBodyBytes: number,
-): Promise<void> {
-	if (!isValidHttpCheckpointId(id)) {
-		sendTextResponse(req, res, 400, 'Checkpoint id must match ^[a-z0-9-]+$.')
-		return
-	}
-	if (checkpointStore === undefined) {
-		sendTextResponse(req, res, 404, 'Checkpoint store route is not mounted.')
-		return
-	}
-	const method = req.method ?? 'GET'
-	if (method === 'GET') {
-		const entry = await checkpointStore.load(id)
-		if (entry === undefined) {
-			sendTextResponse(req, res, 404, `Checkpoint "${id}" not found.`)
-			return
-		}
-		sendBytesResponse(res, 'application/octet-stream', entry.bytes)
-		return
-	}
-	if (method === 'HEAD') {
-		const present = await checkpointStore.has(id)
-		res.statusCode = present ? 200 : 404
-		res.end()
-		return
-	}
-	if (method === 'PUT') {
-		const body = await readBoundedRequestBody(req, maxBodyBytes)
-		if (!body.ok) {
-			sendTextResponse(req, res, body.status, body.message, body.status === 413)
-			return
-		}
-		await checkpointStore.save({ id, bytes: body.bytes })
-		res.statusCode = 204
-		res.end()
-		return
-	}
-	if (method === 'DELETE') {
-		await checkpointStore.remove(id)
-		res.statusCode = 204
-		res.end()
-		return
-	}
-	sendTextResponse(req, res, 405, `Unsupported method ${method} for /scratch-checkpoint/:id.`)
-}
-
 async function handleScratchBridgeRequest(
 	req: IncomingMessage,
 	res: ServerResponse,
 	routes: ScratchViteBridgeRoutes | undefined,
 	maxBodyBytes: number,
 ): Promise<boolean> {
-	const pathname = readRequestPathname(req.url)
+	const pathname = readStudyRequestPathname(req.url)
 	const method = req.method ?? 'GET'
 
 	if (pathname === '/scratch-asset/base.gguf') {
 		if (method !== 'GET') {
-			sendTextResponse(req, res, 405, `Unsupported method ${method} for /scratch-asset/base.gguf.`)
+			sendStudyTextResponse(
+				req,
+				res,
+				405,
+				`Unsupported method ${method} for /scratch-asset/base.gguf.`,
+			)
 			return true
 		}
 		if (routes?.baseBytes === undefined) {
-			sendTextResponse(req, res, 404, 'Base GGUF asset is not mounted.')
+			sendStudyTextResponse(req, res, 404, 'Base GGUF asset is not mounted.')
 			return true
 		}
-		sendBytesResponse(res, 'application/octet-stream', routes.baseBytes)
+		sendStudyBytesResponse(res, 'application/octet-stream', routes.baseBytes)
 		return true
 	}
 
 	if (pathname === '/scratch-asset/feed.jsonl') {
 		if (method !== 'GET') {
-			sendTextResponse(req, res, 405, `Unsupported method ${method} for /scratch-asset/feed.jsonl.`)
+			sendStudyTextResponse(
+				req,
+				res,
+				405,
+				`Unsupported method ${method} for /scratch-asset/feed.jsonl.`,
+			)
 			return true
 		}
 		if (routes?.feedBytes === undefined) {
-			sendTextResponse(req, res, 404, 'Feed JSONL asset is not mounted.')
+			sendStudyTextResponse(req, res, 404, 'Feed JSONL asset is not mounted.')
 			return true
 		}
-		sendBytesResponse(res, 'application/x-ndjson; charset=utf-8', routes.feedBytes)
+		sendStudyBytesResponse(res, 'application/x-ndjson; charset=utf-8', routes.feedBytes)
 		return true
 	}
 
-	if (pathname === '/scratch-checkpoint') {
-		if (routes?.checkpointStore === undefined) {
-			sendTextResponse(req, res, 404, 'Checkpoint store route is not mounted.')
-			return true
-		}
-		if (method === 'GET') {
-			const ids = await routes.checkpointStore.list()
-			sendJSONResponse(res, 200, ids)
-			return true
-		}
-		if (method === 'DELETE') {
-			await routes.checkpointStore.clear()
-			res.statusCode = 204
-			res.end()
-			return true
-		}
-		sendTextResponse(req, res, 405, `Unsupported method ${method} for /scratch-checkpoint.`)
-		return true
-	}
-
-	if (pathname.startsWith('/scratch-checkpoint/')) {
-		const id = pathname.slice('/scratch-checkpoint/'.length)
-		await handleScratchCheckpointItemRoute(req, res, id, routes?.checkpointStore, maxBodyBytes)
+	if (await handleStudyHTTPCheckpointRequest(req, res, routes?.checkpointStore, maxBodyBytes)) {
 		return true
 	}
 
 	if (pathname === '/scratch-section') {
 		if (method !== 'POST') {
-			sendTextResponse(req, res, 405, `Unsupported method ${method} for /scratch-section.`)
+			sendStudyTextResponse(req, res, 405, `Unsupported method ${method} for /scratch-section.`)
 			return true
 		}
 		if (routes?.section === undefined) {
-			sendTextResponse(req, res, 404, 'Section upload route is not mounted.')
+			sendStudyTextResponse(req, res, 404, 'Section upload route is not mounted.')
 			return true
 		}
-		const body = await readBoundedRequestBody(req, maxBodyBytes)
+		const body = await readStudyHTTPBody(req, maxBodyBytes)
 		if (!body.ok) {
-			sendTextResponse(req, res, body.status, body.message, body.status === 413)
+			if (body.aborted) {
+				if (!req.destroyed) req.destroy()
+				return true
+			}
+			sendStudyTextResponse(req, res, body.status, body.message, true)
 			return true
 		}
 		await routes.section(body.bytes)
@@ -378,19 +171,19 @@ async function handleScratchBridgeRequest(
 export async function startScratchViteServer(
 	routes?: ScratchViteBridgeRoutes,
 ): Promise<ViteDevServer> {
-	const maxBodyBytes = resolveMaxBodyBytes(routes)
+	const maxBodyBytes = resolveStudyMaxBodyBytes(routes?.maxBodyBytes, SCRATCH_HTTP_MAX_BODY_BYTES)
 	const vite = await createViteServer({
 		configFile: false,
-		root: STUDY_SHARED_WORKSPACE_ROOT,
+		root: TRAIN_WORKSPACE_ROOT,
 		resolve: {
 			alias: {
-				'@src/core': join(STUDY_SHARED_WORKSPACE_ROOT, 'src/core/index.ts'),
-				'@orkestrel/train': join(STUDY_SHARED_WORKSPACE_ROOT, 'src/core/index.ts'),
+				'@src/core': join(TRAIN_WORKSPACE_ROOT, 'src/core/index.ts'),
+				'@orkestrel/train': join(TRAIN_WORKSPACE_ROOT, 'src/core/index.ts'),
 			},
 		},
 		optimizeDeps: { noDiscovery: true },
 		publicDir: false,
-		cacheDir: join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp/harness-vite'),
+		cacheDir: join(TRAIN_WORKSPACE_ROOT, 'tmp/harness-vite'),
 		logLevel: 'error',
 		plugins: [
 			{
@@ -417,7 +210,7 @@ export async function startScratchViteServer(
 							},
 							(error) => {
 								if (!res.headersSent) {
-									sendTextResponse(
+									sendStudyTextResponse(
 										req,
 										res,
 										500,
@@ -433,7 +226,7 @@ export async function startScratchViteServer(
 		server: {
 			host: '127.0.0.1',
 			port: 0,
-			fs: { allow: [STUDY_SHARED_WORKSPACE_ROOT] },
+			fs: { allow: [TRAIN_WORKSPACE_ROOT] },
 			hmr: false,
 			watch: null,
 		},
@@ -535,10 +328,6 @@ function parseScratchStepEvent(raw: unknown): FinetunerStepEvent | undefined {
 	})
 }
 
-function isDigestValue(value: unknown): value is Digest {
-	return isString(value) && SCRATCH_DIGEST_PATTERN.test(value)
-}
-
 function parseScratchTicketBridgeResponse(raw: unknown): ScratchTicketBridgeResult {
 	if (!isRecord(raw)) {
 		throw new InferError('Browser ticket bridge returned a non-object result.', {
@@ -557,13 +346,13 @@ function parseScratchTicketBridgeResponse(raw: unknown): ScratchTicketBridgeResu
 		})
 	}
 	const dataset = raw['dataset']
-	if (dataset !== undefined && !isDigestValue(dataset)) {
+	if (dataset !== undefined && !isStudySha256(dataset)) {
 		throw new InferError('Browser ticket bridge returned an invalid dataset digest.', {
 			code: 'FORMAT',
 		})
 	}
 	const section = raw['section']
-	if (section !== undefined && !isDigestValue(section)) {
+	if (section !== undefined && !isStudySha256(section)) {
 		throw new InferError('Browser ticket bridge returned an invalid section digest.', {
 			code: 'FORMAT',
 		})
@@ -600,21 +389,23 @@ export async function runScratchBrowserProbe(
 	request: ScratchTimingProbeRequest | ScratchLatencyProbeRequest,
 ): Promise<unknown> {
 	const vite = await startScratchViteServer()
-	const launchOpts = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
-	const browser = await chromium.launch({
-		headless: true,
-		...(launchOpts.launchOptions ?? {}),
-		args: ['--force_high_performance_gpu'],
-	})
+	const browserHolder: { value?: Browser } = {}
 	try {
+		const launchOpts = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
+		const browser = await chromium.launch({
+			headless: true,
+			...(launchOpts.launchOptions ?? {}),
+			args: ['--force_high_performance_gpu'],
+		})
+		browserHolder.value = browser
 		const page = await openScratchPage(
 			browser,
 			(vite.resolvedUrls?.local[0] ?? '').replace(/\/$/u, ''),
 		)
 		return await invokeScratchBridge(page, method, request)
 	} finally {
-		await browser.close()
-		await vite.close()
+		await browserHolder.value?.close().catch(() => undefined)
+		await vite.close().catch(() => undefined)
 	}
 }
 
@@ -624,13 +415,15 @@ export async function runScratchBrowserAgreement(
 	request: ScratchAgreementBridgeRequest,
 ): Promise<readonly number[]> {
 	const vite = await startScratchViteServer({ baseBytes })
-	const launchOpts = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
-	const browser = await chromium.launch({
-		headless: true,
-		...(launchOpts.launchOptions ?? {}),
-		args: ['--force_high_performance_gpu'],
-	})
+	const browserHolder: { value?: Browser } = {}
 	try {
+		const launchOpts = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
+		const browser = await chromium.launch({
+			headless: true,
+			...(launchOpts.launchOptions ?? {}),
+			args: ['--force_high_performance_gpu'],
+		})
+		browserHolder.value = browser
 		const page = await openScratchPage(
 			browser,
 			(vite.resolvedUrls?.local[0] ?? '').replace(/\/$/u, ''),
@@ -644,8 +437,8 @@ export async function runScratchBrowserAgreement(
 		}
 		return Object.freeze([...raw])
 	} finally {
-		await browser.close()
-		await vite.close()
+		await browserHolder.value?.close().catch(() => undefined)
+		await vite.close().catch(() => undefined)
 	}
 }
 
@@ -688,13 +481,15 @@ export async function runScratchBrowserGradient(
 	request: ScratchGradientBridgeRequest,
 ): Promise<readonly ScratchGradientTensor[]> {
 	const vite = await startScratchViteServer({ baseBytes })
-	const launchOpts = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
-	const browser = await chromium.launch({
-		headless: true,
-		...(launchOpts.launchOptions ?? {}),
-		args: ['--force_high_performance_gpu'],
-	})
+	const browserHolder: { value?: Browser } = {}
 	try {
+		const launchOpts = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
+		const browser = await chromium.launch({
+			headless: true,
+			...(launchOpts.launchOptions ?? {}),
+			args: ['--force_high_performance_gpu'],
+		})
+		browserHolder.value = browser
 		const page = await openScratchPage(
 			browser,
 			(vite.resolvedUrls?.local[0] ?? '').replace(/\/$/u, ''),
@@ -702,8 +497,8 @@ export async function runScratchBrowserGradient(
 		const raw = await invokeScratchBridge(page, 'gradient', request)
 		return parseScratchGradientTensors(raw)
 	} finally {
-		await browser.close()
-		await vite.close()
+		await browserHolder.value?.close().catch(() => undefined)
+		await vite.close().catch(() => undefined)
 	}
 }
 
@@ -712,9 +507,9 @@ export async function runScratchBrowserTicket(options: ScratchBrowserTicketOptio
 	readonly result: ScratchTicketBridgeResult
 	readonly sectionBytes?: Uint8Array<ArrayBuffer>
 }> {
-	if (!isValidHttpCheckpointId(options.request.checkpoint)) {
+	if (!isCheckpointId(options.request.checkpoint)) {
 		throw new InferError(
-			`Browser ticket checkpoint id ${JSON.stringify(options.request.checkpoint)} must match ^[a-z0-9-]+$.`,
+			`Browser ticket checkpoint id ${JSON.stringify(options.request.checkpoint)} is invalid.`,
 			{ code: 'ARGUMENT', context: { checkpoint: options.request.checkpoint } },
 		)
 	}
@@ -738,13 +533,15 @@ export async function runScratchBrowserTicket(options: ScratchBrowserTicketOptio
 			sectionState.bytes = bytes
 		},
 	})
-	const launchOpts = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
-	const browser = await chromium.launch({
-		headless: true,
-		...(launchOpts.launchOptions ?? {}),
-		args: ['--force_high_performance_gpu'],
-	})
+	const browserHolder: { value?: Browser } = {}
 	try {
+		const launchOpts = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
+		const browser = await chromium.launch({
+			headless: true,
+			...(launchOpts.launchOptions ?? {}),
+			args: ['--force_high_performance_gpu'],
+		})
+		browserHolder.value = browser
 		const page = await openScratchPage(
 			browser,
 			(vite.resolvedUrls?.local[0] ?? '').replace(/\/$/u, ''),
@@ -783,8 +580,8 @@ export async function runScratchBrowserTicket(options: ScratchBrowserTicketOptio
 			...(sectionState.bytes === undefined ? {} : { sectionBytes: sectionState.bytes }),
 		})
 	} finally {
-		await browser.close()
-		await vite.close()
+		await browserHolder.value?.close().catch(() => undefined)
+		await vite.close().catch(() => undefined)
 	}
 }
 
@@ -863,7 +660,7 @@ function collectRejectedP2aKeys(
 
 /** Validates the `P2a` step 1 Unsloth CLI training schema through `unsloth train --dry-run`. */
 export function probeScratchP2aSchema(): ScratchP2aSchemaResult {
-	const yamlPath = join(STUDY_SHARED_WORKSPACE_ROOT, 'tmp', 'claude', 'p2a-schema-check.yaml')
+	const yamlPath = join(TRAIN_WORKSPACE_ROOT, 'tmp', 'claude', 'p2a-schema-check.yaml')
 	mkdirSync(dirname(yamlPath), { recursive: true })
 	writeFileSync(yamlPath, SCRATCH_P2A_PROBE_YAML, 'utf8')
 	try {

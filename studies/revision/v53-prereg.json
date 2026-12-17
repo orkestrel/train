@@ -17,20 +17,7 @@
 	},
 	"devCalibration": {
 		"pairs": 120,
-		"layouts": [
-			"L01",
-			"L02",
-			"L03",
-			"L04",
-			"L05",
-			"L06",
-			"L07",
-			"L08",
-			"L09",
-			"L10",
-			"L11",
-			"L12"
-		],
+		"layouts": ["L01", "L02", "L03", "L04", "L05", "L06", "L07", "L08", "L09", "L10", "L11", "L12"],
 		"thresholdAlways": 0,
 		"thresholdMargin": 0,
 		"devArms": {
@@ -158,20 +145,7 @@
 		"mediumPairs": 180,
 		"answerable": 180,
 		"abstainGold": 180,
-		"layouts": [
-			"L13",
-			"L14",
-			"L15",
-			"L16",
-			"L17",
-			"L18",
-			"L19",
-			"L20",
-			"L21",
-			"L22",
-			"L23",
-			"L24"
-		],
+		"layouts": ["L13", "L14", "L15", "L16", "L17", "L18", "L19", "L20", "L21", "L22", "L23", "L24"],
 		"clusters": 12,
 		"clusterMode": "layout",
 		"contextLimits": {
@@ -180,12 +154,7 @@
 		}
 	},
 	"ladder": {
-		"tiers": [
-			"short",
-			"medium",
-			"long",
-			"haystack"
-		],
+		"tiers": ["short", "medium", "long", "haystack"],
 		"roleBDocsPerTier": 60,
 		"answerablePerTier": 30,
 		"abstainPerTier": 30,
@@ -199,12 +168,7 @@
 		"windowWords": 120,
 		"overlapWords": 24
 	},
-	"permutationSeeds": [
-		202612125,
-		202612126,
-		202612127,
-		202612128
-	],
+	"permutationSeeds": [202612125, 202612126, 202612127, 202612128],
 	"bars": {
 		"defaultArm": "3-way decideRevisionDefaultArm (Clopper-Pearson upper <= 0.05 & rate < 0.02, min 6*unsafe + missed, layout-cluster permutation tie-break to faster)",
 		"secondaryRoute": "abstention: margin with thresholdMargin",

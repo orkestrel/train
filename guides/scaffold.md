@@ -414,27 +414,28 @@ Exported from `@orkestrel/scaffold/server`, and reachable from
 
 #### Interfaces
 
-| Name                     | Kind      | Signature                                                                                            | Summary                                                                                           |
-| ------------------------ | --------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `BytesReadResult`        | interface | `{ lookup, hex, note, unreachable? }`                                                                | Reports the outcome of one bounded read whose body is taken as exact bytes.                       |
-| `Host`                   | interface | `{ manifest, bytes }`                                                                                | Represents a whole vendored host supplied as a value: the membership beside the bytes filling it. |
-| `HostInventory`          | interface | `{ lookup, digests, duplicates, note, surface, unreachable? }`                                       | Represents the committed vendored-file inventory as one call's reads are decided against.         |
-| `HostManifest`           | interface | `{ entries, roots, surface, digest }`                                                                | Represents the complete vendored-host inventory.                                                  |
-| `HostManifestEntry`      | interface | `{ storage, destination, executable, digest }`                                                       | Represents one file record of the vendored host's manifest.                                       |
-| `HostStageOptions`       | interface | `{ inventory?, establish?, report?, transfers? }`                                                    | Configures the committed inventory baseline and staging reports.                                  |
-| `MaterializeResult`      | interface | `{ target, written, skipped, removed }`                                                              | Reports the outcome of one mutation of a target.                                                  |
-| `MaterializerInterface`  | interface | `{ emitter, audit(), materialize(), repair(), mirror(), catalog(), declare(), remove(), destroy() }` | Describes the mutation contract: the package's only filesystem writer.                            |
-| `MaterializerOptions`    | interface | `{ host?, on?, error? }`                                                                             | Represents the options for the materializer.                                                      |
-| `ReadAllowanceInterface` | interface | `{ remaining, spend() }`                                                                             | Describes the byte allowance one upstream call spends across every read it makes.                 |
-| `SurfaceModule`          | interface | `{ createGuide, createSource, extractSourceLines, isGuideError }`                                    | Describes the guide module functions required by surface reflection.                              |
-| `TextReadResult`         | interface | `{ lookup, content, note, unreachable? }`                                                            | Reports the outcome of one bounded read whose body is taken as text.                              |
-| `Worktree`               | interface | `{ tracked, dirty }`                                                                                 | Describes what git reports about a target's working tree.                                         |
-| `UpstreamInterface`      | interface | `{ emitter, lookup(), fetch(), read(), catalog(), inventory(), destroy() }`                          | Describes the upstream contract: the package's only network reader, and it never writes.          |
-| `UpstreamOptions`        | interface | `{ repository?, registry?, concurrency?, retries?, limit?, budget?, on?, error? }`                   | Represents the options for the upstream reader.                                                   |
-| `WriteAnchor`            | interface | `{ path, device, inode }`                                                                            | Represents one physical directory identity captured across a write transaction.                   |
-| `WriteDirectoryResult`   | interface | `{ anchor, created }`                                                                                | Reports the final directory anchor of a write transaction and the subset one call created.        |
-| `WriteExpectation`       | interface | `{ path, shape, device?, inode?, modified?, size?, digest? }`                                        | Represents one destination snapshot captured before a write and required to survive it.           |
-| `WritePrecondition`      | interface | `{ path, shape, digest? }`                                                                           | Describes the narrower caller-observed destination state a write transaction must still match.    |
+| Name                        | Kind      | Signature                                                                                            | Summary                                                                                           |
+| --------------------------- | --------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `BytesReadResult`           | interface | `{ lookup, hex, note, unreachable? }`                                                                | Reports the outcome of one bounded read whose body is taken as exact bytes.                       |
+| `Host`                      | interface | `{ manifest, bytes }`                                                                                | Represents a whole vendored host supplied as a value: the membership beside the bytes filling it. |
+| `HostInventory`             | interface | `{ lookup, digests, duplicates, note, surface, unreachable? }`                                       | Represents the committed vendored-file inventory as one call's reads are decided against.         |
+| `HostManifest`              | interface | `{ entries, roots, surface, digest }`                                                                | Represents the complete vendored-host inventory.                                                  |
+| `HostManifestEntry`         | interface | `{ storage, destination, executable, digest }`                                                       | Represents one file record of the vendored host's manifest.                                       |
+| `HostStageOptions`          | interface | `{ inventory?, establish?, report?, transfers? }`                                                    | Configures the committed inventory baseline and staging reports.                                  |
+| `MaterializeResult`         | interface | `{ target, written, skipped, removed }`                                                              | Reports the outcome of one mutation of a target.                                                  |
+| `MaterializerInterface`     | interface | `{ emitter, audit(), materialize(), repair(), mirror(), catalog(), declare(), remove(), destroy() }` | Describes the mutation contract: the package's only filesystem writer.                            |
+| `MaterializerOptions`       | interface | `{ host?, on?, error? }`                                                                             | Represents the options for the materializer.                                                      |
+| `ReadAllowanceInterface`    | interface | `{ remaining, spend() }`                                                                             | Describes the byte allowance one upstream call spends across every read it makes.                 |
+| `SurfaceModule`             | interface | `{ createGuide, createSource, extractSourceLines, isGuideError }`                                    | Describes the guide module functions required by surface reflection.                              |
+| `TextReadResult`            | interface | `{ lookup, content, note, unreachable? }`                                                            | Reports the outcome of one bounded read whose body is taken as text.                              |
+| `Worktree`                  | interface | `{ tracked, dirty }`                                                                                 | Describes what git reports about a target's working tree.                                         |
+| `UpstreamInterface`         | interface | `{ emitter, lookup(), fetch(), read(), catalog(), inventory(), destroy() }`                          | Describes the upstream contract: the package's only network reader, and it never writes.          |
+| `UpstreamOptions`           | interface | `{ repository?, registry?, concurrency?, retries?, limit?, budget?, on?, error? }`                   | Represents the options for the upstream reader.                                                   |
+| `WriteAnchor`               | interface | `{ path, device, inode }`                                                                            | Represents one physical directory identity captured across a write transaction.                   |
+| `WriteDirectoryResult`      | interface | `{ anchor, created }`                                                                                | Reports the final directory anchor of a write transaction and the subset one call created.        |
+| `WriteExpectation`          | interface | `{ path, shape, device?, inode?, modified?, size?, digest? }`                                        | Represents one destination snapshot captured before a write and required to survive it.           |
+| `WritePrecondition`         | interface | `{ path, shape, digest? }`                                                                           | Describes the narrower caller-observed destination state a write transaction must still match.    |
+| `WriteTransactionInterface` | interface | `{ target, expectations, open, phase, write(), copy(), establish(), remove(), commit(), discard() }` | Describes one staged, reversible mutation of one target directory.                                |
 
 #### Constants
 
@@ -550,20 +551,20 @@ Exported from `@orkestrel/scaffold/server`, and reachable from
 
 #### Classes
 
-| Name               | Kind  | Signature                                                                                                          | Summary                                                                                       |
-| ------------------ | ----- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `Materializer`     | class | `new (options?: MaterializerOptions) => MaterializerInterface`                                                     | Represents the mutation spine: read the vendored host, re-derive the target, stage, swap.     |
-| `ReadAllowance`    | class | `new (budget: number) => ReadAllowanceInterface`                                                                   | Represents the byte allowance one upstream call spends across every read it makes.            |
-| `Upstream`         | class | `new (options?: UpstreamOptions) => UpstreamInterface`                                                             | Represents the reading spine: one bounded, unauthenticated, redirect-free request per answer. |
-| `WriteTransaction` | class | `new (target: string, paths: readonly string[], preconditions?: readonly WritePrecondition[]) => WriteTransaction` | Represents one staged, reversible mutation of one target directory.                           |
+| Name               | Kind  | Signature                                                                                                                   | Summary                                                                                       |
+| ------------------ | ----- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `Materializer`     | class | `new (options?: MaterializerOptions) => MaterializerInterface`                                                              | Represents the mutation spine: read the vendored host, re-derive the target, stage, swap.     |
+| `ReadAllowance`    | class | `new (budget: number) => ReadAllowanceInterface`                                                                            | Represents the byte allowance one upstream call spends across every read it makes.            |
+| `Upstream`         | class | `new (options?: UpstreamOptions) => UpstreamInterface`                                                                      | Represents the reading spine: one bounded, unauthenticated, redirect-free request per answer. |
+| `WriteTransaction` | class | `new (target: string, paths: readonly string[], preconditions?: readonly WritePrecondition[]) => WriteTransactionInterface` | Represents one staged, reversible mutation of one target directory.                           |
 
 ## Methods
 
 `Compiler` implements `CompilerInterface`, `Materializer` implements `MaterializerInterface`,
-`ReadAllowance` implements `ReadAllowanceInterface`, and `Upstream` implements
-`UpstreamInterface`. Each class exposes exactly its interface's members and
-nothing more, so the following interface tables describe the classes too. `WriteTransaction`
-publishes no interface and is documented directly.
+`ReadAllowance` implements `ReadAllowanceInterface`, `Upstream` implements
+`UpstreamInterface`, and `WriteTransaction` implements `WriteTransactionInterface`. Each class exposes
+exactly its interface's members and nothing more, so the following interface tables describe the
+classes too.
 
 #### `CompilerInterface`
 
@@ -603,7 +604,7 @@ publishes no interface and is documented directly.
 | `inventory` | Reads the verified upstream inventory and its collision record.                             |
 | `destroy`   | Tears the reader down, aborting every request in flight. Teardown is idempotent.            |
 
-#### `WriteTransaction`
+#### `WriteTransactionInterface`
 
 | Method      | Summary                                                                               |
 | ----------- | ------------------------------------------------------------------------------------- |
@@ -1973,15 +1974,15 @@ than a silent no-op.
 A plan selects over the following groups, and a compile that names none covers all of them. Their
 order is the order a plan lists its artifacts in.
 
-| `ArtifactGroup` | Holds                                                                                             |
-| --------------- | ------------------------------------------------------------------------------------------------- |
-| `manifest`      | `package.json`                                                                                    |
-| `configs`       | The root and per-target build configuration, and the root dotfiles                                |
-| `source`        | The selected environment barrels and entries, and each sheet face's seed                          |
-| `tests`         | The shared setup modules, the entry tests, and the policy sweep                                   |
-| `guides`        | The guide index and the vendored guide mirrors                                                    |
-| `docs`          | `README.md` beside the `AGENTS.md` pointer                                                        |
-| `orchestration` | The harness permission file, the bench scripts, the catalog agent file, and the skill pointer set |
+| `ArtifactGroup` | Holds                                                                                                   |
+| --------------- | ------------------------------------------------------------------------------------------------------- |
+| `manifest`      | `package.json`                                                                                          |
+| `configs`       | The root and per-target build configuration, and the root dotfiles                                      |
+| `source`        | The selected environment barrels and entries, and each sheet face's seed                                |
+| `tests`         | The shared setup modules, the entry tests, and the policy sweep                                         |
+| `guides`        | The guide index and the vendored guide mirrors                                                          |
+| `docs`          | `README.md` beside the `AGENTS.md` pointer                                                              |
+| `orchestration` | The harness permission file, the session-start hooks, the catalog agent file, and the skill pointer set |
 
 The plan claims paths inside the instruction canon deliberately, and each has a reason. The `docs`
 group carries the `AGENTS.md` pointer that names where each contract is read, planned at those canon
@@ -2024,7 +2025,7 @@ The unhydrated row is the one a core-only caller meets most, and reading it as a
 path is the mistake it invites. `Compiler` runs in the pure core face, which cannot read the
 vendored data root, so every host artifact it plans carries `presence`: a claim over bytes nobody
 has read is a claim no comparison could check. A `src: ['core']` plan therefore reports `presence`
-for `.claude/settings.json`, `scripts/codex.sh`, `tests/policy.test.ts`, and every other vendored
+for `.claude/settings.json`, `scripts/deps.sh`, `tests/policy.test.ts`, and every other vendored
 path, and a consumer concluding from that reading that scaffold never replaces those bytes is wrong.
 `Materializer` hydrates the plan before it audits or writes: hydration reads the vendored root and
 turns each path scaffold owns the bytes of into a content-owned artifact, leaving `presence` on the
@@ -2079,6 +2080,10 @@ package catalog in `.claude/agents/orkestrel.md` registers to another package, b
 fetched bytes rather than prose this workspace wrote, and it reports a top-level guide that is
 neither this package's own, nor `guides/README.md`, nor a catalog row, so an exclusion always
 carries its evidence.
+The sweep never descends into a `POLICY_PROSE_EXCLUSIONS` directory, a
+`POLICY_PROSE_EXCLUSION_PATHS` path, or a non-protected directory that a literal `.gitignore`
+entry names. Globs, negations, and entries reaching any `POLICY_PROSE_PROTECTED` directory exclude
+nothing.
 
 The Vue override populations enable `policy/no-cross-vue-face` for `cjs`, `cts`, `js`, `jsx`,
 `mjs`, `mts`, `ts`, `tsx`, and Vue single-file components. The import-free `configs/policy.ts`
@@ -2424,7 +2429,7 @@ row entering or leaving the manifest moves a test rather than passing unnoticed.
 of `STYLES_DEV_DEPENDENCIES`, is a seed as well: it carries the `^1.105.1` range the
 `@orkestrel/veneer` checkout declared on 2026-09-30, and that test names it in the seeded set.
 
-`CAPTURE_DEV_DEPENDENCIES` seeds `@orkestrel/capture` at `^0.0.23`, the version the committed
+`CAPTURE_DEV_DEPENDENCIES` seeds `@orkestrel/capture` at `^0.0.27`, the version the committed
 catalog lists, which exports the
 `buildCaptureWrapper` factory the seeded journey wrapper calls, only when the blueprint plans a
 journey: the `journey` axis with the base entry or an app-side browser face. The constants proof
@@ -2548,7 +2553,7 @@ lists name.
 licence, the harness permission file, the scaffold-owned `scripts` directory, the
 shared policy register, the shared policy proof, the shared policy plugin, the shared configuration
 leaf and its proof, and the byte-identical root dotfiles. The session-start hooks inside `scripts`
-split by job. The bench probe reports whether a bench CLI resolves. In a remote session one command
+split by job. In a remote session one command
 runs three hooks in order: the npm hook installs the highest npm in the major of the floor the
 workspace's `devEngines` record declares when the container's npm is older, the dependency hook
 installs the lockfile's closure, and the browser hook installs the Chromium builds the

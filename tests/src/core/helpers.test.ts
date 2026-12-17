@@ -87,6 +87,7 @@ import {
 	buildSectionGGUF,
 	buildSplits,
 	buildTokenizerJSON,
+	buildWordShingleSet,
 	calibrateAdapter,
 	calibrateHead,
 	CALIBRATION_PRIOR,
@@ -130,6 +131,7 @@ import {
 	computePreferenceScale,
 	computeProbabilities,
 	computeSectionExtents,
+	computeShingleJaccard,
 	computeShortcutAudit,
 	computeStackedExtents,
 	computeStandard,
@@ -175,6 +177,7 @@ import {
 	MINHASH_SEED,
 	MINHASH_SHINGLE,
 	MINHASH_THRESHOLD,
+	MinHashIndex,
 	OVERLAP_WINDOW,
 	PEFT_LAYERS_PREFIX,
 	PEFT_QWEN35_PREFIX,
@@ -7262,6 +7265,29 @@ describe('computeMinHashSignature', () => {
 			Reflect.apply(computeMinHashSignature, undefined, ['hello world', throwingSeed]),
 		)
 		expect(isInferError(getterMinHash) && getterMinHash.code).toBe('ARGUMENT')
+	})
+
+	it('preserves ASCII vs Unicode NFKC parity, repetitive shingles, multi-byte UTF-8, and MinHashIndex parity', () => {
+		const nfkcSig = computeMinHashSignature('\ufb01ling \u2014 \uff31\uff14 alpha beta gamma delta')
+		const asciiSig = computeMinHashSignature('filing q4 alpha beta gamma delta')
+		expect(Array.from(nfkcSig)).toStrictEqual(Array.from(asciiSig))
+
+		const repeatedSig = computeMinHashSignature('alpha '.repeat(40), { shingle: 5 })
+		const singleShingleSig = computeMinHashSignature('alpha alpha alpha alpha alpha', {
+			shingle: 5,
+		})
+		expect(Array.from(repeatedSig)).toStrictEqual(Array.from(singleShingleSig))
+
+		const uniDoc = 'caf\u00e9 r\u00e9sum\u00e9 na\u00efve \u00fcber 100\u20ac margin growth'
+		const uniSig = computeMinHashSignature(uniDoc, { shingle: 3, permutations: 32, seed: 11 })
+		expect(uniSig.length).toBe(32)
+		const index = new MinHashIndex({ signature: { shingle: 3, permutations: 32, seed: 11 } })
+		expect(index.add(uniDoc)).toBe(0)
+		expect(index.query(uniDoc)).toStrictEqual([{ index: 0, similarity: 1 }])
+
+		const spacedSet = buildWordShingleSet(['a b', 'c', 'd e'], 2)
+		expect([...spacedSet]).toStrictEqual(['a b c', 'c d e'])
+		expect(computeShingleJaccard(spacedSet, new Set(['a b c']))).toBe(0.5)
 	})
 })
 

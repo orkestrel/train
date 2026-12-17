@@ -9259,6 +9259,9 @@ export function extractNormalizedWords(text: string): readonly string[] {
 	if (!isString(text)) {
 		throw new InferError('The text must be a string.', { code: 'ARGUMENT' })
 	}
+	if (!/[^\u0020-\u007e\r\n\t]/.test(text)) {
+		return text.toLowerCase().match(/[a-z0-9]+/g) ?? []
+	}
 	return (
 		text
 			.normalize('NFKC')
@@ -9465,54 +9468,42 @@ export function computeMinHashSignature(text: string, options?: MinHashOptions):
 	if (!isString(text)) {
 		throw new InferError('The MinHash text must be a string.', { code: 'ARGUMENT' })
 	}
-	const { shingle, permutations, seed } = resolveOptionFields(
-		options,
-		{
-			shingle: defaultOption(
-				(value): value is number => isSafeInteger(value) && value >= 1,
-				MINHASH_SHINGLE,
-			),
-			permutations: defaultOption(
-				(value): value is number => isSafeInteger(value) && value >= 1,
-				MINHASH_PERMUTATIONS,
-			),
-			seed: defaultOption(isSeed, MINHASH_SEED),
-		},
-		{
-			door: 'computeMinHashSignature',
-			refuse: () =>
-				new InferError(
-					'The MinHash options must hold positive integer shingle and permutations and an unsigned 32-bit seed.',
-					{ code: 'ARGUMENT' },
-				),
-		},
-	)
-	const words = extractNormalizedWords(text)
+	const { shingle, permutations, seed } =
+		options === undefined
+			? { shingle: MINHASH_SHINGLE, permutations: MINHASH_PERMUTATIONS, seed: MINHASH_SEED }
+			: resolveOptionFields(
+					options,
+					{
+						shingle: defaultOption(
+							(value): value is number => isSafeInteger(value) && value >= 1,
+							MINHASH_SHINGLE,
+						),
+						permutations: defaultOption(
+							(value): value is number => isSafeInteger(value) && value >= 1,
+							MINHASH_PERMUTATIONS,
+						),
+						seed: defaultOption(isSeed, MINHASH_SEED),
+					},
+					{
+						door: 'computeMinHashSignature',
+						refuse: () =>
+							new InferError(
+								'The MinHash options must hold positive integer shingle and permutations and an unsigned 32-bit seed.',
+								{ code: 'ARGUMENT' },
+							),
+					},
+				)
+	const isAscii = !/[^\u0020-\u007e\r\n\t]/.test(text)
+	const words = isAscii
+		? (text.toLowerCase().match(/[a-z0-9]+/g) ?? [])
+		: (text
+				.normalize('NFKC')
+				.toLowerCase()
+				.match(/[\p{L}\p{N}]+/gu) ?? [])
 	if (words.length === 0) {
 		const empty = new Uint32Array(permutations)
-		for (let slot = 0; slot < permutations; slot += 1) empty[slot] = 0xffff_ffff
+		empty.fill(0xffff_ffff)
 		return empty
-	}
-	const rawShingles =
-		words.length <= shingle
-			? [words.join(' ')]
-			: Array.from({ length: words.length - shingle + 1 }, (_, start) =>
-					words.slice(start, start + shingle).join(' '),
-				)
-	const uniqueShingles = [...new Set(rawShingles)]
-	// Store two independent 32-bit FNV-1a hashes per shingle in a flat Uint32Array.
-	const hashes = new Uint32Array(uniqueShingles.length * 2)
-	for (let index = 0; index < uniqueShingles.length; index += 1) {
-		const bytes = UTF8_ENCODER.encode(uniqueShingles[index] ?? '')
-		let first = 0x811c9dc5
-		let second = 0x9e3779b1
-		for (let offset = 0; offset < bytes.length; offset += 1) {
-			const byte = bytes[offset] ?? 0
-			first = Math.imul(first ^ byte, 0x01000193) >>> 0
-			second = Math.imul(second ^ byte, 0x85ebca6b) >>> 0
-		}
-		hashes[index * 2] = first
-		hashes[index * 2 + 1] = second
 	}
 	const random = seededRandom(seed)
 	const salts = new Uint32Array(permutations * 4)
@@ -9522,6 +9513,112 @@ export function computeMinHashSignature(text: string, options?: MinHashOptions):
 		salts[slot] = (raw | 1) >>> 0
 	}
 	const signature = new Uint32Array(permutations)
+	if (words.length <= shingle) {
+		const joined = words.join(' ')
+		const pair = new Uint32Array(2)
+		if (isAscii) {
+			let first = 0x811c9dc5
+			let second = 0x9e3779b1
+			for (let pos = 0; pos < joined.length; pos += 1) {
+				const byte = joined.charCodeAt(pos)
+				first = Math.imul(first ^ byte, 0x01000193) >>> 0
+				second = Math.imul(second ^ byte, 0x85ebca6b) >>> 0
+			}
+			pair[0] = first
+			pair[1] = second
+		} else {
+			const bytes = UTF8_ENCODER.encode(joined)
+			let first = 0x811c9dc5
+			let second = 0x9e3779b1
+			for (let pos = 0; pos < bytes.length; pos += 1) {
+				const byte = bytes[pos] ?? 0
+				first = Math.imul(first ^ byte, 0x01000193) >>> 0
+				second = Math.imul(second ^ byte, 0x85ebca6b) >>> 0
+			}
+			pair[0] = first
+			pair[1] = second
+		}
+		const first = pair[0] ?? 0
+		const second = pair[1] ?? 0
+		for (let permutation = 0; permutation < permutations; permutation += 1) {
+			const base = permutation * 4
+			const combined =
+				(Math.imul(first ^ (salts[base] ?? 1), salts[base + 1] ?? 1) +
+					Math.imul(second ^ (salts[base + 2] ?? 1), salts[base + 3] ?? 1)) >>>
+				0
+			const firstMix = Math.imul(combined ^ (combined >>> 16), 0x7feb352d) >>> 0
+			const secondMix = Math.imul(firstMix ^ (firstMix >>> 15), 0x846ca68b) >>> 0
+			signature[permutation] = (secondMix ^ (secondMix >>> 16)) >>> 0
+		}
+		return signature
+	}
+	// Stream two independent 32-bit FNV-1a hashes per shingle into a flat Uint32Array without
+	// allocating intermediate shingle strings or Sets; duplicate pairs do not affect min().
+	const shingleCount = words.length - shingle + 1
+	const joined = words.join(' ')
+	const hashes = new Uint32Array(shingleCount * 2)
+	const hashMeta = new Int32Array(1)
+	if (isAscii) {
+		const wordStarts = new Int32Array(words.length)
+		const wordEnds = new Int32Array(words.length)
+		let cursor = 0
+		for (let index = 0; index < words.length; index += 1) {
+			const length = (words[index] ?? '').length
+			wordStarts[index] = cursor
+			wordEnds[index] = cursor + length
+			cursor += length + 1
+		}
+		let writePos = 0
+		for (let start = 0; start < shingleCount; start += 1) {
+			const from = wordStarts[start] ?? 0
+			const until = wordEnds[start + shingle - 1] ?? joined.length
+			let first = 0x811c9dc5
+			let second = 0x9e3779b1
+			for (let pos = from; pos < until; pos += 1) {
+				const byte = joined.charCodeAt(pos)
+				first = Math.imul(first ^ byte, 0x01000193) >>> 0
+				second = Math.imul(second ^ byte, 0x85ebca6b) >>> 0
+			}
+			if (writePos === 0 || hashes[writePos - 2] !== first || hashes[writePos - 1] !== second) {
+				hashes[writePos] = first
+				hashes[writePos + 1] = second
+				writePos += 2
+			}
+		}
+		hashMeta[0] = writePos
+	} else {
+		const allBytes = UTF8_ENCODER.encode(joined)
+		const byteStarts = new Int32Array(words.length)
+		const byteEnds = new Int32Array(words.length)
+		let wordIndex = 0
+		for (let pos = 0; pos < allBytes.length; pos += 1) {
+			if (allBytes[pos] === 0x20) {
+				byteEnds[wordIndex] = pos
+				wordIndex += 1
+				byteStarts[wordIndex] = pos + 1
+			}
+		}
+		byteEnds[wordIndex] = allBytes.length
+		let writePos = 0
+		for (let start = 0; start < shingleCount; start += 1) {
+			const from = byteStarts[start] ?? 0
+			const until = byteEnds[start + shingle - 1] ?? allBytes.length
+			let first = 0x811c9dc5
+			let second = 0x9e3779b1
+			for (let pos = from; pos < until; pos += 1) {
+				const byte = allBytes[pos] ?? 0
+				first = Math.imul(first ^ byte, 0x01000193) >>> 0
+				second = Math.imul(second ^ byte, 0x85ebca6b) >>> 0
+			}
+			if (writePos === 0 || hashes[writePos - 2] !== first || hashes[writePos - 1] !== second) {
+				hashes[writePos] = first
+				hashes[writePos + 1] = second
+				writePos += 2
+			}
+		}
+		hashMeta[0] = writePos
+	}
+	const writePos = hashMeta[0] ?? 0
 	for (let permutation = 0; permutation < permutations; permutation += 1) {
 		const base = permutation * 4
 		const firstSalt = salts[base] ?? 1
@@ -9529,7 +9626,7 @@ export function computeMinHashSignature(text: string, options?: MinHashOptions):
 		const thirdSalt = salts[base + 2] ?? 1
 		const fourthSalt = salts[base + 3] ?? 1
 		let minimum = 0xffff_ffff
-		for (let pair = 0; pair < hashes.length; pair += 2) {
+		for (let pair = 0; pair < writePos; pair += 2) {
 			const firstHash = hashes[pair] ?? 0
 			const secondHash = hashes[pair + 1] ?? 0
 			const combined =
@@ -9700,21 +9797,17 @@ export function deduplicateFinetuneRows(
 			words.length > 0
 				? words.join(' ')
 				: combined.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase()
-		const shingles = new Set<string>(
-			words.length === 0
-				? []
-				: words.length <= shingle
-					? [words.join(' ')]
-					: Array.from({ length: words.length - shingle + 1 }, (_, start) =>
-							words.slice(start, start + shingle).join(' '),
-						),
-		)
+		const shingles = buildWordShingleSet(words, shingle)
 		const signature = computeMinHashSignature(combined, { shingle, permutations, seed })
 		const bandKeys = Array.from({ length: bands }, (_, band) => {
 			const start = band * rowsPerBand
-			const parts = Array.from({ length: rowsPerBand }, (__, offset) =>
-				String(signature[start + offset] ?? 0),
-			)
+			if (rowsPerBand === 4) {
+				return `${band}:${signature[start] ?? 0},${signature[start + 1] ?? 0},${signature[start + 2] ?? 0},${signature[start + 3] ?? 0}`
+			}
+			const parts: string[] = []
+			for (let offset = 0; offset < rowsPerBand; offset += 1) {
+				parts.push(String(signature[start + offset] ?? 0))
+			}
 			return `${band}:${parts.join(',')}`
 		})
 		return { index, row, exactKey, shingles, bandKeys }
@@ -12406,12 +12499,23 @@ export function buildWordShingleSet(
 	shingle: number,
 ): ReadonlySet<string> {
 	if (words.length === 0) return new Set<string>()
-	if (words.length <= shingle) return new Set<string>([words.join(' ')])
-	return new Set<string>(
-		Array.from({ length: words.length - shingle + 1 }, (_, start) =>
-			words.slice(start, start + shingle).join(' '),
-		),
-	)
+	const joined = words.join(' ')
+	if (words.length <= shingle) return new Set<string>([joined])
+	const wordStarts = new Int32Array(words.length)
+	const wordEnds = new Int32Array(words.length)
+	let cursor = 0
+	for (let index = 0; index < words.length; index += 1) {
+		const length = (words[index] ?? '').length
+		wordStarts[index] = cursor
+		wordEnds[index] = cursor + length
+		cursor += length + 1
+	}
+	const result = new Set<string>()
+	const limit = words.length - shingle
+	for (let start = 0; start <= limit; start += 1) {
+		result.add(joined.slice(wordStarts[start] ?? 0, wordEnds[start + shingle - 1] ?? joined.length))
+	}
+	return result
 }
 
 /**
@@ -12433,7 +12537,12 @@ export function computeShingleJaccard(
 ): number {
 	const [small, large] = left.size <= right.size ? [left, right] : [right, left]
 	if (small.size === 0) return 0
-	const intersection = [...small].filter((token) => large.has(token)).length
+	const iterator = small.values()
+	let intersection = 0
+	for (let index = 0; index < small.size; index += 1) {
+		const entry = iterator.next()
+		if (!entry.done && large.has(entry.value)) intersection += 1
+	}
 	const union = left.size + right.size - intersection
 	return union === 0 ? 0 : intersection / union
 }

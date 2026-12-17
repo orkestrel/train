@@ -10,9 +10,10 @@ import {
 	isFiniteNumber,
 	isSafeInteger,
 	resolveOptions,
+	seededRandom,
 	isString,
 } from '@orkestrel/contract'
-import { InferError, isSeed, quoteFaultText } from '@orkestrel/infer'
+import { InferError, isSeed, quoteFaultText, UTF8_ENCODER } from '@orkestrel/infer'
 import {
 	MINHASH_BANDS,
 	MINHASH_PERMUTATIONS,
@@ -20,12 +21,7 @@ import {
 	MINHASH_SHINGLE,
 	MINHASH_THRESHOLD,
 } from '../constants.js'
-import {
-	buildWordShingleSet,
-	computeMinHashSignature,
-	computeShingleJaccard,
-	extractNormalizedWords,
-} from '../helpers.js'
+import { buildWordShingleSet, computeShingleJaccard, extractNormalizedWords } from '../helpers.js'
 
 /**
  * Indexes texts incrementally into locality-sensitive MinHash bands and queries verified
@@ -50,6 +46,7 @@ export class MinHashIndex implements MinHashIndexInterface {
 	readonly #bands: number
 	readonly #rowsPerBand: number
 	readonly #threshold: number
+	readonly #salts: Uint32Array
 	readonly #buckets = new Map<string, number[]>()
 	readonly #shingleSets: Array<ReadonlySet<string>> = []
 	#count = 0
@@ -130,6 +127,13 @@ export class MinHashIndex implements MinHashIndexInterface {
 		this.#bands = resolved.bands
 		this.#rowsPerBand = resolved.signature.permutations / resolved.bands
 		this.#threshold = resolved.threshold
+		const random = seededRandom(resolved.signature.seed)
+		const salts = new Uint32Array(resolved.signature.permutations * 4)
+		for (let slot = 0; slot < salts.length; slot += 1) {
+			const raw = Math.floor(random() * 0x1_0000_0000) >>> 0
+			salts[slot] = (raw | 1) >>> 0
+		}
+		this.#salts = salts
 	}
 
 	/** Holds the count of indexed texts stored in insertion order. */
@@ -150,15 +154,13 @@ export class MinHashIndex implements MinHashIndexInterface {
 		}
 		const index = this.#count
 		this.#count += 1
-		const shingles = buildWordShingleSet(extractNormalizedWords(text), this.#signature.shingle)
+		const isAscii = !/[^\u0020-\u007e\r\n\t]/.test(text)
+		const words = extractNormalizedWords(text)
+		const shingles = buildWordShingleSet(words, this.#signature.shingle)
 		this.#shingleSets.push(shingles)
-		const signature = computeMinHashSignature(text, this.#signature)
+		const signature = this.#computeSignature(words, isAscii)
 		for (let band = 0; band < this.#bands; band += 1) {
-			const start = band * this.#rowsPerBand
-			const parts = Array.from({ length: this.#rowsPerBand }, (_, offset) =>
-				String(signature[start + offset] ?? 0),
-			)
-			const key = `${band}:${parts.join(',')}`
+			const key = this.#bandKey(signature, band)
 			const bucket = this.#buckets.get(key)
 			if (bucket === undefined) {
 				this.#buckets.set(key, [index])
@@ -180,16 +182,14 @@ export class MinHashIndex implements MinHashIndexInterface {
 		if (!isString(text)) {
 			throw new InferError('The queried MinHash text must be a string.', { code: 'ARGUMENT' })
 		}
-		const queryShingles = buildWordShingleSet(extractNormalizedWords(text), this.#signature.shingle)
+		const isAscii = !/[^\u0020-\u007e\r\n\t]/.test(text)
+		const words = extractNormalizedWords(text)
+		const queryShingles = buildWordShingleSet(words, this.#signature.shingle)
 		if (queryShingles.size === 0) return Object.freeze([])
-		const signature = computeMinHashSignature(text, this.#signature)
+		const signature = this.#computeSignature(words, isAscii)
 		const candidates = new Set<number>()
 		for (let band = 0; band < this.#bands; band += 1) {
-			const start = band * this.#rowsPerBand
-			const parts = Array.from({ length: this.#rowsPerBand }, (_, offset) =>
-				String(signature[start + offset] ?? 0),
-			)
-			const key = `${band}:${parts.join(',')}`
+			const key = this.#bandKey(signature, band)
 			const bucket = this.#buckets.get(key)
 			if (bucket === undefined) continue
 			for (const index of bucket) {
@@ -214,5 +214,154 @@ export class MinHashIndex implements MinHashIndexInterface {
 		this.#buckets.clear()
 		this.#shingleSets.length = 0
 		this.#count = 0
+	}
+
+	#bandKey(signature: Uint32Array, band: number): string {
+		const start = band * this.#rowsPerBand
+		if (this.#rowsPerBand === 4) {
+			return `${band}:${signature[start] ?? 0},${signature[start + 1] ?? 0},${signature[start + 2] ?? 0},${signature[start + 3] ?? 0}`
+		}
+		const parts: string[] = []
+		for (let offset = 0; offset < this.#rowsPerBand; offset += 1) {
+			parts.push(String(signature[start + offset] ?? 0))
+		}
+		return `${band}:${parts.join(',')}`
+	}
+
+	#computeSignature(words: readonly string[], isAscii: boolean): Uint32Array {
+		const { shingle, permutations } = this.#signature
+		if (words.length === 0) {
+			const empty = new Uint32Array(permutations)
+			empty.fill(0xffff_ffff)
+			return empty
+		}
+		const salts = this.#salts
+		const signature = new Uint32Array(permutations)
+		if (words.length <= shingle) {
+			const joined = words.join(' ')
+			const pair = new Uint32Array(2)
+			if (isAscii) {
+				let first = 0x811c9dc5
+				let second = 0x9e3779b1
+				for (let pos = 0; pos < joined.length; pos += 1) {
+					const byte = joined.charCodeAt(pos)
+					first = Math.imul(first ^ byte, 0x01000193) >>> 0
+					second = Math.imul(second ^ byte, 0x85ebca6b) >>> 0
+				}
+				pair[0] = first
+				pair[1] = second
+			} else {
+				const bytes = UTF8_ENCODER.encode(joined)
+				let first = 0x811c9dc5
+				let second = 0x9e3779b1
+				for (let pos = 0; pos < bytes.length; pos += 1) {
+					const byte = bytes[pos] ?? 0
+					first = Math.imul(first ^ byte, 0x01000193) >>> 0
+					second = Math.imul(second ^ byte, 0x85ebca6b) >>> 0
+				}
+				pair[0] = first
+				pair[1] = second
+			}
+			const first = pair[0] ?? 0
+			const second = pair[1] ?? 0
+			for (let permutation = 0; permutation < permutations; permutation += 1) {
+				const base = permutation * 4
+				const combined =
+					(Math.imul(first ^ (salts[base] ?? 1), salts[base + 1] ?? 1) +
+						Math.imul(second ^ (salts[base + 2] ?? 1), salts[base + 3] ?? 1)) >>>
+					0
+				const firstMix = Math.imul(combined ^ (combined >>> 16), 0x7feb352d) >>> 0
+				const secondMix = Math.imul(firstMix ^ (firstMix >>> 15), 0x846ca68b) >>> 0
+				signature[permutation] = (secondMix ^ (secondMix >>> 16)) >>> 0
+			}
+			return signature
+		}
+		const shingleCount = words.length - shingle + 1
+		const joined = words.join(' ')
+		const hashes = new Uint32Array(shingleCount * 2)
+		const hashMeta = new Int32Array(1)
+		if (isAscii) {
+			const wordStarts = new Int32Array(words.length)
+			const wordEnds = new Int32Array(words.length)
+			let cursor = 0
+			for (let index = 0; index < words.length; index += 1) {
+				const length = (words[index] ?? '').length
+				wordStarts[index] = cursor
+				wordEnds[index] = cursor + length
+				cursor += length + 1
+			}
+			let writePos = 0
+			for (let start = 0; start < shingleCount; start += 1) {
+				const from = wordStarts[start] ?? 0
+				const until = wordEnds[start + shingle - 1] ?? joined.length
+				let first = 0x811c9dc5
+				let second = 0x9e3779b1
+				for (let pos = from; pos < until; pos += 1) {
+					const byte = joined.charCodeAt(pos)
+					first = Math.imul(first ^ byte, 0x01000193) >>> 0
+					second = Math.imul(second ^ byte, 0x85ebca6b) >>> 0
+				}
+				if (writePos === 0 || hashes[writePos - 2] !== first || hashes[writePos - 1] !== second) {
+					hashes[writePos] = first
+					hashes[writePos + 1] = second
+					writePos += 2
+				}
+			}
+			hashMeta[0] = writePos
+		} else {
+			const allBytes = UTF8_ENCODER.encode(joined)
+			const byteStarts = new Int32Array(words.length)
+			const byteEnds = new Int32Array(words.length)
+			let wordIndex = 0
+			for (let pos = 0; pos < allBytes.length; pos += 1) {
+				if (allBytes[pos] === 0x20) {
+					byteEnds[wordIndex] = pos
+					wordIndex += 1
+					byteStarts[wordIndex] = pos + 1
+				}
+			}
+			byteEnds[wordIndex] = allBytes.length
+			let writePos = 0
+			for (let start = 0; start < shingleCount; start += 1) {
+				const from = byteStarts[start] ?? 0
+				const until = byteEnds[start + shingle - 1] ?? allBytes.length
+				let first = 0x811c9dc5
+				let second = 0x9e3779b1
+				for (let pos = from; pos < until; pos += 1) {
+					const byte = allBytes[pos] ?? 0
+					first = Math.imul(first ^ byte, 0x01000193) >>> 0
+					second = Math.imul(second ^ byte, 0x85ebca6b) >>> 0
+				}
+				if (writePos === 0 || hashes[writePos - 2] !== first || hashes[writePos - 1] !== second) {
+					hashes[writePos] = first
+					hashes[writePos + 1] = second
+					writePos += 2
+				}
+			}
+			hashMeta[0] = writePos
+		}
+		const writePos = hashMeta[0] ?? 0
+		for (let permutation = 0; permutation < permutations; permutation += 1) {
+			const base = permutation * 4
+			const firstSalt = salts[base] ?? 1
+			const secondSalt = salts[base + 1] ?? 1
+			const thirdSalt = salts[base + 2] ?? 1
+			const fourthSalt = salts[base + 3] ?? 1
+			let minimum = 0xffff_ffff
+			for (let pair = 0; pair < writePos; pair += 2) {
+				const firstHash = hashes[pair] ?? 0
+				const secondHash = hashes[pair + 1] ?? 0
+				const combined =
+					(Math.imul(firstHash ^ firstSalt, secondSalt) +
+						Math.imul(secondHash ^ thirdSalt, fourthSalt)) >>>
+					0
+				const firstMix = Math.imul(combined ^ (combined >>> 16), 0x7feb352d) >>> 0
+				const secondMix = Math.imul(firstMix ^ (firstMix >>> 15), 0x846ca68b) >>> 0
+				const mixed = (secondMix ^ (secondMix >>> 16)) >>> 0
+				if (mixed < minimum) minimum = mixed
+			}
+			signature[permutation] = minimum
+		}
+		return signature
 	}
 }

@@ -92,9 +92,22 @@ export class OverlapIndex implements OverlapIndexInterface {
 		this.#count += 1
 		const words = extractNormalizedWords(text)
 		if (words.length < this.#window) return index
+		const joined = words.join(' ')
+		const wordStarts = new Int32Array(words.length)
+		const wordEnds = new Int32Array(words.length)
+		let cursor = 0
+		for (let pos = 0; pos < words.length; pos += 1) {
+			const length = (words[pos] ?? '').length
+			wordStarts[pos] = cursor
+			wordEnds[pos] = cursor + length
+			cursor += length + 1
+		}
 		const seen = new Set<string>()
 		for (let offset = 0; offset <= words.length - this.#window; offset += 1) {
-			const shingle = words.slice(offset, offset + this.#window).join(' ')
+			const shingle = joined.slice(
+				wordStarts[offset] ?? 0,
+				wordEnds[offset + this.#window - 1] ?? joined.length,
+			)
 			if (seen.has(shingle)) continue
 			seen.add(shingle)
 			const bucket = this.#shingles.get(shingle)
@@ -119,9 +132,22 @@ export class OverlapIndex implements OverlapIndexInterface {
 		}
 		const words = extractNormalizedWords(text)
 		if (words.length < this.#window) return Object.freeze([])
+		const joined = words.join(' ')
+		const wordStarts = new Int32Array(words.length)
+		const wordEnds = new Int32Array(words.length)
+		let cursor = 0
+		for (let pos = 0; pos < words.length; pos += 1) {
+			const length = (words[pos] ?? '').length
+			wordStarts[pos] = cursor
+			wordEnds[pos] = cursor + length
+			cursor += length + 1
+		}
 		const witnesses: OverlapWitness[] = []
 		for (let offset = 0; offset <= words.length - this.#window; offset += 1) {
-			const shingle = words.slice(offset, offset + this.#window).join(' ')
+			const shingle = joined.slice(
+				wordStarts[offset] ?? 0,
+				wordEnds[offset + this.#window - 1] ?? joined.length,
+			)
 			const matches = this.#shingles.get(shingle)
 			if (matches === undefined) continue
 			for (const index of matches) {

@@ -1,6 +1,12 @@
 import type { Message, ProviderInterface, ProviderResult } from '@orkestrel/agent'
 import type { FinQARawRecord } from '../../studies/finqa/index.ts'
-import { admitAnswer, createFunnel } from '@orkestrel/agent'
+import {
+	admitAnswer,
+	compileFunnel,
+	createFunnel,
+	createFunnelTable,
+	FUNNEL_ROWS,
+} from '@orkestrel/agent'
 import { isRecord, parseJSON } from '@orkestrel/contract'
 import { isInferError } from '@orkestrel/infer'
 import { captureError } from '@orkestrel/test'
@@ -444,5 +450,137 @@ describe('FinQA SourceOnly AgentCheckHandler and FunnelGateInterface', () => {
 		const exhausted = await exhaustedFunnel.generate(messages, controller.signal)
 		expect(exhaustedCalls).toEqual(['stage1-bad', 'stage2-bad-math'])
 		expect(exhausted.content).toBe('{"abstain":true,"reason":"exhausted"}')
+	})
+
+	it('escalates uncorroborated stage-0 abstentions when terminalAbstainStage is set and keeps original source on refine handoff', async () => {
+		const controller = new AbortController()
+		const messages: readonly Message[] = [{ id: 'finqa-src', role: 'user', content: cuePrompt }]
+
+		const multiStageCalls: string[] = []
+		const multiStageFunnel = createFunnel({
+			stages: [
+				{
+					provider: createScriptedFinQAProvider(
+						'stage0-abstain',
+						'{"abstain":true,"reason":"uncertain"}',
+						multiStageCalls,
+					),
+				},
+				{
+					provider: createScriptedFinQAProvider(
+						'stage1-ground',
+						'{"op":"divide","operands":[665,65],"answer":10.2308,"abstain":false}',
+						multiStageCalls,
+					),
+				},
+			],
+			gate: createFinQASourceOnlyGate({ terminalAbstainStage: 1 }),
+			fallback: '{"abstain":true,"reason":"exhausted"}',
+		})
+		const escalatedAbstain = await multiStageFunnel.generate(messages, controller.signal)
+		expect(multiStageCalls).toEqual(['stage0-abstain', 'stage1-ground'])
+		expect(escalatedAbstain.content).toBe(
+			'{"op":"divide","operands":[665,65],"answer":10.2308,"abstain":false}',
+		)
+
+		const confirmedCalls: string[] = []
+		const confirmedFunnel = createFunnel({
+			stages: [
+				{
+					provider: createScriptedFinQAProvider(
+						'stage0-confirmed-conflict',
+						'{"abstain":true,"reason":"conflict"}',
+						confirmedCalls,
+					),
+				},
+				{
+					provider: createScriptedFinQAProvider(
+						'stage1-never-called',
+						'{"op":"divide","operands":[665,65],"answer":10.2308,"abstain":false}',
+						confirmedCalls,
+					),
+				},
+			],
+			gate: createFinQASourceOnlyGate({
+				terminalAbstainStage: 1,
+				confirmConflict: (source) => source.includes('Revised entry: 999'),
+			}),
+			fallback: '{"abstain":true,"reason":"exhausted"}',
+		})
+		const stopped = await confirmedFunnel.generate(messages, controller.signal)
+		expect(confirmedCalls).toEqual(['stage0-confirmed-conflict'])
+		expect(stopped.content).toBe('{"abstain":true,"reason":"conflict"}')
+
+		const refineTable = createFunnelTable(
+			compileFunnel({
+				before: FUNNEL_ROWS.before,
+				after: [
+					...FUNNEL_ROWS.after.slice(0, 5),
+					{
+						id: 'refine-refuse',
+						outcome: 'refuse',
+						last: false,
+						follows: true,
+						action: 'refine',
+						cause: 'unsupported',
+					},
+					...FUNNEL_ROWS.after.slice(5),
+				],
+			}),
+		)
+		const seenHandoffPrompts: Array<readonly Message[]> = []
+		const refineCalls: string[] = []
+		const refineFunnel = createFunnel({
+			stages: [
+				{
+					provider: createScriptedFinQAProvider(
+						'stage0-refuse',
+						'{"op":"divide","operands":[999,65],"answer":15.3692,"abstain":false}',
+						refineCalls,
+					),
+				},
+				{
+					handoff(original, draft) {
+						return [
+							...original,
+							{
+								id: `handoff-${draft.stage}`,
+								role: 'user',
+								content: `Stage 0 diagnostic (unrelated numbers 42 and 99): ${draft.findings.join(', ')}`,
+							},
+						]
+					},
+					provider: {
+						id: 'stage1-handoff',
+						name: 'stage1-handoff',
+						model: 'scripted:stage1-handoff',
+						replay: 'none',
+						async generate(reqMessages): Promise<ProviderResult> {
+							refineCalls.push('stage1-handoff')
+							seenHandoffPrompts.push(reqMessages)
+							return {
+								content: '{"op":"divide","operands":[665,65],"answer":10.2308,"abstain":false}',
+							}
+						},
+						async *stream(reqMessages) {
+							refineCalls.push('stage1-handoff')
+							seenHandoffPrompts.push(reqMessages)
+							const reply = '{"op":"divide","operands":[665,65],"answer":10.2308,"abstain":false}'
+							yield { channel: 'content', text: reply }
+							return { content: reply }
+						},
+					},
+				},
+			],
+			table: refineTable,
+			gate: createFinQASourceOnlyGate({ terminalAbstainStage: 1 }),
+			fallback: '{"abstain":true,"reason":"exhausted"}',
+		})
+		const refined = await refineFunnel.generate(messages, controller.signal)
+		expect(refineCalls).toEqual(['stage0-refuse', 'stage1-handoff'])
+		expect(seenHandoffPrompts[0]?.length).toBe(2)
+		expect(refined.content).toBe(
+			'{"op":"divide","operands":[665,65],"answer":10.2308,"abstain":false}',
+		)
 	})
 })

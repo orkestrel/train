@@ -10,14 +10,14 @@ import { isRecord } from '@orkestrel/contract'
 import { extractFinQAJsonObject, verifyFinQASourceOnlyRecord } from './helpers.ts'
 
 function resolveFinQAPromptText(messages: readonly Message[]): string {
-	for (let i = messages.length - 1; i >= 0; i -= 1) {
+	for (let i = 0; i < messages.length; i += 1) {
 		const message = messages[i]
 		if (message !== undefined && message.role === 'user') {
 			return message.content
 		}
 	}
-	const tail = messages[messages.length - 1]
-	return tail !== undefined ? tail.content : ''
+	const head = messages[0]
+	return head !== undefined ? head.content : ''
 }
 
 /**
@@ -37,8 +37,8 @@ export function createFinQASourceOnlyCheck(
 
 /**
  * Creates a `@orkestrel/agent` `FunnelGateInterface` enforcing L2 FinQA `SourceOnly`
- * verification across multi-stage escalation (`conflict` on abstention, `accept` on
- * grounded match, `refuse` with findings to escalate or stop fail-closed).
+ * verification across multi-stage escalation (`conflict` on terminal or confirmed abstention,
+ * `refuse` on uncorroborated upstream abstention or invalid records, `accept` on grounded match).
  */
 export function createFinQASourceOnlyGate(options?: FinQASourceOnlyOptions): FunnelGateInterface {
 	return {
@@ -51,7 +51,16 @@ export function createFinQASourceOnlyGate(options?: FinQASourceOnlyOptions): Fun
 			const promptText = resolveFinQAPromptText(input.request.messages)
 			const verified = verifyFinQASourceOnlyRecord(promptText, parsed, options)
 			if (verified.abstained) {
-				return { verdict: 'conflict', content: input.result.content }
+				const terminalStage = options?.terminalAbstainStage ?? 0
+				const sourceForConfirm = options?.explicitSourceText ?? promptText
+				const confirmed =
+					input.stage >= terminalStage ||
+					(options?.confirmConflict !== undefined &&
+						options.confirmConflict(sourceForConfirm, parsed))
+				if (confirmed) {
+					return { verdict: 'conflict', content: input.result.content }
+				}
+				return { verdict: 'refuse', findings: ['uncorroborated_abstain'] }
 			}
 			if (verified.valid) {
 				return { verdict: 'accept' }

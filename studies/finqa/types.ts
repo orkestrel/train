@@ -374,10 +374,17 @@ export interface FinQAProgramRecord {
 	readonly reason?: string | null
 }
 
-/** Configures optional source-body segmentation and numeric scanner injection for SourceOnly checks. */
+/** Configures optional source-body segmentation, numeric scanner injection, and Stage-1 escalation rules for SourceOnly checks. */
 export interface FinQASourceOnlyOptions {
 	readonly explicitSourceText?: string
 	readonly scanTextNumbers?: FinQANumberScanner
+	/** Zero-based stage index at/above which uncorroborated abstention returns terminal `'conflict'` (default: `0`). */
+	readonly terminalAbstainStage?: number
+	/** Deterministic contradiction check allowing earlier stages to emit `'conflict'` when proven against `sourceText`. */
+	readonly confirmConflict?: (
+		sourceText: string,
+		candidate: Readonly<Record<string, unknown>>,
+	) => boolean
 }
 
 /** Reports deterministic SourceOnly operand-grounding and `@orkestrel/reason` execution results. */

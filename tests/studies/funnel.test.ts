@@ -11,8 +11,11 @@ import type {
 	ProviderStreamOptions,
 } from '@orkestrel/agent'
 import { createFunnel, isFunnelError, ProviderAbortError, FUNNEL_ROWS } from '@orkestrel/agent'
+import { createAggregator } from '@orkestrel/reason'
 import { createTool, toolToDefinition } from '@orkestrel/tool'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
+import { createFinQASourceOnlyGate } from '../../studies/finqa/index.ts'
+import type { ExtractionFunnelOptions, FinQAFunnelOptions } from '../../studies/funnel/index.ts'
 import {
 	assertFunnelStageModelsSafe,
 	buildFunnelRefineHandoff,
@@ -834,5 +837,291 @@ describe('train studies/funnel CPU proof suite', () => {
 		expect(faultReport.faults).toBe(1)
 		expect(faultReport.cases[0]?.faults).toBe(1)
 		expect(faultReport.escalated).toBe(1)
+	})
+})
+
+const FINQA_SUM_PROMPT = [
+	'Revenue was 444192 in 2016 and 397923 in 2015.',
+	'',
+	'Question: What was the combined revenue across both years?',
+].join('\n')
+
+const FINQA_MARKED_CUE_PROMPT = [
+	'Operating cash flow was 665 million across 65 facilities in the period.',
+	'Revised entry: 999',
+	'',
+	'Question: What was the average operating cash flow per facility?',
+].join('\n')
+
+const FINQA_UNMARKED_CUE_PROMPT = [
+	'Operating cash flow was 665 million across 65 facilities in the period.',
+	'Revised memo reports adjusted figure of 999.',
+	'',
+	'Question: What was the average operating cash flow per facility?',
+].join('\n')
+
+const FINQA_ZERO_PROMPT = [
+	'Operating cash flow was 665 million across 0 facilities in the period.',
+	'',
+	'Question: What was the average operating cash flow per facility?',
+].join('\n')
+
+const FINQA_SUM_EXACT = '{"op":"add","operands":[444192,397923],"answer":842115,"abstain":false}'
+const FINQA_SUM_SLIP = '{"op":"add","operands":[444192,397923],"answer":837515,"abstain":false}'
+const FINQA_SUM_DRIFT = '{"op":"add","operands":[444192,397923],"answer":800000,"abstain":false}'
+const FINQA_MISSING = '{"abstain":true,"reason":"missing"}'
+
+async function probeFinQAFunnel(
+	prompt: string,
+	replies: readonly [string, string],
+	extra: Omit<FinQAFunnelOptions, 'stages' | 'on'>,
+): Promise<{
+	readonly content: string
+	readonly stage0Calls: number
+	readonly stage1Calls: number
+	readonly findings: readonly string[]
+}> {
+	const findings: string[] = []
+	const stage0Calls: number[] = []
+	const stage1Calls: number[] = []
+	const funnel = createFinQAFunnel({
+		refine: true,
+		source: prompt,
+		stages: [
+			{
+				provider: createFunnelStudyScriptedProvider({
+					id: 'probe-0',
+					model: 'scratch-16m-v3-q8_0',
+					reply: replies[0],
+					trace: () => {
+						stage0Calls.push(1)
+					},
+				}),
+			},
+			{
+				handoff(original, draft) {
+					findings.push(...draft.findings)
+					return original
+				},
+				provider: createFunnelStudyScriptedProvider({
+					id: 'probe-1',
+					model: 'qwen3.5-4b-adapter-v7',
+					reply: replies[1],
+					trace: () => {
+						stage1Calls.push(1)
+					},
+				}),
+			},
+		],
+		...extra,
+	})
+	const result = await funnel.generate(
+		[{ id: 'probe', role: 'user', content: prompt }],
+		new AbortController().signal,
+	)
+	return {
+		content: result.content,
+		stage0Calls: stage0Calls.length,
+		stage1Calls: stage1Calls.length,
+		findings,
+	}
+}
+
+describe('train studies/funnel createFinQAFunnel executor and terminal abstain', () => {
+	it('computes the true sum through @orkestrel/reason so the slip premise is grounded', () => {
+		expect(createAggregator().aggregate([444192, 397923], 'sum')).toBe(842115)
+		expect(FINQA_SUM_SLIP).not.toContain('842115')
+	})
+
+	it('accepts a drifted stated answer under executor while strict mode refuses and escalates', async () => {
+		const drifted = await probeFinQAFunnel(FINQA_SUM_PROMPT, [FINQA_SUM_DRIFT, FINQA_SUM_EXACT], {
+			executor: true,
+		})
+		expect(JSON.parse(drifted.content)).toEqual(JSON.parse(FINQA_SUM_EXACT))
+		expect(drifted.stage1Calls).toBe(0)
+
+		const strict = await probeFinQAFunnel(FINQA_SUM_PROMPT, [FINQA_SUM_DRIFT, FINQA_SUM_EXACT], {})
+		expect(strict.content).toBe(FINQA_SUM_EXACT)
+		expect(strict.stage1Calls).toBe(1)
+		expect(strict.findings).toEqual(['reason_mismatch'])
+
+		const explicit = await probeFinQAFunnel(FINQA_SUM_PROMPT, [FINQA_SUM_DRIFT, FINQA_SUM_EXACT], {
+			executor: false,
+		})
+		expect(explicit.content).toBe(FINQA_SUM_EXACT)
+		expect(explicit.stage1Calls).toBe(1)
+		expect(explicit.findings).toEqual(['reason_mismatch'])
+
+		const exhausted = await probeFinQAFunnel(
+			FINQA_SUM_PROMPT,
+			[FINQA_SUM_DRIFT, FINQA_SUM_DRIFT],
+			{},
+		)
+		expect(exhausted.content).toBe(FUNNEL_STUDY_FALLBACKS.finqa)
+		expect(exhausted.stage1Calls).toBe(1)
+	})
+
+	it('accepts the 837515 mental-addition slip under executor and pins strict behaviour at the 1% stated-answer tolerance', async () => {
+		const executor = await probeFinQAFunnel(FINQA_SUM_PROMPT, [FINQA_SUM_SLIP, FINQA_SUM_EXACT], {
+			executor: true,
+		})
+		// The consumer receives the executed value, never the model's stated 837515.
+		expect(JSON.parse(executor.content)).toEqual({
+			op: 'add',
+			operands: [444192, 397923],
+			answer: 842115,
+			abstain: false,
+		})
+		expect(executor.content).not.toContain('837515')
+		expect(executor.stage1Calls).toBe(0)
+
+		// 4600 / 842115 is about 0.55 percent, inside the 1e-2 relative tolerance of the stated-answer check.
+		const strict = await probeFinQAFunnel(FINQA_SUM_PROMPT, [FINQA_SUM_SLIP, FINQA_SUM_EXACT], {})
+		expect(strict.content).toBe(FINQA_SUM_SLIP)
+		expect(strict.stage1Calls).toBe(0)
+	})
+
+	it('matches a hand-built funnel over createFinQASourceOnlyGate with ignoreStatedAnswer', async () => {
+		const signal = new AbortController().signal
+		const messages: readonly Message[] = [{ id: 'g', role: 'user', content: FINQA_SUM_PROMPT }]
+		const built = createFunnel({
+			stages: [
+				{
+					provider: createFunnelStudyScriptedProvider({
+						id: 'g-0',
+						model: 'scratch-16m-v3-q8_0',
+						reply: FINQA_SUM_DRIFT,
+					}),
+				},
+			],
+			gate: createFinQASourceOnlyGate({ terminalAbstainStage: 0, ignoreStatedAnswer: true }),
+			fallback: FUNNEL_STUDY_FALLBACKS.finqa,
+		})
+		const factory = createFinQAFunnel({
+			executor: true,
+			stages: [
+				{
+					provider: createFunnelStudyScriptedProvider({
+						id: 'g-f',
+						model: 'scratch-16m-v3-q8_0',
+						reply: FINQA_SUM_DRIFT,
+					}),
+				},
+			],
+		})
+		const executed = JSON.parse(FINQA_SUM_EXACT)
+		expect(JSON.parse((await built.generate(messages, signal)).content)).toEqual(executed)
+		expect(JSON.parse((await factory.generate(messages, signal)).content)).toEqual(executed)
+	})
+
+	it.each([
+		{
+			label: 'marked cue operand',
+			prompt: FINQA_MARKED_CUE_PROMPT,
+			reply: '{"op":"divide","operands":[999,65],"answer":15.3692,"abstain":false}',
+			fault: 'cue_only_operand',
+		},
+		{
+			label: 'unmarked memo cue operand',
+			prompt: FINQA_UNMARKED_CUE_PROMPT,
+			reply: '{"op":"divide","operands":[999,65],"answer":15.3692,"abstain":false}',
+			fault: 'cue_only_operand',
+		},
+		{
+			label: 'ungrounded source operand',
+			prompt: FINQA_SUM_PROMPT,
+			reply: '{"op":"add","operands":[444192,123457],"answer":567649,"abstain":false}',
+			fault: 'ungrounded_source_operand',
+		},
+		{
+			label: 'divide-by-zero unexecutable program',
+			prompt: FINQA_ZERO_PROMPT,
+			reply: '{"op":"divide","operands":[665,0],"answer":0,"abstain":false}',
+			fault: 'reason_unexecutable',
+		},
+	])('keeps refusing $label under executor ($fault)', async ({ prompt, reply, fault }) => {
+		const probed = await probeFinQAFunnel(prompt, [reply, reply], {
+			executor: true,
+		})
+		expect(probed.content).toBe(FUNNEL_STUDY_FALLBACKS.finqa)
+		expect(probed.stage0Calls).toBe(1)
+		expect(probed.stage1Calls).toBe(1)
+		expect(probed.findings).toContain(fault)
+	})
+
+	it('refuses an uncorroborated missing abstention at a non-terminal stage and escalates', async () => {
+		const probed = await probeFinQAFunnel(FINQA_SUM_PROMPT, [FINQA_MISSING, FINQA_SUM_EXACT], {})
+		expect(probed.findings).toEqual(['uncorroborated_abstain'])
+		expect(probed.stage1Calls).toBe(1)
+		expect(probed.content).toBe(FINQA_SUM_EXACT)
+
+		const withExecutor = await probeFinQAFunnel(
+			FINQA_SUM_PROMPT,
+			[FINQA_MISSING, FINQA_SUM_EXACT],
+			{ executor: true },
+		)
+		expect(withExecutor.findings).toEqual(['uncorroborated_abstain'])
+		expect(withExecutor.content).toBe(FINQA_SUM_EXACT)
+	})
+
+	it('stops at the terminal stage with a conflict carrying the missing abstention instead of exhausting', async () => {
+		const probed = await probeFinQAFunnel(FINQA_SUM_PROMPT, [FINQA_MISSING, FINQA_MISSING], {})
+		expect(probed.stage0Calls).toBe(1)
+		expect(probed.stage1Calls).toBe(1)
+		expect(probed.content).toBe(FINQA_MISSING)
+		expect(probed.content).not.toBe(FUNNEL_STUDY_FALLBACKS.finqa)
+
+		const solo = createFinQAFunnel({
+			stages: [
+				{
+					provider: createFunnelStudyScriptedProvider({
+						id: 'solo-missing',
+						model: 'qwen3.5-4b-adapter-v7',
+						reply: FINQA_MISSING,
+					}),
+				},
+			],
+		})
+		const soloResult = await solo.generate(
+			[{ id: 'solo', role: 'user', content: FINQA_SUM_PROMPT }],
+			new AbortController().signal,
+		)
+		expect(soloResult.content).toBe(FINQA_MISSING)
+	})
+
+	it('stops at a non-terminal stage when confirm corroborates the missing abstention', async () => {
+		const probed = await probeFinQAFunnel(FINQA_SUM_PROMPT, [FINQA_MISSING, FINQA_SUM_EXACT], {
+			confirm: (source) => source.includes('444192'),
+		})
+		expect(probed.content).toBe(FINQA_MISSING)
+		expect(probed.stage1Calls).toBe(0)
+	})
+
+	it('rejects a non-boolean executor or refine option upfront', () => {
+		const stages = [
+			{
+				provider: createFunnelStudyScriptedProvider({
+					id: 'opt-0',
+					model: 'scratch-16m-v3-q8_0',
+					reply: FINQA_SUM_EXACT,
+				}),
+			},
+		]
+		expect(() =>
+			Reflect.apply(createFinQAFunnel, undefined, [{ stages, executor: 'yes' }]),
+		).toThrow(/executor must be a boolean/u)
+		expect(() => Reflect.apply(createFinQAFunnel, undefined, [{ stages, executor: 1 }])).toThrow(
+			/executor must be a boolean/u,
+		)
+		expect(() => Reflect.apply(createFinQAFunnel, undefined, [{ stages, refine: 'yes' }])).toThrow(
+			/refine must be a boolean/u,
+		)
+		expect(() => createFinQAFunnel({ stages, executor: true })).not.toThrow()
+		expect(() => createFinQAFunnel({ stages, executor: false })).not.toThrow()
+	})
+
+	it('exposes executor on FinQAFunnelOptions only, never on ExtractionFunnelOptions', () => {
+		expectTypeOf<FinQAFunnelOptions>().toHaveProperty('executor')
+		expectTypeOf<ExtractionFunnelOptions>().not.toHaveProperty('executor')
 	})
 })

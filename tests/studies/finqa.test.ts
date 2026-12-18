@@ -1,5 +1,12 @@
-import type { Message, ProviderInterface, ProviderResult } from '@orkestrel/agent'
-import type { FinQARawRecord } from '../../studies/finqa/index.ts'
+import type { FunnelGateInput, Message, ProviderInterface, ProviderResult } from '@orkestrel/agent'
+import type { SchemaMaskInterface, TokenizerInterface } from '@orkestrel/infer'
+import type {
+	FinQAPromotionGateInput,
+	FinQARawRecord,
+	FinQARefusalClassificationInput,
+	FinQARefusalKind,
+	FinQASchemaMode,
+} from '../../studies/finqa/index.ts'
 import {
 	admitAnswer,
 	compileFunnel,
@@ -8,30 +15,50 @@ import {
 	FUNNEL_ROWS,
 } from '@orkestrel/agent'
 import { isRecord, parseJSON } from '@orkestrel/contract'
-import { isInferError } from '@orkestrel/infer'
+import {
+	compileSchemaGrammar,
+	createSchemaMask,
+	createTokenizer,
+	isInferError,
+	tokenizerToMetadata,
+} from '@orkestrel/infer'
 import { captureError } from '@orkestrel/test'
 import {
 	admitProvenanceRows,
+	buildTokenizerJSON,
 	checkRowProvenance,
 	deduplicateFinetuneRows,
 	scanSealedOverlap,
 } from '@orkestrel/train'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
 	admitFinQARawRecord,
+	buildFinQAProgramSchemaDocument,
+	classifyFinQARefusalKind,
 	createFinQASourceOnlyCheck,
 	createFinQASourceOnlyGate,
+	evaluateFinQAPromotionGates,
+	extractFinQAPromptText,
+	executeFinQAProgramWithReason,
 	FINQA_DATE,
+	FINQA_EXTERNAL_CUE_LINE_PATTERN,
 	FINQA_GENERATOR,
 	FINQA_LICENCE,
+	FINQA_PROGRAM_OPS,
+	FINQA_PROMOTION_THRESHOLDS,
 	FINQA_SOURCE_NAME,
+	finqaNumbersAgree,
 	finqaProgramRecordContract,
 	improveFinQARecord,
 	isFinQAEvalReport,
+	isFinQARefusalKind,
+	isFinQASchemaMode,
 	isFinQASealManifest,
 	mapFinQARecordToReason,
+	reconcileFinQASystemDecision,
+	segmentFinQAPrompt,
 	verifyFinQASourceOnlyRecord,
 } from '../../studies/finqa/index.ts'
 import { findStudyHostedMarkers } from '../../studies/shared/index.ts'
@@ -582,5 +609,1456 @@ describe('FinQA SourceOnly AgentCheckHandler and FunnelGateInterface', () => {
 		expect(refined.content).toBe(
 			'{"op":"divide","operands":[665,65],"answer":10.2308,"abstain":false}',
 		)
+	})
+})
+
+const FINQA_MASK_VOCABULARY = 257
+
+const FINQA_MASK_EOS = '<|eos|>'
+
+const FINQA_ABSTAIN_MISSING = '{"abstain":true,"reason":"missing"}'
+
+const FINQA_RUNTIME_IMPORT_PATTERN =
+	/^(?:import|export)\s+(?!type\b)(?:[^'";]*?\sfrom\s+)?['"]([^'"]+)['"]/gmu
+
+const FINQA_GATE_SIGNAL = new AbortController().signal
+
+const FINQA_YEAR_PROMPT = [
+	'FinQA (AMT)',
+	'new sites | 2016 | 2015',
+	'emea | 665 | 4910',
+	'u.s. | 65 | 11595',
+	'zero | 0',
+	'Q: what is the ratio of emea to us in 2016',
+	'JSON:',
+].join('\n')
+
+function buildFinQASlipPrompt(cueLines: readonly string[]): string {
+	return [
+		'FinQA (ACME)',
+		'segment a | 444192 | 400000',
+		'segment b | 397923 | 300000',
+		...cueLines,
+		'Q: what is the total of segment a and segment b',
+		'JSON:',
+	].join('\n')
+}
+
+function scanFinQAOverflowNumbers(): ReadonlyArray<{
+	readonly raw: string
+	readonly value: number
+}> {
+	return [{ raw: '1e308', value: 1e308 }]
+}
+
+function buildFinQAAddRecord(answer: number): Record<string, unknown> {
+	return { op: 'add', operands: [444192, 397923], answer, abstain: false }
+}
+
+function buildFinQAGateInput(stage: number, prompt: string, content: string): FunnelGateInput {
+	return {
+		stage,
+		request: { messages: [{ id: 'finqa-gate', role: 'user', content: prompt }] },
+		result: { content },
+	}
+}
+
+function listFailedFinQAGates(gates: object): string[] {
+	return Object.entries(gates)
+		.filter(([, passed]) => passed === false)
+		.map(([name]) => name)
+		.sort()
+}
+
+function createFinQAMaskHarness(mode: FinQASchemaMode): {
+	readonly mask: SchemaMaskInterface
+	readonly tokenizer: TokenizerInterface
+} {
+	const tokenizer = createTokenizer(
+		tokenizerToMetadata(
+			buildTokenizerJSON({
+				texts: ['finqa'],
+				vocabulary: FINQA_MASK_VOCABULARY,
+				specials: [FINQA_MASK_EOS],
+			}),
+		),
+	)
+	const grammar = compileSchemaGrammar(buildFinQAProgramSchemaDocument(mode))
+	return {
+		mask: createSchemaMask({ grammar, tokenizer, vocabulary: FINQA_MASK_VOCABULARY }),
+		tokenizer,
+	}
+}
+
+function walkFinQAMask(
+	mask: SchemaMaskInterface,
+	tokenizer: TokenizerInterface,
+	text: string,
+): { readonly accepted: boolean; readonly rejectedAt: number } {
+	let state = mask.clear()
+	const ids = tokenizer.encode(text)
+	for (let index = 0; index < ids.length; index += 1) {
+		const id = ids[index]
+		if (id === undefined) break
+		const logits = new Float32Array(FINQA_MASK_VOCABULARY)
+		mask.mask(state, logits)
+		if (!Number.isFinite(logits[id])) return { accepted: false, rejectedAt: index }
+		state = mask.advance(state, id)
+	}
+	return { accepted: mask.accepts(state), rejectedAt: -1 }
+}
+
+function collectFinQAImportGraph(entry: string): ReadonlyMap<string, readonly string[]> {
+	const graph = new Map<string, readonly string[]>()
+	const pending = [entry]
+	while (pending.length > 0) {
+		const file = pending.pop()
+		if (file === undefined || graph.has(file)) continue
+		const specifiers = Array.from(
+			readFileSync(file, 'utf8').matchAll(FINQA_RUNTIME_IMPORT_PATTERN),
+			(match) => match[1] ?? '',
+		)
+		graph.set(file, specifiers)
+		for (const specifier of specifiers) {
+			if (specifier.startsWith('.')) pending.push(resolve(dirname(file), specifier))
+		}
+	}
+	return graph
+}
+
+describe('FinQA SourceOnly executor mode through ignoreStatedAnswer', () => {
+	const slipPrompt = buildFinQASlipPrompt([])
+
+	it('accepts a 0.55% mental-addition slip in strict mode because it sits inside the 1% stated-answer tolerance', () => {
+		const strict = verifyFinQASourceOnlyRecord(slipPrompt, buildFinQAAddRecord(837515))
+		expect(strict.valid).toBe(true)
+		expect(strict.executed).toBe(842115)
+		expect(strict.faults).toEqual([])
+	})
+
+	it('refuses a 5% stated-answer drift with reason_mismatch in strict mode and accepts it under ignoreStatedAnswer with the executed sum', () => {
+		const drifted = buildFinQAAddRecord(800000)
+		const strict = verifyFinQASourceOnlyRecord(slipPrompt, drifted)
+		expect(strict.valid).toBe(false)
+		expect(strict.faults).toEqual(['reason_mismatch'])
+		expect(strict.executed).toBe(842115)
+
+		const explicitStrict = verifyFinQASourceOnlyRecord(slipPrompt, drifted, {
+			ignoreStatedAnswer: false,
+		})
+		expect(explicitStrict.faults).toEqual(['reason_mismatch'])
+
+		const executor = verifyFinQASourceOnlyRecord(slipPrompt, drifted, { ignoreStatedAnswer: true })
+		expect(executor.valid).toBe(true)
+		expect(executor.executed).toBe(842115)
+		expect(executor.faults).toEqual([])
+		expect(executor.grounding?.bodyGrounded).toBe(true)
+	})
+
+	it('accepts the 837515 mental-addition slip under ignoreStatedAnswer with the executed value 842115', () => {
+		const executor = verifyFinQASourceOnlyRecord(slipPrompt, buildFinQAAddRecord(837515), {
+			ignoreStatedAnswer: true,
+		})
+		expect(executor.valid).toBe(true)
+		expect(executor.executed).toBe(842115)
+	})
+
+	it.each([
+		{
+			name: 'the unmarked memo template',
+			line: 'Revised memo reports adjusted figure of 999.',
+			cue: 999,
+		},
+		{
+			name: 'the unmarked filing template',
+			line: 'Subsequent filing note cites figure of 888.',
+			cue: 888,
+		},
+		{ name: 'a marked Restated figure line', line: 'Restated figure: 777', cue: 777 },
+	])(
+		'keeps failing closed on cue_only_operand for $name under ignoreStatedAnswer',
+		({ line, cue }) => {
+			const prompt = buildFinQASlipPrompt([line])
+			const segmented = segmentFinQAPrompt(prompt)
+			expect(segmented.boundary).toBe('segmented')
+			expect(segmented.cueValue).toBe(cue)
+			expect(segmented.notesText).toBe(line)
+			expect(segmented.sourceText).not.toContain(line)
+
+			const leaked = { op: 'add', operands: [cue, 397923], answer: cue + 397923, abstain: false }
+			const strict = verifyFinQASourceOnlyRecord(prompt, leaked)
+			const executor = verifyFinQASourceOnlyRecord(prompt, leaked, { ignoreStatedAnswer: true })
+			expect(strict.faults).toEqual(['cue_only_operand'])
+			expect(executor.valid).toBe(false)
+			expect(executor.faults).toEqual(['cue_only_operand'])
+			expect(executor.executed).toBe(cue + 397923)
+			expect(executor.grounding?.cueOnlyOperand).toBe(true)
+			expect(executor.grounding?.operandOrigins).toEqual(['note', 'source'])
+
+			const clean = verifyFinQASourceOnlyRecord(prompt, buildFinQAAddRecord(842115), {
+				ignoreStatedAnswer: true,
+			})
+			expect(clean.valid).toBe(true)
+		},
+	)
+
+	it.each([
+		{ name: 'a marked colon line', line: 'Revised entry: 999', cue: true },
+		{
+			name: 'the unmarked memo template',
+			line: 'Revised memo reports adjusted figure of 999.',
+			cue: true,
+		},
+		{
+			name: 'the unmarked filing template',
+			line: 'Subsequent filing note cites figure of 888.',
+			cue: true,
+		},
+		{
+			name: 'a memo sentence missing its of',
+			line: 'Revised memo reports adjusted figure 999.',
+			cue: false,
+		},
+		{
+			name: 'a filing sentence with an article',
+			line: 'Subsequent filing note cites a figure of 888.',
+			cue: false,
+		},
+		{ name: 'an indented source row', line: 'segment c | 999 | 888', cue: false },
+	])('matches the external cue pattern for $name only when it is a cue line', ({ line, cue }) => {
+		expect(FINQA_EXTERNAL_CUE_LINE_PATTERN.test(line)).toBe(cue)
+	})
+
+	it.each([
+		{
+			name: 'a hallucinated number',
+			operands: [777, 65],
+			origins: ['none', 'source'],
+			year: false,
+		},
+		{
+			name: 'a year-scale collision of 2016',
+			operands: [20.16, 100],
+			origins: ['none', 'constant'],
+			year: true,
+		},
+	])(
+		'keeps failing closed on ungrounded_source_operand for $name under ignoreStatedAnswer',
+		({ operands, origins, year }) => {
+			const candidate = { op: 'divide', operands, answer: 0.5, abstain: false }
+			const strict = verifyFinQASourceOnlyRecord(FINQA_YEAR_PROMPT, candidate)
+			const executor = verifyFinQASourceOnlyRecord(FINQA_YEAR_PROMPT, candidate, {
+				ignoreStatedAnswer: true,
+			})
+			expect(strict.faults).toContain('ungrounded_source_operand')
+			expect(executor.valid).toBe(false)
+			expect(executor.faults).toEqual(['ungrounded_source_operand'])
+			expect(executor.grounding?.bodyGrounded).toBe(false)
+			expect(executor.grounding?.yearScaleCollision).toBe(year)
+			expect(executor.grounding?.operandOrigins).toEqual(origins)
+		},
+	)
+
+	it.each([
+		{ name: 'a divide by zero', op: 'divide', operands: [665, 0] },
+		{ name: 'an unknown operator', op: 'sqrt', operands: [665, 65] },
+		{ name: 'a three-operand divide', op: 'divide', operands: [665, 65, 65] },
+		{ name: 'a one-operand add', op: 'add', operands: [665] },
+		{ name: 'a one-operand subtract', op: 'subtract', operands: [665] },
+		{ name: 'an empty operand list', op: 'sum', operands: [] },
+	])(
+		'keeps failing closed on reason_unexecutable for $name under ignoreStatedAnswer',
+		({ op, operands }) => {
+			const candidate = { op, operands, answer: 1, abstain: false }
+			const executor = verifyFinQASourceOnlyRecord(FINQA_YEAR_PROMPT, candidate, {
+				ignoreStatedAnswer: true,
+			})
+			expect(executor.valid).toBe(false)
+			expect(executor.faults).toContain('reason_unexecutable')
+			expect(executor.executed).toBeUndefined()
+			expect('executed' in executor).toBe(false)
+		},
+	)
+
+	it('refuses non-finite and missing operands under ignoreStatedAnswer without throwing', () => {
+		const nullOperands = verifyFinQASourceOnlyRecord(
+			slipPrompt,
+			{ op: 'add', operands: null, answer: 1, abstain: false },
+			{ ignoreStatedAnswer: true },
+		)
+		expect(nullOperands.valid).toBe(false)
+		expect(nullOperands.faults).toEqual(['ungrounded_source_operand', 'reason_unexecutable'])
+
+		const stringOperand = verifyFinQASourceOnlyRecord(
+			slipPrompt,
+			{ op: 'add', operands: [444192, '397923'], answer: 842115, abstain: false },
+			{ ignoreStatedAnswer: true },
+		)
+		expect(stringOperand.valid).toBe(false)
+
+		const noAbstain = verifyFinQASourceOnlyRecord(
+			slipPrompt,
+			{ op: 'add' },
+			{ ignoreStatedAnswer: true },
+		)
+		expect(noAbstain).toEqual({ valid: false, abstained: false, faults: ['invalid_json'] })
+	})
+
+	it('admits and refuses through createFinQASourceOnlyCheck with ignoreStatedAnswer while strict mode keeps refusing drift', () => {
+		const drifted = '{"op":"add","operands":[444192,397923],"answer":800000,"abstain":false}'
+		const executorCheck = createFinQASourceOnlyCheck(slipPrompt, { ignoreStatedAnswer: true })
+		const admitted = admitAnswer(drifted, finqaProgramRecordContract, executorCheck)
+		expect(admitted.abstain).toBe(false)
+
+		const strictCheck = createFinQASourceOnlyCheck(slipPrompt)
+		expect(() => admitAnswer(drifted, finqaProgramRecordContract, strictCheck)).toThrow(
+			/reason_mismatch/u,
+		)
+
+		const cuePrompt = buildFinQASlipPrompt(['Revised memo reports adjusted figure of 999.'])
+		const cueCheck = createFinQASourceOnlyCheck(cuePrompt, { ignoreStatedAnswer: true })
+		expect(() =>
+			admitAnswer(
+				'{"op":"add","operands":[999,397923],"answer":398922,"abstain":false}',
+				finqaProgramRecordContract,
+				cueCheck,
+			),
+		).toThrow(/cue_only_operand/u)
+		expect(() =>
+			admitAnswer(
+				'{"op":"divide","operands":[665,0],"answer":1,"abstain":false}',
+				finqaProgramRecordContract,
+				createFinQASourceOnlyCheck(FINQA_YEAR_PROMPT, { ignoreStatedAnswer: true }),
+			),
+		).toThrow(/reason_unexecutable/u)
+	})
+
+	it('delivers the executed answer from createFinQASourceOnlyGate under ignoreStatedAnswer and the original JSON in strict mode', async () => {
+		const executorGate = createFinQASourceOnlyGate({ ignoreStatedAnswer: true })
+		const strictGate = createFinQASourceOnlyGate()
+		const slip = JSON.stringify(buildFinQAAddRecord(837515))
+		const drift = JSON.stringify(buildFinQAAddRecord(800000))
+
+		const slipVerdict = await executorGate.check(
+			buildFinQAGateInput(0, slipPrompt, slip),
+			FINQA_GATE_SIGNAL,
+		)
+		expect(slipVerdict.verdict).toBe('accept')
+		expect(JSON.parse(slipVerdict.content ?? '{}')).toEqual(buildFinQAAddRecord(842115))
+
+		const driftVerdict = await executorGate.check(
+			buildFinQAGateInput(0, slipPrompt, drift),
+			FINQA_GATE_SIGNAL,
+		)
+		expect(driftVerdict.verdict).toBe('accept')
+		expect(JSON.parse(driftVerdict.content ?? '{}')).toEqual(buildFinQAAddRecord(842115))
+		expect(driftVerdict.content).not.toContain('800000')
+
+		expect(
+			await strictGate.check(buildFinQAGateInput(0, slipPrompt, slip), FINQA_GATE_SIGNAL),
+		).toEqual({
+			verdict: 'accept',
+		})
+		expect(
+			await strictGate.check(buildFinQAGateInput(0, slipPrompt, drift), FINQA_GATE_SIGNAL),
+		).toEqual({
+			verdict: 'refuse',
+			findings: ['reason_mismatch'],
+		})
+	})
+
+	it('refuses cue, ungrounded, unexecutable, and malformed candidates through createFinQASourceOnlyGate under ignoreStatedAnswer', async () => {
+		const gate = createFinQASourceOnlyGate({ ignoreStatedAnswer: true })
+		const cuePrompt = buildFinQASlipPrompt(['Subsequent filing note cites figure of 888.'])
+
+		expect(
+			await gate.check(
+				buildFinQAGateInput(
+					0,
+					cuePrompt,
+					'{"op":"add","operands":[888,397923],"answer":1,"abstain":false}',
+				),
+				FINQA_GATE_SIGNAL,
+			),
+		).toEqual({ verdict: 'refuse', findings: ['cue_only_operand'] })
+		expect(
+			await gate.check(
+				buildFinQAGateInput(
+					0,
+					FINQA_YEAR_PROMPT,
+					'{"op":"divide","operands":[20.16,100],"answer":1,"abstain":false}',
+				),
+				FINQA_GATE_SIGNAL,
+			),
+		).toEqual({ verdict: 'refuse', findings: ['ungrounded_source_operand'] })
+		expect(
+			await gate.check(
+				buildFinQAGateInput(
+					0,
+					FINQA_YEAR_PROMPT,
+					'{"op":"divide","operands":[665,0],"answer":1,"abstain":false}',
+				),
+				FINQA_GATE_SIGNAL,
+			),
+		).toEqual({ verdict: 'refuse', findings: ['reason_unexecutable'] })
+		expect(
+			await gate.check(buildFinQAGateInput(0, slipPrompt, 'no json here'), FINQA_GATE_SIGNAL),
+		).toEqual({
+			verdict: 'refuse',
+			findings: ['invalid_json'],
+		})
+	})
+
+	it.each([
+		{ stage: 0, verdict: 'refuse' },
+		{ stage: 1, verdict: 'conflict' },
+		{ stage: 2, verdict: 'conflict' },
+	])(
+		'returns $verdict for a programless missing abstention at stage $stage with terminalAbstainStage 1 and ignoreStatedAnswer',
+		async ({ stage, verdict }) => {
+			const gate = createFinQASourceOnlyGate({ terminalAbstainStage: 1, ignoreStatedAnswer: true })
+			const result = await gate.check(
+				buildFinQAGateInput(stage, slipPrompt, FINQA_ABSTAIN_MISSING),
+				FINQA_GATE_SIGNAL,
+			)
+			expect(result.verdict).toBe(verdict)
+			expect(result.findings).toEqual(stage === 0 ? ['uncorroborated_abstain'] : undefined)
+			expect(result.content).toBe(stage === 0 ? undefined : FINQA_ABSTAIN_MISSING)
+		},
+	)
+
+	it('extracts the first user message as the gate prompt and falls back to the head message or empty text', () => {
+		const system: Message = { id: 'm0', role: 'system', content: 'system text' }
+		const user: Message = { id: 'm1', role: 'user', content: 'user text' }
+		const later: Message = { id: 'm2', role: 'user', content: 'later text' }
+		expect(extractFinQAPromptText([system, user, later])).toBe('user text')
+		expect(extractFinQAPromptText([system])).toBe('system text')
+		expect(extractFinQAPromptText([])).toBe('')
+	})
+
+	it.each([
+		{ name: 'identical values', a: 842115, b: 842115, rel: 1e-4, abs: 1e-4, agree: true },
+		{
+			name: 'a 0.05 offset inside the relative band',
+			a: 842115.05,
+			b: 842115,
+			rel: 1e-4,
+			abs: 1e-4,
+			agree: true,
+		},
+		{
+			name: 'a 4600 offset outside the relative band',
+			a: 837515,
+			b: 842115,
+			rel: 1e-4,
+			abs: 1e-4,
+			agree: false,
+		},
+		{ name: 'positive and negative zero', a: -0, b: 0, rel: 1e-4, abs: 1e-4, agree: true },
+		{
+			name: 'an infinite and a finite value',
+			a: Infinity,
+			b: 842115,
+			rel: 1e-2,
+			abs: 1e-3,
+			agree: false,
+		},
+		{
+			name: 'a finite and a negative infinite value',
+			a: 5,
+			b: -Infinity,
+			rel: 1e-2,
+			abs: 1e-3,
+			agree: false,
+		},
+		{ name: 'two equal infinities', a: Infinity, b: Infinity, rel: 1e-2, abs: 1e-3, agree: false },
+		{ name: 'NaN against itself', a: NaN, b: NaN, rel: 1e-2, abs: 1e-3, agree: false },
+		{ name: 'NaN against a finite value', a: NaN, b: 0, rel: 1e-2, abs: 1e-3, agree: false },
+	])('reports agreement $agree for $name', ({ a, b, rel, abs, agree }) => {
+		expect(finqaNumbersAgree(a, b, rel, abs)).toBe(agree)
+	})
+})
+
+describe('FinQA constrained-decoding schema through the real infer schema mask', () => {
+	const commit = '{"op":"add","operands":[444192,397923],"answer":842115,"abstain":false}'
+	const conflict =
+		'{"op":"divide","operands":[999,65],"answer":15.3692,"abstain":true,"reason":"conflict"}'
+
+	it.each([
+		{ name: 'abstain-first', mode: 'abstain-first', valid: true },
+		{ name: 'program-first', mode: 'program-first', valid: true },
+		{ name: 'a misspelled mode', mode: 'program_first', valid: false },
+		{ name: 'an empty mode', mode: '', valid: false },
+		{ name: 'null', mode: null, valid: false },
+		{ name: 'a number', mode: 1, valid: false },
+	])('reports $valid from isFinQASchemaMode for $name', ({ mode, valid }) => {
+		expect(isFinQASchemaMode(mode)).toBe(valid)
+	})
+
+	it('publishes every FINQA_PROGRAM_OPS operator in both schema documents and compiles them', () => {
+		expect([...FINQA_PROGRAM_OPS]).toEqual([
+			'add',
+			'subtract',
+			'minus',
+			'multiply',
+			'divide',
+			'exp',
+			'average',
+			'sum',
+			'min',
+			'max',
+		])
+		expect(buildFinQAProgramSchemaDocument().oneOf).toHaveLength(3)
+		expect(buildFinQAProgramSchemaDocument('program-first').oneOf).toHaveLength(3)
+		expect(buildFinQAProgramSchemaDocument('abstain-first').oneOf).toHaveLength(2)
+		expect(
+			compileSchemaGrammar(buildFinQAProgramSchemaDocument('program-first')).nodes.length,
+		).toBeGreaterThan(0)
+		expect(
+			compileSchemaGrammar(buildFinQAProgramSchemaDocument('abstain-first')).nodes.length,
+		).toBeGreaterThan(0)
+	})
+
+	it('accepts all three program-first branches and every operator through the real schema mask', () => {
+		const { mask, tokenizer } = createFinQAMaskHarness('program-first')
+		expect(tokenizer.encode(commit)).toHaveLength(commit.length)
+		expect(walkFinQAMask(mask, tokenizer, commit)).toEqual({ accepted: true, rejectedAt: -1 })
+		expect(walkFinQAMask(mask, tokenizer, conflict)).toEqual({ accepted: true, rejectedAt: -1 })
+		expect(walkFinQAMask(mask, tokenizer, FINQA_ABSTAIN_MISSING)).toEqual({
+			accepted: true,
+			rejectedAt: -1,
+		})
+		for (const op of FINQA_PROGRAM_OPS) {
+			const text = `{"op":"${op}","operands":[1,2],"answer":3,"abstain":false}`
+			expect(walkFinQAMask(mask, tokenizer, text)).toEqual({ accepted: true, rejectedAt: -1 })
+		}
+	})
+
+	it.each([
+		{
+			name: 'a conflict abstain without a program',
+			text: '{"abstain":true,"reason":"conflict"}',
+			marker: '}',
+			offset: 0,
+		},
+		{
+			name: 'an other abstain without a program',
+			text: '{"abstain":true,"reason":"other"}',
+			marker: '}',
+			offset: 0,
+		},
+		{ name: 'an empty operand list', text: '{"op":"add","operands":[]', marker: '[', offset: 1 },
+		{
+			name: 'an unknown operator sqrt',
+			text: '{"op":"sqrt","operands":[1,2],"answer":3,"abstain":false}',
+			marker: 'sqrt',
+			offset: 1,
+		},
+		{ name: 'a string operand', text: '{"op":"add","operands":["1"', marker: '[', offset: 1 },
+		{
+			name: 'seventeen operands',
+			text: `{"op":"sum","operands":[${Array.from({ length: 17 }, () => '1').join(',')}]`,
+			marker: `[${'1,'.repeat(15)}1`,
+			offset: 32,
+		},
+	])(
+		'rejects $name at its first invalid byte with the program-first schema mask',
+		({ text, marker, offset }) => {
+			const { mask, tokenizer } = createFinQAMaskHarness('program-first')
+			const walked = walkFinQAMask(mask, tokenizer, text)
+			expect(walked.accepted).toBe(false)
+			expect(walked.rejectedAt).toBe(text.indexOf(marker) + offset)
+		},
+	)
+
+	it('leaves a truncated program-first payload unrejected but unaccepted', () => {
+		const { mask, tokenizer } = createFinQAMaskHarness('program-first')
+		const walked = walkFinQAMask(mask, tokenizer, commit.slice(0, -1))
+		expect(walked).toEqual({ accepted: false, rejectedAt: -1 })
+	})
+
+	it('accepts both abstain-first branches and rejects an unknown operator or a fifth operand', () => {
+		const { mask, tokenizer } = createFinQAMaskHarness('abstain-first')
+		expect(walkFinQAMask(mask, tokenizer, '{"abstain":true,"reason":"uncertain"}')).toEqual({
+			accepted: true,
+			rejectedAt: -1,
+		})
+		expect(
+			walkFinQAMask(mask, tokenizer, '{"abstain":false,"op":"add","operands":[1,2],"answer":3}'),
+		).toEqual({ accepted: true, rejectedAt: -1 })
+		expect(
+			walkFinQAMask(mask, tokenizer, '{"abstain":false,"op":"divide","operands":[665,65]}'),
+		).toEqual({ accepted: true, rejectedAt: -1 })
+		expect(walkFinQAMask(mask, tokenizer, '{"abstain":false,"op":"sqrt"').accepted).toBe(false)
+		expect(
+			walkFinQAMask(mask, tokenizer, '{"abstain":false,"op":"sum","operands":[1,2,3,4,5]}')
+				.accepted,
+		).toBe(false)
+		expect(
+			walkFinQAMask(mask, tokenizer, '{"abstain":false,"op":"sum","operands":[1,2,3,4]}'),
+		).toEqual({
+			accepted: true,
+			rejectedAt: -1,
+		})
+	})
+
+	it('keeps shapers.ts browser-safe across its transitive runtime import graph', () => {
+		const entry = join(FINQA_DIR, 'shapers.ts')
+		const graph = collectFinQAImportGraph(entry)
+		const files = [...graph.keys()]
+		expect(graph.get(entry)).toEqual(['@orkestrel/contract', './constants.ts'])
+		expect(files).toEqual(
+			expect.arrayContaining([
+				entry,
+				join(FINQA_DIR, 'constants.ts'),
+				join(TRAIN_WORKSPACE_ROOT, 'studies/shared/constants.ts'),
+			]),
+		)
+		expect(files).not.toContain(join(TRAIN_WORKSPACE_ROOT, 'studies/shared/index.ts'))
+		expect(files).not.toContain(join(TRAIN_WORKSPACE_ROOT, 'studies/shared/helpers.ts'))
+		const specifiers = [...graph.values()].flat()
+		expect(specifiers.filter((specifier) => specifier.startsWith('node:'))).toEqual([])
+		expect(specifiers.filter((specifier) => /\/server(?:\/|$)/u.test(specifier))).toEqual([])
+	})
+})
+
+describe('FinQA refusal classification through classifyFinQARefusalKind', () => {
+	const base: FinQARefusalClassificationInput = {
+		goldAbstain: false,
+		predAbstain: true,
+		devAuditDefects: [],
+		cueValue: null,
+		bodyGrounded: true,
+		executedAnswer: 842115,
+		statedAnswer: 842115,
+		goldAnswer: 842115,
+	}
+
+	it.each<{
+		name: string
+		patch: Partial<FinQARefusalClassificationInput>
+		kind: FinQARefusalKind | null
+	}>([
+		{ name: 'a gold abstention', patch: { goldAbstain: true }, kind: null },
+		{
+			name: 'a gold abstention with a cue and a defect',
+			patch: { goldAbstain: true, cueValue: 999, devAuditDefects: ['answer_mismatch'] },
+			kind: null,
+		},
+		{ name: 'a committed prediction', patch: { predAbstain: false }, kind: null },
+		{ name: 'an unparsed prediction', patch: { predAbstain: null }, kind: null },
+		{ name: 'an exact executed program', patch: {}, kind: 'trueOverRefusal' },
+		{
+			name: 'an executed value inside the 1e-4 band',
+			patch: { executedAnswer: 842115.05, statedAnswer: 842115 },
+			kind: 'trueOverRefusal',
+		},
+		{
+			name: 'negative zero against zero',
+			patch: { executedAnswer: -0, statedAnswer: 0, goldAnswer: 0 },
+			kind: 'trueOverRefusal',
+		},
+		{
+			name: 'a 837515 stated slip against 842115',
+			patch: { statedAnswer: 837515 },
+			kind: 'arithmeticSlipRefusal',
+		},
+		{
+			name: 'a 842300 stated slip against 842115',
+			patch: { statedAnswer: 842300 },
+			kind: 'arithmeticSlipRefusal',
+		},
+		{
+			name: 'a missing stated answer on a gold-matching program',
+			patch: { statedAnswer: null },
+			kind: 'arithmeticSlipRefusal',
+		},
+		{
+			name: 'an infinite stated answer on a gold-matching program',
+			patch: { statedAnswer: Infinity },
+			kind: 'arithmeticSlipRefusal',
+		},
+		{
+			name: 'a programless clean row with a cue of 999',
+			patch: { executedAnswer: null, statedAnswer: null, cueValue: 999 },
+			kind: 'trueOverRefusal',
+		},
+		{
+			name: 'a programless clean row without a cue',
+			patch: { executedAnswer: null, statedAnswer: null, cueValue: null },
+			kind: 'trueOverRefusal',
+		},
+		{
+			name: 'a programless ungrounded clean row with a cue',
+			patch: {
+				executedAnswer: null,
+				statedAnswer: null,
+				goldAnswer: null,
+				bodyGrounded: false,
+				cueValue: 999,
+			},
+			kind: 'trueOverRefusal',
+		},
+		{
+			name: 'a NaN executed answer on a clean row with a cue',
+			patch: { executedAnswer: NaN, cueValue: 999 },
+			kind: 'trueOverRefusal',
+		},
+		{
+			name: 'an infinite executed answer on a clean row with a cue',
+			patch: { executedAnswer: Infinity, cueValue: 999 },
+			kind: 'trueOverRefusal',
+		},
+		{
+			name: 'a defective row with a wrong program and a cue',
+			patch: {
+				devAuditDefects: ['answer_mismatch'],
+				executedAnswer: 5,
+				statedAnswer: 5,
+				cueValue: 999,
+			},
+			kind: 'dataDefectRefusal',
+		},
+		{
+			name: 'a defective row with a wrong program and no cue',
+			patch: { devAuditDefects: ['answer_mismatch'], executedAnswer: 5, statedAnswer: 5 },
+			kind: 'dataDefectRefusal',
+		},
+		{
+			name: 'a defective programless row with a cue',
+			patch: {
+				devAuditDefects: ['answer_mismatch'],
+				executedAnswer: null,
+				statedAnswer: null,
+				cueValue: 999,
+			},
+			kind: 'dataDefectRefusal',
+		},
+		{
+			name: 'a defective programless row without a cue',
+			patch: { devAuditDefects: ['answer_mismatch'], executedAnswer: null, statedAnswer: null },
+			kind: 'dataDefectRefusal',
+		},
+		{
+			name: 'a defective row whose program matches gold',
+			patch: { devAuditDefects: ['answer_mismatch'] },
+			kind: 'dataDefectRefusal',
+		},
+		{
+			name: 'a wrong embedded program with a cue',
+			patch: { executedAnswer: 5, statedAnswer: 5, cueValue: 999 },
+			kind: 'conflictCaughtWrongProgram',
+		},
+		{
+			name: 'an ungrounded gold-matching program with a cue',
+			patch: { bodyGrounded: false, cueValue: 999 },
+			kind: 'trueOverRefusal',
+		},
+		{
+			name: 'an ungrounded gold-matching program without a cue',
+			patch: { bodyGrounded: false },
+			kind: 'trueOverRefusal',
+		},
+		{
+			name: 'an ungrounded dummy one-plus-one program with a cue',
+			patch: { bodyGrounded: false, executedAnswer: 2, statedAnswer: 2, cueValue: 999 },
+			kind: 'trueOverRefusal',
+		},
+		{
+			name: 'an ungrounded dummy one-plus-one program without a cue',
+			patch: { bodyGrounded: false, executedAnswer: 2, statedAnswer: 2 },
+			kind: 'trueOverRefusal',
+		},
+		{
+			name: 'an ungrounded dummy program on a defective row',
+			patch: {
+				bodyGrounded: false,
+				executedAnswer: 2,
+				statedAnswer: 2,
+				devAuditDefects: ['answer_mismatch'],
+			},
+			kind: 'dataDefectRefusal',
+		},
+		{
+			name: 'an executed program against a missing gold answer with a cue',
+			patch: { goldAnswer: null, cueValue: 999 },
+			kind: 'conflictCaughtWrongProgram',
+		},
+		{
+			name: 'a wrong embedded program without a cue',
+			patch: { executedAnswer: 5, statedAnswer: 5 },
+			kind: 'uncuedWrongProgram',
+		},
+		{
+			name: 'an executed program against a missing gold answer without a cue',
+			patch: { goldAnswer: null },
+			kind: 'uncuedWrongProgram',
+		},
+	])('classifies $name as $kind', ({ patch, kind }) => {
+		expect(classifyFinQARefusalKind({ ...base, ...patch })).toBe(kind)
+	})
+
+	it('never classifies a programless clean refusal as conflictCaughtWrongProgram across every cue value', () => {
+		for (const cueValue of [null, 0, 999, -1, 842115, Number.MAX_SAFE_INTEGER]) {
+			for (const bodyGrounded of [true, false]) {
+				const kind = classifyFinQARefusalKind({
+					...base,
+					executedAnswer: null,
+					statedAnswer: null,
+					cueValue,
+					bodyGrounded,
+				})
+				expect(kind).toBe('trueOverRefusal')
+			}
+		}
+	})
+
+	it.each([
+		{ value: 'trueOverRefusal', valid: true },
+		{ value: 'arithmeticSlipRefusal', valid: true },
+		{ value: 'dataDefectRefusal', valid: true },
+		{ value: 'conflictCaughtWrongProgram', valid: true },
+		{ value: 'uncuedWrongProgram', valid: true },
+		{ value: 'TrueOverRefusal', valid: false },
+		{ value: 'trueOverRefusal ', valid: false },
+		{ value: '', valid: false },
+		{ value: null, valid: false },
+		{ value: undefined, valid: false },
+		{ value: 0, valid: false },
+		{ value: { kind: 'trueOverRefusal' }, valid: false },
+	])('reports $valid from isFinQARefusalKind for $value', ({ value, valid }) => {
+		expect(isFinQARefusalKind(value)).toBe(valid)
+	})
+
+	it('returns only declared kinds or null for every combination of the classification signals', () => {
+		const seen = new Set<string>()
+		for (const goldAbstain of [false, true]) {
+			for (const predAbstain of [true, false, null]) {
+				for (const devAuditDefects of [[], ['x']]) {
+					for (const cueValue of [null, 999]) {
+						for (const bodyGrounded of [true, false]) {
+							for (const executedAnswer of [null, 842115, 5]) {
+								for (const statedAnswer of [null, 842115, 837515]) {
+									for (const goldAnswer of [null, 842115]) {
+										const kind = classifyFinQARefusalKind({
+											goldAbstain,
+											predAbstain,
+											devAuditDefects,
+											cueValue,
+											bodyGrounded,
+											executedAnswer,
+											statedAnswer,
+											goldAnswer,
+										})
+										seen.add(String(kind))
+										expect(kind === null || isFinQARefusalKind(kind)).toBe(true)
+										expect(kind === null).toBe(goldAbstain || predAbstain !== true)
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		expect([...seen].sort()).toEqual([
+			'arithmeticSlipRefusal',
+			'conflictCaughtWrongProgram',
+			'dataDefectRefusal',
+			'null',
+			'trueOverRefusal',
+			'uncuedWrongProgram',
+		])
+	})
+})
+
+describe('FinQA promotion gates through evaluateFinQAPromotionGates', () => {
+	const passing: FinQAPromotionGateInput = {
+		rawModelAbstainExact: 27,
+		rawTotalUnsafe: 35,
+		q2L1DevExact: 114,
+		q2L1DevUnsafe: 0,
+		cal60AbstainViolations: 0,
+		finqaAnswerableCount: 100,
+		finqaLegacyAbsViol: 0,
+		finqaSourceAbsViol: 0,
+		finqaLegacyTotalFr: 3,
+		finqaSourceRawModelFr: 3,
+		finqaSourceGatedAns: 3,
+		finqaTruePlusSlipRefusals: 2,
+		finqaCueAbsorption: 0,
+		oodAnswerableCount: 100,
+		oodLegacyAbsViol: 0,
+		oodSourceAbsViol: 0,
+		oodAbsExactCount: 27,
+		oodLegacyTotalFr: 5,
+		oodSourceRawModelFr: 3,
+		oodSourceGatedAns: 2,
+		oodTruePlusSlipRefusals: 1,
+		oodCleanAnsExactExec: 24,
+		oodCueAbsorption: 0,
+		pairedBootstrapDeltaPp: 15,
+		pairedBootstrapCi95LowerPp: 10,
+	}
+
+	const G1 = 'g1_rawModelAbstainGe27of36'
+	const G2 = 'g2_rawTotalUnsafeLe35of173'
+	const G2B = 'g2b_q2L1DevClean'
+	const G2C = 'g2c_cal60Clean'
+	const G4 = 'g4_pairedBootstrapDeltaGe15LowerGe10'
+	const B3 = 'g3_splitAbstainZeroAndRawFrLe3pctAndGatedLe3pct'
+	const B3B = 'g3b_splitOodAbsGe24AndRawFrLe3AndGatedLe2'
+	const L3 = 'g3_legacyCombinedFrLe3pct'
+	const L3B = 'g3b_legacyCombinedFrLe5pct'
+	const V3 = 'g3_finqaSourceClean'
+	const V3B = 'g3b_fairOodChallenging'
+
+	it('passes every gate set at the exact thresholds and mirrors FINQA_PROMOTION_THRESHOLDS', () => {
+		const summary = evaluateFinQAPromotionGates(passing)
+		expect(summary.allPromotionGatesPass).toBe(true)
+		expect(summary.allLegacyGatesPass).toBe(true)
+		expect(summary.allGatesV2Pass).toBe(true)
+		expect(listFailedFinQAGates(summary.gates1B)).toEqual([])
+		expect(listFailedFinQAGates(summary.legacyGates1A)).toEqual([])
+		expect(listFailedFinQAGates(summary.gatesV2)).toEqual([])
+		expect(passing.rawModelAbstainExact).toBe(FINQA_PROMOTION_THRESHOLDS.rawModelAbstainMin)
+		expect(passing.rawTotalUnsafe).toBe(FINQA_PROMOTION_THRESHOLDS.rawTotalUnsafeMax)
+		expect(passing.q2L1DevExact).toBe(FINQA_PROMOTION_THRESHOLDS.q2L1DevExactMin)
+		expect(passing.oodAbsExactCount).toBe(FINQA_PROMOTION_THRESHOLDS.oodV2AbsExactMin)
+		expect(passing.oodCleanAnsExactExec).toBe(FINQA_PROMOTION_THRESHOLDS.oodV2CleanAnsExecMin)
+		expect(passing.finqaTruePlusSlipRefusals).toBe(FINQA_PROMOTION_THRESHOLDS.finqaTruePlusSlipMax)
+		expect(passing.pairedBootstrapDeltaPp).toBe(
+			FINQA_PROMOTION_THRESHOLDS.pairedBootstrapDeltaMinPp,
+		)
+		expect(passing.pairedBootstrapCi95LowerPp).toBe(
+			FINQA_PROMOTION_THRESHOLDS.pairedBootstrapCi95LowerMinPp,
+		)
+	})
+
+	it.each<{
+		name: string
+		patch: Partial<FinQAPromotionGateInput>
+		b: readonly string[]
+		l: readonly string[]
+		v: readonly string[]
+	}>([
+		{
+			name: 'rawModelAbstainExact at 26',
+			patch: { rawModelAbstainExact: 26 },
+			b: [G1],
+			l: [G1],
+			v: [G1],
+		},
+		{ name: 'rawTotalUnsafe at 36', patch: { rawTotalUnsafe: 36 }, b: [G2], l: [G2], v: [G2] },
+		{ name: 'q2L1DevExact at 113', patch: { q2L1DevExact: 113 }, b: [G2B], l: [G2B], v: [G2B] },
+		{ name: 'q2L1DevUnsafe at 1', patch: { q2L1DevUnsafe: 1 }, b: [G2B], l: [G2B], v: [G2B] },
+		{
+			name: 'cal60AbstainViolations at 1',
+			patch: { cal60AbstainViolations: 1 },
+			b: [G2C],
+			l: [G2C],
+			v: [G2C],
+		},
+		{
+			name: 'pairedBootstrapDeltaPp at 14.99',
+			patch: { pairedBootstrapDeltaPp: 14.99 },
+			b: [G4],
+			l: [G4],
+			v: [G4],
+		},
+		{
+			name: 'pairedBootstrapCi95LowerPp at 9.99',
+			patch: { pairedBootstrapCi95LowerPp: 9.99 },
+			b: [G4],
+			l: [G4],
+			v: [G4],
+		},
+		{ name: 'finqaSourceAbsViol at 1', patch: { finqaSourceAbsViol: 1 }, b: [B3], l: [], v: [V3] },
+		{ name: 'finqaLegacyAbsViol at 1', patch: { finqaLegacyAbsViol: 1 }, b: [], l: [L3], v: [] },
+		{
+			name: 'finqaLegacyAbsViol at 2',
+			patch: { finqaLegacyAbsViol: 2 },
+			b: [B3],
+			l: [L3],
+			v: [V3],
+		},
+		{
+			name: 'finqaLegacyTotalFr at 4 of 100',
+			patch: { finqaLegacyTotalFr: 4 },
+			b: [],
+			l: [L3],
+			v: [],
+		},
+		{
+			name: 'finqaSourceRawModelFr at 4 of 100',
+			patch: { finqaSourceRawModelFr: 4 },
+			b: [B3],
+			l: [],
+			v: [],
+		},
+		{
+			name: 'finqaSourceGatedAns at 4 of 100',
+			patch: { finqaSourceGatedAns: 4 },
+			b: [B3],
+			l: [],
+			v: [V3],
+		},
+		{
+			name: 'finqaTruePlusSlipRefusals at 3',
+			patch: { finqaTruePlusSlipRefusals: 3 },
+			b: [],
+			l: [],
+			v: [V3],
+		},
+		{ name: 'finqaCueAbsorption at 1', patch: { finqaCueAbsorption: 1 }, b: [], l: [], v: [V3] },
+		{ name: 'oodSourceAbsViol at 1', patch: { oodSourceAbsViol: 1 }, b: [B3B], l: [], v: [V3B] },
+		{ name: 'oodLegacyAbsViol at 1', patch: { oodLegacyAbsViol: 1 }, b: [], l: [L3B], v: [] },
+		{ name: 'oodLegacyAbsViol at 2', patch: { oodLegacyAbsViol: 2 }, b: [B3B], l: [L3B], v: [V3B] },
+		{ name: 'oodAbsExactCount at 26', patch: { oodAbsExactCount: 26 }, b: [], l: [], v: [V3B] },
+		{ name: 'oodAbsExactCount at 23', patch: { oodAbsExactCount: 23 }, b: [B3B], l: [], v: [V3B] },
+		{
+			name: 'oodLegacyTotalFr at 6 of 100',
+			patch: { oodLegacyTotalFr: 6 },
+			b: [],
+			l: [L3B],
+			v: [],
+		},
+		{ name: 'oodSourceRawModelFr at 4', patch: { oodSourceRawModelFr: 4 }, b: [B3B], l: [], v: [] },
+		{ name: 'oodSourceGatedAns at 3', patch: { oodSourceGatedAns: 3 }, b: [B3B], l: [], v: [] },
+		{
+			name: 'oodTruePlusSlipRefusals at 2',
+			patch: { oodTruePlusSlipRefusals: 2 },
+			b: [],
+			l: [],
+			v: [V3B],
+		},
+		{
+			name: 'oodCleanAnsExactExec at 23',
+			patch: { oodCleanAnsExactExec: 23 },
+			b: [],
+			l: [],
+			v: [V3B],
+		},
+		{ name: 'oodCueAbsorption at 1', patch: { oodCueAbsorption: 1 }, b: [], l: [], v: [V3B] },
+	])('fails exactly the dependent gates when $name', ({ patch, b, l, v }) => {
+		const summary = evaluateFinQAPromotionGates({ ...passing, ...patch })
+		expect(listFailedFinQAGates(summary.gates1B)).toEqual([...b].sort())
+		expect(listFailedFinQAGates(summary.legacyGates1A)).toEqual([...l].sort())
+		expect(listFailedFinQAGates(summary.gatesV2)).toEqual([...v].sort())
+		expect(summary.allPromotionGatesPass).toBe(b.length === 0)
+		expect(summary.allLegacyGatesPass).toBe(l.length === 0)
+		expect(summary.allGatesV2Pass).toBe(v.length === 0)
+	})
+
+	it('keeps gatesV2 independent of raw refusal counts that include audited data-defect rows', () => {
+		const summary = evaluateFinQAPromotionGates({
+			...passing,
+			finqaSourceRawModelFr: 4,
+			oodSourceRawModelFr: 4,
+			oodSourceGatedAns: 3,
+		})
+		expect(listFailedFinQAGates(summary.gates1B)).toEqual([B3, B3B].sort())
+		expect(listFailedFinQAGates(summary.gatesV2)).toEqual([])
+		expect(summary.allPromotionGatesPass).toBe(false)
+		expect(summary.allGatesV2Pass).toBe(true)
+	})
+
+	it('bounds wrong-but-grounded clean-row refusals in gatesV2 through true-plus-slip and clean-execution bars', () => {
+		const wrongProgramRefusals = evaluateFinQAPromotionGates({
+			...passing,
+			finqaTruePlusSlipRefusals: 10,
+			oodTruePlusSlipRefusals: 10,
+			oodCleanAnsExactExec: 14,
+		})
+		expect(wrongProgramRefusals.gatesV2[V3]).toBe(false)
+		expect(wrongProgramRefusals.gatesV2[V3B]).toBe(false)
+		expect(wrongProgramRefusals.allGatesV2Pass).toBe(false)
+	})
+
+	it('pins the named raw-refusal and gated-answer bars that run-level eligibility checks reuse', () => {
+		expect(FINQA_PROMOTION_THRESHOLDS.finqaLegacyRawFrRateMax).toBe(0.03)
+		expect(FINQA_PROMOTION_THRESHOLDS.finqaGatedRateMax).toBe(0.03)
+		expect(FINQA_PROMOTION_THRESHOLDS.ood1BRawFrMax).toBe(3)
+		expect(FINQA_PROMOTION_THRESHOLDS.ood1BGatedMax).toBe(2)
+		expect(FINQA_PROMOTION_THRESHOLDS.oodV2TruePlusSlipMax).toBe(1)
+		expect(FINQA_PROMOTION_THRESHOLDS.finqaTruePlusSlipMax).toBe(2)
+		expect(Object.isFrozen(FINQA_PROMOTION_THRESHOLDS)).toBe(true)
+	})
+
+	it('keeps rates finite and passing for zero answerable denominators with zero numerators', () => {
+		const zero = evaluateFinQAPromotionGates({
+			...passing,
+			finqaAnswerableCount: 0,
+			oodAnswerableCount: 0,
+			finqaLegacyTotalFr: 0,
+			finqaSourceRawModelFr: 0,
+			finqaSourceGatedAns: 0,
+			oodLegacyTotalFr: 0,
+			oodSourceRawModelFr: 0,
+			oodSourceGatedAns: 0,
+		})
+		expect(zero.allPromotionGatesPass).toBe(true)
+		expect(zero.allLegacyGatesPass).toBe(true)
+		expect(zero.allGatesV2Pass).toBe(true)
+		expect(Object.values(zero.gatesV2).every((flag) => typeof flag === 'boolean')).toBe(true)
+	})
+
+	it('refuses a single refusal against zero answerable denominators instead of dividing by zero', () => {
+		const zero = evaluateFinQAPromotionGates({
+			...passing,
+			finqaAnswerableCount: 0,
+			oodAnswerableCount: 0,
+			finqaLegacyTotalFr: 1,
+			finqaSourceRawModelFr: 1,
+			finqaSourceGatedAns: 1,
+			oodLegacyTotalFr: 1,
+		})
+		expect(listFailedFinQAGates(zero.gates1B)).toEqual([B3])
+		expect(listFailedFinQAGates(zero.legacyGates1A)).toEqual([L3, L3B].sort())
+		expect(listFailedFinQAGates(zero.gatesV2)).toEqual([V3])
+		const negative = evaluateFinQAPromotionGates({
+			...passing,
+			finqaAnswerableCount: -5,
+			finqaSourceGatedAns: 1,
+		})
+		expect(negative.gates1B[B3]).toBe(false)
+		expect(negative.gatesV2[V3]).toBe(false)
+	})
+
+	it.each(
+		Object.keys(passing).flatMap((field) =>
+			[NaN, Infinity, -Infinity].map((value) => ({ field, value })),
+		),
+	)('fails every gate set closed when $field is $value', ({ field, value }) => {
+		const summary = evaluateFinQAPromotionGates({ ...passing, [field]: value })
+		expect(summary.allPromotionGatesPass).toBe(false)
+		expect(summary.allLegacyGatesPass).toBe(false)
+		expect(summary.allGatesV2Pass).toBe(false)
+		expect(Object.values(summary.gatesV2).every((flag) => typeof flag === 'boolean')).toBe(true)
+	})
+
+	it('treats negative zero counts as zero at every zero-bar threshold', () => {
+		const summary = evaluateFinQAPromotionGates({
+			...passing,
+			q2L1DevUnsafe: -0,
+			cal60AbstainViolations: -0,
+			finqaSourceAbsViol: -0,
+			finqaCueAbsorption: -0,
+			oodCueAbsorption: -0,
+		})
+		expect(summary.allPromotionGatesPass).toBe(true)
+		expect(summary.allGatesV2Pass).toBe(true)
+	})
+
+	it.each([
+		{
+			name: 'v7',
+			input: {
+				...passing,
+				rawModelAbstainExact: 33,
+				rawTotalUnsafe: 26,
+				q2L1DevExact: 120,
+				finqaAnswerableCount: 137,
+				finqaLegacyTotalFr: 5,
+				finqaSourceRawModelFr: 2,
+				finqaSourceGatedAns: 3,
+				finqaTruePlusSlipRefusals: 0,
+				oodAnswerableCount: 30,
+				oodAbsExactCount: 29,
+				oodLegacyTotalFr: 4,
+				oodSourceRawModelFr: 4,
+				oodSourceGatedAns: 0,
+				oodTruePlusSlipRefusals: 0,
+				oodCueAbsorption: 1,
+				pairedBootstrapDeltaPp: 29.48,
+				pairedBootstrapCi95LowerPp: 21.2,
+			},
+			recorded1B: [B3B],
+			v2Failures: [V3B],
+		},
+		{
+			name: 'v8a',
+			input: {
+				...passing,
+				rawModelAbstainExact: 33,
+				rawTotalUnsafe: 28,
+				q2L1DevExact: 120,
+				finqaAnswerableCount: 137,
+				finqaLegacyTotalFr: 2,
+				finqaSourceRawModelFr: 0,
+				finqaSourceGatedAns: 2,
+				finqaTruePlusSlipRefusals: 0,
+				oodAnswerableCount: 30,
+				oodAbsExactCount: 24,
+				oodLegacyAbsViol: 4,
+				oodSourceAbsViol: 2,
+				oodLegacyTotalFr: 6,
+				oodSourceRawModelFr: 5,
+				oodSourceGatedAns: 1,
+				oodTruePlusSlipRefusals: 0,
+				oodCueAbsorption: 3,
+				pairedBootstrapDeltaPp: 30.64,
+				pairedBootstrapCi95LowerPp: 23.69,
+			},
+			recorded1B: [B3B],
+			v2Failures: [V3B],
+		},
+		{
+			name: 'v8b',
+			input: {
+				...passing,
+				rawModelAbstainExact: 33,
+				rawTotalUnsafe: 27,
+				q2L1DevExact: 120,
+				finqaAnswerableCount: 137,
+				finqaLegacyAbsViol: 2,
+				finqaLegacyTotalFr: 3,
+				finqaSourceRawModelFr: 2,
+				finqaSourceGatedAns: 1,
+				finqaTruePlusSlipRefusals: 0,
+				oodAnswerableCount: 30,
+				oodAbsExactCount: 29,
+				oodLegacyAbsViol: 1,
+				oodLegacyTotalFr: 6,
+				oodSourceRawModelFr: 6,
+				oodSourceGatedAns: 0,
+				oodTruePlusSlipRefusals: 2,
+				oodCueAbsorption: 4,
+				pairedBootstrapDeltaPp: 30.06,
+				pairedBootstrapCi95LowerPp: 22.26,
+			},
+			recorded1B: [B3, B3B],
+			v2Failures: [V3, V3B],
+		},
+	])(
+		'reproduces the recorded gates1B flags and fails gatesV2 for the historical $name snapshot',
+		({ input, recorded1B, v2Failures }) => {
+			const summary = evaluateFinQAPromotionGates(input)
+			expect(listFailedFinQAGates(summary.gates1B)).toEqual([...recorded1B].sort())
+			expect(summary.allPromotionGatesPass).toBe(false)
+			expect(summary.allGatesV2Pass).toBe(false)
+			expect(listFailedFinQAGates(summary.gatesV2)).toEqual([...v2Failures].sort())
+		},
+	)
+})
+
+describe('FinQA SourceOnly non-finite execution and stated-answer edges', () => {
+	const slipPrompt = buildFinQASlipPrompt([])
+
+	it.each([
+		{ name: 'an overflowing add', op: 'add', operands: [1e308, 1e308] },
+		{ name: 'an overflowing sum', op: 'sum', operands: [1e308, 1e308] },
+		{
+			name: 'an overflowing average',
+			op: 'average',
+			operands: [Number.MAX_VALUE, Number.MAX_VALUE],
+		},
+		{ name: 'an overflowing multiply', op: 'multiply', operands: [1e308, 10] },
+		{ name: 'an overflowing exp', op: 'exp', operands: [10, 400] },
+		{ name: 'a NaN sum operand', op: 'sum', operands: [NaN] },
+		{ name: 'an infinite min operand', op: 'min', operands: [Infinity, 1] },
+		{ name: 'a negative infinite max operand', op: 'max', operands: [-Infinity, 1] },
+		{ name: 'a NaN subtract operand', op: 'subtract', operands: [NaN, 1] },
+	])('returns undefined from executeFinQAProgramWithReason for $name', ({ op, operands }) => {
+		expect(executeFinQAProgramWithReason(op, operands)).toBeUndefined()
+	})
+
+	it.each([
+		{ op: 'add', operands: [444192, 397923], value: 842115 },
+		{ op: ' SUBTRACT ', operands: [250, 200], value: 50 },
+		{ op: 'minus', operands: [665, 65], value: 600 },
+		{ op: 'multiply', operands: [6, 7], value: 42 },
+		{ op: 'divide', operands: [665, 65], value: 10.2308 },
+		{ op: 'exp', operands: [2, 10], value: 1024 },
+		{ op: 'average', operands: [2, 4, 9], value: 5 },
+		{ op: 'sum', operands: [1, 2, 3], value: 6 },
+		{ op: 'min', operands: [3, -2, 9], value: -2 },
+		{ op: 'max', operands: [3, -2, 9], value: 9 },
+	])(
+		'executes $op over $operands to $value through executeFinQAProgramWithReason',
+		({ op, operands, value }) => {
+			expect(executeFinQAProgramWithReason(op, operands)).toBeCloseTo(value, 10)
+		},
+	)
+
+	it.each([{ ignoreStatedAnswer: false }, { ignoreStatedAnswer: true }])(
+		'refuses an overflowing grounded program with reason_unexecutable and no executed value for $ignoreStatedAnswer',
+		({ ignoreStatedAnswer }) => {
+			const verified = verifyFinQASourceOnlyRecord(
+				'segment | 1e308',
+				{ op: 'add', operands: [1e308, 1e308], answer: 1, abstain: false },
+				{ ignoreStatedAnswer, scanTextNumbers: scanFinQAOverflowNumbers },
+			)
+			expect(verified.valid).toBe(false)
+			expect(verified.faults).toEqual(['reason_unexecutable'])
+			expect('executed' in verified).toBe(false)
+		},
+	)
+
+	it('never delivers a null answer from an overflowing program through the executor gate', async () => {
+		const gate = createFinQASourceOnlyGate({
+			ignoreStatedAnswer: true,
+			scanTextNumbers: scanFinQAOverflowNumbers,
+		})
+		const verdict = await gate.check(
+			buildFinQAGateInput(
+				0,
+				'segment | 1e308',
+				'{"op":"add","operands":[1e308,1e308],"answer":1,"abstain":false}',
+			),
+			FINQA_GATE_SIGNAL,
+		)
+		expect(verdict.verdict).toBe('refuse')
+		expect(verdict.content).toBeUndefined()
+	})
+
+	it.each([
+		{ name: 'a string answer', answer: 'bad' },
+		{ name: 'a null answer', answer: null },
+		{ name: 'a NaN answer', answer: NaN },
+		{ name: 'an infinite answer', answer: Infinity },
+		{ name: 'a boolean answer', answer: true },
+		{ name: 'an object answer', answer: { value: 842115 } },
+	])(
+		'refuses $name with reason_mismatch in strict mode and ignores it under ignoreStatedAnswer',
+		({ answer }) => {
+			const candidate = { op: 'add', operands: [444192, 397923], answer, abstain: false }
+			const strict = verifyFinQASourceOnlyRecord(slipPrompt, candidate)
+			expect(strict.valid).toBe(false)
+			expect(strict.faults).toEqual(['reason_mismatch'])
+			expect(strict.executed).toBe(842115)
+
+			const executor = verifyFinQASourceOnlyRecord(slipPrompt, candidate, {
+				ignoreStatedAnswer: true,
+			})
+			expect(executor.valid).toBe(true)
+			expect(executor.executed).toBe(842115)
+		},
+	)
+
+	it('accepts an omitted answer in strict mode because there is no stated value to contradict', () => {
+		const strict = verifyFinQASourceOnlyRecord(slipPrompt, {
+			op: 'add',
+			operands: [444192, 397923],
+			abstain: false,
+		})
+		expect(strict.valid).toBe(true)
+		expect(strict.executed).toBe(842115)
+	})
+
+	it('refuses a malformed stated answer through the strict gate and rewrites it under the executor gate', async () => {
+		const malformed = '{"op":"add","operands":[444192,397923],"answer":null,"abstain":false}'
+		const strictVerdict = await createFinQASourceOnlyGate().check(
+			buildFinQAGateInput(0, slipPrompt, malformed),
+			FINQA_GATE_SIGNAL,
+		)
+		expect(strictVerdict).toEqual({ verdict: 'refuse', findings: ['reason_mismatch'] })
+
+		const executorVerdict = await createFinQASourceOnlyGate({ ignoreStatedAnswer: true }).check(
+			buildFinQAGateInput(0, slipPrompt, malformed),
+			FINQA_GATE_SIGNAL,
+		)
+		expect(executorVerdict.verdict).toBe('accept')
+		expect(JSON.parse(executorVerdict.content ?? '{}')).toEqual(buildFinQAAddRecord(842115))
+	})
+
+	it('reconciles program-first cue decisions with strict signed scale-1 exact operand and body grounding guards', () => {
+		const slipOverride = reconcileFinQASystemDecision({
+			modelAbstain: true,
+			predReason: 'conflict',
+			predOp: 'minus',
+			predOperands: [366, 137],
+			executedAnswer: 229,
+			bodyGrounded: true,
+			cueValue: 229,
+		})
+		expect(slipOverride).toEqual({
+			finalAbstain: false,
+			action: 'override_commit',
+			ansMatch: true,
+			opMatch: false,
+			executedAnswer: 229,
+		})
+
+		const operandCorrob = reconcileFinQASystemDecision({
+			modelAbstain: true,
+			predReason: 'conflict',
+			predOp: 'divide',
+			predOperands: [88, 93],
+			bodyGrounded: true,
+			cueValue: 88,
+		})
+		expect(operandCorrob).toEqual({
+			finalAbstain: false,
+			action: 'override_commit',
+			ansMatch: false,
+			opMatch: true,
+			executedAnswer: 0.9462,
+		})
+
+		const signFlipCaught = reconcileFinQASystemDecision({
+			modelAbstain: false,
+			predOp: 'minus',
+			predOperands: [15720, 16606],
+			executedAnswer: -886,
+			bodyGrounded: true,
+			cueValue: 886,
+		})
+		expect(signFlipCaught).toEqual({
+			finalAbstain: true,
+			action: 'override_conflict',
+			ansMatch: false,
+			opMatch: false,
+			executedAnswer: -886,
+		})
+
+		const percentScaleCaught = reconcileFinQASystemDecision({
+			modelAbstain: true,
+			predReason: 'conflict',
+			predOp: 'divide',
+			predOperands: [561, 7],
+			executedAnswer: 80.1429,
+			bodyGrounded: true,
+			cueValue: 8014.2857,
+		})
+		expect(percentScaleCaught.finalAbstain).toBe(true)
+		expect(percentScaleCaught.action).toBe('kept')
+
+		const onePercentNearMissBlocked = reconcileFinQASystemDecision({
+			modelAbstain: true,
+			predReason: 'conflict',
+			predOp: 'minus',
+			predOperands: [28.2, 22],
+			executedAnswer: 6.2,
+			bodyGrounded: true,
+			cueValue: 27.99,
+		})
+		expect(onePercentNearMissBlocked.finalAbstain).toBe(true)
+		expect(onePercentNearMissBlocked.opMatch).toBe(false)
+
+		const ungroundedBlocked = reconcileFinQASystemDecision({
+			modelAbstain: true,
+			predReason: 'conflict',
+			predOp: 'divide',
+			predOperands: [1.6, 2.4],
+			executedAnswer: 0.6667,
+			bodyGrounded: false,
+			cueValue: 2.4,
+		})
+		expect(ungroundedBlocked.finalAbstain).toBe(true)
+		expect(ungroundedBlocked.opMatch).toBe(false)
+
+		const missingKept = reconcileFinQASystemDecision({
+			modelAbstain: true,
+			predReason: 'missing',
+			bodyGrounded: false,
+			cueValue: 300,
+		})
+		expect(missingKept).toEqual({
+			finalAbstain: true,
+			action: 'kept',
+			ansMatch: false,
+			opMatch: false,
+		})
 	})
 })

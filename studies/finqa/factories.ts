@@ -3,22 +3,14 @@ import type {
 	FunnelGateInput,
 	FunnelGateInterface,
 	FunnelVerdict,
-	Message,
 } from '@orkestrel/agent'
 import type { FinQAProgramRecord, FinQASourceOnlyOptions } from './types.ts'
 import { isRecord } from '@orkestrel/contract'
-import { extractFinQAJsonObject, verifyFinQASourceOnlyRecord } from './helpers.ts'
-
-function resolveFinQAPromptText(messages: readonly Message[]): string {
-	for (let i = 0; i < messages.length; i += 1) {
-		const message = messages[i]
-		if (message !== undefined && message.role === 'user') {
-			return message.content
-		}
-	}
-	const head = messages[0]
-	return head !== undefined ? head.content : ''
-}
+import {
+	extractFinQAJsonObject,
+	extractFinQAPromptText,
+	verifyFinQASourceOnlyRecord,
+} from './helpers.ts'
 
 /**
  * Creates a `@orkestrel/agent` `AgentCheckHandler` enforcing L2 FinQA `SourceOnly`
@@ -39,6 +31,8 @@ export function createFinQASourceOnlyCheck(
  * Creates a `@orkestrel/agent` `FunnelGateInterface` enforcing L2 FinQA `SourceOnly`
  * verification across multi-stage escalation (`conflict` on terminal or confirmed abstention,
  * `refuse` on uncorroborated upstream abstention or invalid records, `accept` on grounded match).
+ * Under `ignoreStatedAnswer`, an accepted record carries `content` whose `answer` is the
+ * `@orkestrel/reason` executed value, so a consumer never receives the model's drifted stated answer.
  */
 export function createFinQASourceOnlyGate(options?: FinQASourceOnlyOptions): FunnelGateInterface {
 	return {
@@ -48,7 +42,7 @@ export function createFinQASourceOnlyGate(options?: FinQASourceOnlyOptions): Fun
 			if (parsed === undefined) {
 				return { verdict: 'refuse', findings: ['invalid_json'] }
 			}
-			const promptText = resolveFinQAPromptText(input.request.messages)
+			const promptText = extractFinQAPromptText(input.request.messages)
 			const verified = verifyFinQASourceOnlyRecord(promptText, parsed, options)
 			if (verified.abstained) {
 				const terminalStage = options?.terminalAbstainStage ?? 0
@@ -63,6 +57,12 @@ export function createFinQASourceOnlyGate(options?: FinQASourceOnlyOptions): Fun
 				return { verdict: 'refuse', findings: ['uncorroborated_abstain'] }
 			}
 			if (verified.valid) {
+				if (options?.ignoreStatedAnswer === true && verified.executed !== undefined) {
+					return {
+						verdict: 'accept',
+						content: JSON.stringify({ ...parsed, answer: verified.executed }),
+					}
+				}
 				return { verdict: 'accept' }
 			}
 			return { verdict: 'refuse', findings: verified.faults }

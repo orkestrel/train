@@ -66,6 +66,8 @@ export interface FinQAFunnelOptions {
 	readonly stages: readonly FunnelStudyStageSpec[]
 	/** Enables opt-in single-hop `refine` handoffs on non-final `refuse` outcomes. Default: `false`. */
 	readonly refine?: boolean
+	/** Delegates accepted FinQA program arithmetic to `@orkestrel/reason`, ignoring stated-answer drift and delivering the executed `answer`. Default: `false`. */
+	readonly executor?: boolean
 	/** Overrides the canonical exhausted-abstention JSON payload. */
 	readonly fallback?: string
 	/** Sums token usage across visited stages when `true`. Default: `false`. */

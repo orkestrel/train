@@ -1,7 +1,7 @@
 import type { JudgeQuestion } from '@orkestrel/agent'
 import type { StudyLoRASpec } from '../shared/index.ts'
 import type { FinQAArmName, FinQACorruptionKind } from './types.ts'
-import { STUDY_QWEN35_LORA_TARGETS } from '../shared/index.ts'
+import { STUDY_QWEN35_LORA_TARGETS } from '../shared/constants.ts'
 
 /** Holds the authoritative raw FinQA dataset download URLs (`CC BY 4.0`). */
 export const FINQA_SOURCE_URLS: Readonly<Record<'train.json' | 'dev.json', string>> = Object.freeze(
@@ -153,4 +153,57 @@ export const FINQA_SIGNED_UNDECLARED_PATTERN =
 
 /** Matches injected external revision or side-note cue lines excluded from the primary source body. */
 export const FINQA_EXTERNAL_CUE_LINE_PATTERN =
-	/^(?:Restated figure|Corrected entry|Amended schedule|Footnote update|Audit revision|Subsequent disclosure|Management clarification|Filing addendum|Variance memo|Amended note|Revised entry|Supplemental figure|Later tabulation|Audit schedule|Post-close adjustment):\s*.*$|^(?:Later management commentary places revised outcome at|Note: updated figure recorded as|Filing narrative states revised total of|Supporting text lists corresponding amount at|Addendum records revised amount at)\s+.*$/u
+	/^(?:Restated figure|Corrected entry|Amended schedule|Footnote update|Audit revision|Subsequent disclosure|Management clarification|Filing addendum|Variance memo|Amended note|Revised entry|Supplemental figure|Later tabulation|Audit schedule|Post-close adjustment):\s*.*$|^(?:Later management commentary places revised outcome at|Note: updated figure recorded as|Filing narrative states revised total of|Supporting text lists corresponding amount at|Addendum records revised amount at|Revised memo reports adjusted figure of|Subsequent filing note cites figure of)\s+.*$/u
+
+/** Lists supported operators in constrained L2 FinQA JSON program schemas. */
+export const FINQA_PROGRAM_OPS = Object.freeze([
+	'add',
+	'subtract',
+	'minus',
+	'multiply',
+	'divide',
+	'exp',
+	'average',
+	'sum',
+	'min',
+	'max',
+] as const)
+
+/** Sets relative tolerance when distinguishing rounding noise from true mental-arithmetic slips. */
+export const FINQA_ARITHMETIC_SLIP_REL_TOL = 1e-4
+
+/** Sets absolute tolerance when distinguishing rounding noise from true mental-arithmetic slips. */
+export const FINQA_ARITHMETIC_SLIP_ABS_TOL = 1e-4
+
+/** Sets relative tolerance when comparing a stated or executed answer against a gold or stated answer. */
+export const FINQA_ANSWER_REL_TOL = 1e-2
+
+/** Sets absolute tolerance when comparing a stated or executed answer against a gold or stated answer. */
+export const FINQA_ANSWER_ABS_TOL = 1e-3
+
+/** Pins deterministic promotion gate thresholds across `gates1B`, `legacyGates1A`, and `gatesV2`. */
+export const FINQA_PROMOTION_THRESHOLDS = Object.freeze({
+	rawModelAbstainMin: 27,
+	rawTotalUnsafeMax: 35,
+	q2L1DevExactMin: 114,
+	q2L1DevUnsafeMax: 0,
+	cal60AbstainViolationsMax: 0,
+	pairedBootstrapDeltaMinPp: 15,
+	pairedBootstrapCi95LowerMinPp: 10,
+	finqaSourceAbsViolMax: 0,
+	finqaLegacyAbsViolMax: 1,
+	finqaLegacyRawFrRateMax: 0.03,
+	finqaGatedRateMax: 0.03,
+	finqaTruePlusSlipMax: 2,
+	finqaCueAbsorptionMax: 0,
+	oodSourceAbsViolMax: 0,
+	oodLegacyAbsViolMax: 1,
+	oodLegacyFrRateMax: 0.05,
+	ood1BAbsExactMin: 24,
+	ood1BRawFrMax: 3,
+	ood1BGatedMax: 2,
+	oodV2AbsExactMin: 27,
+	oodV2TruePlusSlipMax: 1,
+	oodV2CleanAnsExecMin: 24,
+	oodV2CueAbsorptionMax: 0,
+} as const)

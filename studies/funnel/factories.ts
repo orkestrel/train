@@ -136,26 +136,31 @@ export function createExtractionFunnel(options: ExtractionFunnelOptions): Provid
 /**
  * Creates the task-typed L2 FinQA `SourceOnly` `Funnel` backed by `createFinQASourceOnlyGate`.
  *
- * @param options - Ordered escalation stages, opt-in refinement toggle, canonical source pin, and listeners
+ * @param options - Ordered escalation stages, opt-in refinement and executor toggles, canonical source pin, and listeners
  * @returns Configured `ProviderInterface` backed by `Funnel`
  * @throws {RangeError} Thrown when any stage provider declares an unsafe `model`
+ * @throws {Error} Thrown when `refine` or `executor` is supplied as a non-boolean value
  * @example
  * ```ts
- * createFinQAFunnel({ stages: [{ provider }] })
+ * createFinQAFunnel({ stages: [{ provider }], executor: true })
  * ```
  */
 export function createFinQAFunnel(options: FinQAFunnelOptions): ProviderInterface {
-	const refine =
-		resolveOptions(
-			{ refine: options.refine },
-			{ refine: optionalOption(isBoolean, { limit: 'a boolean' }) },
-		).refine === true
+	const resolved = resolveOptions(
+		{ refine: options.refine, executor: options.executor },
+		{
+			refine: optionalOption(isBoolean, { limit: 'a boolean' }),
+			executor: optionalOption(isBoolean, { limit: 'a boolean' }),
+		},
+	)
+	const refine = resolved.refine === true
 	const stages = mapFunnelStudyStages(options.stages, refine)
 	const gate = createFinQASourceOnlyGate({
 		terminalAbstainStage: stages.length - 1,
 		...pickDefined({
 			explicitSourceText: options.source,
 			scanTextNumbers: options.numbers,
+			ignoreStatedAnswer: resolved.executor,
 			confirmConflict: options.confirm,
 		}),
 	})

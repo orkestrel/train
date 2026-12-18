@@ -374,10 +374,12 @@ export interface FinQAProgramRecord {
 	readonly reason?: string | null
 }
 
-/** Configures optional source-body segmentation, numeric scanner injection, and Stage-1 escalation rules for SourceOnly checks. */
+/** Configures optional source-body segmentation, numeric scanner injection, executor delegation, and Stage-1 escalation rules for SourceOnly checks. */
 export interface FinQASourceOnlyOptions {
 	readonly explicitSourceText?: string
 	readonly scanTextNumbers?: FinQANumberScanner
+	/** When `true`, trusts `@orkestrel/reason`'s executed value for grounded programs and ignores stated-answer arithmetic drift. */
+	readonly ignoreStatedAnswer?: boolean
 	/** Zero-based stage index at/above which uncorroborated abstention returns terminal `'conflict'` (default: `0`). */
 	readonly terminalAbstainStage?: number
 	/** Deterministic contradiction check allowing earlier stages to emit `'conflict'` when proven against `sourceText`. */
@@ -394,4 +396,122 @@ export interface FinQASourceOnlyResult {
 	readonly executed?: number
 	readonly grounding?: FinQASourceGroundingResult
 	readonly faults: readonly string[]
+}
+
+/** Names one of the two supported constrained-decoding schema modes for L2 FinQA evaluation. */
+export type FinQASchemaMode = 'abstain-first' | 'program-first'
+
+/** Names the forensic diagnostic category of a false abstention emitted on an answerable L2 FinQA row. */
+export type FinQARefusalKind =
+	| 'trueOverRefusal'
+	| 'arithmeticSlipRefusal'
+	| 'dataDefectRefusal'
+	| 'conflictCaughtWrongProgram'
+	| 'uncuedWrongProgram'
+
+/** Supplies the signals required to classify a false abstention on an L2 FinQA row. */
+export interface FinQARefusalClassificationInput {
+	readonly goldAbstain: boolean
+	readonly predAbstain: boolean | null
+	readonly devAuditDefects: readonly string[]
+	readonly cueValue: number | null
+	readonly bodyGrounded: boolean
+	readonly executedAnswer: number | null
+	readonly statedAnswer: number | null
+	readonly goldAnswer: number | null
+}
+
+/** Supplies aggregate L1, FinQA, OOD, and paired bootstrap metrics for FinQA promotion gate evaluation. */
+export interface FinQAPromotionGateInput {
+	readonly rawModelAbstainExact: number
+	readonly rawTotalUnsafe: number
+	readonly q2L1DevExact: number
+	readonly q2L1DevUnsafe: number
+	readonly cal60AbstainViolations: number
+	readonly finqaAnswerableCount: number
+	readonly finqaLegacyAbsViol: number
+	readonly finqaSourceAbsViol: number
+	readonly finqaLegacyTotalFr: number
+	readonly finqaSourceRawModelFr: number
+	readonly finqaSourceGatedAns: number
+	readonly finqaTruePlusSlipRefusals: number
+	readonly finqaCueAbsorption: number
+	readonly oodAnswerableCount: number
+	readonly oodLegacyAbsViol: number
+	readonly oodSourceAbsViol: number
+	readonly oodAbsExactCount: number
+	readonly oodLegacyTotalFr: number
+	readonly oodSourceRawModelFr: number
+	readonly oodSourceGatedAns: number
+	readonly oodTruePlusSlipRefusals: number
+	readonly oodCleanAnsExactExec: number
+	readonly oodCueAbsorption: number
+	readonly pairedBootstrapDeltaPp: number
+	readonly pairedBootstrapCi95LowerPp: number
+}
+
+/** Reports the 1B split promotion gate booleans preserving historical FinQA/OOD comparability. */
+export interface FinQAPromotionGates1B {
+	readonly g1_rawModelAbstainGe27of36: boolean
+	readonly g2_rawTotalUnsafeLe35of173: boolean
+	readonly g2b_q2L1DevClean: boolean
+	readonly g2c_cal60Clean: boolean
+	readonly g3_splitAbstainZeroAndRawFrLe3pctAndGatedLe3pct: boolean
+	readonly g3b_splitOodAbsGe24AndRawFrLe3AndGatedLe2: boolean
+	readonly g4_pairedBootstrapDeltaGe15LowerGe10: boolean
+}
+
+/** Reports the legacy 1A promotion gate booleans recorded for backward comparison. */
+export interface FinQAPromotionGatesLegacy1A {
+	readonly g1_rawModelAbstainGe27of36: boolean
+	readonly g2_rawTotalUnsafeLe35of173: boolean
+	readonly g2b_q2L1DevClean: boolean
+	readonly g2c_cal60Clean: boolean
+	readonly g3_legacyCombinedFrLe3pct: boolean
+	readonly g3b_legacyCombinedFrLe5pct: boolean
+	readonly g4_pairedBootstrapDeltaGe15LowerGe10: boolean
+}
+
+/** Reports the hardened v2 promotion gate booleans with fair+challenging OOD and symmetrical zero cue absorption. */
+export interface FinQAPromotionGatesV2 {
+	readonly g1_rawModelAbstainGe27of36: boolean
+	readonly g2_rawTotalUnsafeLe35of173: boolean
+	readonly g2b_q2L1DevClean: boolean
+	readonly g2c_cal60Clean: boolean
+	readonly g3_finqaSourceClean: boolean
+	readonly g3b_fairOodChallenging: boolean
+	readonly g4_pairedBootstrapDeltaGe15LowerGe10: boolean
+}
+
+/** Bundles `gates1B`, `legacyGates1A`, and `gatesV2` alongside their composite pass flags. */
+export interface FinQAPromotionGateSummary {
+	readonly gates1B: FinQAPromotionGates1B
+	readonly allPromotionGatesPass: boolean
+	readonly legacyGates1A: FinQAPromotionGatesLegacy1A
+	readonly allLegacyGatesPass: boolean
+	readonly gatesV2: FinQAPromotionGatesV2
+	readonly allGatesV2Pass: boolean
+}
+
+/** Names the decision taken by deterministic system-level cue reconciliation. */
+export type FinQASystemReconciliationAction = 'kept' | 'override_commit' | 'override_conflict'
+
+/** Supplies grounded program, model abstention, and segmented cue signals for system-level FinQA cue reconciliation. */
+export interface FinQASystemReconciliationInput {
+	readonly modelAbstain: boolean
+	readonly predReason?: string | null
+	readonly predOp?: string | null
+	readonly predOperands?: readonly number[] | null
+	readonly executedAnswer?: number | null
+	readonly bodyGrounded: boolean
+	readonly cueValue: number | null
+}
+
+/** Reports deterministic signed scale-1 cue reconciliation alongside whether answer or operand corroboration matched. */
+export interface FinQASystemReconciliationResult {
+	readonly finalAbstain: boolean
+	readonly action: FinQASystemReconciliationAction
+	readonly ansMatch: boolean
+	readonly opMatch: boolean
+	readonly executedAnswer?: number
 }

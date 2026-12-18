@@ -2,11 +2,12 @@ import type { Message, ProviderResult } from '@orkestrel/agent'
 import type {
 	ExtractionCase,
 	ExtractionCorpusBundle,
+	ExtractionOpenSchemaField,
 	ExtractionStudyReport,
 } from '../../studies/extraction/index.ts'
 import { createFunnel } from '@orkestrel/agent'
-import { createQwen35Format } from '@orkestrel/infer'
-import { checkRowProvenance } from '@orkestrel/train'
+import { createQwen35Format, createTokenizer, tokenizerToMetadata } from '@orkestrel/infer'
+import { buildTokenizerJSON, checkRowProvenance } from '@orkestrel/train'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -19,7 +20,9 @@ import {
 	collectExtractionReportTraces,
 	computeExtractionOverlap,
 	createExtractionClosedSchemaDocument,
+	createExtractionClosedSchemaMask,
 	createExtractionOpenSchemaDocument,
+	createExtractionOpenSchemaMask,
 	createExtractionReasonBundle,
 	createExtractionScriptedProvider,
 	createExtractionTypedGate,
@@ -396,5 +399,48 @@ describe('Extraction and think-trace study (studies/extraction)', () => {
 		)
 		expect(stage1Calls).toEqual([])
 		expect(stopped.content).toBe('{"abstain":true,"reason":"conflict"}')
+	})
+
+	it('caches open and closed schema masks per tokenizer while distinguishing schemas and limits', () => {
+		const jsonA = buildTokenizerJSON({
+			texts: ['rate mode verified\nCheck: none'],
+			vocabulary: 257,
+			specials: ['<|eos|>'],
+		})
+		const jsonB = buildTokenizerJSON({
+			texts: ['rate mode verified\nCheck: none'],
+			vocabulary: 257,
+			specials: ['<|eos|>'],
+		})
+		const tokenizerA = createTokenizer(tokenizerToMetadata(jsonA))
+		const tokenizerB = createTokenizer(tokenizerToMetadata(jsonB))
+
+		const closedA1 = createExtractionClosedSchemaMask('berth', tokenizerA, 40)
+		const closedA2 = createExtractionClosedSchemaMask('berth', tokenizerA, 40)
+		const closedDiffDomain = createExtractionClosedSchemaMask('loan', tokenizerA, 40)
+		const closedDiffLimit = createExtractionClosedSchemaMask('berth', tokenizerA, 48)
+		const closedOtherTokenizer = createExtractionClosedSchemaMask('berth', tokenizerB, 40)
+		expect(closedA1).toBe(closedA2)
+		expect(closedDiffDomain).not.toBe(closedA1)
+		expect(closedDiffLimit).not.toBe(closedA1)
+		expect(closedOtherTokenizer).not.toBe(closedA1)
+
+		const openFieldsA: readonly ExtractionOpenSchemaField[] = [
+			{ name: 'rate', kind: 'number' },
+			{ name: 'mode', kind: 'enum', enumValues: ['idle', 'active'] },
+		]
+		const openFieldsB: readonly ExtractionOpenSchemaField[] = [
+			{ name: 'score', kind: 'number' },
+			{ name: 'active', kind: 'boolean' },
+		]
+		const openA1 = createExtractionOpenSchemaMask(openFieldsA, tokenizerA, 40)
+		const openA2 = createExtractionOpenSchemaMask(openFieldsA, tokenizerA, 40)
+		const openDiffSchema = createExtractionOpenSchemaMask(openFieldsB, tokenizerA, 40)
+		const openDiffLimit = createExtractionOpenSchemaMask(openFieldsA, tokenizerA, 48)
+		const openOtherTokenizer = createExtractionOpenSchemaMask(openFieldsA, tokenizerB, 40)
+		expect(openA1).toBe(openA2)
+		expect(openDiffSchema).not.toBe(openA1)
+		expect(openDiffLimit).not.toBe(openA1)
+		expect(openOtherTokenizer).not.toBe(openA1)
 	})
 })

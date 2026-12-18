@@ -1,4 +1,4 @@
-import type { TokenizerInterface } from '@orkestrel/infer'
+import type { MaskInterface, TokenizerInterface } from '@orkestrel/infer'
 import type { LogicalDefinition, ReasonInterface, Subject } from '@orkestrel/reason'
 import { matchesNumberMultiset, renderThinkCompletion, type RowProvenance } from '@orkestrel/train'
 import type {
@@ -2048,6 +2048,47 @@ export function resolveExtractionUserPromptText(
 	}
 	const first = messages[0]
 	return first !== undefined ? first.content : ''
+}
+
+/** Builds a deterministic cache key for open-schema fields and span limit. */
+export function buildExtractionOpenSchemaCacheKey(
+	fields: readonly ExtractionOpenSchemaField[],
+	limit: number,
+): string {
+	const fieldParts = fields.map(
+		(field) => `${field.name}:${field.kind}:${(field.enumValues ?? []).join('|')}`,
+	)
+	return `${String(limit)}:${fieldParts.join(',')}`
+}
+
+/** Resolves a cached value by key, evicting the oldest entry once `limit` is reached. */
+export function readOrStoreBoundedCache<T>(
+	cache: Map<string, T>,
+	key: string,
+	limit: number,
+	build: () => T,
+): T {
+	const existing = cache.get(key)
+	if (existing !== undefined) return existing
+	const created = build()
+	if (cache.size >= limit) {
+		const oldest = cache.keys().next().value
+		if (oldest !== undefined) cache.delete(oldest)
+	}
+	cache.set(key, created)
+	return created
+}
+
+/** Resolves or initializes the per-tokenizer schema mask cache inside a `WeakMap` store. */
+export function resolveExtractionTokenizerMaskCache(
+	store: WeakMap<TokenizerInterface, Map<string, MaskInterface>>,
+	tokenizer: TokenizerInterface,
+): Map<string, MaskInterface> {
+	const existing = store.get(tokenizer)
+	if (existing !== undefined) return existing
+	const cache = new Map<string, MaskInterface>()
+	store.set(tokenizer, cache)
+	return cache
 }
 
 /** Detects a closed `ExtractionDomain` header or explicit fallback from an extraction prompt. */

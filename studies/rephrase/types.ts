@@ -4,7 +4,11 @@ import type {
 	ExtractionCueKind,
 	ExtractionDomain,
 } from '../extraction/index.ts'
-import type { REPHRASE_RECORD_ORIGINS, REPHRASE_TASK_KINDS } from './constants.ts'
+import type {
+	REPHRASE_FAULT_CODES,
+	REPHRASE_RECORD_ORIGINS,
+	REPHRASE_TASK_KINDS,
+} from './constants.ts'
 
 /** Names one supported supervised task family inside the curated prompt-rephrase lake. */
 export type RephraseTaskKind = (typeof REPHRASE_TASK_KINDS)[number]
@@ -13,27 +17,7 @@ export type RephraseTaskKind = (typeof REPHRASE_TASK_KINDS)[number]
 export type RephraseRecordOrigin = (typeof REPHRASE_RECORD_ORIGINS)[number]
 
 /** Names a deterministic verification failure raised when qualifying a paraphrased prompt. */
-export type RephraseFaultCode =
-	| 'self_poisoning_parent'
-	| 'completion_mutated'
-	| 'header_mutated'
-	| 'table_mutated'
-	| 'cue_line_mutated'
-	| 'cue_boundary_changed'
-	| 'extraction_candidate_invalid'
-	| 'word_number_multiset_mismatch'
-	| 'conflict_pair_mismatch'
-	| 'binding_integrity_mismatch'
-	| 'typed_gate_refused'
-	| 'reason_conclusion_mismatch'
-	| 'finqa_question_numbers_mismatch'
-	| 'finqa_direction_polarity_changed'
-	| 'finqa_source_only_failed'
-	| 'hosted_marker'
-	| 'near_duplicate'
-	| 'dev_overlap'
-	| 'fanout_exceeded'
-	| 'length_out_of_bounds'
+export type RephraseFaultCode = (typeof REPHRASE_FAULT_CODES)[number]
 
 /** Holds the immutable human or symbolic seed record used to qualify one rephrase family. */
 export interface RephraseParentSeed {

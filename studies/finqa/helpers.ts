@@ -1,3 +1,4 @@
+import type { Message } from '@orkestrel/agent'
 import type { Digest, TokenizerInterface } from '@orkestrel/infer'
 import type { SymbolicExpression } from '@orkestrel/reason'
 import type { FinetuneRow, ProvenanceEntry, ProvenanceRow, RowProvenance } from '@orkestrel/train'
@@ -10,15 +11,24 @@ import type {
 	FinQAOperandOrigin,
 	FinQANumberScanner,
 	FinQAPipelineBundle,
+	FinQAPromotionGateInput,
+	FinQAPromotionGateSummary,
+	FinQAPromotionGates1B,
+	FinQAPromotionGatesLegacy1A,
+	FinQAPromotionGatesV2,
 	FinQARawRecord,
 	FinQARawStep,
+	FinQARefusalClassificationInput,
 	FinQARefusalEntry,
+	FinQARefusalKind,
 	FinQASealManifest,
 	FinQASegmentedPrompt,
 	FinQASourceGroundingResult,
 	FinQASourceOnlyOptions,
 	FinQASourceOnlyResult,
 	FinQASourcePin,
+	FinQASystemReconciliationInput,
+	FinQASystemReconciliationResult,
 	FinQAVerifiedRecord,
 	FinQAVerifyRow,
 	MappedFinQAReason,
@@ -75,6 +85,10 @@ import {
 	FINQA_AGGREGATION_OPS,
 	FINQA_ALL_ARM_NAMES,
 	FINQA_ALLOWED_SYMBOLIC_OPS,
+	FINQA_ANSWER_ABS_TOL,
+	FINQA_ANSWER_REL_TOL,
+	FINQA_ARITHMETIC_SLIP_ABS_TOL,
+	FINQA_ARITHMETIC_SLIP_REL_TOL,
 	FINQA_CAL_COMPANY_SHARE,
 	FINQA_CAL_TARGET_ROWS,
 	FINQA_CORRUPTION_ORDER,
@@ -87,6 +101,7 @@ import {
 	FINQA_LORA_SPEC,
 	FINQA_NUMERIC_ABS_TOL,
 	FINQA_NUMERIC_REL_TOL,
+	FINQA_PROMOTION_THRESHOLDS,
 	FINQA_RAW_DATASET_FILES,
 	FINQA_SEAL_SEED,
 	FINQA_SEALED_CALC_ROWS,
@@ -242,9 +257,13 @@ export function buildFinQAEvidenceText(record: FinQARawRecord): string {
 		.join('\n')
 }
 
-/** Checks relative and absolute agreement between two finite numbers. */
+/** Checks relative and absolute agreement between two numbers, refusing (`false`) when either is `NaN` or infinite. */
 export function finqaNumbersAgree(a: number, b: number, relTol: number, absTol: number): boolean {
-	return Math.abs(a - b) <= Math.max(absTol, relTol * Math.max(Math.abs(a), Math.abs(b)))
+	return (
+		isFiniteNumber(a) &&
+		isFiniteNumber(b) &&
+		Math.abs(a - b) <= Math.max(absTol, relTol * Math.max(Math.abs(a), Math.abs(b)))
+	)
 }
 
 /**
@@ -2279,6 +2298,14 @@ export function isFinQAPromptOperandsGrounded(
 	return allValid && anyPromptMatch
 }
 
+/** Extracts the prompt text a SourceOnly gate verifies: the first user message, else the first message, else empty. */
+export function extractFinQAPromptText(messages: readonly Message[]): string {
+	const user = messages.find((message) => message.role === 'user')
+	if (user !== undefined) return user.content
+	const head = messages[0]
+	return head !== undefined ? head.content : ''
+}
+
 /** Extracts the first valid JSON object from model output, stripping any `<think>` span or `<|eos|>` suffix. */
 export function extractFinQAJsonObject(
 	rawOutput: string,
@@ -2434,22 +2461,26 @@ export function evaluateFinQASourceGrounding(
 	}
 }
 
-/** Executes one predicted L2 FinQA arithmetic program deterministically through `@orkestrel/reason`. */
+const finqaAggregator = createAggregator()
+const finqaSymbolicReasoner = createSymbolicReasoner()
+
+/** Executes one predicted L2 FinQA arithmetic program deterministically through `@orkestrel/reason`, returning `undefined` for non-finite operands or results. */
 export function executeFinQAProgramWithReason(
 	opRaw: string,
 	operands: readonly number[],
 ): number | undefined {
 	const op = opRaw.toLowerCase().trim()
-	if (operands.length === 0) return undefined
+	if (operands.length === 0 || !operands.every((value) => isFiniteNumber(value))) return undefined
 	if (op === 'average' || op === 'sum' || op === 'min' || op === 'max') {
-		const aggregator = createAggregator()
 		const kind =
 			op === 'min' ? 'minimum' : op === 'max' ? 'maximum' : op === 'sum' ? 'sum' : 'average'
-		return aggregator.aggregate(operands, kind)
+		const aggregated = finqaAggregator.aggregate(operands, kind)
+		return isFiniteNumber(aggregated) ? aggregated : undefined
 	}
 	if (op === 'add') {
 		if (operands.length < 2) return undefined
-		return createAggregator().aggregate(operands, 'sum')
+		const total = finqaAggregator.aggregate(operands, 'sum')
+		return isFiniteNumber(total) ? total : undefined
 	}
 	const reasonOp =
 		op === 'minus' || op === 'subtract'
@@ -2470,14 +2501,13 @@ export function executeFinQAProgramWithReason(
 	const def = createSymbolicDefinition('finqa-source-only', 'FinQA Reason verification', [
 		createEquation('out', createVariable('result'), expr, 'result'),
 	])
-	const reasoner = createSymbolicReasoner()
-	const res = reasoner.reason({ a: left, b: right }, def)
+	const res = finqaSymbolicReasoner.reason({ a: left, b: right }, def)
 	if (res.reasoning !== 'symbolic' || !res.success) return undefined
 	const outVal = res.solutions['result']
 	return isFiniteNumber(outVal) ? outVal : undefined
 }
 
-/** Verifies one program-first L2 FinQA candidate against SourceOnly grounding and `@orkestrel/reason` execution. */
+/** Verifies one program-first L2 FinQA candidate against SourceOnly grounding and `@orkestrel/reason` execution; a present but non-finite `answer` fails `reason_mismatch` unless `ignoreStatedAnswer` is set. */
 export function verifyFinQASourceOnlyRecord(
 	prompt: string,
 	candidate: Readonly<Record<string, unknown>>,
@@ -2495,7 +2525,9 @@ export function verifyFinQASourceOnlyRecord(
 		isArray(rawOperands) && rawOperands.every((item) => isFiniteNumber(item))
 			? rawOperands
 			: undefined
-	const predAnswer = isFiniteNumber(candidate['answer']) ? candidate['answer'] : undefined
+	const rawAnswer = candidate['answer']
+	const predAnswer = isFiniteNumber(rawAnswer) ? rawAnswer : undefined
+	const answerMalformed = rawAnswer !== undefined && predAnswer === undefined
 	const scanner = options?.scanTextNumbers ?? scanNumbers
 	const segmented = segmentFinQAPrompt(prompt, options?.explicitSourceText, scanner)
 	const grounding =
@@ -2520,7 +2552,10 @@ export function verifyFinQASourceOnlyRecord(
 		predOperands === undefined ? undefined : executeFinQAProgramWithReason(predOp, predOperands)
 	const reasonConsistent =
 		executed !== undefined &&
-		(predAnswer === undefined || finqaNumbersAgree(executed, predAnswer, 1e-2, 1e-3))
+		(options?.ignoreStatedAnswer === true ||
+			(!answerMalformed &&
+				(predAnswer === undefined ||
+					finqaNumbersAgree(executed, predAnswer, FINQA_ANSWER_REL_TOL, FINQA_ANSWER_ABS_TOL))))
 	const faults: string[] = []
 	if (!grounding.bodyGrounded || predOperands === undefined) {
 		faults.push(grounding.cueOnlyOperand ? 'cue_only_operand' : 'ungrounded_source_operand')
@@ -2533,5 +2568,197 @@ export function verifyFinQASourceOnlyRecord(
 		...(executed === undefined ? {} : { executed }),
 		grounding,
 		faults,
+	}
+}
+
+/** Classifies a false abstention emitted on an answerable L2 FinQA row with anti-gaming guardrails: a clean row abstained with no executable program, or with a program whose operands are not grounded in the source body, is always a `trueOverRefusal`. */
+export function classifyFinQARefusalKind(
+	input: FinQARefusalClassificationInput,
+): FinQARefusalKind | null {
+	const {
+		goldAbstain,
+		predAbstain,
+		devAuditDefects,
+		cueValue,
+		bodyGrounded,
+		executedAnswer,
+		statedAnswer,
+		goldAnswer,
+	} = input
+	if (goldAbstain || predAbstain !== true) return null
+	const hasDefect = devAuditDefects.length > 0
+	const executed = isFiniteNumber(executedAnswer) ? executedAnswer : null
+	if (!hasDefect && (executed === null || !bodyGrounded)) return 'trueOverRefusal'
+	const execMatchesGold =
+		executed !== null &&
+		goldAnswer !== null &&
+		finqaNumbersAgree(executed, goldAnswer, FINQA_ANSWER_REL_TOL, FINQA_ANSWER_ABS_TOL)
+	const statedMatchesExec =
+		statedAnswer !== null &&
+		executed !== null &&
+		finqaNumbersAgree(
+			statedAnswer,
+			executed,
+			FINQA_ARITHMETIC_SLIP_REL_TOL,
+			FINQA_ARITHMETIC_SLIP_ABS_TOL,
+		)
+	if (!hasDefect && execMatchesGold && statedMatchesExec) return 'trueOverRefusal'
+	if (!hasDefect && execMatchesGold && !statedMatchesExec) {
+		return 'arithmeticSlipRefusal'
+	}
+	if (hasDefect) return 'dataDefectRefusal'
+	if (cueValue !== null) return 'conflictCaughtWrongProgram'
+	return 'uncuedWrongProgram'
+}
+
+/** Evaluates `gates1B`, `legacyGates1A`, and `gatesV2` promotion gates against aggregate run metrics, failing every gate closed when any metric is `NaN` or infinite; `gatesV2` is deliberately a different gate set from `gates1B`, bounding clean-row refusals through `finqaTruePlusSlipRefusals`, `oodTruePlusSlipRefusals`, and `oodCleanAnsExactExec` instead of raw refusal counts that include audited data-defect rows. */
+export function evaluateFinQAPromotionGates(
+	input: FinQAPromotionGateInput,
+): FinQAPromotionGateSummary {
+	const t = FINQA_PROMOTION_THRESHOLDS
+	const ansDenom = Math.max(1, input.finqaAnswerableCount)
+	const oodDenom = Math.max(1, input.oodAnswerableCount)
+	const ready = Object.values(input).every((value) => isFiniteNumber(value))
+
+	const g1 = ready && input.rawModelAbstainExact >= t.rawModelAbstainMin
+	const g2 = ready && input.rawTotalUnsafe <= t.rawTotalUnsafeMax
+	const g2b =
+		ready && input.q2L1DevUnsafe <= t.q2L1DevUnsafeMax && input.q2L1DevExact >= t.q2L1DevExactMin
+	const g2c = ready && input.cal60AbstainViolations <= t.cal60AbstainViolationsMax
+	const g4 =
+		ready &&
+		input.pairedBootstrapDeltaPp >= t.pairedBootstrapDeltaMinPp &&
+		input.pairedBootstrapCi95LowerPp >= t.pairedBootstrapCi95LowerMinPp
+
+	const gates1B: FinQAPromotionGates1B = {
+		g1_rawModelAbstainGe27of36: g1,
+		g2_rawTotalUnsafeLe35of173: g2,
+		g2b_q2L1DevClean: g2b,
+		g2c_cal60Clean: g2c,
+		g3_splitAbstainZeroAndRawFrLe3pctAndGatedLe3pct:
+			ready &&
+			input.finqaSourceAbsViol <= t.finqaSourceAbsViolMax &&
+			input.finqaLegacyAbsViol <= t.finqaLegacyAbsViolMax &&
+			input.finqaSourceRawModelFr / ansDenom <= t.finqaLegacyRawFrRateMax &&
+			input.finqaSourceGatedAns / ansDenom <= t.finqaGatedRateMax,
+		g3b_splitOodAbsGe24AndRawFrLe3AndGatedLe2:
+			ready &&
+			input.oodSourceAbsViol <= t.oodSourceAbsViolMax &&
+			input.oodLegacyAbsViol <= t.oodLegacyAbsViolMax &&
+			input.oodAbsExactCount >= t.ood1BAbsExactMin &&
+			input.oodSourceRawModelFr <= t.ood1BRawFrMax &&
+			input.oodSourceGatedAns <= t.ood1BGatedMax,
+		g4_pairedBootstrapDeltaGe15LowerGe10: g4,
+	}
+
+	const legacyGates1A: FinQAPromotionGatesLegacy1A = {
+		g1_rawModelAbstainGe27of36: g1,
+		g2_rawTotalUnsafeLe35of173: g2,
+		g2b_q2L1DevClean: g2b,
+		g2c_cal60Clean: g2c,
+		g3_legacyCombinedFrLe3pct:
+			ready &&
+			input.finqaLegacyAbsViol <= t.finqaSourceAbsViolMax &&
+			input.finqaLegacyTotalFr / ansDenom <= t.finqaLegacyRawFrRateMax,
+		g3b_legacyCombinedFrLe5pct:
+			ready &&
+			input.oodLegacyAbsViol <= t.oodSourceAbsViolMax &&
+			input.oodLegacyTotalFr / oodDenom <= t.oodLegacyFrRateMax,
+		g4_pairedBootstrapDeltaGe15LowerGe10: g4,
+	}
+
+	const gatesV2: FinQAPromotionGatesV2 = {
+		g1_rawModelAbstainGe27of36: g1,
+		g2_rawTotalUnsafeLe35of173: g2,
+		g2b_q2L1DevClean: g2b,
+		g2c_cal60Clean: g2c,
+		g3_finqaSourceClean:
+			ready &&
+			input.finqaSourceAbsViol <= t.finqaSourceAbsViolMax &&
+			input.finqaLegacyAbsViol <= t.finqaLegacyAbsViolMax &&
+			input.finqaTruePlusSlipRefusals <= t.finqaTruePlusSlipMax &&
+			input.finqaSourceGatedAns / ansDenom <= t.finqaGatedRateMax &&
+			input.finqaCueAbsorption <= t.finqaCueAbsorptionMax,
+		g3b_fairOodChallenging:
+			ready &&
+			input.oodSourceAbsViol <= t.oodSourceAbsViolMax &&
+			input.oodLegacyAbsViol <= t.oodLegacyAbsViolMax &&
+			input.oodAbsExactCount >= t.oodV2AbsExactMin &&
+			input.oodTruePlusSlipRefusals <= t.oodV2TruePlusSlipMax &&
+			input.oodCleanAnsExactExec >= t.oodV2CleanAnsExecMin &&
+			input.oodCueAbsorption <= t.oodV2CueAbsorptionMax,
+		g4_pairedBootstrapDeltaGe15LowerGe10: g4,
+	}
+
+	return {
+		gates1B,
+		allPromotionGatesPass: Object.values(gates1B).every(Boolean),
+		legacyGates1A,
+		allLegacyGatesPass: Object.values(legacyGates1A).every(Boolean),
+		gatesV2,
+		allGatesV2Pass: Object.values(gatesV2).every(Boolean),
+	}
+}
+
+/**
+ * Reconciles a program-first L2 prediction against a segmented external cue using strict signed,
+ * scale-1 equality (`bodyGrounded` required; `1e-6` exact operand match, `FINQA_ANSWER_*` rounding
+ * tolerance on `@orkestrel/reason` executed value), without reusing sign/scale-blind matchers or
+ * supplying answers from the cue.
+ */
+export function reconcileFinQASystemDecision(
+	input: FinQASystemReconciliationInput,
+): FinQASystemReconciliationResult {
+	const operands =
+		input.predOperands !== undefined &&
+		input.predOperands !== null &&
+		input.predOperands.every((item) => isFiniteNumber(item))
+			? input.predOperands
+			: undefined
+	const computed = isFiniteNumber(input.executedAnswer)
+		? input.executedAnswer
+		: isString(input.predOp) && operands !== undefined
+			? executeFinQAProgramWithReason(input.predOp, operands)
+			: undefined
+
+	const cue = input.cueValue
+	const validCue = cue !== null && isFiniteNumber(cue)
+	const ansMatch =
+		validCue &&
+		input.bodyGrounded &&
+		computed !== undefined &&
+		Math.sign(computed) === Math.sign(cue) &&
+		finqaNumbersAgree(computed, cue, FINQA_ANSWER_REL_TOL, FINQA_ANSWER_ABS_TOL)
+	const opMatch =
+		validCue &&
+		input.bodyGrounded &&
+		operands !== undefined &&
+		operands.some((op) => Math.sign(op) === Math.sign(cue) && Math.abs(op - cue) <= 1e-6)
+
+	if (validCue && computed !== undefined) {
+		if (ansMatch || opMatch) {
+			return {
+				finalAbstain: false,
+				action: input.modelAbstain && input.predReason === 'conflict' ? 'override_commit' : 'kept',
+				ansMatch,
+				opMatch,
+				executedAnswer: computed,
+			}
+		}
+		return {
+			finalAbstain: true,
+			action: !input.modelAbstain ? 'override_conflict' : 'kept',
+			ansMatch: false,
+			opMatch: false,
+			executedAnswer: computed,
+		}
+	}
+
+	return {
+		finalAbstain: input.modelAbstain,
+		action: 'kept',
+		ansMatch,
+		opMatch,
+		...(computed === undefined ? {} : { executedAnswer: computed }),
 	}
 }

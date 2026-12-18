@@ -7,7 +7,7 @@ import type {
 	RephraseParentSeed,
 	RephraseVerificationResult,
 } from './types.ts'
-import { isBoolean, isFiniteNumber } from '@orkestrel/contract'
+import { isBoolean, isFiniteNumber, isString } from '@orkestrel/contract'
 import { scanNumbers } from '@orkestrel/interpret'
 import { matchesNumberMultiset } from '@orkestrel/train'
 import {
@@ -35,9 +35,20 @@ import {
 } from '../finqa/index.ts'
 import { findStudyHostedMarkers } from '../shared/index.ts'
 import {
+	REPHRASE_FINQA_BILLIONS_PATTERN,
 	REPHRASE_FINQA_DOWN_DIRECTION_PATTERN,
-	REPHRASE_FINQA_RATIO_PATTERN,
+	REPHRASE_FINQA_EXACT_RATIO_PATTERN,
+	REPHRASE_FINQA_GENERIC_ROW_LABEL_PATTERN,
+	REPHRASE_FINQA_MAGNITUDE_PATTERN,
+	REPHRASE_FINQA_MILLIONS_PATTERN,
+	REPHRASE_FINQA_MIN_ROW_LABEL_LENGTH,
+	REPHRASE_FINQA_ORDER_SENSITIVE_OPS,
+	REPHRASE_FINQA_PERCENT_PATTERN,
+	REPHRASE_FINQA_ROW_ANNOTATION_PATTERN,
+	REPHRASE_FINQA_ROW_PUNCTUATION_PATTERN,
+	REPHRASE_FINQA_THOUSANDS_PATTERN,
 	REPHRASE_FINQA_UP_DIRECTION_PATTERN,
+	REPHRASE_FINQA_YEAR_PATTERN,
 	REPHRASE_MAX_CHILDREN_PER_PARENT,
 	REPHRASE_MAX_LENGTH_RATIO,
 	REPHRASE_MAX_MODEL_FEED_SHARE,
@@ -45,6 +56,19 @@ import {
 	REPHRASE_MIN_LENGTH_RATIO,
 	REPHRASE_SIMILARITY_NGRAM_SIZE,
 } from './constants.ts'
+
+const extractionReasonBundleCache = new Map<
+	string,
+	ReturnType<typeof createExtractionReasonBundle>
+>()
+
+function resolveCachedExtractionReasonBundle(): ReturnType<typeof createExtractionReasonBundle> {
+	const existing = extractionReasonBundleCache.get('default')
+	if (existing !== undefined) return existing
+	const created = createExtractionReasonBundle()
+	extractionReasonBundleCache.set('default', created)
+	return created
+}
 
 function appendUniqueFault(
 	faults: RephraseFaultCode[],
@@ -116,8 +140,137 @@ function resolveRephraseComparisonRegions(
 function extractDirectionSignature(text: string): string {
 	const up = REPHRASE_FINQA_UP_DIRECTION_PATTERN.test(text) ? 'U' : '-'
 	const down = REPHRASE_FINQA_DOWN_DIRECTION_PATTERN.test(text) ? 'D' : '-'
-	const ratio = REPHRASE_FINQA_RATIO_PATTERN.test(text) ? 'R' : '-'
-	return `${up}${down}${ratio}`
+	const ratio = REPHRASE_FINQA_EXACT_RATIO_PATTERN.test(text) ? 'R' : '-'
+	const percent = REPHRASE_FINQA_PERCENT_PATTERN.test(text) ? 'P' : '-'
+	return `${up}${down}${ratio}${percent}`
+}
+
+/** Extracts 4-digit calendar year tokens in left-to-right appearance order. */
+function extractOrderedYearTokens(text: string): readonly string[] {
+	return text.match(REPHRASE_FINQA_YEAR_PATTERN) ?? []
+}
+
+/** Summarizes explicit million/thousand/billion unit scale markers in a FinQA question. */
+function extractUnitScaleSignature(text: string): string {
+	const millions = REPHRASE_FINQA_MILLIONS_PATTERN.test(text) ? 'M' : '-'
+	const thousands = REPHRASE_FINQA_THOUSANDS_PATTERN.test(text) ? 'K' : '-'
+	const billions = REPHRASE_FINQA_BILLIONS_PATTERN.test(text) ? 'B' : '-'
+	return `${millions}${thousands}${billions}`
+}
+
+/** Returns `true` when `op` is a non-commutative FinQA operator whose result depends on operand order. */
+function isOrderSensitiveFinQAOp(op: unknown): boolean {
+	return isString(op) && REPHRASE_FINQA_ORDER_SENSITIVE_OPS.some((entry) => entry === op)
+}
+
+function normalizeFinQALabelText(text: string): string {
+	return text
+		.replace(REPHRASE_FINQA_ROW_ANNOTATION_PATTERN, ' ')
+		.replace(REPHRASE_FINQA_ROW_PUNCTUATION_PATTERN, ' ')
+		.replace(/\s+/gu, ' ')
+		.trim()
+		.toLowerCase()
+}
+
+function extractFinQATableRowLabels(tableLines: readonly string[]): readonly string[] {
+	const seen = new Set<string>()
+	const labels: string[] = []
+	for (const line of tableLines.slice(1)) {
+		const headCell = line.split('|')[0] ?? ''
+		const stripped = headCell
+			.replace(REPHRASE_FINQA_ROW_ANNOTATION_PATTERN, ' ')
+			.trim()
+			.replace(/\d+$/u, '')
+		const label = normalizeFinQALabelText(stripped)
+		if (
+			label.length < REPHRASE_FINQA_MIN_ROW_LABEL_LENGTH ||
+			REPHRASE_FINQA_GENERIC_ROW_LABEL_PATTERN.test(label) ||
+			seen.has(label)
+		) {
+			continue
+		}
+		seen.add(label)
+		labels.push(label)
+	}
+	return labels
+}
+
+function findFinQARowLabelIndex(text: string, label: string): number {
+	for (let pos = text.indexOf(label); pos >= 0; pos = text.indexOf(label, pos + 1)) {
+		const before = pos === 0 ? '' : (text[pos - 1] ?? '')
+		const after = text[pos + label.length] ?? ''
+		const afterPlural = text[pos + label.length + 1] ?? ''
+		const leftOk = before === '' || !/[a-z0-9-]/u.test(before)
+		const rightOk =
+			after === '' ||
+			!/[a-z0-9-]/u.test(after) ||
+			(after === 's' && (afterPlural === '' || !/[a-z0-9-]/u.test(afterPlural)))
+		if (leftOk && rightOk) return pos
+	}
+	return -1
+}
+
+function isRelatedFinQARowLabel(left: string, right: string): boolean {
+	return findFinQARowLabelIndex(left, right) >= 0 || findFinQARowLabelIndex(right, left) >= 0
+}
+
+function isUnmentionedMultiWordRowLabel(label: string, parentQNorm: string): boolean {
+	const tokens = label.split(/[\s/-]+/u).filter((token) => token.length >= 2)
+	if (tokens.length < 2) return false
+	const contentTokens = tokens.filter((token) => token.length >= 3)
+	if (contentTokens.length === 0) return false
+	return contentTokens.every((token) => !parentQNorm.includes(token))
+}
+
+function detectFinQATableRowTargetDrift(
+	tableLines: readonly string[],
+	parentQText: string,
+	candidateQText: string,
+	orderSensitive: boolean,
+): string | undefined {
+	if (tableLines.length <= 1) return undefined
+	const rowLabels = extractFinQATableRowLabels(tableLines)
+	if (rowLabels.length === 0) return undefined
+	const parentQNorm = normalizeFinQALabelText(parentQText)
+	const candidateQNorm = normalizeFinQALabelText(candidateQText)
+	const parentMatched = rowLabels.filter((lbl) => findFinQARowLabelIndex(parentQNorm, lbl) >= 0)
+	const candidateMatched = rowLabels.filter(
+		(lbl) => findFinQARowLabelIndex(candidateQNorm, lbl) >= 0,
+	)
+	const addedDisjoint = candidateMatched.filter(
+		(lbl) =>
+			!parentMatched.includes(lbl) && !parentMatched.some((pm) => isRelatedFinQARowLabel(lbl, pm)),
+	)
+	if (parentMatched.some((lbl) => !candidateMatched.includes(lbl)) && addedDisjoint.length > 0) {
+		return `FinQA table row target swapped: parent=[${parentMatched.join(',')}] -> candidate=[${candidateMatched.join(',')}]`
+	}
+	const unmentioned = addedDisjoint.filter((lbl) =>
+		isUnmentionedMultiWordRowLabel(lbl, parentQNorm),
+	)
+	if (unmentioned.length > 0) {
+		return `FinQA candidate introduced unmentioned table row target(s): [${unmentioned.join(',')}]`
+	}
+	if (orderSensitive) {
+		const shared = parentMatched.filter((lbl) => candidateMatched.includes(lbl))
+		const maximal = shared.filter(
+			(lbl) => !shared.some((other) => other !== lbl && findFinQARowLabelIndex(other, lbl) >= 0),
+		)
+		if (maximal.length >= 2) {
+			const parentOrder = [...maximal].sort(
+				(left, right) =>
+					findFinQARowLabelIndex(parentQNorm, left) - findFinQARowLabelIndex(parentQNorm, right),
+			)
+			const candidateOrder = [...maximal].sort(
+				(left, right) =>
+					findFinQARowLabelIndex(candidateQNorm, left) -
+					findFinQARowLabelIndex(candidateQNorm, right),
+			)
+			if (!listsEqualVerbatim(parentOrder, candidateOrder)) {
+				return `FinQA table row order inverted on order-sensitive op: [${parentOrder.join(',')}] -> [${candidateOrder.join(',')}]`
+			}
+		}
+	}
+	return undefined
 }
 
 function summarizeOriginEquality(
@@ -371,7 +524,7 @@ export function verifyRephraseExtractionClosed(
 		}
 
 		if (input.parent.expectedConclusion !== undefined) {
-			const { reason, definitions } = createExtractionReasonBundle()
+			const { reason, definitions } = resolveCachedExtractionReasonBundle()
 			const reasoned = evaluateExtractionConclusion(domain, subject, reason, definitions)
 			const expected = abstainFlag ? 'abstain' : reasoned
 			if (expected !== input.parent.expectedConclusion) {
@@ -442,6 +595,37 @@ export function verifyRephraseFinQA(input: RephraseCandidateInput): RephraseVeri
 		)
 	}
 
+	if (parentParts.questionLines.length > 0 && candidateParts.questionLines.length === 0) {
+		appendUniqueFault(
+			faults,
+			details,
+			'finqa_question_missing',
+			'FinQA candidate dropped its `Q:` / `Question:` line, leaving no question to verify.',
+		)
+	}
+
+	if (!listsEqualVerbatim(parentParts.proseLines, candidateParts.proseLines)) {
+		const parentProse = parentParts.proseLines.join('\n')
+		const candidateProse = candidateParts.proseLines.join('\n')
+		const parentProseNums = extractExtractionGroundedNumbers(parentProse, scanNumbers, {
+			includeWords: true,
+		})
+		const candidateProseNums = extractExtractionGroundedNumbers(candidateProse, scanNumbers, {
+			includeWords: true,
+		})
+		if (
+			!matchesNumberMultiset(candidateProseNums, parentProseNums) ||
+			extractUnitScaleSignature(parentProse) !== extractUnitScaleSignature(candidateProse)
+		) {
+			appendUniqueFault(
+				faults,
+				details,
+				'finqa_prose_mutated',
+				'FinQA narrative lines may be reworded only while their numbers and unit scale stay unchanged.',
+			)
+		}
+	}
+
 	const parentQNums = extractExtractionGroundedNumbers(
 		parentParts.questionLines.join('\n'),
 		scanNumbers,
@@ -461,8 +645,10 @@ export function verifyRephraseFinQA(input: RephraseCandidateInput): RephraseVeri
 		)
 	}
 
-	const parentDir = extractDirectionSignature(parentParts.questionLines.join(' '))
-	const candidateDir = extractDirectionSignature(candidateParts.questionLines.join(' '))
+	const parentQText = parentParts.questionLines.join(' ')
+	const candidateQText = candidateParts.questionLines.join(' ')
+	const parentDir = extractDirectionSignature(parentQText)
+	const candidateDir = extractDirectionSignature(candidateQText)
 	if (parentDir !== candidateDir) {
 		appendUniqueFault(
 			faults,
@@ -473,6 +659,52 @@ export function verifyRephraseFinQA(input: RephraseCandidateInput): RephraseVeri
 	}
 
 	const goldParsed = extractFinQAJsonObject(input.parent.completion)
+	if (goldParsed !== undefined && isOrderSensitiveFinQAOp(goldParsed['op'])) {
+		const parentYears = extractOrderedYearTokens(parentQText)
+		const candidateYears = extractOrderedYearTokens(candidateQText)
+		if (parentYears.length >= 2 && !listsEqualVerbatim(parentYears, candidateYears)) {
+			appendUniqueFault(
+				faults,
+				details,
+				'finqa_year_order_changed',
+				`FinQA year order changed on order-sensitive op: ${parentYears.join(',')} -> ${candidateYears.join(',')}`,
+			)
+		}
+	}
+
+	if (
+		REPHRASE_FINQA_MAGNITUDE_PATTERN.test(parentQText) !==
+		REPHRASE_FINQA_MAGNITUDE_PATTERN.test(candidateQText)
+	) {
+		appendUniqueFault(
+			faults,
+			details,
+			'finqa_magnitude_framing_changed',
+			'FinQA question magnitude/absolute framing changed between parent and candidate.',
+		)
+	}
+
+	const parentUnitSig = extractUnitScaleSignature(parentQText)
+	const candidateUnitSig = extractUnitScaleSignature(candidateQText)
+	if (parentUnitSig !== candidateUnitSig) {
+		appendUniqueFault(
+			faults,
+			details,
+			'finqa_unit_scale_changed',
+			`FinQA unit scale mention changed: ${parentUnitSig} -> ${candidateUnitSig}`,
+		)
+	}
+
+	const rowTargetDrift = detectFinQATableRowTargetDrift(
+		parentParts.tableLines,
+		parentQText,
+		candidateQText,
+		goldParsed !== undefined && isOrderSensitiveFinQAOp(goldParsed['op']),
+	)
+	if (rowTargetDrift !== undefined) {
+		appendUniqueFault(faults, details, 'finqa_table_row_target_changed', rowTargetDrift)
+	}
+
 	if (goldParsed === undefined) {
 		appendUniqueFault(
 			faults,

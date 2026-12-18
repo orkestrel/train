@@ -42,19 +42,26 @@ import { buildStudyDomainSpecs } from '../records/helpers.ts'
 import {
 	EXTRACTION_DOMAIN_SPECS,
 	EXTRACTION_DOMAINS,
+	EXTRACTION_MASK_CACHE_LIMIT,
 	EXTRACTION_TYPED_SPAN_LIMIT,
 } from './constants.ts'
 import {
 	analyzeExtractionCheckLine,
+	buildExtractionOpenSchemaCacheKey,
 	evaluateExtractionOpenTypedGate,
 	extractExtractionGroundedNumbers,
 	parseExtractionFirstJsonObject,
 	parseExtractionOpenSchemaFields,
+	readOrStoreBoundedCache,
 	resolveExtractionNewlineTokenId,
 	resolveExtractionPromptDomain,
+	resolveExtractionTokenizerMaskCache,
 	resolveExtractionUserPromptText,
 	scanExtractionClosedDocumentIntegrity,
 } from './helpers.ts'
+
+const extractionOpenMaskCaches = new WeakMap<TokenizerInterface, Map<string, MaskInterface>>()
+const extractionClosedMaskCaches = new WeakMap<TokenizerInterface, Map<string, MaskInterface>>()
 
 /** Creates the `@orkestrel/reason` engine and logical definitions for all five domains. */
 export function createExtractionReasonBundle(): {
@@ -135,6 +142,7 @@ export function createExtractionBoundedThinkProvider(
 	const format = createQwen35Format()
 	const emptyPrefix = backbone.tokenizer.encode('').length
 	const openThink = backbone.tokenizer.encode('</think>').slice(emptyPrefix)
+	const maskCache = new Map<string, MaskInterface>()
 
 	return {
 		id: 'extraction-bounded-spanmask-think',
@@ -167,15 +175,21 @@ export function createExtractionBoundedThinkProvider(
 			const mask =
 				schema === undefined
 					? undefined
-					: createSpanMask({
-							inner: createSchemaMask({
-								grammar: compileSchemaGrammar(schema),
-								tokenizer: backbone.tokenizer,
-								vocabulary: backbone.architecture.vocabulary,
-							}),
-							open: openThink,
-							limit: thinkLimit,
-						})
+					: readOrStoreBoundedCache(
+							maskCache,
+							JSON.stringify(schema),
+							EXTRACTION_MASK_CACHE_LIMIT,
+							() =>
+								createSpanMask({
+									inner: createSchemaMask({
+										grammar: compileSchemaGrammar(schema),
+										tokenizer: backbone.tokenizer,
+										vocabulary: backbone.architecture.vocabulary,
+									}),
+									open: openThink,
+									limit: thinkLimit,
+								}),
+						)
 			const decoder = new TextDecoder()
 			const streamState = {
 				completion: 0,
@@ -330,10 +344,14 @@ export function createExtractionOpenSchemaMask(
 	tokenizer: TokenizerInterface,
 	limit = EXTRACTION_TYPED_SPAN_LIMIT,
 ): MaskInterface {
-	const grammar = compileSchemaGrammar(createExtractionOpenSchemaDocument(fields))
-	const inner = createSchemaMask({ grammar, tokenizer })
-	const nlId = resolveExtractionNewlineTokenId(tokenizer)
-	return createSpanMask({ inner, open: [nlId], limit })
+	const cache = resolveExtractionTokenizerMaskCache(extractionOpenMaskCaches, tokenizer)
+	const key = buildExtractionOpenSchemaCacheKey(fields, limit)
+	return readOrStoreBoundedCache(cache, key, EXTRACTION_MASK_CACHE_LIMIT, () => {
+		const grammar = compileSchemaGrammar(createExtractionOpenSchemaDocument(fields))
+		const inner = createSchemaMask({ grammar, tokenizer })
+		const nlId = resolveExtractionNewlineTokenId(tokenizer)
+		return createSpanMask({ inner, open: [nlId], limit })
+	})
 }
 
 /** Creates a `SpanMask`-bounded `SchemaMask` for closed 5-domain extraction prompts. */
@@ -342,10 +360,14 @@ export function createExtractionClosedSchemaMask(
 	tokenizer: TokenizerInterface,
 	limit = EXTRACTION_TYPED_SPAN_LIMIT,
 ): MaskInterface {
-	const grammar = compileSchemaGrammar(createExtractionClosedSchemaDocument(domain))
-	const inner = createSchemaMask({ grammar, tokenizer })
-	const nlId = resolveExtractionNewlineTokenId(tokenizer)
-	return createSpanMask({ inner, open: [nlId], limit })
+	const cache = resolveExtractionTokenizerMaskCache(extractionClosedMaskCaches, tokenizer)
+	const key = `${domain}:${String(limit)}`
+	return readOrStoreBoundedCache(cache, key, EXTRACTION_MASK_CACHE_LIMIT, () => {
+		const grammar = compileSchemaGrammar(createExtractionClosedSchemaDocument(domain))
+		const inner = createSchemaMask({ grammar, tokenizer })
+		const nlId = resolveExtractionNewlineTokenId(tokenizer)
+		return createSpanMask({ inner, open: [nlId], limit })
+	})
 }
 
 /**

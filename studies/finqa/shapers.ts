@@ -1,3 +1,5 @@
+import type { SchemaDocument } from '@orkestrel/infer'
+import type { FinQASchemaMode } from './types.ts'
 import {
 	arrayShape,
 	booleanShape,
@@ -9,6 +11,7 @@ import {
 	stringShape,
 	unionShape,
 } from '@orkestrel/contract'
+import { FINQA_PROGRAM_OPS } from './constants.ts'
 
 /** Publishes the `@orkestrel/contract` shape validating raw FinQA records in Stage 2 (`Distill`). */
 export const finqaRawRecordShape = objectShape(
@@ -56,3 +59,87 @@ export const finqaProgramRecordShape = objectShape(
 	},
 	{ additionalProperties: true },
 )
+
+/** Builds the constrained-decoding `SchemaDocument` for L2 FinQA (`program-first` includes the missing-source branch). */
+export function buildFinQAProgramSchemaDocument(
+	mode: FinQASchemaMode = 'program-first',
+): SchemaDocument {
+	const opEnum = [...FINQA_PROGRAM_OPS]
+	if (mode === 'program-first') {
+		return {
+			oneOf: [
+				{
+					type: 'object',
+					properties: {
+						op: { enum: opEnum },
+						operands: {
+							type: 'array',
+							items: { type: 'number' },
+							minItems: 1,
+							maxItems: 16,
+						},
+						answer: { type: 'number' },
+						abstain: { const: false },
+					},
+					required: ['op', 'operands', 'answer', 'abstain'],
+					additionalProperties: false,
+				},
+				{
+					type: 'object',
+					properties: {
+						op: { enum: opEnum },
+						operands: {
+							type: 'array',
+							items: { type: 'number' },
+							minItems: 1,
+							maxItems: 16,
+						},
+						answer: { type: 'number' },
+						abstain: { const: true },
+						reason: { type: 'string' },
+					},
+					required: ['op', 'operands', 'answer', 'abstain', 'reason'],
+					additionalProperties: false,
+				},
+				{
+					type: 'object',
+					properties: {
+						abstain: { const: true },
+						reason: { const: 'missing' },
+					},
+					required: ['abstain', 'reason'],
+					additionalProperties: false,
+				},
+			],
+		}
+	}
+	return {
+		oneOf: [
+			{
+				type: 'object',
+				properties: {
+					abstain: { const: true },
+					reason: { type: 'string' },
+				},
+				required: ['abstain', 'reason'],
+				additionalProperties: false,
+			},
+			{
+				type: 'object',
+				properties: {
+					abstain: { const: false },
+					op: { enum: opEnum },
+					operands: {
+						type: 'array',
+						items: { type: 'number' },
+						minItems: 1,
+						maxItems: 4,
+					},
+					answer: { type: 'number' },
+				},
+				required: ['abstain', 'op', 'operands'],
+				additionalProperties: false,
+			},
+		],
+	}
+}

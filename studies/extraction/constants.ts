@@ -431,6 +431,9 @@ export const EXTRACTION_DECOY_NORMAL_PHRASES: Readonly<
 /** Bounds the optional leading `Check:` line span before enforcing JSON schema masking. */
 export const EXTRACTION_TYPED_SPAN_LIMIT = 40
 
+/** Bounds per-provider and per-tokenizer cached schema mask entries. */
+export const EXTRACTION_MASK_CACHE_LIMIT = 64
+
 /** Lists canonical lowercase words recognized as `true` for boolean document bindings. */
 export const EXTRACTION_BOOL_TRUE_WORDS: readonly string[] = Object.freeze([
 	'true',

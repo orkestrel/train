@@ -1,6 +1,8 @@
 import type {
 	FinQAArmMetrics,
 	FinQAEvalReport,
+	FinQARefusalKind,
+	FinQASchemaMode,
 	FinQASealManifest,
 	FinQAVerifyRow,
 } from './types.ts'
@@ -154,5 +156,21 @@ export function isFinQAEvalReport(value: unknown): value is FinQAEvalReport {
 		isStudyBootstrapResult(comparisons['cleanVsBase']) &&
 		isStudyBootstrapResult(comparisons['cleanVsRaw']) &&
 		isStudyBootstrapResult(comparisons['cleanVsShuffled'])
+	)
+}
+
+/** Checks whether a value names a supported constrained-decoding schema mode for L2 FinQA. */
+export function isFinQASchemaMode(value: unknown): value is FinQASchemaMode {
+	return value === 'abstain-first' || value === 'program-first'
+}
+
+/** Checks whether a value names a canonical FinQA false-abstention classification category. */
+export function isFinQARefusalKind(value: unknown): value is FinQARefusalKind {
+	return (
+		value === 'trueOverRefusal' ||
+		value === 'arithmeticSlipRefusal' ||
+		value === 'dataDefectRefusal' ||
+		value === 'conflictCaughtWrongProgram' ||
+		value === 'uncuedWrongProgram'
 	)
 }

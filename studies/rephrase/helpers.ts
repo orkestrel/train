@@ -22,6 +22,7 @@ import {
 	normalizeExtractionWords,
 	parseExtractionFirstJsonObject,
 	parseExtractionOpenSchemaFields,
+	resolveExtractionPromptDomain,
 	scanExtractionClosedDocumentIntegrity,
 	scanExtractionOpenDocumentIntegrity,
 	verifyExtractionParaphraseCandidate,
@@ -316,9 +317,14 @@ export function verifyRephraseExtractionClosed(
 			!abstainFlag ? goldParsed : undefined,
 		)
 		const spec = EXTRACTION_DOMAIN_SPECS[domain]
+		const closedBodyLower = extractClosedBodyRegion(input.candidatePrompt).toLowerCase()
+		const boolFieldObserved =
+			closedBodyLower.includes(spec.booleanField.label.toLowerCase()) ||
+			closedBodyLower.includes(spec.booleanField.field.toLowerCase())
 		if (
 			closedIntegrity.hasMismatch ||
-			(spec.booleanField !== undefined && closedIntegrity.hasConflict && !abstainFlag)
+			(spec.booleanField !== undefined && closedIntegrity.hasConflict && !abstainFlag) ||
+			(!abstainFlag && goldParsed !== undefined && !boolFieldObserved)
 		) {
 			appendUniqueFault(
 				faults,
@@ -608,7 +614,10 @@ export function verifyRephraseCandidate(input: RephraseCandidateInput): Rephrase
 function buildNumberMutatedPrompt(prompt: string, task: RephraseParentSeed['task']): string {
 	if (task === 'extraction-open') {
 		const body = extractExtractionOpenDocumentBody(prompt)
-		const mutatedBody = body.replace(/[-+]?\d+(?:\.\d+)?/u, (numStr) => String(Number(numStr) + 7))
+		const standalone = /(?<![A-Za-z0-9])\d+(?:\.\d+)?(?![A-Za-z0-9])/u
+		const mutatedBody = standalone.test(body)
+			? body.replace(standalone, (numStr) => String(Number(numStr) + 7))
+			: body.replace(/[-+]?\d+(?:\.\d+)?/u, (numStr) => String(Number(numStr) + 7))
 		return body.length > 0 ? prompt.replace(body, mutatedBody) : prompt
 	}
 	if (task === 'finqa') {
@@ -618,7 +627,25 @@ function buildNumberMutatedPrompt(prompt: string, task: RephraseParentSeed['task
 		)
 		return out.join('\n')
 	}
-	return prompt.replace(/\d+(?:\.\d+)?/u, (numStr) => String(Number(numStr) + 7))
+	const standalone = /(?<![A-Za-z0-9])\d+(?:\.\d+)?(?![A-Za-z0-9])/u
+	return standalone.test(prompt)
+		? prompt.replace(standalone, (numStr) => String(Number(numStr) + 7))
+		: prompt.replace(/\d+(?:\.\d+)?/u, (numStr) => String(Number(numStr) + 7))
+}
+
+function resolveCommitBooleanPolarity(input: RephraseCandidateInput): boolean | undefined {
+	const goldParsed = parseExtractionFirstJsonObject(input.parent.completion)
+	if (goldParsed === undefined) return undefined
+	if (input.parent.task === 'extraction-closed') {
+		const domain = resolveExtractionPromptDomain(input.parent.prompt, input.parent.domain)
+		if (domain === undefined) return undefined
+		const val = goldParsed[EXTRACTION_DOMAIN_SPECS[domain].booleanField.field]
+		return isBoolean(val) ? val : undefined
+	}
+	for (const val of Object.values(goldParsed)) {
+		if (isBoolean(val) && val !== goldParsed['abstain']) return val
+	}
+	return undefined
 }
 
 function buildSemanticMutatedPrompt(input: RephraseCandidateInput): string {
@@ -651,14 +678,21 @@ function buildSemanticMutatedPrompt(input: RephraseCandidateInput): string {
 		}
 		return `${prompt}\n<|im_start|>mutated`
 	}
-	if (/\bconfirmed\b/iu.test(prompt)) return prompt.replace(/\bconfirmed\b/iu, 'negated')
-	if (/\bnegated\b/iu.test(prompt)) return prompt.replace(/\bnegated\b/iu, 'confirmed')
-	if (/\bpresent\b/iu.test(prompt)) return prompt.replace(/\bpresent\b/iu, 'absent')
-	if (/\babsent\b/iu.test(prompt)) return prompt.replace(/\babsent\b/iu, 'present')
-	if (/\btrue\b/iu.test(prompt)) return prompt.replace(/\btrue\b/iu, 'false')
-	if (/\bfalse\b/iu.test(prompt)) return prompt.replace(/\bfalse\b/iu, 'true')
-	if (/\byes\b/iu.test(prompt)) return prompt.replace(/\byes\b/iu, 'no')
-	if (/\bno\b/iu.test(prompt)) return prompt.replace(/\bno\b/iu, 'yes')
+	const commitBool = resolveCommitBooleanPolarity(input)
+	if (commitBool === true && /\b(?:confirmed|present|true|yes)\b/iu.test(prompt)) {
+		return prompt.replace(/\b(?:confirmed|present|true|yes)\b/giu, 'false')
+	}
+	if (commitBool === false && /\b(?:negated|absent|false|no)\b/iu.test(prompt)) {
+		return prompt.replace(/\b(?:negated|absent|false|no)\b/giu, 'true')
+	}
+	if (/\bconfirmed\b/iu.test(prompt)) return prompt.replace(/\bconfirmed\b/giu, 'negated')
+	if (/\bnegated\b/iu.test(prompt)) return prompt.replace(/\bnegated\b/giu, 'confirmed')
+	if (/\bpresent\b/iu.test(prompt)) return prompt.replace(/\bpresent\b/giu, 'absent')
+	if (/\babsent\b/iu.test(prompt)) return prompt.replace(/\babsent\b/giu, 'present')
+	if (/\btrue\b/iu.test(prompt)) return prompt.replace(/\btrue\b/giu, 'false')
+	if (/\bfalse\b/iu.test(prompt)) return prompt.replace(/\bfalse\b/giu, 'true')
+	if (/\byes\b/iu.test(prompt)) return prompt.replace(/\byes\b/giu, 'no')
+	if (/\bno\b/iu.test(prompt)) return prompt.replace(/\bno\b/giu, 'yes')
 	if (/^(?:Mode|Domain):/mu.test(prompt)) {
 		return prompt.replace(/^(Mode|Domain):.*$/mu, '$1: MutatedHeader')
 	}

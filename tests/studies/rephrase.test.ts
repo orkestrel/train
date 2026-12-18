@@ -370,5 +370,53 @@ describe('Curated prompt-rephrase deterministic qualification (studies/rephrase)
 		expect(mutantAudit.tested).toBe(6)
 		expect(mutantAudit.rejected).toBe(6)
 		expect(mutantAudit.passed).toBe(true)
+
+		// Regression: prefixed alphanumeric IDs (R660529) + qualifier+bool phrases ('Confirmed collateral: no')
+		// must both fail 100% under mutant audit, while body paraphrases dropping the bool label are rejected.
+		const loanParent: RephraseParentSeed = {
+			id: 'seed-loan-regression',
+			origin: 'symbolic',
+			task: 'extraction-closed',
+			group: 'domain-loan',
+			domain: 'loan',
+			isAbstain: false,
+			prompt: [
+				'Mode: Anchor (loan)',
+				'Keys: score,years,collateral,ratio',
+				'Rec 860024/860025',
+				'Verified collateral: absent',
+				'Operating years: 40 years',
+				'Credit score: 77 points',
+				'Debt ratio: 96 percent',
+				'JSON:',
+			].join('\n'),
+			completion:
+				'{"abstain":false,"domain":"loan","score":77,"ratio":96,"years":40,"collateral":false}',
+		}
+		const loanCandidate: RephraseCandidateInput = {
+			parent: loanParent,
+			candidatePrompt: [
+				'Mode: Anchor (loan)',
+				'Keys: score,years,collateral,ratio',
+				'R860024 entry 860024/860025 | Confirmed collateral: no; Operational duration: 40 years; Credit score: 77 points; Debt proportion: 96 percent',
+				'JSON:',
+			].join('\n'),
+			candidateCompletion: loanParent.completion,
+			generator: 'teacher:qwen3.5-4b@base0000',
+			date: '2026-12-18',
+		}
+		expect(verifyRephraseCandidate(loanCandidate).ok).toBe(true)
+		const loanMutants = runRephraseMutantAudit([loanCandidate])
+		expect(loanMutants.passed).toBe(true)
+
+		const droppedBoolLabel = verifyRephraseCandidate({
+			...loanCandidate,
+			candidatePrompt: loanCandidate.candidatePrompt.replace(
+				'Confirmed collateral: no',
+				'Surety status: missing',
+			),
+		})
+		expect(droppedBoolLabel.ok).toBe(false)
+		expect(droppedBoolLabel.faults).toContain('binding_integrity_mismatch')
 	})
 })

@@ -1,0 +1,658 @@
+import type {
+	RephraseBatchSummary,
+	RephraseCandidateInput,
+	RephraseFaultCode,
+	RephraseFinQAStructure,
+	RephraseMutantAuditReport,
+	RephraseParentSeed,
+	RephraseVerificationResult,
+} from './types.ts'
+import { isBoolean, isFiniteNumber } from '@orkestrel/contract'
+import { scanNumbers } from '@orkestrel/interpret'
+import { matchesNumberMultiset } from '@orkestrel/train'
+import {
+	collectExtractionWordNgrams,
+	computeExtractionOverlap,
+	createExtractionReasonBundle,
+	evaluateExtractionConclusion,
+	evaluateExtractionOpenTypedGate,
+	EXTRACTION_DOMAIN_SPECS,
+	extractExtractionGroundedNumbers,
+	extractExtractionOpenDocumentBody,
+	normalizeExtractionWords,
+	parseExtractionFirstJsonObject,
+	parseExtractionOpenSchemaFields,
+	scanExtractionClosedDocumentIntegrity,
+	scanExtractionOpenDocumentIntegrity,
+	verifyExtractionParaphraseCandidate,
+} from '../extraction/index.ts'
+import {
+	extractFinQAJsonObject,
+	FINQA_EXTERNAL_CUE_LINE_PATTERN,
+	segmentFinQAPrompt,
+	verifyFinQASourceOnlyRecord,
+} from '../finqa/index.ts'
+import { findStudyHostedMarkers } from '../shared/index.ts'
+import {
+	REPHRASE_FINQA_DOWN_DIRECTION_PATTERN,
+	REPHRASE_FINQA_RATIO_PATTERN,
+	REPHRASE_FINQA_UP_DIRECTION_PATTERN,
+	REPHRASE_MAX_CHILDREN_PER_PARENT,
+	REPHRASE_MAX_LENGTH_RATIO,
+	REPHRASE_MAX_MODEL_FEED_SHARE,
+	REPHRASE_MAX_NGRAM_JACCARD,
+	REPHRASE_MIN_LENGTH_RATIO,
+	REPHRASE_SIMILARITY_NGRAM_SIZE,
+} from './constants.ts'
+
+function appendUniqueFault(
+	faults: RephraseFaultCode[],
+	details: string[],
+	code: RephraseFaultCode,
+	detail: string,
+): void {
+	if (!faults.includes(code)) faults.push(code)
+	details.push(detail)
+}
+
+function extractLeadingSchemaHeaderLines(prompt: string): readonly string[] {
+	return prompt.split(/\r?\n/u).filter((line) => /^(?:Domain|Schema|Mode|Keys):/u.test(line.trim()))
+}
+
+function listsEqualVerbatim(left: readonly string[], right: readonly string[]): boolean {
+	if (left.length !== right.length) return false
+	for (let i = 0; i < left.length; i += 1) {
+		if (left[i] !== right[i]) return false
+	}
+	return true
+}
+
+function extractParaphrasableRegion(prompt: string, task: RephraseParentSeed['task']): string {
+	if (task === 'extraction-open') {
+		return extractExtractionOpenDocumentBody(prompt)
+	}
+	if (task === 'finqa') {
+		const split = splitRephraseFinQAStructure(prompt)
+		return [...split.proseLines, ...split.questionLines].join('\n')
+	}
+	return prompt
+}
+
+function extractDirectionSignature(text: string): string {
+	const up = REPHRASE_FINQA_UP_DIRECTION_PATTERN.test(text) ? 'U' : '-'
+	const down = REPHRASE_FINQA_DOWN_DIRECTION_PATTERN.test(text) ? 'D' : '-'
+	const ratio = REPHRASE_FINQA_RATIO_PATTERN.test(text) ? 'R' : '-'
+	return `${up}${down}${ratio}`
+}
+
+function summarizeOriginEquality(
+	left: readonly string[] | undefined,
+	right: readonly string[] | undefined,
+): boolean {
+	if (left === undefined && right === undefined) return true
+	if (left === undefined || right === undefined || left.length !== right.length) return false
+	for (let i = 0; i < left.length; i += 1) {
+		if (left[i] !== right[i]) return false
+	}
+	return true
+}
+
+/** Computes word n-gram Jaccard similarity (`0..1`) between two text spans. */
+export function computeRephraseNgramJaccard(
+	left: string,
+	right: string,
+	size = REPHRASE_SIMILARITY_NGRAM_SIZE,
+): number {
+	const leftWords = normalizeExtractionWords(left)
+	const rightWords = normalizeExtractionWords(right)
+	const leftGrams =
+		leftWords.length >= size && rightWords.length >= size
+			? collectExtractionWordNgrams(leftWords, size)
+			: leftWords
+	const rightGrams =
+		leftWords.length >= size && rightWords.length >= size
+			? collectExtractionWordNgrams(rightWords, size)
+			: rightWords
+	const leftSet = new Set(leftGrams)
+	const rightSet = new Set(rightGrams)
+	if (leftSet.size === 0 && rightSet.size === 0) return 1
+	if (leftSet.size === 0 || rightSet.size === 0) return 0
+	const counts = { hits: 0 }
+	for (const gram of leftSet) {
+		if (rightSet.has(gram)) counts.hits += 1
+	}
+	const unionSize = leftSet.size + rightSet.size - counts.hits
+	return unionSize === 0 ? 0 : counts.hits / unionSize
+}
+
+/** Checks whether a candidate prompt collides with blocked dev/eval texts at exact, 8-word, or 13-word grain. */
+export function hasRephraseDevOverlap(
+	candidateText: string,
+	blockedDevTexts: readonly string[],
+): boolean {
+	if (blockedDevTexts.length === 0) return false
+	const summary = computeExtractionOverlap([candidateText], blockedDevTexts)
+	return (
+		summary.exactCollisions > 0 ||
+		summary.eightWordCollisions > 0 ||
+		summary.thirteenWordCollisions > 0
+	)
+}
+
+/** Partitions a FinQA prompt into locked table/cue lines and paraphrasable question/narrative lines. */
+export function splitRephraseFinQAStructure(prompt: string): RephraseFinQAStructure {
+	const tableLines: string[] = []
+	const cueLines: string[] = []
+	const questionLines: string[] = []
+	const proseLines: string[] = []
+	for (const line of prompt.split(/\r?\n/u)) {
+		const trimmed = line.trim()
+		if (trimmed.length === 0) continue
+		if (FINQA_EXTERNAL_CUE_LINE_PATTERN.test(trimmed)) {
+			cueLines.push(trimmed)
+		} else if (/^(?:Q|Question):\s*/iu.test(trimmed)) {
+			questionLines.push(trimmed)
+		} else if (trimmed.includes('|')) {
+			tableLines.push(trimmed)
+		} else {
+			proseLines.push(trimmed)
+		}
+	}
+	return {
+		tableLines: Object.freeze(tableLines),
+		cueLines: Object.freeze(cueLines),
+		questionLines: Object.freeze(questionLines),
+		proseLines: Object.freeze(proseLines),
+	}
+}
+
+/** Verifies task-specific open-schema extraction invariants including binding integrity and word-number conservation. */
+export function verifyRephraseExtractionOpen(
+	input: RephraseCandidateInput,
+): RephraseVerificationResult {
+	const faults: RephraseFaultCode[] = []
+	const details: string[] = []
+	const parentHeaders = extractLeadingSchemaHeaderLines(input.parent.prompt)
+	const candidateHeaders = extractLeadingSchemaHeaderLines(input.candidatePrompt)
+	if (!listsEqualVerbatim(parentHeaders, candidateHeaders)) {
+		appendUniqueFault(
+			faults,
+			details,
+			'header_mutated',
+			'Domain/Schema header lines must remain byte-identical.',
+		)
+	}
+
+	const parentBody = extractExtractionOpenDocumentBody(input.parent.prompt)
+	const candidateBody = extractExtractionOpenDocumentBody(input.candidatePrompt)
+	const parentNums = extractExtractionGroundedNumbers(parentBody, scanNumbers, {
+		includeWords: true,
+	})
+	const candidateNums = extractExtractionGroundedNumbers(candidateBody, scanNumbers, {
+		includeWords: true,
+	})
+	if (!matchesNumberMultiset(candidateNums, parentNums)) {
+		appendUniqueFault(
+			faults,
+			details,
+			'word_number_multiset_mismatch',
+			`Word-inclusive numeric multiset changed: got=${JSON.stringify(candidateNums)} want=${JSON.stringify(parentNums)}`,
+		)
+	}
+
+	const fields = parseExtractionOpenSchemaFields(input.parent.prompt)
+	const goldParsed = parseExtractionFirstJsonObject(input.parent.completion)
+	const goldAbstain =
+		goldParsed !== undefined && isBoolean(goldParsed['abstain'])
+			? goldParsed['abstain']
+			: input.parent.isAbstain === true
+	const integrity = scanExtractionOpenDocumentIntegrity(
+		candidateBody,
+		fields,
+		!goldAbstain ? goldParsed : undefined,
+	)
+	if (integrity.hasMismatch || integrity.hasConflict !== goldAbstain) {
+		appendUniqueFault(
+			faults,
+			details,
+			'binding_integrity_mismatch',
+			`Open binding integrity failed: hasMismatch=${String(integrity.hasMismatch)}, hasConflict=${String(integrity.hasConflict)}, expectedAbstain=${String(goldAbstain)}`,
+		)
+	}
+
+	if (!goldAbstain) {
+		const gated = evaluateExtractionOpenTypedGate(input.candidatePrompt, input.parent.completion)
+		if (gated.refusedByGate) {
+			appendUniqueFault(
+				faults,
+				details,
+				'typed_gate_refused',
+				`Open typed gate refused gold commit: ${gated.refusalReasons.join(',')}`,
+			)
+		}
+	}
+
+	const similarity = computeRephraseNgramJaccard(parentBody, candidateBody)
+	return { ok: faults.length === 0, faults, details, similarity }
+}
+
+/** Verifies closed-domain extraction rephrases with word-number checks, `@orkestrel/reason`, and conflict binding. */
+export function verifyRephraseExtractionClosed(
+	input: RephraseCandidateInput,
+): RephraseVerificationResult {
+	const faults: RephraseFaultCode[] = []
+	const details: string[] = []
+	const parentHeaders = extractLeadingSchemaHeaderLines(input.parent.prompt)
+	const candidateHeaders = extractLeadingSchemaHeaderLines(input.candidatePrompt)
+	if (!listsEqualVerbatim(parentHeaders, candidateHeaders)) {
+		appendUniqueFault(
+			faults,
+			details,
+			'header_mutated',
+			'Mode/Keys header lines must remain byte-identical.',
+		)
+	}
+
+	const parentNums = extractExtractionGroundedNumbers(input.parent.prompt, scanNumbers, {
+		includeWords: true,
+	})
+	const candidateNums = extractExtractionGroundedNumbers(input.candidatePrompt, scanNumbers, {
+		includeWords: true,
+	})
+	if (!matchesNumberMultiset(candidateNums, parentNums)) {
+		appendUniqueFault(
+			faults,
+			details,
+			'word_number_multiset_mismatch',
+			`Word-inclusive numeric multiset changed: got=${JSON.stringify(candidateNums)} want=${JSON.stringify(parentNums)}`,
+		)
+	}
+
+	const { domain, cue, subject, isAbstain, distractorValue, conflictField, conflictPair } =
+		input.parent
+	if (domain !== undefined && cue !== undefined && subject !== undefined) {
+		const abstainFlag = isAbstain === true
+		if (
+			abstainFlag &&
+			conflictField !== undefined &&
+			conflictPair !== undefined &&
+			Number(subject[conflictField]) !== conflictPair[0]
+		) {
+			appendUniqueFault(
+				faults,
+				details,
+				'conflict_pair_mismatch',
+				`conflictPair[0]=${String(conflictPair[0])} differs from subject[${conflictField}]=${String(subject[conflictField])}`,
+			)
+		}
+
+		const verified = verifyExtractionParaphraseCandidate({
+			domain,
+			cue,
+			subject,
+			isAbstain: abstainFlag,
+			candidateText: input.candidatePrompt,
+			scanTextNumbers: scanNumbers,
+			...(distractorValue === undefined ? {} : { distractorValue }),
+			...(conflictField === undefined ? {} : { conflictField }),
+			...(conflictPair === undefined ? {} : { conflictPair }),
+		})
+		if (!verified.ok) {
+			appendUniqueFault(
+				faults,
+				details,
+				'extraction_candidate_invalid',
+				`verifyExtractionParaphraseCandidate failed: ${verified.reasons.join(',')}`,
+			)
+		}
+
+		const goldParsed = parseExtractionFirstJsonObject(input.parent.completion)
+		const closedIntegrity = scanExtractionClosedDocumentIntegrity(
+			[input.candidatePrompt],
+			domain,
+			!abstainFlag ? goldParsed : undefined,
+		)
+		const spec = EXTRACTION_DOMAIN_SPECS[domain]
+		if (
+			closedIntegrity.hasMismatch ||
+			(spec.booleanField !== undefined && closedIntegrity.hasConflict && !abstainFlag)
+		) {
+			appendUniqueFault(
+				faults,
+				details,
+				'binding_integrity_mismatch',
+				`Closed label/boolean integrity failed for domain=${domain}`,
+			)
+		}
+
+		if (input.parent.expectedConclusion !== undefined) {
+			const { reason, definitions } = createExtractionReasonBundle()
+			const reasoned = evaluateExtractionConclusion(domain, subject, reason, definitions)
+			const expected = abstainFlag ? 'abstain' : reasoned
+			if (expected !== input.parent.expectedConclusion) {
+				appendUniqueFault(
+					faults,
+					details,
+					'reason_conclusion_mismatch',
+					`Expected conclusion ${expected} !== ${input.parent.expectedConclusion}`,
+				)
+			}
+		}
+	}
+
+	const similarity = computeRephraseNgramJaccard(input.parent.prompt, input.candidatePrompt)
+	return { ok: faults.length === 0, faults, details, similarity }
+}
+
+/** Verifies L2 FinQA prompt rephrases preserving tables, cue lines, directional polarity, and `SourceOnly` grounding. */
+export function verifyRephraseFinQA(input: RephraseCandidateInput): RephraseVerificationResult {
+	const faults: RephraseFaultCode[] = []
+	const details: string[] = []
+	const parentParts = splitRephraseFinQAStructure(input.parent.prompt)
+	const candidateParts = splitRephraseFinQAStructure(input.candidatePrompt)
+
+	if (!listsEqualVerbatim(parentParts.tableLines, candidateParts.tableLines)) {
+		appendUniqueFault(
+			faults,
+			details,
+			'table_mutated',
+			'Financial table rows and column headers must stay byte-identical.',
+		)
+	}
+	if (!listsEqualVerbatim(parentParts.cueLines, candidateParts.cueLines)) {
+		appendUniqueFault(
+			faults,
+			details,
+			'cue_line_mutated',
+			'External conflicting cue lines must stay byte-identical.',
+		)
+	}
+
+	const parentSeg = segmentFinQAPrompt(
+		input.parent.prompt,
+		input.parent.explicitSourceText,
+		scanNumbers,
+	)
+	const candidateSeg = segmentFinQAPrompt(
+		input.candidatePrompt,
+		input.parent.explicitSourceText !== undefined
+			? candidateParts.proseLines.concat(candidateParts.tableLines).join('\n')
+			: undefined,
+		scanNumbers,
+	)
+	if (
+		parentSeg.boundary !== candidateSeg.boundary ||
+		parentSeg.cueValue !== candidateSeg.cueValue
+	) {
+		appendUniqueFault(
+			faults,
+			details,
+			'cue_boundary_changed',
+			`FinQA cue boundary shifted: parent=(${parentSeg.boundary},${String(parentSeg.cueValue)}) candidate=(${candidateSeg.boundary},${String(candidateSeg.cueValue)})`,
+		)
+	}
+
+	const parentQNums = extractExtractionGroundedNumbers(
+		parentParts.questionLines.join('\n'),
+		scanNumbers,
+		{ includeWords: true },
+	)
+	const candidateQNums = extractExtractionGroundedNumbers(
+		candidateParts.questionLines.join('\n'),
+		scanNumbers,
+		{ includeWords: true },
+	)
+	if (!matchesNumberMultiset(candidateQNums, parentQNums)) {
+		appendUniqueFault(
+			faults,
+			details,
+			'finqa_question_numbers_mismatch',
+			`FinQA question numbers changed: got=${JSON.stringify(candidateQNums)} want=${JSON.stringify(parentQNums)}`,
+		)
+	}
+
+	const parentDir = extractDirectionSignature(parentParts.questionLines.join(' '))
+	const candidateDir = extractDirectionSignature(candidateParts.questionLines.join(' '))
+	if (parentDir !== candidateDir) {
+		appendUniqueFault(
+			faults,
+			details,
+			'finqa_direction_polarity_changed',
+			`FinQA question direction/ratio framing changed: ${parentDir} -> ${candidateDir}`,
+		)
+	}
+
+	const goldParsed = extractFinQAJsonObject(input.parent.completion)
+	if (goldParsed === undefined) {
+		appendUniqueFault(
+			faults,
+			details,
+			'finqa_source_only_failed',
+			'Parent completion is not valid JSON for SourceOnly replay.',
+		)
+	} else {
+		const parentSourceRes = verifyFinQASourceOnlyRecord(
+			input.parent.prompt,
+			goldParsed,
+			input.parent.explicitSourceText === undefined
+				? undefined
+				: { explicitSourceText: input.parent.explicitSourceText },
+		)
+		const candidateSourceRes = verifyFinQASourceOnlyRecord(input.candidatePrompt, goldParsed)
+		if (
+			!parentSourceRes.valid ||
+			!candidateSourceRes.valid ||
+			parentSourceRes.abstained !== candidateSourceRes.abstained ||
+			parentSourceRes.executed !== candidateSourceRes.executed ||
+			!summarizeOriginEquality(
+				parentSourceRes.grounding?.operandOrigins,
+				candidateSourceRes.grounding?.operandOrigins,
+			)
+		) {
+			appendUniqueFault(
+				faults,
+				details,
+				'finqa_source_only_failed',
+				`SourceOnly replay diverged: ${candidateSourceRes.faults.join(',')}`,
+			)
+		}
+	}
+
+	const similarity = computeRephraseNgramJaccard(
+		[...parentParts.proseLines, ...parentParts.questionLines].join('\n'),
+		[...candidateParts.proseLines, ...candidateParts.questionLines].join('\n'),
+	)
+	return { ok: faults.length === 0, faults, details, similarity }
+}
+
+/** Qualifies one candidate prompt rephrase against anti-self-poisoning, anti-collapse, anti-leak, and task gates. */
+export function verifyRephraseCandidate(input: RephraseCandidateInput): RephraseVerificationResult {
+	const faults: RephraseFaultCode[] = []
+	const details: string[] = []
+
+	if (input.parent.origin === 'model') {
+		appendUniqueFault(
+			faults,
+			details,
+			'self_poisoning_parent',
+			'Depth > 1 banned: model-origin seeds cannot parent rephrases.',
+		)
+	}
+	if (input.candidateCompletion !== input.parent.completion) {
+		appendUniqueFault(
+			faults,
+			details,
+			'completion_mutated',
+			'Child completion must match parent.completion byte-for-byte.',
+		)
+	}
+	if ((input.acceptedSiblings?.length ?? 0) >= REPHRASE_MAX_CHILDREN_PER_PARENT) {
+		appendUniqueFault(
+			faults,
+			details,
+			'fanout_exceeded',
+			`Exceeded REPHRASE_MAX_CHILDREN_PER_PARENT=${String(REPHRASE_MAX_CHILDREN_PER_PARENT)}.`,
+		)
+	}
+	const combinedText = `${input.candidatePrompt}\n${(input.parent.notes ?? []).join('\n')}`
+	if (findStudyHostedMarkers(combinedText).length > 0) {
+		appendUniqueFault(faults, details, 'hosted_marker', 'Candidate contains banned hosted markers.')
+	}
+
+	const parentRegion = extractParaphrasableRegion(input.parent.prompt, input.parent.task)
+	const candidateRegion = extractParaphrasableRegion(input.candidatePrompt, input.parent.task)
+	const lenRatio = parentRegion.length === 0 ? 0 : candidateRegion.length / parentRegion.length
+	if (lenRatio < REPHRASE_MIN_LENGTH_RATIO || lenRatio > REPHRASE_MAX_LENGTH_RATIO) {
+		appendUniqueFault(
+			faults,
+			details,
+			'length_out_of_bounds',
+			`Length ratio ${lenRatio.toFixed(3)} outside [${String(REPHRASE_MIN_LENGTH_RATIO)}, ${String(REPHRASE_MAX_LENGTH_RATIO)}].`,
+		)
+	}
+
+	const siblingRegions = (input.acceptedSiblings ?? []).map((sib) =>
+		extractParaphrasableRegion(sib, input.parent.task),
+	)
+	const maxSimilarity = [parentRegion, ...siblingRegions].reduce(
+		(acc, prev) => Math.max(acc, computeRephraseNgramJaccard(prev, candidateRegion)),
+		0,
+	)
+	if (maxSimilarity >= REPHRASE_MAX_NGRAM_JACCARD) {
+		appendUniqueFault(
+			faults,
+			details,
+			'near_duplicate',
+			`n-gram similarity ${maxSimilarity.toFixed(3)} >= ${String(REPHRASE_MAX_NGRAM_JACCARD)}.`,
+		)
+	}
+
+	if (hasRephraseDevOverlap(input.candidatePrompt, input.blockedDevTexts ?? [])) {
+		appendUniqueFault(
+			faults,
+			details,
+			'dev_overlap',
+			'Candidate shares exact, 8-word, or 13-word shingle overlap with held/dev texts.',
+		)
+	}
+
+	const taskResult =
+		input.parent.task === 'extraction-open'
+			? verifyRephraseExtractionOpen(input)
+			: input.parent.task === 'extraction-closed'
+				? verifyRephraseExtractionClosed(input)
+				: verifyRephraseFinQA(input)
+	for (const code of taskResult.faults) {
+		if (!faults.includes(code)) faults.push(code)
+	}
+	for (const detail of taskResult.details) details.push(detail)
+
+	return {
+		ok: faults.length === 0,
+		faults: Object.freeze(faults),
+		details: Object.freeze(details),
+		similarity: Math.max(maxSimilarity, taskResult.similarity),
+	}
+}
+
+function buildNumberMutatedPrompt(prompt: string, task: RephraseParentSeed['task']): string {
+	if (task === 'extraction-open') {
+		const body = extractExtractionOpenDocumentBody(prompt)
+		const mutatedBody = body.replace(/[-+]?\d+(?:\.\d+)?/u, (numStr) => String(Number(numStr) + 7))
+		return body.length > 0 ? prompt.replace(body, mutatedBody) : prompt
+	}
+	if (task === 'finqa') {
+		const lines = prompt.split(/\r?\n/u)
+		const out = lines.map((line) =>
+			/^(?:Q|Question):/iu.test(line.trim()) ? `${line.trim()} +999` : line,
+		)
+		return out.join('\n')
+	}
+	return prompt.replace(/\d+(?:\.\d+)?/u, (numStr) => String(Number(numStr) + 7))
+}
+
+function buildSemanticMutatedPrompt(input: RephraseCandidateInput): string {
+	const prompt = input.candidatePrompt
+	if (input.parent.task === 'finqa') {
+		const lines = prompt.split(/\r?\n/u)
+		const idx = lines.findIndex((line) => line.includes('|') && /\d/u.test(line))
+		if (idx >= 0) {
+			const targetLine = lines[idx]
+			if (targetLine !== undefined) {
+				lines[idx] = targetLine.replace(/\d+(?:\.\d+)?/u, (n) => String(Number(n) + 5))
+				return lines.join('\n')
+			}
+		}
+		if (REPHRASE_FINQA_UP_DIRECTION_PATTERN.test(prompt)) {
+			return prompt.replace(REPHRASE_FINQA_UP_DIRECTION_PATTERN, 'decrease')
+		}
+		if (REPHRASE_FINQA_DOWN_DIRECTION_PATTERN.test(prompt)) {
+			return prompt.replace(REPHRASE_FINQA_DOWN_DIRECTION_PATTERN, 'increase')
+		}
+		return `${prompt}\nQ: bogus unrelated delta 999`
+	}
+	if (/\bconfirmed\b/iu.test(prompt)) return prompt.replace(/\bconfirmed\b/iu, 'negated')
+	if (/\btrue\b/iu.test(prompt)) return prompt.replace(/\btrue\b/iu, 'false')
+	if (/\bfalse\b/iu.test(prompt)) return prompt.replace(/\bfalse\b/iu, 'true')
+	return `HeaderMutated: unexpected\n${prompt}`
+}
+
+/** Injects deterministic number and polarity/table mutants across admitted candidates and requires 100% rejection. */
+export function runRephraseMutantAudit(
+	admitted: readonly RephraseCandidateInput[],
+): RephraseMutantAuditReport {
+	const counts = { tested: 0, rejected: 0 }
+	const escapedIds: string[] = []
+	for (const item of admitted) {
+		const numPrompt = buildNumberMutatedPrompt(item.candidatePrompt, item.parent.task)
+		counts.tested += 1
+		const numRes = verifyRephraseCandidate({
+			...item,
+			candidatePrompt: numPrompt,
+		})
+		if (!numRes.ok) counts.rejected += 1
+		else escapedIds.push(`${item.parent.id}:number-mutant`)
+
+		const semPrompt = buildSemanticMutatedPrompt(item)
+		counts.tested += 1
+		const semRes = verifyRephraseCandidate({
+			...item,
+			candidatePrompt: semPrompt,
+		})
+		if (!semRes.ok) counts.rejected += 1
+		else escapedIds.push(`${item.parent.id}:semantic-mutant`)
+	}
+	return {
+		tested: counts.tested,
+		rejected: counts.rejected,
+		passed: escapedIds.length === 0,
+		escapedIds: Object.freeze(escapedIds),
+	}
+}
+
+/** Summarizes admission yield, per-fault counts, and mixed feed model-share compliance across a batch. */
+export function summarizeRephraseBatch(
+	results: readonly RephraseVerificationResult[],
+	canonicalCount: number,
+): RephraseBatchSummary {
+	const totalCandidates = results.length
+	const admitted = results.filter((entry) => entry.ok).length
+	const rejected = totalCandidates - admitted
+	const faultCounts: Record<string, number> = {}
+	for (const entry of results) {
+		for (const fault of entry.faults) {
+			faultCounts[fault] = (faultCounts[fault] ?? 0) + 1
+		}
+	}
+	const denominator = canonicalCount + admitted
+	const modelShare = denominator === 0 ? 0 : admitted / denominator
+	return {
+		totalCandidates,
+		admitted,
+		rejected,
+		yieldRate: totalCandidates === 0 ? 0 : admitted / totalCandidates,
+		faultCounts: Object.freeze(faultCounts),
+		modelShare,
+		modelShareCapOk: isFiniteNumber(modelShare) && modelShare <= REPHRASE_MAX_MODEL_FEED_SHARE,
+	}
+}

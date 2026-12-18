@@ -450,4 +450,4 @@ export const EXTRACTION_BOOL_FALSE_WORDS: readonly string[] = Object.freeze([
 
 /** Matches generic ASCII wrappers, arbitrary operator punctuation, and prose verbs after a schema key. */
 export const EXTRACTION_GENERIC_KEY_SEPARATOR_PATTERN =
-	'^(?:[\\]\\}>)"\'*~^!%$@?#`]+|==|--|\\+\\+|<<|>>|\\|\\|)?\\s*(?:[!#$%&*+,/:;<=>?@^|~(\\t-]+\\s+|(?:-*[!#$%&*+,/:;<=>?@^|~(\\t]+)(?=[-+\\dA-Za-z."\'`(\\[]|\\s)|\\s+(?:was\\s+(?:recorded|reported|noted|logged)\\s+at|is\\s+(?:set\\s+to|recorded\\s+at)|showed|reads|read|equals|is|as)\\s+)\\s*["\'`(\\[]*'
+	'^(?:[\\]\\}>)"\'*~^!%$@?#`:;/\\\\|&+]+|==|--|\\+\\+|<<|>>|\\|\\|)?\\s*(?:[!#$%&*+,/:;<=>?@^|~(\\t-]+\\s+|(?:-*[!#$%&*+,/:;<=>?@^|~(\\t]+)(?=[-+\\dA-Za-z."\'`(\\[]|\\s)|\\s+(?:was\\s+(?:recorded|reported|noted|logged)\\s+at|is\\s+(?:set\\s+to|recorded\\s+at)|showed|reads|read|equals|is|as)\\s+)\\s*["\'`(\\[]*'

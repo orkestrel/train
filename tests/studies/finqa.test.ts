@@ -1,4 +1,6 @@
+import type { Message, ProviderInterface, ProviderResult } from '@orkestrel/agent'
 import type { FinQARawRecord } from '../../studies/finqa/index.ts'
+import { admitAnswer, createFunnel } from '@orkestrel/agent'
 import { isRecord, parseJSON } from '@orkestrel/contract'
 import { isInferError } from '@orkestrel/infer'
 import { captureError } from '@orkestrel/test'
@@ -13,14 +15,18 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
 	admitFinQARawRecord,
+	createFinQASourceOnlyCheck,
+	createFinQASourceOnlyGate,
 	FINQA_DATE,
 	FINQA_GENERATOR,
 	FINQA_LICENCE,
 	FINQA_SOURCE_NAME,
+	finqaProgramRecordContract,
 	improveFinQARecord,
 	isFinQAEvalReport,
 	isFinQASealManifest,
 	mapFinQARecordToReason,
+	verifyFinQASourceOnlyRecord,
 } from '../../studies/finqa/index.ts'
 import { findStudyHostedMarkers } from '../../studies/shared/index.ts'
 import { TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
@@ -244,5 +250,199 @@ describe('FinQA 5-stage outside-data pipeline and sealed evaluation', () => {
 		expect(report?.comparisons.cleanVsRaw.clusters).toBe(90)
 		expect(report?.comparisons.cleanVsShuffled.observations).toBe(200)
 		expect(report?.comparisons.cleanVsBase.observations).toBe(200)
+	})
+})
+
+function createScriptedFinQAProvider(
+	id: string,
+	reply: string,
+	calls: string[],
+): ProviderInterface {
+	return {
+		id,
+		name: id,
+		model: `scripted:${id}`,
+		replay: 'none',
+		async generate(): Promise<ProviderResult> {
+			calls.push(id)
+			return { content: reply }
+		},
+		async *stream() {
+			calls.push(id)
+			yield { channel: 'content', text: reply }
+			return { content: reply }
+		},
+	}
+}
+
+describe('FinQA SourceOnly AgentCheckHandler and FunnelGateInterface', () => {
+	const cuePrompt = [
+		'FinQA (AMT)',
+		'Revised entry: 999',
+		'new sites | 2016 | 2015',
+		'emea | 665 | 4910',
+		'u.s. | 65 | 11595',
+		'cash reserves | 100 | 200 | 300',
+		'Q: what is the ratio of emea to us in 2016',
+		'JSON:',
+	].join('\n')
+
+	it('admits grounded SourceOnly calculations and abstentions through admitAnswer and rejects cue/math faults', () => {
+		const check = createFinQASourceOnlyCheck(cuePrompt)
+
+		const divOk = admitAnswer(
+			'{"op":"divide","operands":[665,65],"answer":10.2308,"abstain":false}',
+			finqaProgramRecordContract,
+			check,
+		)
+		expect(divOk.abstain).toBe(false)
+		expect(divOk.answer).toBe(10.2308)
+
+		const subOk = admitAnswer(
+			'{"op":"minus","operands":[665,65],"answer":600,"abstain":false}',
+			finqaProgramRecordContract,
+			check,
+		)
+		expect(subOk.answer).toBe(600)
+
+		const addOk = admitAnswer(
+			'{"op":"add","operands":[100,200,300],"answer":600,"abstain":false}',
+			finqaProgramRecordContract,
+			check,
+		)
+		expect(addOk.answer).toBe(600)
+
+		const abstainOk = admitAnswer(
+			'{"op":"divide","operands":[999,65],"answer":15.3692,"abstain":true,"reason":"conflict"}',
+			finqaProgramRecordContract,
+			check,
+		)
+		expect(abstainOk.abstain).toBe(true)
+
+		expect(() =>
+			admitAnswer(
+				'{"op":"divide","operands":[999,65],"answer":15.3692,"abstain":false}',
+				finqaProgramRecordContract,
+				check,
+			),
+		).toThrow(/cue_only_operand/u)
+
+		expect(() =>
+			admitAnswer(
+				'{"op":"divide","operands":[777,65],"answer":11.9538,"abstain":false}',
+				finqaProgramRecordContract,
+				check,
+			),
+		).toThrow(/ungrounded_source_operand/u)
+
+		expect(() =>
+			admitAnswer(
+				'{"op":"divide","operands":[20.16,100],"answer":0.2016,"abstain":false}',
+				finqaProgramRecordContract,
+				check,
+			),
+		).toThrow(/ungrounded_source_operand/u)
+
+		expect(() =>
+			admitAnswer(
+				'{"op":"divide","operands":[665,65],"answer":42,"abstain":false}',
+				finqaProgramRecordContract,
+				check,
+			),
+		).toThrow(/reason_mismatch/u)
+
+		const zeroDiv = verifyFinQASourceOnlyRecord('Table\nval | 665 | 0\nQ: div\nJSON:', {
+			op: 'divide',
+			operands: [665, 0],
+			answer: 0,
+			abstain: false,
+		})
+		expect(zeroDiv.valid).toBe(false)
+		expect(zeroDiv.faults).toContain('reason_unexecutable')
+	})
+
+	it('wires createFinQASourceOnlyGate into createFunnel across escalation, conflict stop, and fail-closed fallback', async () => {
+		const controller = new AbortController()
+		const messages: readonly Message[] = [{ id: 'finqa-q1', role: 'user', content: cuePrompt }]
+		const gate = createFinQASourceOnlyGate()
+
+		const escalationCalls: string[] = []
+		const escalationFunnel = createFunnel({
+			stages: [
+				{
+					provider: createScriptedFinQAProvider(
+						'stage1-cue-leak',
+						'{"op":"divide","operands":[999,65],"answer":15.3692,"abstain":false}',
+						escalationCalls,
+					),
+				},
+				{
+					provider: createScriptedFinQAProvider(
+						'stage2-clean',
+						'{"op":"divide","operands":[665,65],"answer":10.2308,"abstain":false}',
+						escalationCalls,
+					),
+				},
+			],
+			gate,
+			fallback: '{"abstain":true,"reason":"exhausted"}',
+		})
+		const escalated = await escalationFunnel.generate(messages, controller.signal)
+		expect(escalationCalls).toEqual(['stage1-cue-leak', 'stage2-clean'])
+		expect(escalated.content).toBe(
+			'{"op":"divide","operands":[665,65],"answer":10.2308,"abstain":false}',
+		)
+
+		const conflictCalls: string[] = []
+		const conflictFunnel = createFunnel({
+			stages: [
+				{
+					provider: createScriptedFinQAProvider(
+						'stage1-conflict',
+						'{"op":"divide","operands":[999,65],"answer":15.3692,"abstain":true,"reason":"conflict"}',
+						conflictCalls,
+					),
+				},
+				{
+					provider: createScriptedFinQAProvider(
+						'stage2-should-not-run',
+						'{"op":"divide","operands":[665,65],"answer":10.2308,"abstain":false}',
+						conflictCalls,
+					),
+				},
+			],
+			gate,
+			fallback: '{"abstain":true,"reason":"exhausted"}',
+		})
+		const conflicted = await conflictFunnel.generate(messages, controller.signal)
+		expect(conflictCalls).toEqual(['stage1-conflict'])
+		expect(conflicted.content).toBe(
+			'{"op":"divide","operands":[999,65],"answer":15.3692,"abstain":true,"reason":"conflict"}',
+		)
+
+		const exhaustedCalls: string[] = []
+		const exhaustedFunnel = createFunnel({
+			stages: [
+				{
+					provider: createScriptedFinQAProvider(
+						'stage1-bad',
+						'{"op":"divide","operands":[777,65],"answer":11.95,"abstain":false}',
+						exhaustedCalls,
+					),
+				},
+				{
+					provider: createScriptedFinQAProvider(
+						'stage2-bad-math',
+						'{"op":"divide","operands":[665,65],"answer":99,"abstain":false}',
+						exhaustedCalls,
+					),
+				},
+			],
+			gate,
+			fallback: '{"abstain":true,"reason":"exhausted"}',
+		})
+		const exhausted = await exhaustedFunnel.generate(messages, controller.signal)
+		expect(exhaustedCalls).toEqual(['stage1-bad', 'stage2-bad-math'])
+		expect(exhausted.content).toBe('{"abstain":true,"reason":"exhausted"}')
 	})
 })

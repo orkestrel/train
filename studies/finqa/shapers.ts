@@ -1,5 +1,7 @@
 import {
 	arrayShape,
+	booleanShape,
+	nullShape,
 	numberShape,
 	objectShape,
 	optionalShape,
@@ -39,6 +41,18 @@ export const finqaRawRecordShape = objectShape(
 			},
 			{ additionalProperties: true },
 		),
+	},
+	{ additionalProperties: true },
+)
+
+/** Publishes the `@orkestrel/contract` shape validating program-first L2 FinQA JSON predictions. */
+export const finqaProgramRecordShape = objectShape(
+	{
+		abstain: booleanShape(),
+		op: optionalShape(unionShape(stringShape({ min: 1 }), nullShape())),
+		operands: optionalShape(unionShape(arrayShape(numberShape()), nullShape())),
+		answer: optionalShape(unionShape(numberShape(), nullShape())),
+		reason: optionalShape(unionShape(stringShape(), nullShape())),
 	},
 	{ additionalProperties: true },
 )

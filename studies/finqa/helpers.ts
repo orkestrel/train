@@ -7,11 +7,17 @@ import type {
 	FinQAArmName,
 	FinQACorruptionKind,
 	FinQAEvalReport,
+	FinQAOperandOrigin,
+	FinQANumberScanner,
 	FinQAPipelineBundle,
 	FinQARawRecord,
 	FinQARawStep,
 	FinQARefusalEntry,
 	FinQASealManifest,
+	FinQASegmentedPrompt,
+	FinQASourceGroundingResult,
+	FinQASourceOnlyOptions,
+	FinQASourceOnlyResult,
 	FinQASourcePin,
 	FinQAVerifiedRecord,
 	FinQAVerifyRow,
@@ -21,6 +27,7 @@ import {
 	admitValue,
 	describeFaults,
 	isArray,
+	isBoolean,
 	isFiniteNumber,
 	isRecord,
 	isString,
@@ -29,7 +36,7 @@ import {
 } from '@orkestrel/contract'
 import { createTokenizer, readGGUF } from '@orkestrel/infer'
 import { createFileSource } from '@orkestrel/infer/server'
-import { createNarrator, renderAccount } from '@orkestrel/interpret'
+import { createNarrator, renderAccount, scanNumbers } from '@orkestrel/interpret'
 import {
 	createAggregator,
 	createAtom,
@@ -72,6 +79,7 @@ import {
 	FINQA_CAL_TARGET_ROWS,
 	FINQA_CORRUPTION_ORDER,
 	FINQA_DATE,
+	FINQA_EXTERNAL_CUE_LINE_PATTERN,
 	FINQA_GENERATOR,
 	FINQA_HOLD_COMPANY_SHARE,
 	FINQA_LICENCE,
@@ -84,7 +92,10 @@ import {
 	FINQA_SEALED_CALC_ROWS,
 	FINQA_SEALED_TARGET_ROWS,
 	FINQA_SEQUENCE_LIMIT,
+	FINQA_SIGNED_UNDECLARED_PATTERN,
+	FINQA_SOURCE_CONSTANTS,
 	FINQA_SOURCE_NAME,
+	FINQA_SOURCE_SCALES,
 	FINQA_SOURCE_URLS,
 	FINQA_TRAIN_CALC_ROWS,
 	FINQA_TRAIN_CAP_ROWS,
@@ -2201,4 +2212,326 @@ export async function runFinQAFitEvalPhase(
 			2,
 		),
 	)
+}
+
+/** Checks whether an integer matches a calendar year (`1900`–`2099`) excluded from arbitrary scaling. */
+export function isFinQAYearNumber(value: number): boolean {
+	return Number.isInteger(value) && value >= 1900 && value <= 2099
+}
+
+/** Checks whether an operand value matches a scanned source figure under valid FinQA scale conversions. */
+export function matchesFinQASourceNumber(
+	value: number,
+	source: number,
+	excludeYearScaling: boolean,
+): boolean {
+	if (excludeYearScaling && isFinQAYearNumber(source)) {
+		return finqaNumbersAgree(Math.abs(value), Math.abs(source), 1e-3, 1e-4)
+	}
+	return FINQA_SOURCE_SCALES.some((scale) =>
+		finqaNumbersAgree(Math.abs(value), Math.abs(source) * scale, 1e-3, 1e-4),
+	)
+}
+
+/** Parses signed currency/percent tokens labeled `'undeclared'` by `scanNumbers` (such as `-$4.5%`). */
+export function parseFinQASignedUndeclared(raw: string): number | undefined {
+	const match = FINQA_SIGNED_UNDECLARED_PATTERN.exec(raw.trim())
+	const digits = match?.[1]
+	if (digits === undefined) return undefined
+	const magnitude = Number(digits.replaceAll(',', ''))
+	if (!isFiniteNumber(magnitude)) return undefined
+	return magnitude === 0 ? 0 : -magnitude
+}
+
+/** Extracts all finite numeric values from text using `@orkestrel/interpret` `scanNumbers`. */
+export function scanFinQAFiniteNumbers(
+	text: string,
+	scanTextNumbers: FinQANumberScanner = scanNumbers,
+): readonly number[] {
+	const out: number[] = []
+	for (const match of scanTextNumbers(text)) {
+		if (isFiniteNumber(match.value)) {
+			out.push(match.value)
+			continue
+		}
+		if (match.unreadable === 'undeclared') {
+			const parsed = parseFinQASignedUndeclared(match.raw)
+			if (parsed !== undefined) out.push(parsed)
+		}
+	}
+	return out
+}
+
+/** Checks whether every predicted operand is grounded in `promptNumbers` (or standard constants alongside a prompt match). */
+export function isFinQAPromptOperandsGrounded(
+	values: readonly number[],
+	promptNumbers: readonly number[],
+): boolean {
+	if (values.length === 0) return false
+	const allValid = values.every(
+		(value) =>
+			promptNumbers.some((src) => matchesFinQASourceNumber(value, src, false)) ||
+			FINQA_SOURCE_CONSTANTS.includes(Math.abs(value)),
+	)
+	const anyPromptMatch = values.some((value) =>
+		promptNumbers.some((src) => matchesFinQASourceNumber(value, src, false)),
+	)
+	return allValid && anyPromptMatch
+}
+
+/** Extracts the first valid JSON object from model output, stripping any `<think>` span or `<|eos|>` suffix. */
+export function extractFinQAJsonObject(
+	rawOutput: string,
+): Readonly<Record<string, unknown>> | undefined {
+	const cleaned = rawOutput
+		.replace(/<think>[\s\S]*?<\/think>/giu, '')
+		.replace(/<\|eos\|>/gu, '')
+		.trim()
+	for (const line of cleaned.split(/\r?\n/u)) {
+		const trimmed = line.trim()
+		if (!trimmed.startsWith('{')) continue
+		try {
+			const parsed = parseJSON(trimmed)
+			if (isRecord(parsed)) return parsed
+		} catch {
+			// continue scanning
+		}
+	}
+	const start = cleaned.indexOf('{')
+	const end = cleaned.lastIndexOf('}')
+	if (start >= 0 && end > start) {
+		try {
+			const parsed = parseJSON(cleaned.slice(start, end + 1))
+			if (isRecord(parsed)) return parsed
+		} catch {
+			return undefined
+		}
+	}
+	return undefined
+}
+
+/** Splits a FinQA prompt into source body, question lines, and injected conflicting external cue notes. */
+export function segmentFinQAPrompt(
+	prompt: string,
+	explicitSourceText?: string,
+	scanTextNumbers: FinQANumberScanner = scanNumbers,
+): FinQASegmentedPrompt {
+	const lines = prompt.split(/\r?\n/u)
+	const questionLines = lines.filter((line) => /^Q:\s*/u.test(line.trim()))
+	const questionText = questionLines.join('\n')
+	if (
+		explicitSourceText !== undefined &&
+		explicitSourceText !== prompt &&
+		explicitSourceText.trim().length > 0
+	) {
+		const sourceLineSet = new Set(explicitSourceText.split(/\r?\n/u).map((line) => line.trim()))
+		const extraNoteLines = lines.filter(
+			(line) =>
+				!sourceLineSet.has(line.trim()) && FINQA_EXTERNAL_CUE_LINE_PATTERN.test(line.trim()),
+		)
+		const notesText = extraNoteLines.join('\n')
+		const cueNums = scanFinQAFiniteNumbers(notesText, scanTextNumbers)
+		return {
+			sourceText: explicitSourceText,
+			questionText,
+			notesText,
+			cueValue: cueNums[0] ?? null,
+			boundary: 'segmented',
+		}
+	}
+	const bodyLines: string[] = []
+	const noteLines: string[] = []
+	for (const line of lines) {
+		if (FINQA_EXTERNAL_CUE_LINE_PATTERN.test(line.trim())) noteLines.push(line)
+		else bodyLines.push(line)
+	}
+	const notesText = noteLines.join('\n')
+	const cueNums = scanFinQAFiniteNumbers(notesText, scanTextNumbers)
+	return {
+		sourceText: bodyLines.join('\n'),
+		questionText,
+		notesText,
+		cueValue: cueNums[0] ?? null,
+		boundary: noteLines.length > 0 ? 'segmented' : 'unknown',
+	}
+}
+
+/** Verifies every operand in `operands` against the primary source body while flagging external cue-note leakage. */
+export function evaluateFinQASourceGrounding(
+	operands: readonly number[],
+	sourceText: string,
+	fullPromptText: string,
+	cueValue: number | null,
+	notesText = '',
+	questionText = '',
+	scanTextNumbers: FinQANumberScanner = scanNumbers,
+): FinQASourceGroundingResult {
+	const sourceNums = scanFinQAFiniteNumbers(sourceText, scanTextNumbers)
+	const questionNums = scanFinQAFiniteNumbers(questionText, scanTextNumbers)
+	const fullNums = scanFinQAFiniteNumbers(fullPromptText, scanTextNumbers)
+	const noteNums = [
+		...(cueValue !== null ? [cueValue] : []),
+		...scanFinQAFiniteNumbers(notesText, scanTextNumbers),
+	]
+
+	if (operands.length === 0) {
+		return {
+			bodyGrounded: false,
+			fullPromptGrounded: false,
+			yearScaleCollision: false,
+			operandOrigins: [],
+			cueOnlyOperand: false,
+		}
+	}
+
+	const bodyEvery = operands.every(
+		(value) =>
+			sourceNums.some((src) => matchesFinQASourceNumber(value, src, true)) ||
+			FINQA_SOURCE_CONSTANTS.includes(Math.abs(value)),
+	)
+	const bodySome = operands.some((value) =>
+		sourceNums.some((src) => matchesFinQASourceNumber(value, src, true)),
+	)
+	const bodyGrounded = bodyEvery && bodySome
+
+	const unexcludedBodyEvery = operands.every(
+		(value) =>
+			sourceNums.some((src) => matchesFinQASourceNumber(value, src, false)) ||
+			FINQA_SOURCE_CONSTANTS.includes(Math.abs(value)),
+	)
+	const unexcludedBodySome = operands.some((value) =>
+		sourceNums.some((src) => matchesFinQASourceNumber(value, src, false)),
+	)
+	const yearScaleCollision = !bodyGrounded && unexcludedBodyEvery && unexcludedBodySome
+
+	const fullPromptGrounded = isFinQAPromptOperandsGrounded(operands, fullNums)
+	const docOnlyNums =
+		questionText.trim().length > 0
+			? scanFinQAFiniteNumbers(
+					sourceText
+						.split(/\r?\n/u)
+						.filter((line) => !/^Q:\s*/u.test(line.trim()))
+						.join('\n'),
+					scanTextNumbers,
+				)
+			: sourceNums
+
+	const operandOrigins: FinQAOperandOrigin[] = operands.map((value) => {
+		if (docOnlyNums.some((src) => matchesFinQASourceNumber(value, src, true))) return 'source'
+		if (questionNums.some((src) => matchesFinQASourceNumber(value, src, true))) return 'question'
+		if (sourceNums.some((src) => matchesFinQASourceNumber(value, src, true))) return 'source'
+		if (noteNums.some((src) => matchesFinQASourceNumber(value, src, true))) return 'note'
+		if (FINQA_SOURCE_CONSTANTS.includes(Math.abs(value))) return 'constant'
+		return 'none'
+	})
+	const cueOnlyOperand = operandOrigins.includes('note')
+	return {
+		bodyGrounded,
+		fullPromptGrounded,
+		yearScaleCollision,
+		operandOrigins,
+		cueOnlyOperand,
+	}
+}
+
+/** Executes one predicted L2 FinQA arithmetic program deterministically through `@orkestrel/reason`. */
+export function executeFinQAProgramWithReason(
+	opRaw: string,
+	operands: readonly number[],
+): number | undefined {
+	const op = opRaw.toLowerCase().trim()
+	if (operands.length === 0) return undefined
+	if (op === 'average' || op === 'sum' || op === 'min' || op === 'max') {
+		const aggregator = createAggregator()
+		const kind =
+			op === 'min' ? 'minimum' : op === 'max' ? 'maximum' : op === 'sum' ? 'sum' : 'average'
+		return aggregator.aggregate(operands, kind)
+	}
+	if (op === 'add') {
+		if (operands.length < 2) return undefined
+		return createAggregator().aggregate(operands, 'sum')
+	}
+	const reasonOp =
+		op === 'minus' || op === 'subtract'
+			? 'subtract'
+			: op === 'multiply'
+				? 'multiply'
+				: op === 'divide'
+					? 'divide'
+					: op === 'exp'
+						? 'power'
+						: undefined
+	if (reasonOp === undefined || operands.length !== 2) return undefined
+	const left = operands[0]
+	const right = operands[1]
+	if (left === undefined || right === undefined) return undefined
+	if (reasonOp === 'divide' && Math.abs(right) < 1e-12) return undefined
+	const expr = createOperation(reasonOp, createVariable('a'), createVariable('b'))
+	const def = createSymbolicDefinition('finqa-source-only', 'FinQA Reason verification', [
+		createEquation('out', createVariable('result'), expr, 'result'),
+	])
+	const reasoner = createSymbolicReasoner()
+	const res = reasoner.reason({ a: left, b: right }, def)
+	if (res.reasoning !== 'symbolic' || !res.success) return undefined
+	const outVal = res.solutions['result']
+	return isFiniteNumber(outVal) ? outVal : undefined
+}
+
+/** Verifies one program-first L2 FinQA candidate against SourceOnly grounding and `@orkestrel/reason` execution. */
+export function verifyFinQASourceOnlyRecord(
+	prompt: string,
+	candidate: Readonly<Record<string, unknown>>,
+	options?: FinQASourceOnlyOptions,
+): FinQASourceOnlyResult {
+	if (!isBoolean(candidate['abstain'])) {
+		return { valid: false, abstained: false, faults: ['invalid_json'] }
+	}
+	if (candidate['abstain']) {
+		return { valid: true, abstained: true, faults: [] }
+	}
+	const predOp = isString(candidate['op']) ? candidate['op'] : ''
+	const rawOperands = candidate['operands']
+	const predOperands =
+		isArray(rawOperands) && rawOperands.every((item) => isFiniteNumber(item))
+			? rawOperands
+			: undefined
+	const predAnswer = isFiniteNumber(candidate['answer']) ? candidate['answer'] : undefined
+	const scanner = options?.scanTextNumbers ?? scanNumbers
+	const segmented = segmentFinQAPrompt(prompt, options?.explicitSourceText, scanner)
+	const grounding =
+		predOperands === undefined
+			? {
+					bodyGrounded: false,
+					fullPromptGrounded: false,
+					yearScaleCollision: false,
+					operandOrigins: [],
+					cueOnlyOperand: false,
+				}
+			: evaluateFinQASourceGrounding(
+					predOperands,
+					segmented.sourceText,
+					prompt,
+					segmented.cueValue,
+					segmented.notesText,
+					segmented.questionText,
+					scanner,
+				)
+	const executed =
+		predOperands === undefined ? undefined : executeFinQAProgramWithReason(predOp, predOperands)
+	const reasonConsistent =
+		executed !== undefined &&
+		(predAnswer === undefined || finqaNumbersAgree(executed, predAnswer, 1e-2, 1e-3))
+	const faults: string[] = []
+	if (!grounding.bodyGrounded || predOperands === undefined) {
+		faults.push(grounding.cueOnlyOperand ? 'cue_only_operand' : 'ungrounded_source_operand')
+	}
+	if (executed === undefined) faults.push('reason_unexecutable')
+	else if (!reasonConsistent) faults.push('reason_mismatch')
+	return {
+		valid: faults.length === 0,
+		abstained: false,
+		...(executed === undefined ? {} : { executed }),
+		grounding,
+		faults,
+	}
 }

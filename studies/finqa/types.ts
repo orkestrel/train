@@ -333,3 +333,58 @@ export interface FinQAEvalReport {
 		readonly cleanVsShuffled: BootstrapResult
 	}
 }
+
+/** Names where an operand number in a FinQA program prediction originated. */
+export type FinQAOperandOrigin = 'source' | 'question' | 'note' | 'constant' | 'none'
+
+/** Represents one token match emitted by a deterministic numeric scanner. */
+export interface FinQANumberMatch {
+	readonly raw: string
+	readonly value?: number
+	readonly unreadable?: string
+}
+
+/** Scans numeric tokens and magnitudes out of raw text. */
+export type FinQANumberScanner = (text: string) => readonly FinQANumberMatch[]
+
+/** Carries source body, question text, external side-note text, and first cue number split out of a FinQA prompt. */
+export interface FinQASegmentedPrompt {
+	readonly sourceText: string
+	readonly questionText: string
+	readonly notesText: string
+	readonly cueValue: number | null
+	readonly boundary: 'segmented' | 'unknown'
+}
+
+/** Summarizes deterministic SourceOnly operand grounding checks against the source document body. */
+export interface FinQASourceGroundingResult {
+	readonly bodyGrounded: boolean
+	readonly fullPromptGrounded: boolean
+	readonly yearScaleCollision: boolean
+	readonly operandOrigins: readonly FinQAOperandOrigin[]
+	readonly cueOnlyOperand: boolean
+}
+
+/** Represents a program-first L2 FinQA JSON candidate record. */
+export interface FinQAProgramRecord {
+	readonly abstain: boolean
+	readonly op?: string | null
+	readonly operands?: readonly number[] | null
+	readonly answer?: number | null
+	readonly reason?: string | null
+}
+
+/** Configures optional source-body segmentation and numeric scanner injection for SourceOnly checks. */
+export interface FinQASourceOnlyOptions {
+	readonly explicitSourceText?: string
+	readonly scanTextNumbers?: FinQANumberScanner
+}
+
+/** Reports deterministic SourceOnly operand-grounding and `@orkestrel/reason` execution results. */
+export interface FinQASourceOnlyResult {
+	readonly valid: boolean
+	readonly abstained: boolean
+	readonly executed?: number
+	readonly grounding?: FinQASourceGroundingResult
+	readonly faults: readonly string[]
+}

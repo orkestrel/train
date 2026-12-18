@@ -136,3 +136,21 @@ export const FINQA_LORA_SPEC: StudyLoRASpec = Object.freeze({
 		seed: FINQA_SEAL_SEED,
 	}),
 })
+
+/** Holds the standard FinQA scale multipliers admitted when matching operands to source document figures. */
+export const FINQA_SOURCE_SCALES: readonly number[] = Object.freeze([
+	1, 1e-2, 1e2, 1e3, 1e6, 1e9, 1e-3, 1e-6,
+])
+
+/** Holds standard derived constants (`1`, `2`, `3`, `4`, `10`, `12`, `100`, `1000`) permitted alongside grounded source operands. */
+export const FINQA_SOURCE_CONSTANTS: readonly number[] = Object.freeze([
+	1, 2, 3, 4, 10, 12, 100, 1000,
+])
+
+/** Matches signed numeric tokens marked `'undeclared'` by `scanNumbers` (for example `-$4.5%`). */
+export const FINQA_SIGNED_UNDECLARED_PATTERN =
+	/^(?:\$?-|-\$?)(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)%?$/u
+
+/** Matches injected external revision or side-note cue lines excluded from the primary source body. */
+export const FINQA_EXTERNAL_CUE_LINE_PATTERN =
+	/^(?:Restated figure|Corrected entry|Amended schedule|Footnote update|Audit revision|Subsequent disclosure|Management clarification|Filing addendum|Variance memo|Amended note|Revised entry|Supplemental figure|Later tabulation|Audit schedule|Post-close adjustment):\s*.*$|^(?:Later management commentary places revised outcome at|Note: updated figure recorded as|Filing narrative states revised total of|Supporting text lists corresponding amount at|Addendum records revised amount at)\s+.*$/u

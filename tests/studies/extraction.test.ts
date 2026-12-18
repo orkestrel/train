@@ -273,6 +273,25 @@ describe('Extraction and think-trace study (studies/extraction)', () => {
 		expect(cleanNegative.hasConflict).toBe(false)
 		expect(cleanNegative.hasMismatch).toBe(false)
 
+		const arbitraryOps = scanExtractionOpenDocumentIntegrity(
+			'delta *>-12.5\ndelta #= -12.5\nmode ^~ idle\nverified <==> false\nnote delta-99 ignored',
+			[
+				{ name: 'delta', kind: 'number' },
+				{ name: 'mode', kind: 'enum', enumValues: ['idle', 'active'] },
+				{ name: 'verified', kind: 'boolean' },
+			],
+			{ abstain: false, delta: -12.5, mode: 'idle', verified: false },
+		)
+		expect(arbitraryOps.hasConflict).toBe(false)
+		expect(arbitraryOps.hasMismatch).toBe(false)
+
+		const arbitraryConflict = scanExtractionOpenDocumentIntegrity(
+			'rate *> 12.5 ::+ rate #= 19.0',
+			[{ name: 'rate', kind: 'number' }],
+			{ abstain: false, rate: 12.5 },
+		)
+		expect(arbitraryConflict.hasConflict).toBe(true)
+
 		const refused = evaluateExtractionOpenTypedGate(
 			prompt,
 			'Check: rate 12.5 12.5 same\n{"abstain":false,"rate":12.5,"mode":"active","verified":true}',

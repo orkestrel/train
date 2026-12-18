@@ -1,5 +1,8 @@
 import type {
 	AgentCheckHandler,
+	FunnelGateInput,
+	FunnelGateInterface,
+	FunnelVerdict,
 	Message,
 	ProviderDelta,
 	ProviderInterface,
@@ -7,17 +10,24 @@ import type {
 	ProviderResult,
 	ProviderStreamOptions,
 } from '@orkestrel/agent'
-import type { BackboneInterface } from '@orkestrel/infer'
+import type {
+	BackboneInterface,
+	MaskInterface,
+	SchemaDocument,
+	TokenizerInterface,
+} from '@orkestrel/infer'
 import type { LogicalDefinition, ReasonInterface } from '@orkestrel/reason'
 import type { StudyDomainSpec } from '../records/types.ts'
 import type {
 	ExtractionDomain,
 	ExtractionNumberScanner,
+	ExtractionOpenSchemaField,
 	ExtractionRecord,
 	ExtractionThinkTelemetry,
+	ExtractionTypedGateOptions,
 } from './types.ts'
 import { buildProviderResult, ProviderAbortError } from '@orkestrel/agent'
-import { isRecord } from '@orkestrel/contract'
+import { isBoolean, isRecord, isString } from '@orkestrel/contract'
 import { scanGroundedRecord } from '@orkestrel/train'
 import {
 	compileSchemaGrammar,
@@ -26,10 +36,25 @@ import {
 	createSchemaMask,
 	createSpanMask,
 } from '@orkestrel/infer'
+import { scanNumbers } from '@orkestrel/interpret'
 import { createLogicalReasoner, createReason } from '@orkestrel/reason'
 import { buildStudyDomainSpecs } from '../records/helpers.ts'
-import { EXTRACTION_DOMAIN_SPECS, EXTRACTION_DOMAINS } from './constants.ts'
-import { extractExtractionGroundedNumbers } from './helpers.ts'
+import {
+	EXTRACTION_DOMAIN_SPECS,
+	EXTRACTION_DOMAINS,
+	EXTRACTION_TYPED_SPAN_LIMIT,
+} from './constants.ts'
+import {
+	analyzeExtractionCheckLine,
+	evaluateExtractionOpenTypedGate,
+	extractExtractionGroundedNumbers,
+	parseExtractionFirstJsonObject,
+	parseExtractionOpenSchemaFields,
+	resolveExtractionNewlineTokenId,
+	resolveExtractionPromptDomain,
+	resolveExtractionUserPromptText,
+	scanExtractionClosedDocumentIntegrity,
+} from './helpers.ts'
 
 /** Creates the `@orkestrel/reason` engine and logical definitions for all five domains. */
 export function createExtractionReasonBundle(): {
@@ -210,6 +235,198 @@ export function createExtractionBoundedThinkProvider(
 					)
 				}
 			}
+		},
+	}
+}
+
+/** Builds a JSON Schema document constraining open-schema typed commits and abstentions. */
+export function createExtractionOpenSchemaDocument(
+	fields: readonly ExtractionOpenSchemaField[],
+): SchemaDocument {
+	const commitProperties: Record<string, SchemaDocument> = {
+		abstain: { const: false },
+	}
+	const commitRequired: string[] = ['abstain']
+	for (const field of fields) {
+		commitRequired.push(field.name)
+		if (field.kind === 'number') {
+			commitProperties[field.name] = { type: 'number' }
+		} else if (field.kind === 'boolean') {
+			commitProperties[field.name] = { type: 'boolean' }
+		} else {
+			commitProperties[field.name] = { enum: [...(field.enumValues ?? [])] }
+		}
+	}
+	return {
+		oneOf: [
+			{
+				type: 'object',
+				properties: {
+					abstain: { const: true },
+					reason: { type: 'string' },
+				},
+				required: ['abstain', 'reason'],
+				additionalProperties: false,
+			},
+			{
+				type: 'object',
+				properties: commitProperties,
+				required: commitRequired,
+				additionalProperties: false,
+			},
+		],
+	}
+}
+
+/** Builds a JSON Schema document constraining closed 5-domain extraction commits and abstentions. */
+export function createExtractionClosedSchemaDocument(domain: ExtractionDomain): SchemaDocument {
+	const spec = EXTRACTION_DOMAIN_SPECS[domain]
+	const abstainProps: Record<string, SchemaDocument> = {
+		abstain: { const: true },
+		serial: { type: 'null' },
+		reference: { type: 'null' },
+	}
+	const commitProps: Record<string, SchemaDocument> = {
+		abstain: { const: false },
+		serial: { type: 'number' },
+		reference: { type: 'number' },
+	}
+	const requiredKeys: string[] = ['abstain', 'serial', 'reference']
+	for (const nf of spec.numericFields) {
+		requiredKeys.push(nf)
+		abstainProps[nf] = { type: 'null' }
+		commitProps[nf] = { type: 'number' }
+	}
+	if (spec.enumField !== undefined) {
+		requiredKeys.push(spec.enumField.field)
+		abstainProps[spec.enumField.field] = { type: 'null' }
+		commitProps[spec.enumField.field] = { enum: [...spec.enumField.values] }
+	}
+	requiredKeys.push(spec.booleanField.field)
+	abstainProps[spec.booleanField.field] = { type: 'null' }
+	commitProps[spec.booleanField.field] = { type: 'boolean' }
+
+	return {
+		oneOf: [
+			{
+				type: 'object',
+				properties: abstainProps,
+				required: requiredKeys,
+				additionalProperties: false,
+			},
+			{
+				type: 'object',
+				properties: commitProps,
+				required: requiredKeys,
+				additionalProperties: false,
+			},
+		],
+	}
+}
+
+/** Creates a `SpanMask`-bounded `SchemaMask` for open-schema prompts starting on `Check:` newline. */
+export function createExtractionOpenSchemaMask(
+	fields: readonly ExtractionOpenSchemaField[],
+	tokenizer: TokenizerInterface,
+	limit = EXTRACTION_TYPED_SPAN_LIMIT,
+): MaskInterface {
+	const grammar = compileSchemaGrammar(createExtractionOpenSchemaDocument(fields))
+	const inner = createSchemaMask({ grammar, tokenizer })
+	const nlId = resolveExtractionNewlineTokenId(tokenizer)
+	return createSpanMask({ inner, open: [nlId], limit })
+}
+
+/** Creates a `SpanMask`-bounded `SchemaMask` for closed 5-domain extraction prompts. */
+export function createExtractionClosedSchemaMask(
+	domain: ExtractionDomain,
+	tokenizer: TokenizerInterface,
+	limit = EXTRACTION_TYPED_SPAN_LIMIT,
+): MaskInterface {
+	const grammar = compileSchemaGrammar(createExtractionClosedSchemaDocument(domain))
+	const inner = createSchemaMask({ grammar, tokenizer })
+	const nlId = resolveExtractionNewlineTokenId(tokenizer)
+	return createSpanMask({ inner, open: [nlId], limit })
+}
+
+/**
+ * Creates a `@orkestrel/agent` `FunnelGateInterface` enforcing open- and closed-domain
+ * typed grounding checks across multi-stage escalation (`accept` on grounded commit,
+ * `conflict` on terminal or confirmed abstention, `refuse` on upstream uncertainty/faults).
+ */
+export function createExtractionTypedGate(
+	options?: ExtractionTypedGateOptions,
+): FunnelGateInterface {
+	const terminalStage = options?.terminalAbstainStage ?? 0
+	return {
+		async check(input: FunnelGateInput, signal: AbortSignal): Promise<FunnelVerdict> {
+			void signal
+			const promptText = resolveExtractionUserPromptText(input.request.messages)
+			const fields = parseExtractionOpenSchemaFields(promptText)
+			if (fields.length > 0) {
+				const outcome = evaluateExtractionOpenTypedGate(promptText, input.result.content)
+				if (outcome.modelAbstained && outcome.parsed !== undefined) {
+					const confirmed =
+						input.stage >= terminalStage ||
+						outcome.integrity.hasConflict ||
+						(options?.confirmConflict !== undefined &&
+							options.confirmConflict(promptText, outcome.parsed))
+					return confirmed
+						? { verdict: 'conflict', content: input.result.content }
+						: { verdict: 'refuse', findings: ['uncorroborated_abstain'] }
+				}
+				if (!outcome.refusedByGate) return { verdict: 'accept' }
+				return { verdict: 'refuse', findings: outcome.refusalReasons }
+			}
+
+			const parsed = parseExtractionFirstJsonObject(input.result.content)
+			if (parsed === undefined || !isBoolean(parsed['abstain'])) {
+				return { verdict: 'refuse', findings: ['invalid_json'] }
+			}
+			const domain = resolveExtractionPromptDomain(promptText, options?.domain)
+			const docs = options?.documents ?? [promptText]
+			if (parsed['abstain']) {
+				const closedConflict =
+					domain === undefined
+						? false
+						: scanExtractionClosedDocumentIntegrity(docs, domain).hasConflict
+				const confirmed =
+					input.stage >= terminalStage ||
+					closedConflict ||
+					(options?.confirmConflict !== undefined && options.confirmConflict(promptText, parsed))
+				return confirmed
+					? { verdict: 'conflict', content: input.result.content }
+					: { verdict: 'refuse', findings: ['uncorroborated_abstain'] }
+			}
+			if (domain === undefined) {
+				return { verdict: 'refuse', findings: ['schema_shape'] }
+			}
+			const spec = EXTRACTION_DOMAIN_SPECS[domain]
+			const schemaKeys = new Set<string>([
+				'serial',
+				'reference',
+				...spec.numericFields,
+				...(spec.enumField !== undefined ? [spec.enumField.field] : []),
+				spec.booleanField.field,
+			])
+			const checkAnalysis = analyzeExtractionCheckLine(input.result.content, schemaKeys, parsed)
+			const grounded = extractExtractionGroundedNumbers(promptText, scanNumbers)
+			const numericCheck = scanGroundedRecord({
+				candidate: parsed,
+				source: grounded,
+				fields: spec.numericFields,
+			})
+			const closedIntegrity = scanExtractionClosedDocumentIntegrity(docs, domain, parsed)
+			const findings: string[] = []
+			if (!numericCheck.valid) findings.push('ungrounded_number')
+			if (spec.enumField !== undefined) {
+				const ev = parsed[spec.enumField.field]
+				if (!isString(ev) || !spec.enumField.values.includes(ev)) findings.push('schema_shape')
+			}
+			if (!isBoolean(parsed[spec.booleanField.field])) findings.push('schema_shape')
+			if (closedIntegrity.hasConflict) findings.push('doc_conflict')
+			if (closedIntegrity.hasMismatch) findings.push('doc_mismatch')
+			if (checkAnalysis.hasSafetyContradiction) findings.push('check_contradiction')
+			return findings.length === 0 ? { verdict: 'accept' } : { verdict: 'refuse', findings }
 		},
 	}
 }

@@ -1,28 +1,38 @@
+import type { Message, ProviderResult } from '@orkestrel/agent'
 import type {
 	ExtractionCase,
 	ExtractionCorpusBundle,
 	ExtractionStudyReport,
 } from '../../studies/extraction/index.ts'
+import { createFunnel } from '@orkestrel/agent'
 import { createQwen35Format } from '@orkestrel/infer'
 import { checkRowProvenance } from '@orkestrel/train'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+	analyzeExtractionCheckLine,
 	auditExtractionAdmittedAbstainNulls,
 	buildExtractionPrompt,
 	buildExtractionThinkCompletion,
 	collectExtractionConditionEntries,
 	collectExtractionReportTraces,
 	computeExtractionOverlap,
+	createExtractionClosedSchemaDocument,
+	createExtractionOpenSchemaDocument,
 	createExtractionReasonBundle,
+	createExtractionScriptedProvider,
+	createExtractionTypedGate,
 	evaluateExtractionConclusion,
+	evaluateExtractionOpenTypedGate,
 	executeExtractionEvidenceControls,
 	EXTRACTION_CONFLICT_CUE_PATTERN,
 	EXTRACTION_SEALED_ARTIFACTS,
 	EXTRACTION_SUPERSEDE_CUE_PATTERN,
+	parseExtractionOpenSchemaFields,
 	readExtractionCorpusBundle,
 	readExtractionStudyReport,
+	scanExtractionOpenDocumentIntegrity,
 	verifyExtractionConditionSplits,
 } from '../../studies/extraction/index.ts'
 import { findStudyHostedMarkers } from '../../studies/shared/index.ts'
@@ -221,5 +231,139 @@ describe('Extraction and think-trace study (studies/extraction)', () => {
 		const corpus = readExtractionCorpusBundle(EXTRACTION_STUDY_DIRECTORY)
 		const report = readExtractionStudyReport(EXTRACTION_STUDY_DIRECTORY)
 		verifyExtractionReportMetrics(corpus, report)
+	})
+
+	it('generalizes open-schema integrity across unseen ASCII wrappers, arrows, and inline chainers', () => {
+		const prompt = [
+			'Schema: rate=num, mode=enum(idle|active), verified=bool',
+			'Document:',
+			'<<rate>> ->> 12.5 && $$mode$$ ==> active <> ==verified== ::: true',
+			'<<rate>> ->> 19.0 & $$mode$$ ==> active',
+			'Output JSON:',
+		].join('\n')
+		const fields = parseExtractionOpenSchemaFields(prompt)
+		expect(fields).toEqual([
+			{ name: 'rate', kind: 'number' },
+			{ name: 'mode', kind: 'enum', enumValues: ['idle', 'active'] },
+			{ name: 'verified', kind: 'boolean' },
+		])
+
+		const schemaDoc = createExtractionOpenSchemaDocument(fields)
+		expect(schemaDoc.oneOf).toHaveLength(2)
+		const closedDoc = createExtractionClosedSchemaDocument('berth')
+		expect(closedDoc.oneOf).toHaveLength(2)
+
+		const conflictScan = scanExtractionOpenDocumentIntegrity(
+			'<<rate>> ->> 12.5 <> <<rate>> ->> 19.0\n@@mode@@ |-> active\n((verified)) ~> confirmed',
+			fields,
+			{ abstain: false, rate: 12.5, mode: 'active', verified: true },
+		)
+		expect(conflictScan.hasConflict).toBe(true)
+		expect(conflictScan.hasMismatch).toBe(false)
+
+		const cleanNegative = scanExtractionOpenDocumentIntegrity(
+			'!!delta!! ::> -12.5 || $$mode$$ ==> idle && ((verified)) ~> no',
+			[
+				{ name: 'delta', kind: 'number' },
+				{ name: 'mode', kind: 'enum', enumValues: ['idle', 'active'] },
+				{ name: 'verified', kind: 'boolean' },
+			],
+			{ abstain: false, delta: -12.5, mode: 'idle', verified: false },
+		)
+		expect(cleanNegative.hasConflict).toBe(false)
+		expect(cleanNegative.hasMismatch).toBe(false)
+
+		const refused = evaluateExtractionOpenTypedGate(
+			prompt,
+			'Check: rate 12.5 12.5 same\n{"abstain":false,"rate":12.5,"mode":"active","verified":true}',
+		)
+		expect(refused.refusedByGate).toBe(true)
+		expect(refused.refusalReasons).toContain('doc_conflict')
+
+		const checkBad = analyzeExtractionCheckLine(
+			'Check: rate 12.5 19.0 same\n{"abstain":false,"rate":12.5}',
+			new Set(['rate', 'mode', 'verified']),
+			{ abstain: false, rate: 12.5 },
+		)
+		expect(checkBad.hasSafetyContradiction).toBe(true)
+		expect(checkBad.unequalSame).toBe(true)
+	})
+
+	it('wires createExtractionTypedGate into createFunnel for Stage-0 refuse escalation vs confirmed conflict', async () => {
+		const controller = new AbortController()
+		const cleanOpenPrompt = [
+			'Schema: rate=num, mode=enum(idle|active), verified=bool',
+			'Document:',
+			'``rate`` ~> 14.5 || @@mode@@ |-> active || ((verified)) -> confirmed',
+			'Output JSON:',
+		].join('\n')
+		const messages: readonly Message[] = [{ id: 'ext-1', role: 'user', content: cleanOpenPrompt }]
+
+		const funnel = createFunnel({
+			stages: [
+				{
+					provider: createExtractionScriptedProvider(
+						'stage0-abs',
+						'{"abstain":true,"reason":"uncertain"}',
+					),
+				},
+				{
+					provider: createExtractionScriptedProvider(
+						'stage1-commit',
+						'Check: rate 14.5 14.5 same\n{"abstain":false,"rate":14.5,"mode":"active","verified":true}',
+					),
+				},
+			],
+			gate: createExtractionTypedGate({ terminalAbstainStage: 1 }),
+			fallback: '{"abstain":true,"reason":"exhausted"}',
+		})
+		const res = await funnel.generate(messages, controller.signal)
+		expect(res.content).toBe(
+			'Check: rate 14.5 14.5 same\n{"abstain":false,"rate":14.5,"mode":"active","verified":true}',
+		)
+
+		const conflictPrompt = [
+			'Schema: rate=num, mode=enum(idle|active), verified=bool',
+			'Document:',
+			'~~rate~~ ~>> 14.5 & ~~rate~~ ~>> 22.0',
+			'Output JSON:',
+		].join('\n')
+		const stage1Calls: string[] = []
+		const stoppedFunnel = createFunnel({
+			stages: [
+				{
+					provider: createExtractionScriptedProvider(
+						'stage0-conf',
+						'{"abstain":true,"reason":"conflict"}',
+					),
+				},
+				{
+					provider: {
+						id: 'stage1-should-not-run',
+						name: 'stage1-should-not-run',
+						model: 'scripted:never',
+						replay: 'none',
+						async generate(): Promise<ProviderResult> {
+							stage1Calls.push('stage1-should-not-run')
+							return { content: '{"abstain":false,"rate":14.5,"mode":"active","verified":true}' }
+						},
+						async *stream() {
+							stage1Calls.push('stage1-should-not-run')
+							const reply = '{"abstain":false,"rate":14.5,"mode":"active","verified":true}'
+							yield { channel: 'content', text: reply }
+							return { content: reply }
+						},
+					},
+				},
+			],
+			gate: createExtractionTypedGate({ terminalAbstainStage: 1 }),
+			fallback: '{"abstain":true,"reason":"exhausted"}',
+		})
+		const stopped = await stoppedFunnel.generate(
+			[{ id: 'ext-2', role: 'user', content: conflictPrompt }],
+			controller.signal,
+		)
+		expect(stage1Calls).toEqual([])
+		expect(stopped.content).toBe('{"abstain":true,"reason":"conflict"}')
 	})
 })

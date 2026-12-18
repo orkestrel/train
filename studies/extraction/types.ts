@@ -526,3 +526,72 @@ export interface ExtractionVerifySummary {
 
 /** Bundles the `@orkestrel/agent` check context with optional provider reference. */
 export type ExtractionCheckProviderFactory = (id: string, reply: string) => ProviderInterface
+
+/** Names the primitive value kind expected for an open-schema extraction field. */
+export type ExtractionSchemaFieldKind = 'number' | 'enum' | 'boolean'
+
+/** Describes one typed field parsed from an open-schema prompt header. */
+export interface ExtractionOpenSchemaField {
+	readonly name: string
+	readonly kind: ExtractionSchemaFieldKind
+	readonly enumValues?: readonly string[]
+}
+
+/** Names why the deterministic extraction typed product gate refused a candidate commit. */
+export type ExtractionTypedGateRefusalReason =
+	| 'invalid_json'
+	| 'schema_shape'
+	| 'ungrounded_number'
+	| 'doc_conflict'
+	| 'doc_mismatch'
+	| 'check_contradiction'
+	| 'legacy_gate'
+
+/** Summarizes structural validation of an optional leading `Check:` reasoning line. */
+export interface ExtractionCheckLineAnalysis {
+	readonly present: boolean
+	readonly validSyntax: boolean
+	readonly isNone: boolean
+	readonly key?: string
+	readonly left?: string
+	readonly right?: string
+	readonly verdict?: 'same' | 'differ'
+	readonly foreignKey: boolean
+	readonly unequalSame: boolean
+	readonly valueMismatch: boolean
+	readonly polarityMismatch: boolean
+	readonly hasSafetyContradiction: boolean
+	readonly hasAnyContradiction: boolean
+}
+
+/** Summarizes deterministic document-binding conflicts or commit mismatches. */
+export interface ExtractionDocumentIntegrity {
+	readonly hasConflict: boolean
+	readonly hasMismatch: boolean
+}
+
+/** Reports deterministic open-schema typed product gate diagnostics without requiring gold labels. */
+export interface ExtractionTypedGateOutcome {
+	readonly validSchemaOutput: boolean
+	readonly modelAbstained: boolean
+	readonly refusedByGate: boolean
+	readonly refusalReasons: readonly ExtractionTypedGateRefusalReason[]
+	readonly checkAnalysis: ExtractionCheckLineAnalysis
+	readonly integrity: ExtractionDocumentIntegrity
+	readonly parsed?: Readonly<Record<string, unknown>>
+}
+
+/** Configures Stage-1 escalation and deterministic conflict corroboration for `createExtractionTypedGate`. */
+export interface ExtractionTypedGateOptions {
+	/** Zero-based stage index at/above which uncorroborated abstention returns terminal `'conflict'` (default: `0`). */
+	readonly terminalAbstainStage?: number
+	/** Optional explicit closed extraction domain when gating closed-schema prompts without a header marker. */
+	readonly domain?: ExtractionDomain
+	/** Optional external documents list for closed-schema multi-document conflict scans. */
+	readonly documents?: readonly string[]
+	/** Optional deterministic contradiction check for earlier stages returning `abstain: true`. */
+	readonly confirmConflict?: (
+		sourceText: string,
+		candidate: Readonly<Record<string, unknown>>,
+	) => boolean
+}

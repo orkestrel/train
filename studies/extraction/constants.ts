@@ -427,3 +427,27 @@ export const EXTRACTION_DECOY_NORMAL_PHRASES: Readonly<
 		'both voucher and file accepted',
 	]),
 })
+
+/** Bounds the optional leading `Check:` line span before enforcing JSON schema masking. */
+export const EXTRACTION_TYPED_SPAN_LIMIT = 40
+
+/** Lists canonical lowercase words recognized as `true` for boolean document bindings. */
+export const EXTRACTION_BOOL_TRUE_WORDS: readonly string[] = Object.freeze([
+	'true',
+	'yes',
+	'confirmed',
+	'present',
+])
+
+/** Lists canonical lowercase words recognized as `false` for boolean document bindings. */
+export const EXTRACTION_BOOL_FALSE_WORDS: readonly string[] = Object.freeze([
+	'false',
+	'no',
+	'absent',
+	'none',
+	'negated',
+])
+
+/** Matches generic ASCII wrappers, arrow operators, and prose verbs after a schema key. */
+export const EXTRACTION_GENERIC_KEY_SEPARATOR_PATTERN =
+	'^(?:[\\]\\}>)"\'*~^!%$@?#`]+|==|--|\\+\\+|<<|>>|\\|\\|)?\\s*(?:(?:->:?|->>|~>>?|==?>|:::?|:=|<~>|<->|\\|->|\\|>|\\/\\/?>|>>|<<|[=:|,\\t(]|--|\\+\\+|\\*\\*|<>|##|@@|%%|\\^\\^|!!|\\?\\?|~~)+(?:\\s+|(?=[-+\\dA-Za-z."\'`(\\[]))|\\s+(?:was\\s+(?:recorded|reported|noted|logged)\\s+at|is\\s+(?:set\\s+to|recorded\\s+at)|showed|reads|read|equals|is|as)\\s+)\\s*["\'`(\\[]*'

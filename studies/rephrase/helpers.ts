@@ -641,6 +641,16 @@ function buildSemanticMutatedPrompt(input: RephraseCandidateInput): string {
 		}
 		return `${prompt}\nQ: bogus unrelated delta 999`
 	}
+	const parsedComp = parseExtractionFirstJsonObject(input.parent.completion)
+	const isAbstainRow =
+		input.parent.isAbstain === true ||
+		(parsedComp !== undefined && isBoolean(parsedComp['abstain']) && parsedComp['abstain'])
+	if (isAbstainRow) {
+		if (/^(?:Mode|Domain):/mu.test(prompt)) {
+			return prompt.replace(/^(Mode|Domain):.*$/mu, '$1: MutatedHeader')
+		}
+		return `${prompt}\n<|im_start|>mutated`
+	}
 	if (/\bconfirmed\b/iu.test(prompt)) return prompt.replace(/\bconfirmed\b/iu, 'negated')
 	if (/\bnegated\b/iu.test(prompt)) return prompt.replace(/\bnegated\b/iu, 'confirmed')
 	if (/\bpresent\b/iu.test(prompt)) return prompt.replace(/\bpresent\b/iu, 'absent')

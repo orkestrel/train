@@ -324,9 +324,51 @@ describe('Curated prompt-rephrase deterministic qualification (studies/rephrase)
 			date: '2026-12-18',
 		}
 		expect(verifyRephraseCandidate(qOnlyCandidate).ok).toBe(true)
-		const mutantAudit = runRephraseMutantAudit([closedCandidate, qOnlyCandidate])
-		expect(mutantAudit.tested).toBe(4)
-		expect(mutantAudit.rejected).toBe(4)
+		const abstainParent: RephraseParentSeed = {
+			id: 'seed-closed-abstain',
+			origin: 'symbolic',
+			task: 'extraction-closed',
+			group: 'domain-shipment',
+			domain: 'shipment',
+			isAbstain: true,
+			prompt: [
+				'Mode: Extract (shipment)',
+				'Keys: zone,weight,temperature,seal',
+				'Rec 660092/660093',
+				'Tamper seal: present',
+				'Container temperature: 98 celsius',
+				'Gross weight: 42 kilograms',
+				'Destination zone: restricted',
+				'---',
+				'Rec 660094/660095',
+				'Destination zone: restricted',
+				'Tamper seal: present',
+				'Gross weight: 42 kilograms',
+				'Container temperature: 98 celsius',
+				'Alt Container temperature: 117 celsius',
+				'JSON:',
+			].join('\n'),
+			completion: '{"abstain":true,"reason":"conflict"}',
+		}
+		const abstainCandidate: RephraseCandidateInput = {
+			parent: abstainParent,
+			candidatePrompt: [
+				'Mode: Extract (shipment)',
+				'Keys: zone,weight,temperature,seal',
+				'Entry 660092/660093: tamper seal confirmed; temperature 98 celsius; gross weight 42 kilograms; destination zone restricted.',
+				'---',
+				'Entry 660094/660095: destination zone restricted; tamper seal verified; weight 42 kilograms; temperature 98 celsius vs 117 celsius.',
+				'JSON:',
+			].join('\n'),
+			candidateCompletion: abstainParent.completion,
+			generator: 'teacher:qwen3.5-4b@base0000',
+			date: '2026-12-18',
+		}
+		expect(verifyRephraseCandidate(abstainCandidate).ok).toBe(true)
+
+		const mutantAudit = runRephraseMutantAudit([closedCandidate, qOnlyCandidate, abstainCandidate])
+		expect(mutantAudit.tested).toBe(6)
+		expect(mutantAudit.rejected).toBe(6)
 		expect(mutantAudit.passed).toBe(true)
 	})
 })

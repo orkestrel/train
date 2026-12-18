@@ -245,4 +245,88 @@ describe('Curated prompt-rephrase deterministic qualification (studies/rephrase)
 		expect(summary.modelShare).toBeCloseTo(1 / 11, 5)
 		expect(summary.modelShareCapOk).toBe(true)
 	})
+
+	it('catches boolean polarity mutants on closed extraction without cue/subject and supports question-only FinQA rephrases', () => {
+		const closedHeaderlessSeed: RephraseParentSeed = {
+			id: 'seed-closed-no-cue',
+			origin: 'symbolic',
+			task: 'extraction-closed',
+			group: 'domain-berth',
+			domain: 'berth',
+			isAbstain: false,
+			prompt: [
+				'Mode: Anchor (berth)',
+				'Keys: length,pilot,cargo,draft',
+				'Rec 860180/860181',
+				'Filed Vessel length: 78 meters',
+				'Filed Cargo class: hazard',
+				'Filed Vessel draft: 59 meters',
+				'Filed Harbor pilot: absent',
+				'Return JSON:',
+			].join('\n'),
+			completion:
+				'{"abstain":false,"domain":"berth","draft":59,"length":78,"cargo":"hazard","pilot":false}',
+		}
+		const closedCandidate: RephraseCandidateInput = {
+			parent: closedHeaderlessSeed,
+			candidatePrompt: [
+				'Mode: Anchor (berth)',
+				'Keys: length,pilot,cargo,draft',
+				'Inspection entry 860180/860181:',
+				'Recorded ship length: 78 meters; cargo category: hazard; ship draft: 59 meters; harbor pilot: no',
+				'Return JSON:',
+			].join('\n'),
+			candidateCompletion: closedHeaderlessSeed.completion,
+			generator: 'teacher:qwen3.5-4b@base0000',
+			date: '2026-12-18',
+		}
+		expect(verifyRephraseCandidate(closedCandidate).ok).toBe(true)
+
+		const polarityMutatedClosed = verifyRephraseCandidate({
+			...closedCandidate,
+			candidatePrompt: closedCandidate.candidatePrompt.replace(
+				'harbor pilot: no',
+				'harbor pilot: yes',
+			),
+		})
+		expect(polarityMutatedClosed.ok).toBe(false)
+		expect(polarityMutatedClosed.faults).toContain('binding_integrity_mismatch')
+
+		const longProseFinQA: RephraseParentSeed = {
+			id: 'seed-finqa-qonly',
+			origin: 'human',
+			task: 'finqa',
+			group: 'ticker-ACME',
+			prompt: [
+				'FinQA (ACME)',
+				'During fiscal 2022 the consolidated company expanded distribution capacity across regional warehouses while maintaining strict working capital discipline and inventory controls.',
+				'Metric | 2022 | 2021',
+				'Operating cash flow | 665 | 491',
+				'Active facilities | 65 | 60',
+				'Q: What is the ratio of 2022 operating cash flow 665 to 65 active facilities?',
+				'JSON:',
+			].join('\n'),
+			completion: '{"op":"divide","operands":[665,65],"answer":10.2308,"abstain":false}',
+		}
+		const qOnlyCandidate: RephraseCandidateInput = {
+			parent: longProseFinQA,
+			candidatePrompt: [
+				'FinQA (ACME)',
+				'During fiscal 2022 the consolidated company expanded distribution capacity across regional warehouses while maintaining strict working capital discipline and inventory controls.',
+				'Metric | 2022 | 2021',
+				'Operating cash flow | 665 | 491',
+				'Active facilities | 65 | 60',
+				'Q: Divide the 2022 cash flow figure of 665 per 65 operating sites for ACME.',
+				'JSON:',
+			].join('\n'),
+			candidateCompletion: longProseFinQA.completion,
+			generator: 'teacher:qwen3.5-4b@base0000',
+			date: '2026-12-18',
+		}
+		expect(verifyRephraseCandidate(qOnlyCandidate).ok).toBe(true)
+		const mutantAudit = runRephraseMutantAudit([closedCandidate, qOnlyCandidate])
+		expect(mutantAudit.tested).toBe(4)
+		expect(mutantAudit.rejected).toBe(4)
+		expect(mutantAudit.passed).toBe(true)
+	})
 })

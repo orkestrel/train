@@ -67,15 +67,49 @@ function listsEqualVerbatim(left: readonly string[], right: readonly string[]): 
 	return true
 }
 
-function extractParaphrasableRegion(prompt: string, task: RephraseParentSeed['task']): string {
-	if (task === 'extraction-open') {
-		return extractExtractionOpenDocumentBody(prompt)
-	}
-	if (task === 'finqa') {
-		const split = splitRephraseFinQAStructure(prompt)
-		return [...split.proseLines, ...split.questionLines].join('\n')
-	}
+function extractClosedBodyRegion(prompt: string): string {
 	return prompt
+		.split(/\r?\n/u)
+		.filter((line) => {
+			const trimmed = line.trim()
+			return (
+				!/^(?:Mode|Keys|Domain|Schema):/u.test(trimmed) &&
+				!/^(?:JSON|Emit JSON|Format JSON|Return JSON):$/u.test(trimmed)
+			)
+		})
+		.join('\n')
+		.trim()
+}
+
+function resolveRephraseComparisonRegions(
+	parentPrompt: string,
+	candidatePrompt: string,
+	task: RephraseParentSeed['task'],
+): Readonly<{ readonly parentRegion: string; readonly candidateRegion: string }> {
+	if (task === 'extraction-open') {
+		return {
+			parentRegion: extractExtractionOpenDocumentBody(parentPrompt),
+			candidateRegion: extractExtractionOpenDocumentBody(candidatePrompt),
+		}
+	}
+	if (task === 'extraction-closed') {
+		return {
+			parentRegion: extractClosedBodyRegion(parentPrompt),
+			candidateRegion: extractClosedBodyRegion(candidatePrompt),
+		}
+	}
+	const parentParts = splitRephraseFinQAStructure(parentPrompt)
+	const candidateParts = splitRephraseFinQAStructure(candidatePrompt)
+	if (listsEqualVerbatim(parentParts.proseLines, candidateParts.proseLines)) {
+		return {
+			parentRegion: parentParts.questionLines.join('\n'),
+			candidateRegion: candidateParts.questionLines.join('\n'),
+		}
+	}
+	return {
+		parentRegion: [...parentParts.proseLines, ...parentParts.questionLines].join('\n'),
+		candidateRegion: [...candidateParts.proseLines, ...candidateParts.questionLines].join('\n'),
+	}
 }
 
 function extractDirectionSignature(text: string): string {
@@ -129,14 +163,14 @@ export function computeRephraseNgramJaccard(
 export function hasRephraseDevOverlap(
 	candidateText: string,
 	blockedDevTexts: readonly string[],
+	paraphrasedRegion?: string,
 ): boolean {
 	if (blockedDevTexts.length === 0) return false
-	const summary = computeExtractionOverlap([candidateText], blockedDevTexts)
-	return (
-		summary.exactCollisions > 0 ||
-		summary.eightWordCollisions > 0 ||
-		summary.thirteenWordCollisions > 0
-	)
+	const fullSummary = computeExtractionOverlap([candidateText], blockedDevTexts)
+	if (fullSummary.exactCollisions > 0 || fullSummary.thirteenWordCollisions > 0) return true
+	const regionText = paraphrasedRegion ?? candidateText
+	const regionSummary = computeExtractionOverlap([regionText], blockedDevTexts)
+	return regionSummary.eightWordCollisions > 0
 }
 
 /** Partitions a FinQA prompt into locked table/cue lines and paraphrasable question/narrative lines. */
@@ -270,8 +304,32 @@ export function verifyRephraseExtractionClosed(
 
 	const { domain, cue, subject, isAbstain, distractorValue, conflictField, conflictPair } =
 		input.parent
+	const goldParsed = parseExtractionFirstJsonObject(input.parent.completion)
+	const abstainFlag =
+		isAbstain === true ||
+		(goldParsed !== undefined && isBoolean(goldParsed['abstain']) && goldParsed['abstain'])
+
+	if (domain !== undefined) {
+		const closedIntegrity = scanExtractionClosedDocumentIntegrity(
+			[input.candidatePrompt],
+			domain,
+			!abstainFlag ? goldParsed : undefined,
+		)
+		const spec = EXTRACTION_DOMAIN_SPECS[domain]
+		if (
+			closedIntegrity.hasMismatch ||
+			(spec.booleanField !== undefined && closedIntegrity.hasConflict && !abstainFlag)
+		) {
+			appendUniqueFault(
+				faults,
+				details,
+				'binding_integrity_mismatch',
+				`Closed label/boolean integrity failed for domain=${domain}`,
+			)
+		}
+	}
+
 	if (domain !== undefined && cue !== undefined && subject !== undefined) {
-		const abstainFlag = isAbstain === true
 		if (
 			abstainFlag &&
 			conflictField !== undefined &&
@@ -306,25 +364,6 @@ export function verifyRephraseExtractionClosed(
 			)
 		}
 
-		const goldParsed = parseExtractionFirstJsonObject(input.parent.completion)
-		const closedIntegrity = scanExtractionClosedDocumentIntegrity(
-			[input.candidatePrompt],
-			domain,
-			!abstainFlag ? goldParsed : undefined,
-		)
-		const spec = EXTRACTION_DOMAIN_SPECS[domain]
-		if (
-			closedIntegrity.hasMismatch ||
-			(spec.booleanField !== undefined && closedIntegrity.hasConflict && !abstainFlag)
-		) {
-			appendUniqueFault(
-				faults,
-				details,
-				'binding_integrity_mismatch',
-				`Closed label/boolean integrity failed for domain=${domain}`,
-			)
-		}
-
 		if (input.parent.expectedConclusion !== undefined) {
 			const { reason, definitions } = createExtractionReasonBundle()
 			const reasoned = evaluateExtractionConclusion(domain, subject, reason, definitions)
@@ -340,7 +379,12 @@ export function verifyRephraseExtractionClosed(
 		}
 	}
 
-	const similarity = computeRephraseNgramJaccard(input.parent.prompt, input.candidatePrompt)
+	const regions = resolveRephraseComparisonRegions(
+		input.parent.prompt,
+		input.candidatePrompt,
+		'extraction-closed',
+	)
+	const similarity = computeRephraseNgramJaccard(regions.parentRegion, regions.candidateRegion)
 	return { ok: faults.length === 0, faults, details, similarity }
 }
 
@@ -458,10 +502,12 @@ export function verifyRephraseFinQA(input: RephraseCandidateInput): RephraseVeri
 		}
 	}
 
-	const similarity = computeRephraseNgramJaccard(
-		[...parentParts.proseLines, ...parentParts.questionLines].join('\n'),
-		[...candidateParts.proseLines, ...candidateParts.questionLines].join('\n'),
+	const regions = resolveRephraseComparisonRegions(
+		input.parent.prompt,
+		input.candidatePrompt,
+		'finqa',
 	)
+	const similarity = computeRephraseNgramJaccard(regions.parentRegion, regions.candidateRegion)
 	return { ok: faults.length === 0, faults, details, similarity }
 }
 
@@ -499,8 +545,11 @@ export function verifyRephraseCandidate(input: RephraseCandidateInput): Rephrase
 		appendUniqueFault(faults, details, 'hosted_marker', 'Candidate contains banned hosted markers.')
 	}
 
-	const parentRegion = extractParaphrasableRegion(input.parent.prompt, input.parent.task)
-	const candidateRegion = extractParaphrasableRegion(input.candidatePrompt, input.parent.task)
+	const { parentRegion, candidateRegion } = resolveRephraseComparisonRegions(
+		input.parent.prompt,
+		input.candidatePrompt,
+		input.parent.task,
+	)
 	const lenRatio = parentRegion.length === 0 ? 0 : candidateRegion.length / parentRegion.length
 	if (lenRatio < REPHRASE_MIN_LENGTH_RATIO || lenRatio > REPHRASE_MAX_LENGTH_RATIO) {
 		appendUniqueFault(
@@ -511,8 +560,9 @@ export function verifyRephraseCandidate(input: RephraseCandidateInput): Rephrase
 		)
 	}
 
-	const siblingRegions = (input.acceptedSiblings ?? []).map((sib) =>
-		extractParaphrasableRegion(sib, input.parent.task),
+	const siblingRegions = (input.acceptedSiblings ?? []).map(
+		(sib) =>
+			resolveRephraseComparisonRegions(input.parent.prompt, sib, input.parent.task).candidateRegion,
 	)
 	const maxSimilarity = [parentRegion, ...siblingRegions].reduce(
 		(acc, prev) => Math.max(acc, computeRephraseNgramJaccard(prev, candidateRegion)),
@@ -527,7 +577,7 @@ export function verifyRephraseCandidate(input: RephraseCandidateInput): Rephrase
 		)
 	}
 
-	if (hasRephraseDevOverlap(input.candidatePrompt, input.blockedDevTexts ?? [])) {
+	if (hasRephraseDevOverlap(input.candidatePrompt, input.blockedDevTexts ?? [], candidateRegion)) {
 		appendUniqueFault(
 			faults,
 			details,
@@ -592,8 +642,16 @@ function buildSemanticMutatedPrompt(input: RephraseCandidateInput): string {
 		return `${prompt}\nQ: bogus unrelated delta 999`
 	}
 	if (/\bconfirmed\b/iu.test(prompt)) return prompt.replace(/\bconfirmed\b/iu, 'negated')
+	if (/\bnegated\b/iu.test(prompt)) return prompt.replace(/\bnegated\b/iu, 'confirmed')
+	if (/\bpresent\b/iu.test(prompt)) return prompt.replace(/\bpresent\b/iu, 'absent')
+	if (/\babsent\b/iu.test(prompt)) return prompt.replace(/\babsent\b/iu, 'present')
 	if (/\btrue\b/iu.test(prompt)) return prompt.replace(/\btrue\b/iu, 'false')
 	if (/\bfalse\b/iu.test(prompt)) return prompt.replace(/\bfalse\b/iu, 'true')
+	if (/\byes\b/iu.test(prompt)) return prompt.replace(/\byes\b/iu, 'no')
+	if (/\bno\b/iu.test(prompt)) return prompt.replace(/\bno\b/iu, 'yes')
+	if (/^(?:Mode|Domain):/mu.test(prompt)) {
+		return prompt.replace(/^(Mode|Domain):.*$/mu, '$1: MutatedHeader')
+	}
 	return `HeaderMutated: unexpected\n${prompt}`
 }
 

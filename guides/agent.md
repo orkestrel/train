@@ -1013,6 +1013,14 @@ The frame vocabulary is `RelayFrame`: a `ProviderDelta` (`content` or `thinking`
 
 The wire is strictly narrower than the domain on purpose. `providerRequestContract` and `relayFrameContract` are compiled from the shapes listed under [Providers module](#providers-module), and `RelayProvider.encode` refuses a request the JSON wire can't carry — a function-valued tool argument, a parameter schema holding one — before it fetches. The body it sends is an owned snapshot of that projection read through property descriptors, so a serializer reachable only through a `get` trap or a prototype is never consulted; an own function-valued property such as a `toJSON` method is a value outside JSON and is refused before fetching, with the clone's failure as the refusal's `cause`. A `ToolContext` stays with local execution; the call envelope carries only `id`, `name`, and `arguments`.
 
+### Escalating toolless turns and judge decisions
+
+`createFunnel` composes ordered `ProviderInterface` stages governed by compiled `@orkestrel/reason` transition tables (`createFunnelTable`, `FUNNEL_ROWS`), routing toolless turns from cheaper or narrower front stages to stronger fallback stages behind a host `gate`. Any request carrying non-empty `tools` rejects before Stage 0 runs with `FunnelError` coded `'TOOLS'`.
+
+Default `FUNNEL_ROWS` routes recoverable inner-stage failures (`error`, `refuse`, `unconfirmed`) with `defer`, delivering the caller's untouched messages verbatim to stage `i + 1` with zero synthetic draft or refusal priming. That keeps downstream single-turn completion stages free of an extra `user` turn before completion formatting. Opt-in `refine` requires a custom `FunnelTable` rule concluding `'refine'`, a downstream `FunnelStage.handoff` handler, and non-empty gate `findings`; it runs single-hop against the untouched caller messages strictly for downstream chat or handoff-trained stages, and degrades cleanly to `'defer'` plus a `'handoff'` fault on handler error, contract violation, empty `findings`, or stage-window overflow.
+
+`Funnel` and `Ledger` occupy distinct layers. Because `Ledger` (`createLedger`) advertises `recall` together with configured `lookups` and `writes` during calibration and tool passes, `createLedger(provider, options)` requires a tool-capable `ProviderInterface` on `provider`. Multi-stage classification belongs on `LedgerOptions.judge` through `createFunnelJudge` and `createLedgerBand`.
+
 ### Root module
 
 The root holds the package's shared vocabulary: the message and judge value types, the role list, the judge abort error, the message and tool-call wire shapes with the message contract, and the cloner, helpers, and guards that more than one module reads.
@@ -2139,7 +2147,7 @@ gauge.scale // 1.3 — the first call's prompt less the overhead cost, over its 
 
 ### Funnels module
 
-The `funnels` module routes toolless provider turns (`Funnel`) and judge questions (`FunnelJudge`) across ordered stages governed by compiled `@orkestrel/reason` transition tables (`FunnelTable`).
+The `funnels` module routes toolless provider turns (`Funnel`) and judge questions (`FunnelJudge`) across ordered stages governed by compiled `@orkestrel/reason` transition tables (`FunnelTable`). Default `FUNNEL_ROWS` intentionally routes recoverable inner-stage failures (`refuse`, `unconfirmed`, `error`) through `defer`, passing untouched original caller messages to the next stage without upstream draft or refusal priming. Opt-in `refine` requires a custom `FunnelTable` rule concluding `'refine'`, a downstream `handoff` handler, and non-empty gate `findings`; each handoff runs single-hop against the original caller prefix, degrades cleanly to `defer` plus a `'handoff'` fault on violation or window overflow, and can anchor downstream stages toward abstention unless benchmarked against `defer`.
 
 #### Types
 
@@ -3102,7 +3110,7 @@ These invariants hold across `src/core` ↔ `agent.md`:
 - **Selection cost.** Selection usage is charged in full to the cost `budget` and folded into `AgentResult.usage`, with no `usage` chunk or `usage` event.
 - **Judgments.** A conversation's `judgments` store keys each record by the caller's question id, last write wins in place, stamps `time` on `add`, attaches `usage` only for a one-question request, and returns each record deep-frozen. `resolve` reuses each record whose question JSON value, ordered sources, rendered state, and configured judge `model` match, asks once for the rest, and keeps the completed records when a cancel interrupts it.
 - **Judgments in a snapshot.** A snapshot carries `judgments` only while the store holds one, and a snapshot without the member validates and restores. Its judgments are the stored frozen records, so copy one before you edit it, and hydrating takes an owned frozen copy. A judgment whose `usage` member is present with the value `undefined` is refused, so omit the member from an in-memory snapshot. `isJudgment` is a guard constant, so it reads an empty `.name`.
-- **General N-stage funnels (`Funnel` / `FunnelJudge` / `FunnelTable` / `createLedgerBand`).** `Funnel` implements `ProviderInterface` alone (`name` is `'funnel'`, `replay` is `'none'`), refuses tool-bearing requests with `FunnelError` `'TOOLS'`, derives per-stage live streaming once at construction (`computeLiveStages`), forces `think: false` when `gate` is set, validates `refine` handoffs through `validateFunnelHandoff`, and answers or falls back according to compiled transition tables without calling `@orkestrel/reason` at runtime. `FunnelJudge` implements `JudgeInterface` alone, stamps its deterministic composite `model` onto every `JudgeResult` and `JudgeAbortError.partial`, routes questions individually through stage windows and confidence bands, and converts terminal refusals or un-handled `'long'` skips into `JudgeError` `'QUESTION'`. `FunnelTable` proves obligations `T1` through `T5` once at construction with O(1) lookup on `evaluate`, and `createLedgerBand` builds a pure `FunnelBandHandler` over `LedgerThreshold` and `LedgerBandMargin`.
+- **General N-stage funnels (`Funnel` / `FunnelJudge` / `FunnelTable` / `createLedgerBand`).** `Funnel` implements `ProviderInterface` alone (`name` is `'funnel'`, `replay` is `'none'`), refuses tool-bearing requests with `FunnelError` `'TOOLS'`, derives per-stage live streaming once at construction (`computeLiveStages`), forces `think: false` when `gate` is set, defaults recoverable inner-stage outcomes (`refuse`, `unconfirmed`, `error`) to clean `defer` (forwarding untouched caller messages without priming), supports opt-in single-hop `refine` handoffs validated through `validateFunnelHandoff` (degrading cleanly to `defer` plus a `'handoff'` fault on error, empty `findings`, violation, or window overflow; benchmark against `defer` before enabling), and answers or falls back according to compiled transition tables without calling `@orkestrel/reason` at runtime. `FunnelJudge` implements `JudgeInterface` alone, stamps its deterministic composite `model` onto every `JudgeResult` and `JudgeAbortError.partial`, routes questions individually through stage windows and confidence bands, and converts terminal refusals or un-handled `'long'` skips into `JudgeError` `'QUESTION'`. `FunnelTable` proves obligations `T1` through `T5` once at construction with O(1) lookup on `evaluate`, and `createLedgerBand` builds a pure `FunnelBandHandler` over `LedgerThreshold` and `LedgerBandMargin`.
 
 ## Limits
 
@@ -4394,6 +4402,134 @@ agent.context.messages.add({ role: 'user', content: 'Refund invoice 42.' })
 const result = await agent.generate() // { content: 'Refunds need a manager.', partial: false }
 ```
 
+### Escalating without tools and separating Funnel from Ledger
+
+Choose `defer` (`FUNNEL_ROWS`, the default), opt-in `refine`, or `Ledger` + `FunnelJudge` by stage prompt shape and tool ownership:
+
+| Pattern                    | Provider constraint      | Messages delivered to stage `i + 1`          | When to choose                                                                      |
+| -------------------------- | ------------------------ | -------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `Funnel` (`FUNNEL_ROWS`)   | Toolless (`tools` empty) | Caller `messages` unchanged (`defer`)        | Downstream single-turn completion stages that fail formatting on extra `user` turns |
+| `Funnel` (opt-in `refine`) | Toolless (`tools` empty) | Original caller `messages` + one `user` turn | Downstream chat or handoff-trained stages tuned to verify `FunnelDraft` notes       |
+| `Ledger` + `FunnelJudge`   | Tool-capable `provider`  | Projected records plus `recall` / tools      | Conversations needing `recall`, lookups, calibration, and multi-stage filing        |
+
+The following example contrasts default `defer` against opt-in `refine` on a single-turn Stage 1 provider and verifies that `Ledger` refuses `Funnel` (`'TOOLS'`) while pairing a tool-capable `provider` with `createFunnelJudge`:
+
+```ts
+import type {
+	FunnelDraft,
+	FunnelGateInterface,
+	FunnelStageEvent,
+	JudgeInterface,
+	LedgerThreshold,
+	Message,
+	ProviderInterface,
+} from '@orkestrel/agent'
+import {
+	compileFunnel,
+	createFunnel,
+	createFunnelJudge,
+	createFunnelTable,
+	createLedger,
+	createLedgerBand,
+	FUNNEL_ROWS,
+	isFunnelError,
+	LEDGER_QUESTIONS,
+} from '@orkestrel/agent'
+
+declare const draft0Provider: ProviderInterface // answers an ungrounded draft
+declare const finalJudge: JudgeInterface
+declare const draftJudge: JudgeInterface
+declare const thresholds: LedgerThreshold
+
+const stageOneSingleTurn: ProviderInterface = {
+	id: 's1',
+	name: 'stage-1',
+	model: 'single-turn-s1',
+	generate: async (messages) => ({
+		content: messages.length === 1 ? 'verified answer' : 'abstained',
+	}),
+	async *stream(messages) {
+		const reply = { content: messages.length === 1 ? 'verified answer' : 'abstained' }
+		yield { channel: 'content', text: reply.content }
+		return reply
+	},
+}
+const stages = [
+	{ provider: draft0Provider },
+	{
+		provider: stageOneSingleTurn,
+		handoff: (messages: readonly Message[], draft: FunnelDraft): readonly Message[] => [
+			...messages,
+			{
+				id: `handoff-${draft.stage}`,
+				role: 'user',
+				content: `Check notes: ${draft.findings.join(', ')}`,
+			},
+		],
+	},
+]
+const gate: FunnelGateInterface = {
+	check: async ({ stage, result }) =>
+		stage === 0
+			? { verdict: 'refuse', findings: ['ungrounded'] }
+			: result.content === 'verified answer'
+				? { verdict: 'accept' }
+				: { verdict: 'conflict', content: 'abstained' },
+}
+
+const deferEvents: FunnelStageEvent[] = []
+const deferFunnel = createFunnel({
+	stages,
+	gate,
+	fallback: 'fallback',
+	on: { stage: (event) => deferEvents.push(event) },
+})
+const prompt: readonly Message[] = [{ id: 'u1', role: 'user', content: 'Summarize status.' }]
+const deferResult = await deferFunnel.generate(prompt, new AbortController().signal)
+deferResult.content // 'verified answer' — default FUNNEL_ROWS leaves `messages` untouched
+deferEvents[0]?.action // 'defer' — `handoff` stays uninvoked
+
+const refineTable = createFunnelTable(
+	compileFunnel({
+		before: FUNNEL_ROWS.before,
+		after: [
+			{
+				id: 'refine-refuse',
+				outcome: 'refuse',
+				last: false,
+				follows: true,
+				action: 'refine',
+				cause: 'unsupported',
+			},
+			...FUNNEL_ROWS.after,
+		],
+	}),
+)
+const refineFunnel = createFunnel({ table: refineTable, stages, gate, fallback: 'fallback' })
+const refineResult = await refineFunnel.generate(prompt, new AbortController().signal)
+refineResult.content // 'abstained' — extra handoff user turn hit single-turn Stage 1
+
+// Ledger advertises `recall`, so `provider` needs tools; multi-stage filing lives on `judge`.
+const blockedLedger = createLedger(deferFunnel, {
+	judge: createFunnelJudge({
+		stages: [
+			{ judge: draftJudge, band: createLedgerBand({ thresholds, margin: 0.1 }) },
+			{ judge: finalJudge },
+		],
+	}),
+	system: 'Answer from records.',
+	topics: [{ name: 'status', criterion: 'account status' }],
+	questions: LEDGER_QUESTIONS,
+	thresholds,
+	capacity: 8192,
+	predict: 1024,
+})
+const calibrationError = await blockedLedger
+	.calibrate(new AbortController().signal)
+	.catch((error: unknown) => error)
+isFunnelError(calibrationError) && calibrationError.code === 'TOOLS' // true
+```
+
 ### Serving requests through a ledger
 
 The ledger is the records strategy: it keeps every message and serves each request through records. The following table compares it with a plain agent. It recommends no form and changes no default.
@@ -5079,7 +5215,7 @@ The following test files back this guide:
 - [`tests/src/core/ledgers/factories.test.ts`](../tests/src/core/ledgers/factories.test.ts) — `createLedger` and its `LedgerError` refusals for thresholds, shares, capacity, the generation cap, limits, topics, lookups, and a supplied gauge, its refusal of the retired `recall` and `correction` members, the keys of the `LedgerAgentOptions` type, the barrel exports of the ledger module, and `createLedgerBand`.
 - [`tests/src/core/ledgers/helpers.test.ts`](../tests/src/core/ledgers/helpers.test.ts) — the projection helpers from `splitSentences` through `buildRecords`, the `normalizeWord` fold, the alias index the `buildLedgerIndex` function builds for the `matchEntities` function, `findLedgerCut`, `splitKey`, `cutListing` and `matchesCutLine`, `buildRequestMessage`, `normalizeArgument`, `splitResultLines`, `renderLookupCall`, `computeThinking`, `requirePredict`, `collectQuestionKeys`, `fitSlope`, `collectRecallMessages`, `collectRetiredFindings`, `collectLedgerStatements`, `collectLedgerExchanges`, `parseLedgerExchange`, `nameLedgerExchange`, `collectLedgerKeys` with its class table of every tier, the id cap, the exchange-row limit, an unreplied request skipped, and the order, `renderLedgerKeys`, `collectLedgerReplies`, `computeToolDensity`, `computeToolPrice` with its table of calibrated, advertised, and replaced sets on both sides of the scale and the density samples the 4B read, and `computeSkillPrice`.
 - [`tests/src/core/ledgers/validators.test.ts`](../tests/src/core/ledgers/validators.test.ts) — `isFraction`, `isPositiveSafeInteger`, `isLedgerThreshold`, `isLedgerBandMargin`, `isLedgerSnapshot`, which refuses every malformed snapshot, an unknown or mis-roled id, a throwing getter, and a revoked proxy, and accepts a snapshot a ledger returned, and a snapshot carrying the retired `window` member, which the guard, the contract, and a hydrate refuse.
-- [`tests/src/core/funnels/Funnel.test.ts`](../tests/src/core/funnels/Funnel.test.ts) — `Funnel` construction validation, deterministic composite `model`, toolless enforcement, table-derived live streaming versus buffered gates, single-hop opt-in `refine` handoff verification, cumulative vs non-cumulative budgets, abort partial preservation, and trace events.
+- [`tests/src/core/funnels/Funnel.test.ts`](../tests/src/core/funnels/Funnel.test.ts) — `Funnel` construction validation, deterministic composite `model`, toolless enforcement and `Ledger` calibration/lookup separation, table-derived live streaming versus buffered gates, default `defer` isolation versus opt-in single-hop `refine` handoff enforcement, empty-findings and non-`refuse` fallbacks, `before`-skip draft clearing, fault degradation, cumulative vs non-cumulative budgets, abort partial preservation, and trace events.
 - [`tests/src/core/funnels/FunnelJudge.test.ts`](../tests/src/core/funnels/FunnelJudge.test.ts) — `FunnelJudge` construction validation, composite `model` stamping on results and abort partials, per-question stage window and confidence band routing, terminal `'QUESTION'` vs `'EXHAUSTED'` failures, and event isolation.
 - [`tests/src/core/funnels/FunnelTable.test.ts`](../tests/src/core/funnels/FunnelTable.test.ts) — `FunnelTable` obligations `T1`–`T5` proof, O(1) lookup parity against `@orkestrel/reason`, custom outcome/terminal subsets, and malformed option refusals.
 - [`tests/src/core/funnels/compilers.test.ts`](../tests/src/core/funnels/compilers.test.ts) — `compileFunnel` exclusive `before` and `after` rule compilation, deep freeze, duplicate-id refusal, and default `FUNNEL_ROWS` / `FUNNEL_JUDGE_ROWS` tables.

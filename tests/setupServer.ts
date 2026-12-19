@@ -95,7 +95,7 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 		name: 'fileCheckpointStore',
 		subjects: Object.freeze(['src/server/stores/FileCheckpointStore.ts']),
 		deadlock: false,
-		states: 64,
+		states: 18,
 		invariants: Object.freeze(['atMostOneWriter']),
 		controls: Object.freeze([
 			Object.freeze({
@@ -109,7 +109,7 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 		name: 'finetunerLifecycle',
 		subjects: Object.freeze(['src/core/finetuners/Finetuner.ts']),
 		deadlock: false,
-		states: 64,
+		states: 56,
 		invariants: Object.freeze(['atMostOneExecute', 'checkpointStepConsistent']),
 		controls: Object.freeze([
 			Object.freeze({
@@ -128,7 +128,7 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 		name: 'indexedDBCheckpointStore',
 		subjects: Object.freeze(['src/browser/stores/IndexedDBCheckpointStore.ts']),
 		deadlock: false,
-		states: 64,
+		states: 16,
 		invariants: Object.freeze(['noCommitAfterAbort']),
 		controls: Object.freeze([
 			Object.freeze({
@@ -142,7 +142,7 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 		name: 'serialFitterLifecycle',
 		subjects: Object.freeze(['src/core/fitters/SerialFitter.ts']),
 		deadlock: false,
-		states: 64,
+		states: 16,
 		invariants: Object.freeze(['noStepAfterDestroy']),
 		controls: Object.freeze([
 			Object.freeze({
@@ -156,7 +156,7 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 		name: 'threadFitterLifecycle',
 		subjects: Object.freeze(['src/core/fitters/ThreadFitter.ts']),
 		deadlock: false,
-		states: 64,
+		states: 30,
 		invariants: Object.freeze(['atMostOneFit', 'noWorkAfterDestroy']),
 		controls: Object.freeze([
 			Object.freeze({

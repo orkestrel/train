@@ -163,7 +163,37 @@ export const FINQA_SIGNED_UNDECLARED_PATTERN =
 
 /** Matches injected external revision or side-note cue lines excluded from the primary source body. */
 export const FINQA_EXTERNAL_CUE_LINE_PATTERN =
-	/^(?:Restated figure|Corrected entry|Amended schedule|Footnote update|Audit revision|Subsequent disclosure|Management clarification|Filing addendum|Variance memo|Amended note|Revised entry|Supplemental figure|Later tabulation|Audit schedule|Post-close adjustment):\s*.*$|^(?:Later management commentary places revised outcome at|Note: updated figure recorded as|Filing narrative states revised total of|Supporting text lists corresponding amount at|Addendum records revised amount at|Revised memo reports adjusted figure of|Subsequent filing note cites figure of)\s+.*$/u
+	/^(?:Restated figure|Corrected entry|Amended schedule|Footnote update|Audit revision|Subsequent disclosure|Management clarification|Filing addendum|Variance memo|Amended note|Revised entry|Supplemental figure|Later tabulation|Audit schedule|Post-close adjustment):\s*.*$|^(?:Later management commentary places revised outcome at|Note: updated figure recorded as|Filing narrative states revised total of|Supporting text lists corresponding amount at|Addendum records revised amount at|Revised memo reports adjusted figure of|Subsequent filing note cites figure of|Supplemental schedule cites updated balance of|Post-period worksheet lists adjusted total of|Companion summary indicates revised figure of)\s+.*$/u
+
+/** Matches the leading FinQA prompt header line (for example `FinQA (PNC)`). */
+export const FINQA_HEADER_LINE_PATTERN = /^FinQA \([^)]+\)$/u
+
+/** Matches trailing JSON output directive lines (for example `Answer JSON:`). */
+export const FINQA_PROMPT_DIRECTIVE_LINE_PATTERN =
+	/^(?:(?:Output|Return|Extract|Answer|Solve|Compute|Emit|Calibrate|Produce|Verify)\s+)?JSON:\s*$/iu
+
+/** Matches structural non-table single-figure colon cues when explicit source text is omitted. */
+export const FINQA_STRUCTURAL_COLON_CUE_PATTERN =
+	/^[A-Z][A-Za-z0-9 -]{2,40}:\s*[$+-]?\d[\d,.%]*\.?$/u
+
+/** Matches a pipe-delimited table header row composed of 4-digit year columns. */
+export const FINQA_OCR_YEAR_HEADER_PATTERN =
+	/^\s*(?:[a-z\s(),%$]+)?\s*\|\s*(?:\d{4}\s*(?:\|\s*)?)+$/iu
+
+/** Matches a currency-prefixed `2014` nil-cell mojibake token (`$ 2014`). */
+export const FINQA_OCR_EMDASH_2014_CELL_PATTERN = /^\$\s*2014$/u
+
+/** Matches a bare or currency-prefixed `2014` table cell token. */
+export const FINQA_OCR_2014_BARE_CELL_PATTERN = /^\$?\s*2014$/u
+
+/** Matches any currency-prefixed numeric table cell. */
+export const FINQA_CURRENCY_NON_2014_PATTERN = /^\$\s*\d/u
+
+/** Matches word-bounded `2014` tokens globally. */
+export const FINQA_WORD_2014_PATTERN = /\b2014\b/gu
+
+/** Tests whether text contains a word-bounded `2014` token. */
+export const FINQA_WORD_2014_TEST_PATTERN = /\b2014\b/u
 
 /** Lists supported operators in constrained L2 FinQA JSON program schemas. */
 export const FINQA_PROGRAM_OPS = Object.freeze([

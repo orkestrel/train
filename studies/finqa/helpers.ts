@@ -94,9 +94,11 @@ import {
 	FINQA_CAL_COMPANY_SHARE,
 	FINQA_CAL_TARGET_ROWS,
 	FINQA_CORRUPTION_ORDER,
+	FINQA_CURRENCY_NON_2014_PATTERN,
 	FINQA_DATE,
 	FINQA_EXTERNAL_CUE_LINE_PATTERN,
 	FINQA_GENERATOR,
+	FINQA_HEADER_LINE_PATTERN,
 	FINQA_HOLD_COMPANY_SHARE,
 	FINQA_LICENCE,
 	FINQA_LICENCE_ALLOWLIST,
@@ -104,8 +106,12 @@ import {
 	FINQA_NON_PERCENT_LARGE_SCALE_THRESHOLD,
 	FINQA_NUMERIC_ABS_TOL,
 	FINQA_NUMERIC_REL_TOL,
+	FINQA_OCR_2014_BARE_CELL_PATTERN,
+	FINQA_OCR_EMDASH_2014_CELL_PATTERN,
+	FINQA_OCR_YEAR_HEADER_PATTERN,
 	FINQA_PERCENT_SOURCE_SCALES,
 	FINQA_PROMOTION_THRESHOLDS,
+	FINQA_PROMPT_DIRECTIVE_LINE_PATTERN,
 	FINQA_RAW_DATASET_FILES,
 	FINQA_SEAL_SEED,
 	FINQA_SEALED_CALC_ROWS,
@@ -113,6 +119,9 @@ import {
 	FINQA_SEQUENCE_LIMIT,
 	FINQA_SIGNED_UNDECLARED_PATTERN,
 	FINQA_SOURCE_CONSTANTS,
+	FINQA_STRUCTURAL_COLON_CUE_PATTERN,
+	FINQA_WORD_2014_PATTERN,
+	FINQA_WORD_2014_TEST_PATTERN,
 	FINQA_SOURCE_NAME,
 	FINQA_SOURCE_SCALES,
 	FINQA_SOURCE_URLS,
@@ -2398,10 +2407,16 @@ export function segmentFinQAPrompt(
 		explicitSourceText.trim().length > 0
 	) {
 		const sourceLineSet = new Set(explicitSourceText.split(/\r?\n/u).map((line) => line.trim()))
-		const extraNoteLines = lines.filter(
-			(line) =>
-				!sourceLineSet.has(line.trim()) && FINQA_EXTERNAL_CUE_LINE_PATTERN.test(line.trim()),
-		)
+		const extraNoteLines = lines.filter((line) => {
+			const trimmed = line.trim()
+			return (
+				trimmed.length > 0 &&
+				!sourceLineSet.has(trimmed) &&
+				!/^Q:\s*/u.test(trimmed) &&
+				!FINQA_HEADER_LINE_PATTERN.test(trimmed) &&
+				!FINQA_PROMPT_DIRECTIVE_LINE_PATTERN.test(trimmed)
+			)
+		})
 		const notesText = extraNoteLines.join('\n')
 		const cueNums = scanFinQAFiniteNumbers(notesText, scanTextNumbers)
 		return {
@@ -2415,7 +2430,13 @@ export function segmentFinQAPrompt(
 	const bodyLines: string[] = []
 	const noteLines: string[] = []
 	for (const line of lines) {
-		if (FINQA_EXTERNAL_CUE_LINE_PATTERN.test(line.trim())) noteLines.push(line)
+		const trimmed = line.trim()
+		const isExternalCue =
+			FINQA_EXTERNAL_CUE_LINE_PATTERN.test(trimmed) ||
+			(!trimmed.includes(' | ') &&
+				!/^Q:\s*/u.test(trimmed) &&
+				FINQA_STRUCTURAL_COLON_CUE_PATTERN.test(trimmed))
+		if (isExternalCue) noteLines.push(line)
 		else bodyLines.push(line)
 	}
 	const notesText = noteLines.join('\n')
@@ -2570,6 +2591,72 @@ export function executeFinQAProgramWithReason(
 	return isFiniteNumber(outVal) ? outVal : undefined
 }
 
+/** Returns `true` when every `2014` token in the source body is an OCR em-dash nil-cell mojibake (`$ 2014` or bare `2014` in a currency/duplicate nil row). */
+export function isFinQAOnlyOcrEmDash2014(sourceText: string): boolean {
+	const counts = sourceText
+		.split(/\r?\n/u)
+		.filter(
+			(line) =>
+				!line.startsWith('Q:') &&
+				!line.startsWith('FinQA (') &&
+				!FINQA_PROMPT_DIRECTIVE_LINE_PATTERN.test(line.trim()),
+		)
+		.reduce<{
+			readonly total2014: number
+			readonly ocr2014: number
+			readonly header2014: number
+			readonly other2014: number
+		}>(
+			(acc, line) => {
+				const matches = line.match(FINQA_WORD_2014_PATTERN)
+				if (matches === null || matches.length === 0) return acc
+				const isTable = line.includes(' | ')
+				const isHeader = isTable && FINQA_OCR_YEAR_HEADER_PATTERN.test(line.trim())
+				if (isHeader) {
+					return {
+						total2014: acc.total2014 + matches.length,
+						ocr2014: acc.ocr2014,
+						header2014: acc.header2014 + matches.length,
+						other2014: acc.other2014,
+					}
+				}
+				if (!isTable) {
+					return {
+						total2014: acc.total2014 + matches.length,
+						ocr2014: acc.ocr2014,
+						header2014: acc.header2014,
+						other2014: acc.other2014 + matches.length,
+					}
+				}
+				const cells = line.split('|').map((cell) => cell.trim())
+				const row2014Count = cells.filter((cell) =>
+					FINQA_OCR_2014_BARE_CELL_PATTERN.test(cell),
+				).length
+				const hasCurrencyNeighbor = cells.some(
+					(cell) =>
+						FINQA_CURRENCY_NON_2014_PATTERN.test(cell) &&
+						!FINQA_OCR_EMDASH_2014_CELL_PATTERN.test(cell),
+				)
+				return cells.reduce((cellAcc, cell) => {
+					if (!FINQA_WORD_2014_TEST_PATTERN.test(cell)) return cellAcc
+					const isOcrNil =
+						FINQA_OCR_EMDASH_2014_CELL_PATTERN.test(cell) ||
+						(cell === '2014' && (row2014Count >= 2 || hasCurrencyNeighbor))
+					return {
+						total2014: cellAcc.total2014 + 1,
+						ocr2014: cellAcc.ocr2014 + (isOcrNil ? 1 : 0),
+						header2014: cellAcc.header2014,
+						other2014: cellAcc.other2014 + (isOcrNil ? 0 : 1),
+					}
+				}, acc)
+			},
+			{ total2014: 0, ocr2014: 0, header2014: 0, other2014: 0 },
+		)
+	return (
+		counts.total2014 > 0 && counts.ocr2014 > 0 && counts.header2014 === 0 && counts.other2014 === 0
+	)
+}
+
 /** Verifies one program-first L2 FinQA candidate against SourceOnly grounding and `@orkestrel/reason` execution; a present but non-finite `answer` fails `reason_mismatch` unless `ignoreStatedAnswer` is set. */
 export function verifyFinQASourceOnlyRecord(
 	prompt: string,
@@ -2622,6 +2709,13 @@ export function verifyFinQASourceOnlyRecord(
 	const faults: string[] = []
 	if (!grounding.bodyGrounded || predOperands === undefined) {
 		faults.push(grounding.cueOnlyOperand ? 'cue_only_operand' : 'ungrounded_source_operand')
+	}
+	if (
+		predOperands !== undefined &&
+		predOperands.includes(2014) &&
+		isFinQAOnlyOcrEmDash2014(segmented.sourceText)
+	) {
+		faults.push('ocr_emdash_2014_operand')
 	}
 	if (executed === undefined) faults.push('reason_unexecutable')
 	else if (!reasonConsistent) faults.push('reason_mismatch')

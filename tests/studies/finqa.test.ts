@@ -57,6 +57,7 @@ import {
 	isFinQARefusalKind,
 	isFinQASchemaMode,
 	isFinQASealManifest,
+	isFinQAOnlyOcrEmDash2014,
 	isFinQATokenOperandsGrounded,
 	mapFinQARecordToReason,
 	matchesFinQASourceNumber,
@@ -2163,5 +2164,78 @@ describe('FinQA SourceOnly non-finite execution and stated-answer edges', () => 
 		const branch2Props =
 			isRecord(branch2) && isRecord(branch2['properties']) ? branch2['properties'] : undefined
 		expect(branch2Props?.['reason']).toEqual({ const: 'conflict' })
+	})
+
+	it('segments explicit-source FinQA prompts label-agnostically and catches structural cues without matching tables', () => {
+		const rawSource = [
+			'FinQA (APD)',
+			'capital expenditures are detailed in the following table:',
+			'metric | 2014 | 2013',
+			'capex | $ 1682.2 | $ 1747.8',
+			'Q: what is the difference?',
+		].join('\n')
+		const prompt = [
+			'FinQA (APD)',
+			'capital expenditures are detailed in the following table:',
+			'Controller memo: 13.07',
+			'Board briefing note: 0.008',
+			'External schedule lists adjusted figure at 202.9.',
+			'metric | 2014 | 2013',
+			'capex | $ 1682.2 | $ 1747.8',
+			'Q: what is the difference?',
+			'Answer JSON:',
+		].join('\n')
+		const segmented = segmentFinQAPrompt(prompt, rawSource)
+		expect(segmented.notesText).toBe(
+			'Controller memo: 13.07\nBoard briefing note: 0.008\nExternal schedule lists adjusted figure at 202.9.',
+		)
+		expect(segmented.cueValue).toBe(13.07)
+
+		const fallback = segmentFinQAPrompt(
+			[
+				'FinQA (PNC)',
+				'Total debt: 500 | 400',
+				'Supplemental schedule cites updated balance of 123.4.',
+				'Controller memo: 99.5',
+				'Q: what is total debt?',
+				'JSON:',
+			].join('\n'),
+		)
+		expect(fallback.notesText).toBe(
+			'Supplemental schedule cites updated balance of 123.4.\nController memo: 99.5',
+		)
+		expect(fallback.cueValue).toBe(123.4)
+		expect(fallback.sourceText).toContain('Total debt: 500 | 400')
+	})
+
+	it('flags OCR em-dash 2014 operands only when every body 2014 token is a mojibake nil cell', () => {
+		const ocrOnlyPrompt = [
+			'FinQA (C)',
+			'balance sheet summary',
+			'line | 2016 | 2015',
+			'losses | $ 2014 | $ 28.6',
+			'other | $ 2014 | $ 0.5',
+			'Q: what is the total?',
+			'Solve JSON:',
+		].join('\n')
+		expect(isFinQAOnlyOcrEmDash2014(ocrOnlyPrompt)).toBe(true)
+		const ocrRes = verifyFinQASourceOnlyRecord(ocrOnlyPrompt, {
+			op: 'add',
+			operands: [2014, 28.6],
+			answer: 2042.6,
+			abstain: false,
+		})
+		expect(ocrRes.valid).toBe(false)
+		expect(ocrRes.faults).toContain('ocr_emdash_2014_operand')
+
+		const realYearPrompt = [
+			'FinQA (C)',
+			'summary for 2014',
+			'line | 2014 | 2013',
+			'losses | $ 2014 | $ 28.6',
+			'Q: what is the total?',
+			'Solve JSON:',
+		].join('\n')
+		expect(isFinQAOnlyOcrEmDash2014(realYearPrompt)).toBe(false)
 	})
 })

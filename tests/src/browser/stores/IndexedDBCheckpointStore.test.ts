@@ -174,4 +174,22 @@ describe('IndexedDBCheckpointStore', () => {
 			await store.clear()
 		}
 	})
+
+	it('rolls back an in-flight save when its signal aborts before commit', async () => {
+		const store = createIndexedDBCheckpointStore({
+			name: `train-idb-rollback-${crypto.randomUUID()}`,
+		})
+		try {
+			const controller = new AbortController()
+			const payload = new Uint8Array(2 * 1024 * 1024).fill(7)
+			const pending = captureProduction(() =>
+				store.save({ id: 'aborted-mid-flight', bytes: payload }, controller.signal),
+			)
+			queueMicrotask(() => controller.abort('stop'))
+			expect(extractCode(await pending)).toBe('ABORT')
+			expect(await store.has('aborted-mid-flight')).toBe(false)
+		} finally {
+			await store.clear()
+		}
+	})
 })

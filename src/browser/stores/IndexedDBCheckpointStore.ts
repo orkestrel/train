@@ -1,4 +1,7 @@
-import type { IndexedDBDatabaseInterface } from '@orkestrel/indexeddb'
+import type {
+	IndexedDBDatabaseInterface,
+	IndexedDBTransactionStoreInterface,
+} from '@orkestrel/indexeddb'
 import type { CheckpointEntry, CheckpointStoreInterface } from '@src/core'
 import type { IndexedDBCheckpointStoreOptions } from '../types.js'
 import {
@@ -90,13 +93,9 @@ export class IndexedDBCheckpointStore implements CheckpointStoreInterface {
 			})
 		}
 		checkCheckpointId(entry.id)
-		await this.#database
-			.store(CHECKPOINT_STORE_NAME)
-			.set({ id: entry.id, bytes: new Uint8Array(entry.bytes) })
-			.catch((cause: unknown) => {
-				throw this.#fail(cause, 'save', signal)
-			})
-		checkSignal(signal, 'The checkpoint save')
+		await this.#write('save', signal, (store) =>
+			store.set({ id: entry.id, bytes: new Uint8Array(entry.bytes) }),
+		)
 	}
 
 	/**
@@ -174,13 +173,7 @@ export class IndexedDBCheckpointStore implements CheckpointStoreInterface {
 	async remove(id: string, signal?: AbortSignal): Promise<void> {
 		checkSignal(signal, 'The checkpoint removal')
 		checkCheckpointId(id)
-		await this.#database
-			.store(CHECKPOINT_STORE_NAME)
-			.remove(id)
-			.catch((cause: unknown) => {
-				throw this.#fail(cause, 'remove', signal)
-			})
-		checkSignal(signal, 'The checkpoint removal')
+		await this.#write('removal', signal, (store) => store.remove(id))
 	}
 
 	/**
@@ -190,13 +183,42 @@ export class IndexedDBCheckpointStore implements CheckpointStoreInterface {
 	 */
 	async clear(signal?: AbortSignal): Promise<void> {
 		checkSignal(signal, 'The checkpoint clear')
+		await this.#write('clear', signal, (store) => store.clear())
+	}
+
+	// Executes one mutating IndexedDB operation inside a transaction that aborts when the signal fires before commit.
+	async #write(
+		step: string,
+		signal: AbortSignal | undefined,
+		action: (store: IndexedDBTransactionStoreInterface) => Promise<unknown>,
+	): Promise<void> {
 		await this.#database
-			.store(CHECKPOINT_STORE_NAME)
-			.clear()
-			.catch((cause: unknown) => {
-				throw this.#fail(cause, 'clear', signal)
+			.write(CHECKPOINT_STORE_NAME, async (transaction) => {
+				checkSignal(signal, `The checkpoint ${step}`)
+				const listener = new AbortController()
+				try {
+					signal?.addEventListener(
+						'abort',
+						() => {
+							if (transaction.active) {
+								try {
+									transaction.abort()
+								} catch {
+									// Transaction already settled before the abort listener ran.
+								}
+							}
+						},
+						{ once: true, signal: listener.signal },
+					)
+					await action(transaction.store(CHECKPOINT_STORE_NAME))
+					checkSignal(signal, `The checkpoint ${step}`)
+				} finally {
+					listener.abort()
+				}
 			})
-		checkSignal(signal, 'The checkpoint clear')
+			.catch((cause: unknown) => {
+				throw this.#fail(cause, step, signal)
+			})
 	}
 
 	// Translates an IndexedDB failure into a typed InferError, preserving abort priority.

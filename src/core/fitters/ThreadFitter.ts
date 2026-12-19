@@ -39,6 +39,7 @@ import { buildFitSetup, checkFitJobs, checkFitterContext, readFitWeights } from 
  */
 export class ThreadFitter implements FitterInterface {
 	readonly #host: ThreadHostInterface
+	readonly #active = new Set<symbol>()
 	#setup: FitSetup | undefined
 	#destroyed = false
 
@@ -77,6 +78,13 @@ export class ThreadFitter implements FitterInterface {
 		const setup = buildFitSetup(context, Math.max(FIT_BATCH, this.#host.size))
 		this.#setup = setup
 		await this.#host.start(FIT_PROGRAM, setup, signal)
+		if (this.#destroyed) {
+			const control = new Int32Array(setup.control)
+			Atomics.store(control, FIT_SLOTS.halt, 1)
+			Atomics.notify(control, FIT_SLOTS.idle)
+			await this.#host.destroy()
+			throw new InferError('The fitter has been destroyed.', { code: 'DESTROYED' })
+		}
 	}
 
 	/**
@@ -108,17 +116,31 @@ export class ThreadFitter implements FitterInterface {
 				{ code: 'THREAD' },
 			)
 		}
+		if (this.#active.size > 0) {
+			throw new InferError(
+				'A fit batch is already running on this thread fitter; wait for it to settle before starting another.',
+				{ code: 'ARGUMENT' },
+			)
+		}
 		checkFitJobs(jobs, new Int32Array(setup.labels), setup.classes)
 		checkSignal(signal, 'The fit')
 		const firsts = Array.from(
 			{ length: Math.ceil(jobs.length / setup.capacity) },
 			(_, batch) => batch * setup.capacity,
 		)
-		const batches: Array<readonly HeadWeights[]> = []
-		for (const first of firsts) {
-			batches.push(await this.#run(setup, jobs.slice(first, first + setup.capacity), first, signal))
+		const run = Symbol('fit')
+		this.#active.add(run)
+		try {
+			const batches: Array<readonly HeadWeights[]> = []
+			for (const first of firsts) {
+				batches.push(
+					await this.#run(setup, jobs.slice(first, first + setup.capacity), first, signal),
+				)
+			}
+			return batches.flat()
+		} finally {
+			this.#active.delete(run)
 		}
-		return batches.flat()
 	}
 
 	/** Halts the workers and destroys the host; a second call does nothing. */
@@ -126,7 +148,11 @@ export class ThreadFitter implements FitterInterface {
 		this.#destroyed = true
 		const setup = this.#setup
 		this.#setup = undefined
-		if (setup !== undefined) Atomics.store(new Int32Array(setup.control), FIT_SLOTS.halt, 1)
+		if (setup !== undefined) {
+			const control = new Int32Array(setup.control)
+			Atomics.store(control, FIT_SLOTS.halt, 1)
+			Atomics.notify(control, FIT_SLOTS.idle)
+		}
 		await this.#host.destroy()
 	}
 
@@ -170,10 +196,16 @@ export class ThreadFitter implements FitterInterface {
 	// halting the workers when the signal aborts.
 	async #wait(control: Int32Array, signal: AbortSignal | undefined): Promise<void> {
 		for (;;) {
+			if (this.#destroyed) {
+				throw new InferError('The fitter has been destroyed.', { code: 'DESTROYED' })
+			}
 			const idle = Atomics.load(control, FIT_SLOTS.idle)
 			if (idle >= this.#host.size) return
 			this.#host.wait(control, FIT_SLOTS.idle, idle, FIT_SLICE)
 			await yieldTurn()
+			if (this.#destroyed) {
+				throw new InferError('The fitter has been destroyed.', { code: 'DESTROYED' })
+			}
 			if (signal?.aborted === true) {
 				Atomics.store(control, FIT_SLOTS.halt, 1)
 				checkSignal(signal, 'The fit')

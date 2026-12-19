@@ -97,6 +97,7 @@ export class Finetuner implements FinetunerInterface {
 		| string
 		| undefined
 	readonly #emitter: Emitter<FinetunerEventMap>
+	readonly #active = new Set<symbol>()
 	#step = 0
 	#epoch = 0
 	#cursor = 0
@@ -136,6 +137,23 @@ export class Finetuner implements FinetunerInterface {
 	 */
 	async execute(signal?: AbortSignal): Promise<FinetunerResult> {
 		checkSignal(signal, 'The fine-tuning')
+		if (this.#active.size > 0) {
+			throw new InferError(
+				'A fine-tuning run is already executing on this finetuner; wait for it to settle before executing again.',
+				{ code: 'ARGUMENT' },
+			)
+		}
+		const run = Symbol('execute')
+		this.#active.add(run)
+		try {
+			return await this.#executeRun(signal)
+		} finally {
+			this.#active.delete(run)
+		}
+	}
+
+	// Executes one admitted fine-tuning run while holding an active registry token.
+	async #executeRun(signal: AbortSignal | undefined): Promise<FinetunerResult> {
 		const settings = this.#settings
 		if (settings.licences !== undefined) {
 			for (const row of this.#rows) {
@@ -709,6 +727,11 @@ export class Finetuner implements FinetunerInterface {
 	async #saveCheckpoint(dataset: Digest, signal: AbortSignal | undefined): Promise<void> {
 		const checkpoint = this.#settings.checkpoint
 		if (checkpoint === undefined) return
+		const step = this.#step
+		const epoch = this.#epoch
+		const cursor = this.#cursor
+		const rng = this.#rng
+		const epochRng = this.#epochRng
 		const states = await this.#backward.snapshot(signal)
 		const inactive = states
 			.filter((state) => state.first.length === 0 && state.second.length === 0)
@@ -725,18 +748,18 @@ export class Finetuner implements FinetunerInterface {
 			schedule: this.#settings.optimizer.schedule,
 			batch: this.#settings.loop.batch,
 			epochs: this.#settings.loop.epochs,
-			epochRng: this.#epochRng,
+			epochRng,
 			...(inactive.length === 0 ? {} : { inactive }),
 		}
 		const record: Checkpoint = {
 			mode: this.#settings.mode,
 			base: this.#settings.base,
 			dataset,
-			step: this.#step,
-			epoch: this.#epoch,
-			cursor: this.#cursor,
+			step,
+			epoch,
+			cursor,
 			seed: this.#settings.loop.seed,
-			rng: this.#rng,
+			rng,
 			...pickDefined({ fold: this.#settings.loop.fold }),
 			config,
 			targets,
@@ -745,8 +768,8 @@ export class Finetuner implements FinetunerInterface {
 		await checkpoint.store.save({ id: checkpoint.id, bytes }, signal)
 		this.#emitter.emit('checkpoint', {
 			id: checkpoint.id,
-			step: this.#step,
-			epoch: this.#epoch,
+			step,
+			epoch,
 			bytes: bytes.byteLength,
 		})
 	}

@@ -35,6 +35,7 @@ import { join } from 'node:path'
  */
 export class FileCheckpointStore implements CheckpointStoreInterface {
 	readonly #directory: string
+	readonly #pending = new Map<symbol, Promise<void>>()
 
 	/**
 	 * Creates a filesystem-backed checkpoint store rooted at `options.directory`.
@@ -77,20 +78,7 @@ export class FileCheckpointStore implements CheckpointStoreInterface {
 			})
 		}
 		checkCheckpointId(entry.id)
-		await mkdir(this.#directory, { recursive: true })
-		checkSignal(signal, 'The checkpoint save')
-		const target = this.#path(entry.id)
-		const part = this.#part(entry.id)
-		try {
-			await writeFile(part, entry.bytes, { flag: 'wx', signal })
-			checkSignal(signal, 'The checkpoint save')
-			await rename(part, target)
-		} catch (error) {
-			// Remove any partial or aborted temporary file beside committed checkpoints.
-			await rm(part, { force: true, maxRetries: 3 }).catch(() => undefined)
-			checkSignal(signal, 'The checkpoint save')
-			throw error
-		}
+		return this.#serialize('save', signal, () => this.#writeEntry(entry, signal))
 	}
 
 	/**
@@ -171,7 +159,7 @@ export class FileCheckpointStore implements CheckpointStoreInterface {
 	async remove(id: string, signal?: AbortSignal): Promise<void> {
 		checkSignal(signal, 'The checkpoint removal')
 		checkCheckpointId(id)
-		await rm(this.#path(id), { force: true })
+		return this.#serialize('removal', signal, () => this.#removeEntry(id))
 	}
 
 	/**
@@ -181,6 +169,64 @@ export class FileCheckpointStore implements CheckpointStoreInterface {
 	 */
 	async clear(signal?: AbortSignal): Promise<void> {
 		checkSignal(signal, 'The checkpoint clear')
+		return this.#serialize('clear', signal, () => this.#clearEntries(signal))
+	}
+
+	// Queues a mutating store operation behind all active mutations.
+	#serialize(
+		step: string,
+		signal: AbortSignal | undefined,
+		action: () => Promise<void>,
+	): Promise<void> {
+		const prior = [...this.#pending.values()]
+		const token = Symbol('checkpoint')
+		const task = this.#runSerialized(token, prior, step, signal, action)
+		this.#pending.set(token, task)
+		return task
+	}
+
+	// Waits for prior mutations to settle, rechecks abort state, runs the mutation, and releases its token.
+	async #runSerialized(
+		token: symbol,
+		prior: ReadonlyArray<Promise<void>>,
+		step: string,
+		signal: AbortSignal | undefined,
+		action: () => Promise<void>,
+	): Promise<void> {
+		try {
+			await Promise.allSettled(prior)
+			checkSignal(signal, `The checkpoint ${step}`)
+			await action()
+		} finally {
+			this.#pending.delete(token)
+		}
+	}
+
+	// Writes a validated checkpoint entry through a unique temporary part file and renames it into place.
+	async #writeEntry(entry: CheckpointEntry, signal: AbortSignal | undefined): Promise<void> {
+		await mkdir(this.#directory, { recursive: true })
+		checkSignal(signal, 'The checkpoint save')
+		const target = this.#path(entry.id)
+		const part = this.#part(entry.id)
+		try {
+			await writeFile(part, entry.bytes, { flag: 'wx', signal })
+			checkSignal(signal, 'The checkpoint save')
+			await rename(part, target)
+		} catch (error) {
+			// Remove any partial or aborted temporary file beside committed checkpoints.
+			await rm(part, { force: true, maxRetries: 3 }).catch(() => undefined)
+			checkSignal(signal, 'The checkpoint save')
+			throw error
+		}
+	}
+
+	// Removes a validated checkpoint file when present.
+	async #removeEntry(id: string): Promise<void> {
+		await rm(this.#path(id), { force: true })
+	}
+
+	// Lists and removes every checkpoint file within one serialized critical section.
+	async #clearEntries(signal: AbortSignal | undefined): Promise<void> {
 		const ids = await this.list(signal)
 		for (const id of ids) {
 			checkSignal(signal, 'The checkpoint clear')

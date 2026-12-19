@@ -60,6 +60,9 @@ export interface ExtractionFunnelOptions {
 	readonly error?: EmitterErrorHandler
 }
 
+/** Supplies either a static canonical source text or a per-request resolver from conversation messages. */
+export type FinQAFunnelSource = string | ((messages: readonly Message[]) => string | undefined)
+
 /** Configures a task-typed L2 FinQA `SourceOnly` `Funnel`. */
 export interface FinQAFunnelOptions {
 	/** Holds ordered escalation stages from cheapest to strongest (`length >= 1`). */
@@ -74,8 +77,8 @@ export interface FinQAFunnelOptions {
 	readonly cumulative?: boolean
 	/** Bounds whole-funnel execution duration in milliseconds. */
 	readonly timeout?: number
-	/** Pins canonical caller source text across multi-stage `refine` handoffs. */
-	readonly source?: string
+	/** Pins canonical caller source text or resolves it per request across multi-stage `refine` handoffs. */
+	readonly source?: FinQAFunnelSource
 	/** Injects a custom numeric scanner forwarded to `verifyFinQASourceOnlyRecord`. */
 	readonly numbers?: FinQASourceOnlyOptions['scanTextNumbers']
 	/** Supplies deterministic conflict corroboration for upstream abstentions. */

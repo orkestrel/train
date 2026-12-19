@@ -129,9 +129,15 @@ export class SerialFitter implements FitterInterface {
 		step: number,
 		signal: AbortSignal | undefined,
 	): Promise<AdamState> {
+		if (this.#destroyed) {
+			throw new InferError('The fitter has been destroyed.', { code: 'DESTROYED' })
+		}
 		if (step > FIT_STEPS) return state
 		checkSignal(signal, 'The fit')
 		await yieldTurn()
+		if (this.#destroyed) {
+			throw new InferError('The fitter has been destroyed.', { code: 'DESTROYED' })
+		}
 		const probabilities = computeProbabilities(state.model, task.matrix, task.outputs)
 		const errors = computeErrors(probabilities, task.labels, task.weights, task.outputs)
 		const gradient = computeGradient(errors, task.matrix, task.outputs, state.model, task.penalty)

@@ -1124,4 +1124,45 @@ describe('train studies/funnel createFinQAFunnel executor and terminal abstain',
 		expectTypeOf<FinQAFunnelOptions>().toHaveProperty('executor')
 		expectTypeOf<ExtractionFunnelOptions>().not.toHaveProperty('executor')
 	})
+
+	it('resolves distinct canonical sources per request and refuses invalid source options', async () => {
+		const stages = [
+			{
+				provider: createFunnelStudyScriptedProvider({
+					id: 'src-0',
+					model: 'qwen3.5-4b-adapter-v10',
+					reply: '{"op":"divide","operands":[665,65],"answer":10.2308,"abstain":false}',
+				}),
+			},
+		]
+		const resolvedFunnel = createFinQAFunnel({
+			stages,
+			source: (messages) =>
+				(messages[0]?.content ?? '').includes('665')
+					? 'Operating cash flow was 665 million across 65 facilities.'
+					: 'Total debt was 120 million across 4 notes.',
+		})
+		const matching = await resolvedFunnel.generate(
+			[{ id: 'p-a', role: 'user', content: FINQA_SOURCE_PROMPT }],
+			new AbortController().signal,
+		)
+		expect(JSON.parse(matching.content)).toMatchObject({ abstain: false, answer: 10.2308 })
+
+		const mismatched = await resolvedFunnel.generate(
+			[
+				{
+					id: 'p-b',
+					role: 'user',
+					content:
+						'Total debt was 120 million across 4 notes.\n\nQuestion: What was debt per note?',
+				},
+			],
+			new AbortController().signal,
+		)
+		expect(JSON.parse(mismatched.content)).toMatchObject({ abstain: true })
+
+		expect(() => Reflect.apply(createFinQAFunnel, undefined, [{ stages, source: 123 }])).toThrow(
+			/source must be a string or source resolver function/u,
+		)
+	})
 })

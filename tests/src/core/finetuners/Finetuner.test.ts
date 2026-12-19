@@ -33,6 +33,7 @@ import {
 	buildTinyBase,
 	createCountingBatchProxy,
 	createFailingCheckpointStore,
+	createGatedCheckpointStore,
 	createKernelBackwardHandle,
 	createMemoryCheckpointStore,
 	createSequentialBatchProxy,
@@ -1499,6 +1500,36 @@ describe('Finetuner', () => {
 		} finally {
 			await handleSup.destroy()
 			await handleSimpo.destroy()
+		}
+	})
+
+	it('refuses overlapping execute calls with ARGUMENT and allows sequential reruns once settled', async () => {
+		const handle = await createKernelBackwardHandle(buildTinyBase())
+		const gated = createGatedCheckpointStore(createMemoryCheckpointStore())
+		try {
+			const finetuner = new Finetuner({
+				mode: 'adapter',
+				backward: handle.backward,
+				tokenizer: handle.tokenizer,
+				architecture: handle.architecture,
+				base: handle.base,
+				rows: buildFinetuneRows(2),
+				adapter: { rank: 4, alpha: 8, targets: ['attn_q'] },
+				optimizer: { rate: 0.01, warmup: 0, schedule: 'constant', decay: 0 },
+				loop: { epochs: 1, batch: 2, steps: 1, seed: 7 },
+				checkpoint: { store: gated.store, id: 'overlap', every: 1 },
+			})
+			const first = finetuner.execute()
+			await gated.entered
+			const concurrent = await captureProduction(() => finetuner.execute())
+			expect(extractCode(concurrent)).toBe('ARGUMENT')
+			gated.release()
+			const completed = await first
+			expect(completed.step).toBe(1)
+			const rerun = await finetuner.execute()
+			expect(rerun.step).toBe(1)
+		} finally {
+			await handle.destroy()
 		}
 	})
 })

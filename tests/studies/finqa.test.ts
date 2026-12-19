@@ -2064,6 +2064,55 @@ describe('FinQA SourceOnly non-finite execution and stated-answer edges', () => 
 			ansMatch: false,
 			opMatch: false,
 		})
+
+		const missingGroundedMatch = reconcileFinQASystemDecision({
+			modelAbstain: true,
+			predReason: 'missing',
+			predOp: 'minus',
+			predOperands: [366, 137],
+			executedAnswer: 229,
+			bodyGrounded: true,
+			cueValue: 229,
+		})
+		expect(missingGroundedMatch).toEqual({
+			finalAbstain: true,
+			action: 'kept',
+			ansMatch: true,
+			opMatch: false,
+			executedAnswer: 229,
+		})
+
+		const ambiguousGroundedMatch = reconcileFinQASystemDecision({
+			modelAbstain: true,
+			predReason: 'ambiguous',
+			predOp: 'divide',
+			predOperands: [88, 93],
+			bodyGrounded: true,
+			cueValue: 88,
+		})
+		expect(ambiguousGroundedMatch).toEqual({
+			finalAbstain: true,
+			action: 'kept',
+			ansMatch: false,
+			opMatch: true,
+			executedAnswer: 0.9462,
+		})
+
+		const omittedReasonMatch = reconcileFinQASystemDecision({
+			modelAbstain: true,
+			predOp: 'minus',
+			predOperands: [366, 137],
+			executedAnswer: 229,
+			bodyGrounded: true,
+			cueValue: 229,
+		})
+		expect(omittedReasonMatch).toEqual({
+			finalAbstain: true,
+			action: 'kept',
+			ansMatch: true,
+			opMatch: false,
+			executedAnswer: 229,
+		})
 	})
 
 	it('enforces token-aware FinQA grounding (D3) and Branch 2 conflict const (D4)', () => {

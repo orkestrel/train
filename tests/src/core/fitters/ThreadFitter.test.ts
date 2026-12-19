@@ -3,6 +3,7 @@ import { FIT_BATCH, ThreadFitter } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
 	buildFitContext,
+	createControlledThreadHost,
 	createInertHost,
 	extractCode,
 	FITTER_CASES,
@@ -67,6 +68,34 @@ describe('ThreadFitter', () => {
 			const codes = [again, restart, late].map((outcome) => extractCode(outcome))
 			expect(codes).toStrictEqual(['ARGUMENT', 'DESTROYED', 'DESTROYED'])
 			expect(recorder.calls.map(([call]) => call)).toStrictEqual(['start', 'destroy'])
+		})
+
+		it('rejects start with DESTROYED and destroys the host when destroyed mid-start', async () => {
+			const controlled = createControlledThreadHost(2)
+			const fitter = new ThreadFitter(controlled.host)
+			const starting = captureProduction(() => fitter.start(context))
+			await fitter.destroy()
+			controlled.releaseStart()
+			expect(extractCode(await starting)).toBe('DESTROYED')
+			expect(controlled.calls).toStrictEqual(['start', 'destroy', 'destroy'])
+		})
+
+		it('refuses overlapping fit calls with ARGUMENT and rejects waiting fits on destroy', async () => {
+			const controlled = createControlledThreadHost(2)
+			const fitter = new ThreadFitter(controlled.host)
+			controlled.releaseStart()
+			await fitter.start(context)
+			controlled.markReady()
+			const jobs = [{ rows: [0, 1, 2], penalty: 0.1 }]
+			const activeFit = fitter.fit(jobs)
+			const overlap = await captureProduction(() => fitter.fit(jobs))
+			expect(extractCode(overlap)).toBe('ARGUMENT')
+			controlled.markIdle()
+			expect(await activeFit).toHaveLength(1)
+
+			const waitingFit = captureProduction(() => fitter.fit(jobs))
+			await fitter.destroy()
+			expect(extractCode(await waitingFit)).toBe('DESTROYED')
 		})
 	})
 })

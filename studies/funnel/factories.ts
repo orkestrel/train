@@ -12,6 +12,7 @@ import type {
 import type {
 	ExtractionFunnelOptions,
 	FinQAFunnelOptions,
+	FinQAFunnelSource,
 	FunnelStudyJudgeOptions,
 	FunnelStudyScriptedJudgeOptions,
 	FunnelStudyScriptedProviderOptions,
@@ -147,10 +148,14 @@ export function createExtractionFunnel(options: ExtractionFunnelOptions): Provid
  */
 export function createFinQAFunnel(options: FinQAFunnelOptions): ProviderInterface {
 	const resolved = resolveOptions(
-		{ refine: options.refine, executor: options.executor },
+		{ refine: options.refine, executor: options.executor, source: options.source },
 		{
 			refine: optionalOption(isBoolean, { limit: 'a boolean' }),
 			executor: optionalOption(isBoolean, { limit: 'a boolean' }),
+			source: optionalOption(
+				(value): value is FinQAFunnelSource => isString(value) || isFunction(value),
+				{ limit: 'a string or source resolver function' },
+			),
 		},
 	)
 	const refine = resolved.refine === true
@@ -158,7 +163,7 @@ export function createFinQAFunnel(options: FinQAFunnelOptions): ProviderInterfac
 	const gate = createFinQASourceOnlyGate({
 		terminalAbstainStage: stages.length - 1,
 		...pickDefined({
-			explicitSourceText: options.source,
+			explicitSourceText: resolved.source,
 			scanTextNumbers: options.numbers,
 			ignoreStatedAnswer: resolved.executor,
 			confirmConflict: options.confirm,

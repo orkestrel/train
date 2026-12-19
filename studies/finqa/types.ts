@@ -1,4 +1,4 @@
-import type { JudgeQuestion } from '@orkestrel/agent'
+import type { JudgeQuestion, Message } from '@orkestrel/agent'
 import type { Digest } from '@orkestrel/infer'
 import type { LogicalDefinition, ReasonResult, SymbolicDefinition } from '@orkestrel/reason'
 import type {
@@ -375,9 +375,27 @@ export interface FinQAProgramRecord {
 	readonly reason?: string | null
 }
 
+/** Resolves per-request canonical source text from conversation messages for FinQA `SourceOnly` checks. */
+export type FinQASourceResolver = (messages: readonly Message[]) => string | undefined
+
 /** Configures optional source-body segmentation, numeric scanner injection, executor delegation, and Stage-1 escalation rules for SourceOnly checks. */
 export interface FinQASourceOnlyOptions {
 	readonly explicitSourceText?: string
+	readonly scanTextNumbers?: FinQANumberScanner
+	/** When `true`, trusts `@orkestrel/reason`'s executed value for grounded programs and ignores stated-answer arithmetic drift. */
+	readonly ignoreStatedAnswer?: boolean
+	/** Zero-based stage index at/above which uncorroborated abstention returns terminal `'conflict'` (default: `0`). */
+	readonly terminalAbstainStage?: number
+	/** Deterministic contradiction check allowing earlier stages to emit `'conflict'` when proven against `sourceText`. */
+	readonly confirmConflict?: (
+		sourceText: string,
+		candidate: Readonly<Record<string, unknown>>,
+	) => boolean
+}
+
+/** Configures `createFinQASourceOnlyGate`, accepting either a pinned source string or a per-request resolver. */
+export interface FinQASourceOnlyGateOptions {
+	readonly explicitSourceText?: string | FinQASourceResolver
 	readonly scanTextNumbers?: FinQANumberScanner
 	/** When `true`, trusts `@orkestrel/reason`'s executed value for grounded programs and ignores stated-answer arithmetic drift. */
 	readonly ignoreStatedAnswer?: boolean

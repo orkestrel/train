@@ -151,4 +151,23 @@ describe('FileCheckpointStore', () => {
 			scratch.destroy()
 		}
 	})
+
+	it('serializes concurrent save and clear calls in submission order', async () => {
+		const scratch = createScratch()
+		try {
+			const store = createFileCheckpointStore({ directory: join(scratch.path, 'checkpoints') })
+			const older = new Uint8Array(512 * 1024).fill(1)
+			const newer = new Uint8Array(1024).fill(2)
+			await Promise.all([
+				store.save({ id: 'same-id', bytes: older }),
+				store.save({ id: 'same-id', bytes: newer }),
+			])
+			expect((await store.load('same-id'))?.bytes).toStrictEqual(newer)
+
+			await Promise.all([store.save({ id: 'race-id', bytes: older }), store.clear()])
+			expect(await store.list()).toStrictEqual([])
+		} finally {
+			scratch.destroy()
+		}
+	})
 })

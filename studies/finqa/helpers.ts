@@ -2800,9 +2800,18 @@ export function reconcileFinQASystemDecision(
 
 	if (validCue && computed !== undefined) {
 		if (ansMatch || opMatch) {
+			if (input.modelAbstain && input.predReason !== 'conflict') {
+				return {
+					finalAbstain: true,
+					action: 'kept',
+					ansMatch,
+					opMatch,
+					executedAnswer: computed,
+				}
+			}
 			return {
 				finalAbstain: false,
-				action: input.modelAbstain && input.predReason === 'conflict' ? 'override_commit' : 'kept',
+				action: input.modelAbstain ? 'override_commit' : 'kept',
 				ansMatch,
 				opMatch,
 				executedAnswer: computed,

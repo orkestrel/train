@@ -118,6 +118,7 @@ import {
 	encodeSafetensorsValues,
 	Finetuner,
 	FIT_RATE,
+	FIT_SLOTS,
 	FIT_STEPS,
 	PEFT_BASE_LAYERS_PREFIX,
 	PEFT_BASE_QWEN35_PREFIX,
@@ -3226,4 +3227,70 @@ export function buildStackedSection(architecture: Architecture, seed = 4401): Se
 		}
 	})
 	return new Section({ digest: '3'.repeat(64), family: architecture.family, entries })
+}
+
+/** Creates a `ThreadHostInterface` boundary stub whose start completion and atomics slots are driven explicitly. */
+export function createControlledThreadHost(size: number): {
+	readonly host: ThreadHostInterface
+	readonly calls: readonly string[]
+	releaseStart(): void
+	markReady(): void
+	markIdle(): void
+} {
+	const calls: string[] = []
+	const controls = new Set<Int32Array>()
+	const startGate = Promise.withResolvers<void>()
+	return {
+		calls,
+		releaseStart(): void {
+			startGate.resolve()
+		},
+		markReady(): void {
+			for (const control of controls) Atomics.store(control, FIT_SLOTS.ready, size)
+		},
+		markIdle(): void {
+			for (const control of controls) {
+				Atomics.store(control, FIT_SLOTS.idle, size)
+				Atomics.notify(control, FIT_SLOTS.idle)
+			}
+		},
+		host: {
+			size,
+			async start(_program, setup): Promise<void> {
+				calls.push('start')
+				controls.add(new Int32Array(readSharedBuffer(setup, 'control')))
+				await startGate.promise
+			},
+			wait(): void {
+				calls.push('wait')
+			},
+			async destroy(): Promise<void> {
+				calls.push('destroy')
+			},
+		},
+	}
+}
+
+/** Wraps a `CheckpointStoreInterface` so `save` signals entry and pauses until `release` is called. */
+export function createGatedCheckpointStore(baseStore: CheckpointStoreInterface): {
+	readonly store: CheckpointStoreInterface
+	readonly entered: Promise<void>
+	release(): void
+} {
+	const enteredGate = Promise.withResolvers<void>()
+	const releaseGate = Promise.withResolvers<void>()
+	return {
+		entered: enteredGate.promise,
+		release(): void {
+			releaseGate.resolve()
+		},
+		store: {
+			...baseStore,
+			async save(entry, signal): Promise<void> {
+				enteredGate.resolve()
+				await releaseGate.promise
+				await baseStore.save(entry, signal)
+			},
+		},
+	}
 }

@@ -42,9 +42,12 @@ import {
 	computeCalibrationLoss,
 	computeColumnMeans,
 	computeWeightedLoss,
+	createControlledThreadHost,
 	createFailingCheckpointStore,
+	createGatedCheckpointStore,
 	createInertHost,
 	createKernelBackwardHandle,
+	createMemoryCheckpointStore,
 	createSingleReadSection,
 	createTableBackbone,
 	createThrowingIterableArray,
@@ -773,5 +776,34 @@ describe('buildSectionFinetunerOptions', () => {
 		} finally {
 			await handle.destroy()
 		}
+	})
+})
+
+describe('createControlledThreadHost', () => {
+	it('holds start open until released and writes ready and idle atomics slots', async () => {
+		const controlled = createControlledThreadHost(2)
+		const control = new SharedArrayBuffer(32)
+		const pending = controlled.host.start({ source: 'function serveThread() {}' }, { control })
+		controlled.markReady()
+		controlled.markIdle()
+		controlled.releaseStart()
+		await pending
+		await controlled.host.destroy()
+		const view = new Int32Array(control)
+		expect(controlled.calls).toStrictEqual(['start', 'destroy'])
+		expect(Array.from(view.subarray(0, 6))).toContain(2)
+	})
+})
+
+describe('createGatedCheckpointStore', () => {
+	it('signals save entry and pauses persistence until released', async () => {
+		const memory = createMemoryCheckpointStore()
+		const gated = createGatedCheckpointStore(memory)
+		const pending = gated.store.save({ id: 'step-1', bytes: Uint8Array.of(1, 2) })
+		await gated.entered
+		expect(await memory.has('step-1')).toBe(false)
+		gated.release()
+		await pending
+		expect(await memory.has('step-1')).toBe(true)
 	})
 })

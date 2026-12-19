@@ -83,5 +83,14 @@ describe('SerialFitter', () => {
 			await fitter.start(binary)
 			expect(await fitter.fit([])).toStrictEqual([])
 		})
+
+		it('rejects an in-flight fit with DESTROYED when destroyed before completion', async () => {
+			const fitter = new SerialFitter()
+			await fitter.start(binary)
+			const jobs = buildFoldJobs(binary.features.length, 3, [0.1])
+			const pending = captureProduction(() => fitter.fit(jobs))
+			await fitter.destroy()
+			expect(extractCode(await pending)).toBe('DESTROYED')
+		})
 	})
 })

@@ -1678,7 +1678,7 @@ async function serveRevisionModel(
 	const response = await routes.range(
 		new Request(`http://${req.headers.host ?? '127.0.0.1'}${req.url ?? '/'}`, {
 			method: req.method ?? 'GET',
-			headers: Object.entries(req.headers).flatMap(([name, value]) =>
+			headers: Object.entries(req.headers).flatMap<[string, string]>(([name, value]) =>
 				typeof value === 'string'
 					? [[name, value]]
 					: Array.isArray(value)

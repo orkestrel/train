@@ -1,5 +1,6 @@
+import { createIndexedDBDatabase } from '@orkestrel/indexeddb'
 import { isInferError, MemorySource } from '@orkestrel/infer'
-import { captureError, captureProduction, requireValue } from '@orkestrel/test'
+import { captureError, captureProduction, requireValue, waitForDelay } from '@orkestrel/test'
 import { createIndexedDBCheckpointStore, IndexedDBCheckpointStore } from '@src/browser'
 import { buildCheckpointGGUF, readCheckpointGGUF } from '@src/core'
 import { describe, expect, it } from 'vitest'
@@ -176,19 +177,41 @@ describe('IndexedDBCheckpointStore', () => {
 	})
 
 	it('rolls back an in-flight save when its signal aborts before commit', async () => {
-		const store = createIndexedDBCheckpointStore({
-			name: `train-idb-rollback-${crypto.randomUUID()}`,
+		const name = `train-idb-rollback-${crypto.randomUUID()}`
+		const store = createIndexedDBCheckpointStore({ name })
+		await store.has('warmup')
+		const holder = createIndexedDBDatabase({
+			name,
+			stores: { checkpoints: { path: 'id' } },
+		})
+		const release = new AbortController()
+		const held = holder.write('checkpoints', async (transaction) => {
+			const target = transaction.store('checkpoints')
+			while (!release.signal.aborted) {
+				await target.get('warmup')
+			}
 		})
 		try {
+			await waitForDelay(20)
 			const controller = new AbortController()
-			const payload = new Uint8Array(2 * 1024 * 1024).fill(7)
 			const pending = captureProduction(() =>
-				store.save({ id: 'aborted-mid-flight', bytes: payload }, controller.signal),
+				store.save({ id: 'aborted-mid-flight', bytes: Uint8Array.of(7, 8) }, controller.signal),
 			)
-			queueMicrotask(() => controller.abort('stop'))
+			await waitForDelay(20)
+			controller.abort('stop')
+			const settled = await Promise.race([
+				pending.then(() => 'aborted'),
+				waitForDelay(500).then(() => 'blocked'),
+			])
+			release.abort()
+			await held
+			expect(settled).toBe('aborted')
 			expect(extractCode(await pending)).toBe('ABORT')
 			expect(await store.has('aborted-mid-flight')).toBe(false)
 		} finally {
+			release.abort()
+			await held.catch(() => {})
+			holder.close()
 			await store.clear()
 		}
 	})

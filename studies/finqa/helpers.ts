@@ -24,6 +24,8 @@ import type {
 	FinQASealManifest,
 	FinQASegmentedPrompt,
 	FinQASourceGroundingResult,
+	FinQASourceNumberMatchOptions,
+	FinQASourceNumberToken,
 	FinQASourceOnlyOptions,
 	FinQASourceOnlyResult,
 	FinQASourcePin,
@@ -99,8 +101,10 @@ import {
 	FINQA_LICENCE,
 	FINQA_LICENCE_ALLOWLIST,
 	FINQA_LORA_SPEC,
+	FINQA_NON_PERCENT_LARGE_SCALE_THRESHOLD,
 	FINQA_NUMERIC_ABS_TOL,
 	FINQA_NUMERIC_REL_TOL,
+	FINQA_PERCENT_SOURCE_SCALES,
 	FINQA_PROMOTION_THRESHOLDS,
 	FINQA_RAW_DATASET_FILES,
 	FINQA_SEAL_SEED,
@@ -114,6 +118,7 @@ import {
 	FINQA_SOURCE_URLS,
 	FINQA_TRAIN_CALC_ROWS,
 	FINQA_TRAIN_CAP_ROWS,
+	FINQA_UNIT_CONTEXT_PATTERN,
 	FINQA_VERIFY_QUESTION,
 } from './constants.ts'
 import { finqaRawRecordContract } from './contracts.ts'
@@ -2238,18 +2243,28 @@ export function isFinQAYearNumber(value: number): boolean {
 	return Number.isInteger(value) && value >= 1900 && value <= 2099
 }
 
-/** Checks whether an operand value matches a scanned source figure under valid FinQA scale conversions. */
+/** Checks whether an operand value matches a scanned source figure under valid token-aware FinQA scale conversions. */
 export function matchesFinQASourceNumber(
 	value: number,
 	source: number,
 	excludeYearScaling: boolean,
+	options?: FinQASourceNumberMatchOptions,
 ): boolean {
+	if (options?.percent === true) {
+		return FINQA_PERCENT_SOURCE_SCALES.some((scale) =>
+			finqaNumbersAgree(Math.abs(value), Math.abs(source) * scale, 1e-3, 1e-4),
+		)
+	}
 	if (excludeYearScaling && isFinQAYearNumber(source)) {
 		return finqaNumbersAgree(Math.abs(value), Math.abs(source), 1e-3, 1e-4)
 	}
-	return FINQA_SOURCE_SCALES.some((scale) =>
-		finqaNumbersAgree(Math.abs(value), Math.abs(source) * scale, 1e-3, 1e-4),
-	)
+	return FINQA_SOURCE_SCALES.some((scale) => {
+		if (scale === 1e2 && Math.abs(source) >= FINQA_NON_PERCENT_LARGE_SCALE_THRESHOLD) return false
+		if (options?.hasUnitContext === false && scale !== 1 && scale !== 1e-2 && scale !== 1e2) {
+			return false
+		}
+		return finqaNumbersAgree(Math.abs(value), Math.abs(source) * scale, 1e-3, 1e-4)
+	})
 }
 
 /** Parses signed currency/percent tokens labeled `'undeclared'` by `scanNumbers` (such as `-$4.5%`). */
@@ -2262,23 +2277,33 @@ export function parseFinQASignedUndeclared(raw: string): number | undefined {
 	return magnitude === 0 ? 0 : -magnitude
 }
 
+/** Extracts finite numeric source tokens preserving whether each carried a percent sign. */
+export function scanFinQASourceNumberTokens(
+	text: string,
+	scanTextNumbers: FinQANumberScanner = scanNumbers,
+): readonly FinQASourceNumberToken[] {
+	const out: FinQASourceNumberToken[] = []
+	for (const match of scanTextNumbers(text)) {
+		if (isFiniteNumber(match.value)) {
+			out.push({ value: match.value, percent: match.percent === true })
+			continue
+		}
+		if (match.unreadable === 'undeclared') {
+			const parsed = parseFinQASignedUndeclared(match.raw)
+			if (parsed !== undefined) {
+				out.push({ value: parsed, percent: match.raw.trim().endsWith('%') })
+			}
+		}
+	}
+	return out
+}
+
 /** Extracts all finite numeric values from text using `@orkestrel/interpret` `scanNumbers`. */
 export function scanFinQAFiniteNumbers(
 	text: string,
 	scanTextNumbers: FinQANumberScanner = scanNumbers,
 ): readonly number[] {
-	const out: number[] = []
-	for (const match of scanTextNumbers(text)) {
-		if (isFiniteNumber(match.value)) {
-			out.push(match.value)
-			continue
-		}
-		if (match.unreadable === 'undeclared') {
-			const parsed = parseFinQASignedUndeclared(match.raw)
-			if (parsed !== undefined) out.push(parsed)
-		}
-	}
-	return out
+	return scanFinQASourceNumberTokens(text, scanTextNumbers).map((token) => token.value)
 }
 
 /** Checks whether every predicted operand is grounded in `promptNumbers` (or standard constants alongside a prompt match). */
@@ -2289,12 +2314,33 @@ export function isFinQAPromptOperandsGrounded(
 	if (values.length === 0) return false
 	const allValid = values.every(
 		(value) =>
-			promptNumbers.some((src) => matchesFinQASourceNumber(value, src, false)) ||
+			promptNumbers.some((src) => matchesFinQASourceNumber(value, src, true)) ||
 			FINQA_SOURCE_CONSTANTS.includes(Math.abs(value)),
 	)
 	const anyPromptMatch = values.some((value) =>
-		promptNumbers.some((src) => matchesFinQASourceNumber(value, src, false)),
+		promptNumbers.some((src) => matchesFinQASourceNumber(value, src, true)),
 	)
+	return allValid && anyPromptMatch
+}
+
+/** Checks whether every predicted operand is grounded in percent-aware `promptTokens` (or standard constants alongside a match). */
+export function isFinQATokenOperandsGrounded(
+	values: readonly number[],
+	promptTokens: readonly FinQASourceNumberToken[],
+	hasUnitContext?: boolean,
+): boolean {
+	if (values.length === 0) return false
+	const matchToken = (value: number, token: FinQASourceNumberToken): boolean =>
+		matchesFinQASourceNumber(value, token.value, true, {
+			percent: token.percent,
+			...(hasUnitContext === undefined ? {} : { hasUnitContext }),
+		})
+	const allValid = values.every(
+		(value) =>
+			promptTokens.some((tok) => matchToken(value, tok)) ||
+			FINQA_SOURCE_CONSTANTS.includes(Math.abs(value)),
+	)
+	const anyPromptMatch = values.some((value) => promptTokens.some((tok) => matchToken(value, tok)))
 	return allValid && anyPromptMatch
 }
 
@@ -2393,13 +2439,15 @@ export function evaluateFinQASourceGrounding(
 	questionText = '',
 	scanTextNumbers: FinQANumberScanner = scanNumbers,
 ): FinQASourceGroundingResult {
-	const sourceNums = scanFinQAFiniteNumbers(sourceText, scanTextNumbers)
-	const questionNums = scanFinQAFiniteNumbers(questionText, scanTextNumbers)
-	const fullNums = scanFinQAFiniteNumbers(fullPromptText, scanTextNumbers)
-	const noteNums = [
-		...(cueValue !== null ? [cueValue] : []),
-		...scanFinQAFiniteNumbers(notesText, scanTextNumbers),
+	const sourceTokens = scanFinQASourceNumberTokens(sourceText, scanTextNumbers)
+	const questionTokens = scanFinQASourceNumberTokens(questionText, scanTextNumbers)
+	const fullTokens = scanFinQASourceNumberTokens(fullPromptText, scanTextNumbers)
+	const noteTokens: readonly FinQASourceNumberToken[] = [
+		...(cueValue !== null ? [{ value: cueValue, percent: false }] : []),
+		...scanFinQASourceNumberTokens(notesText, scanTextNumbers),
 	]
+	const hasSourceUnitContext = FINQA_UNIT_CONTEXT_PATTERN.test(sourceText)
+	const hasFullUnitContext = FINQA_UNIT_CONTEXT_PATTERN.test(fullPromptText)
 
 	if (operands.length === 0) {
 		return {
@@ -2411,43 +2459,58 @@ export function evaluateFinQASourceGrounding(
 		}
 	}
 
+	const matchSourceTok = (value: number, tok: FinQASourceNumberToken, exclYear: boolean): boolean =>
+		matchesFinQASourceNumber(value, tok.value, exclYear, {
+			percent: tok.percent,
+			hasUnitContext: hasSourceUnitContext,
+		})
+
 	const bodyEvery = operands.every(
 		(value) =>
-			sourceNums.some((src) => matchesFinQASourceNumber(value, src, true)) ||
+			sourceTokens.some((src) => matchSourceTok(value, src, true)) ||
 			FINQA_SOURCE_CONSTANTS.includes(Math.abs(value)),
 	)
 	const bodySome = operands.some((value) =>
-		sourceNums.some((src) => matchesFinQASourceNumber(value, src, true)),
+		sourceTokens.some((src) => matchSourceTok(value, src, true)),
 	)
 	const bodyGrounded = bodyEvery && bodySome
 
 	const unexcludedBodyEvery = operands.every(
 		(value) =>
-			sourceNums.some((src) => matchesFinQASourceNumber(value, src, false)) ||
+			sourceTokens.some((src) => matchSourceTok(value, src, false)) ||
 			FINQA_SOURCE_CONSTANTS.includes(Math.abs(value)),
 	)
 	const unexcludedBodySome = operands.some((value) =>
-		sourceNums.some((src) => matchesFinQASourceNumber(value, src, false)),
+		sourceTokens.some((src) => matchSourceTok(value, src, false)),
 	)
 	const yearScaleCollision = !bodyGrounded && unexcludedBodyEvery && unexcludedBodySome
 
-	const fullPromptGrounded = isFinQAPromptOperandsGrounded(operands, fullNums)
-	const docOnlyNums =
+	const fullPromptGrounded = isFinQATokenOperandsGrounded(operands, fullTokens, hasFullUnitContext)
+	const docOnlyTokens =
 		questionText.trim().length > 0
-			? scanFinQAFiniteNumbers(
+			? scanFinQASourceNumberTokens(
 					sourceText
 						.split(/\r?\n/u)
 						.filter((line) => !/^Q:\s*/u.test(line.trim()))
 						.join('\n'),
 					scanTextNumbers,
 				)
-			: sourceNums
+			: sourceTokens
 
 	const operandOrigins: FinQAOperandOrigin[] = operands.map((value) => {
-		if (docOnlyNums.some((src) => matchesFinQASourceNumber(value, src, true))) return 'source'
-		if (questionNums.some((src) => matchesFinQASourceNumber(value, src, true))) return 'question'
-		if (sourceNums.some((src) => matchesFinQASourceNumber(value, src, true))) return 'source'
-		if (noteNums.some((src) => matchesFinQASourceNumber(value, src, true))) return 'note'
+		if (docOnlyTokens.some((src) => matchSourceTok(value, src, true))) return 'source'
+		if (questionTokens.some((src) => matchSourceTok(value, src, true))) return 'question'
+		if (sourceTokens.some((src) => matchSourceTok(value, src, true))) return 'source'
+		if (
+			noteTokens.some((src) =>
+				matchesFinQASourceNumber(value, src.value, true, {
+					percent: src.percent,
+					hasUnitContext: hasFullUnitContext,
+				}),
+			)
+		) {
+			return 'note'
+		}
 		if (FINQA_SOURCE_CONSTANTS.includes(Math.abs(value))) return 'constant'
 		return 'none'
 	})

@@ -96,7 +96,7 @@ export function buildFinQAProgramSchemaDocument(
 						},
 						answer: { type: 'number' },
 						abstain: { const: true },
-						reason: { type: 'string' },
+						reason: { const: 'conflict' },
 					},
 					required: ['op', 'operands', 'answer', 'abstain', 'reason'],
 					additionalProperties: false,

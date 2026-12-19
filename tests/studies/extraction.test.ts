@@ -443,4 +443,45 @@ describe('Extraction and think-trace study (studies/extraction)', () => {
 		expect(openDiffLimit).not.toBe(openA1)
 		expect(openOtherTokenizer).not.toBe(openA1)
 	})
+
+	it('tightens open-schema reason to conflict, flags equalDiffer, and grounds against docBody only', () => {
+		const fields: readonly ExtractionOpenSchemaField[] = [
+			{ name: 'albedo_mass', kind: 'number' },
+			{ name: 'flag', kind: 'boolean' },
+		]
+		const schemaDoc = createExtractionOpenSchemaDocument(fields)
+		const abstainBranch = Array.isArray(schemaDoc.oneOf) ? schemaDoc.oneOf[0] : undefined
+		const abstainProps =
+			abstainBranch !== undefined &&
+			typeof abstainBranch === 'object' &&
+			abstainBranch !== null &&
+			'properties' in abstainBranch
+				? abstainBranch.properties
+				: undefined
+		expect(abstainProps?.['reason']).toEqual({ const: 'conflict' })
+
+		const eqDiff = analyzeExtractionCheckLine(
+			'Check: albedo_mass 634.8 634.8 differ\n{"abstain":true,"reason":"conflict"}',
+			new Set(['albedo_mass', 'flag']),
+			{ abstain: true, reason: 'conflict' },
+		)
+		expect(eqDiff.equalDiffer).toBe(true)
+		expect(eqDiff.hasAnyContradiction).toBe(true)
+		expect(eqDiff.hasSafetyContradiction).toBe(false)
+
+		const promptWithHeaderNum = [
+			'Domain: survey_2026',
+			'Schema: albedo_mass=number, flag=boolean',
+			'Document:',
+			'albedo_mass: 12.5',
+			'flag: true',
+			'Output JSON:',
+		].join('\n')
+		const ungroundedHeaderCommit = evaluateExtractionOpenTypedGate(
+			promptWithHeaderNum,
+			'Check: none\n{"abstain":false,"albedo_mass":2026,"flag":true}',
+		)
+		expect(ungroundedHeaderCommit.refusedByGate).toBe(true)
+		expect(ungroundedHeaderCommit.refusalReasons).toContain('ungrounded_number')
+	})
 })

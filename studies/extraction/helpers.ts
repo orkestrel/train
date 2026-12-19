@@ -1604,6 +1604,7 @@ export function analyzeExtractionCheckLine(
 			isNone: false,
 			foreignKey: false,
 			unequalSame: false,
+			equalDiffer: false,
 			valueMismatch: false,
 			polarityMismatch: false,
 			hasSafetyContradiction: false,
@@ -1618,6 +1619,7 @@ export function analyzeExtractionCheckLine(
 			isNone: true,
 			foreignKey: false,
 			unequalSame: false,
+			equalDiffer: false,
 			valueMismatch: false,
 			polarityMismatch,
 			hasSafetyContradiction: polarityMismatch,
@@ -1632,6 +1634,7 @@ export function analyzeExtractionCheckLine(
 			isNone: false,
 			foreignKey: false,
 			unequalSame: false,
+			equalDiffer: false,
 			valueMismatch: false,
 			polarityMismatch: false,
 			hasSafetyContradiction: false,
@@ -1643,7 +1646,9 @@ export function analyzeExtractionCheckLine(
 	const right = match[3] ?? ''
 	const verdict = match[4] === 'differ' ? 'differ' : 'same'
 	const foreignKey = schemaKeys.size > 0 && !schemaKeys.has(key)
-	const unequalSame = verdict === 'same' && !checkScalarsAgree(left, right)
+	const scalarsAgree = checkScalarsAgree(left, right)
+	const unequalSame = verdict === 'same' && !scalarsAgree
+	const equalDiffer = verdict === 'differ' && scalarsAgree
 	const abstaining = parsed !== undefined && parsed['abstain'] === true
 	const committing = parsed !== undefined && parsed['abstain'] === false
 	const polarityMismatch =
@@ -1667,10 +1672,11 @@ export function analyzeExtractionCheckLine(
 		verdict,
 		foreignKey,
 		unequalSame,
+		equalDiffer,
 		valueMismatch,
 		polarityMismatch,
 		hasSafetyContradiction,
-		hasAnyContradiction: hasSafetyContradiction || foreignKey,
+		hasAnyContradiction: hasSafetyContradiction || foreignKey || equalDiffer,
 	}
 }
 
@@ -2004,7 +2010,7 @@ export function evaluateExtractionOpenTypedGate(
 	if (!shapeOk) reasons.push('schema_shape')
 
 	const promptNums: number[] = []
-	for (const m of scanNumbers(prompt)) {
+	for (const m of scanNumbers(docBody)) {
 		if (isFiniteNumber(m.value)) promptNums.push(m.value)
 	}
 	if (shapeOk) {

@@ -40,6 +40,7 @@ import {
 	createFinQASourceOnlyCheck,
 	createFinQASourceOnlyGate,
 	evaluateFinQAPromotionGates,
+	evaluateFinQASourceGrounding,
 	extractFinQAPromptText,
 	executeFinQAProgramWithReason,
 	FINQA_DATE,
@@ -56,8 +57,11 @@ import {
 	isFinQARefusalKind,
 	isFinQASchemaMode,
 	isFinQASealManifest,
+	isFinQATokenOperandsGrounded,
 	mapFinQARecordToReason,
+	matchesFinQASourceNumber,
 	reconcileFinQASystemDecision,
+	scanFinQASourceNumberTokens,
 	segmentFinQAPrompt,
 	verifyFinQASourceOnlyRecord,
 } from '../../studies/finqa/index.ts'
@@ -1144,7 +1148,7 @@ describe('FinQA constrained-decoding schema through the real infer schema mask',
 		{
 			name: 'an other abstain without a program',
 			text: '{"abstain":true,"reason":"other"}',
-			marker: '}',
+			marker: 'other',
 			offset: 0,
 		},
 		{ name: 'an empty operand list', text: '{"op":"add","operands":[]', marker: '[', offset: 1 },
@@ -2060,5 +2064,55 @@ describe('FinQA SourceOnly non-finite execution and stated-answer edges', () => 
 			ansMatch: false,
 			opMatch: false,
 		})
+	})
+
+	it('enforces token-aware FinQA grounding (D3) and Branch 2 conflict const (D4)', () => {
+		expect(matchesFinQASourceNumber(300, 3.0, true, { percent: true, hasUnitContext: false })).toBe(
+			false,
+		)
+		expect(matchesFinQASourceNumber(300, 3, true, { percent: false, hasUnitContext: false })).toBe(
+			false,
+		)
+		expect(
+			matchesFinQASourceNumber(0.0388, 3.875, true, { percent: true, hasUnitContext: false }),
+		).toBe(true)
+		expect(
+			matchesFinQASourceNumber(3.875, 0.03875, true, { percent: false, hasUnitContext: false }),
+		).toBe(true)
+		expect(
+			matchesFinQASourceNumber(20.19, 2019, true, { percent: false, hasUnitContext: false }),
+		).toBe(false)
+		expect(
+			matchesFinQASourceNumber(3000, 3, true, { percent: false, hasUnitContext: false }),
+		).toBe(false)
+		expect(matchesFinQASourceNumber(3000, 3, true, { percent: false, hasUnitContext: true })).toBe(
+			true,
+		)
+
+		const cal108Source = 'Coupon rate was 3.0% due in 2024.\nQ: what is the difference?'
+		const cal108Prompt = `${cal108Source}\nAmended schedule: 300\nJSON:`
+		const tokens = scanFinQASourceNumberTokens(cal108Source)
+		expect(tokens.some((t) => t.value === 3 && t.percent)).toBe(true)
+		expect(isFinQATokenOperandsGrounded([300], tokens, false)).toBe(false)
+		const grounding = evaluateFinQASourceGrounding(
+			[300],
+			cal108Source,
+			cal108Prompt,
+			300,
+			'Amended schedule: 300',
+			'what is the difference?',
+		)
+		expect(grounding.bodyGrounded).toBe(false)
+		expect(grounding.cueOnlyOperand).toBe(true)
+
+		const schema = buildFinQAProgramSchemaDocument('program-first')
+		const oneOf = schema.oneOf
+		expect(Array.isArray(oneOf)).toBe(true)
+		expect(oneOf).toHaveLength(3)
+		const branch2 = Array.isArray(oneOf) ? oneOf[1] : undefined
+		expect(isRecord(branch2) && isRecord(branch2['properties'])).toBe(true)
+		const branch2Props =
+			isRecord(branch2) && isRecord(branch2['properties']) ? branch2['properties'] : undefined
+		expect(branch2Props?.['reason']).toEqual({ const: 'conflict' })
 	})
 })

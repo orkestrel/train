@@ -341,6 +341,7 @@ export type FinQAOperandOrigin = 'source' | 'question' | 'note' | 'constant' | '
 export interface FinQANumberMatch {
 	readonly raw: string
 	readonly value?: number
+	readonly percent?: boolean
 	readonly unreadable?: string
 }
 
@@ -514,4 +515,16 @@ export interface FinQASystemReconciliationResult {
 	readonly ansMatch: boolean
 	readonly opMatch: boolean
 	readonly executedAnswer?: number
+}
+
+/** Represents one scanned numeric source token alongside whether it carried a percent marker. */
+export interface FinQASourceNumberToken {
+	readonly value: number
+	readonly percent: boolean
+}
+
+/** Configures token-aware FinQA scale matching so percent and unit-free figures cannot over-scale. */
+export interface FinQASourceNumberMatchOptions {
+	readonly percent?: boolean
+	readonly hasUnitContext?: boolean
 }

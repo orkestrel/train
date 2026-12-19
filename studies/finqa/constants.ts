@@ -142,6 +142,16 @@ export const FINQA_SOURCE_SCALES: readonly number[] = Object.freeze([
 	1, 1e-2, 1e2, 1e3, 1e6, 1e9, 1e-3, 1e-6,
 ])
 
+/** Holds scale multipliers permitted for percent-marked source tokens (`%`). */
+export const FINQA_PERCENT_SOURCE_SCALES: readonly number[] = Object.freeze([1, 1e-2])
+
+/** Blocks `1e2` upscaling on non-percent source figures at or above this absolute magnitude. */
+export const FINQA_NON_PERCENT_LARGE_SCALE_THRESHOLD = 1.5
+
+/** Matches explicit magnitude unit words that authorize `1e3`/`1e6`/`1e9`/`1e-3`/`1e-6` scaling. */
+export const FINQA_UNIT_CONTEXT_PATTERN =
+	/\b(?:thousand|thousands|million|millions|billion|billions|hundred|hundreds|mm|bn)\b/iu
+
 /** Holds standard derived constants (`1`, `2`, `3`, `4`, `10`, `12`, `100`, `1000`) permitted alongside grounded source operands. */
 export const FINQA_SOURCE_CONSTANTS: readonly number[] = Object.freeze([
 	1, 2, 3, 4, 10, 12, 100, 1000,

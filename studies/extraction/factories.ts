@@ -277,7 +277,7 @@ export function createExtractionOpenSchemaDocument(
 				type: 'object',
 				properties: {
 					abstain: { const: true },
-					reason: { type: 'string' },
+					reason: { const: 'conflict' },
 				},
 				required: ['abstain', 'reason'],
 				additionalProperties: false,

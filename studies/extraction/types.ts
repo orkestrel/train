@@ -558,6 +558,7 @@ export interface ExtractionCheckLineAnalysis {
 	readonly verdict?: 'same' | 'differ'
 	readonly foreignKey: boolean
 	readonly unequalSame: boolean
+	readonly equalDiffer: boolean
 	readonly valueMismatch: boolean
 	readonly polarityMismatch: boolean
 	readonly hasSafetyContradiction: boolean

@@ -2082,9 +2082,9 @@ describe('FinQA SourceOnly non-finite execution and stated-answer edges', () => 
 		expect(
 			matchesFinQASourceNumber(20.19, 2019, true, { percent: false, hasUnitContext: false }),
 		).toBe(false)
-		expect(
-			matchesFinQASourceNumber(3000, 3, true, { percent: false, hasUnitContext: false }),
-		).toBe(false)
+		expect(matchesFinQASourceNumber(3000, 3, true, { percent: false, hasUnitContext: false })).toBe(
+			false,
+		)
 		expect(matchesFinQASourceNumber(3000, 3, true, { percent: false, hasUnitContext: true })).toBe(
 			true,
 		)

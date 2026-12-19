@@ -25,6 +25,7 @@ import {
 	runCheckpointCodecMatrixCase,
 	runGroupFoldAdmissionCase,
 	runProvenanceAdmissionCase,
+	TLA_CASES,
 } from './setupServer.js'
 
 describe('setupServer', () => {
@@ -134,5 +135,6 @@ describe('setupServer', () => {
 		expect(bijectionCase.observed.outcome).toBe('permuted')
 		expect(mergeCase.observed.outcome).toBe('merged')
 		expect(formatCases).toHaveLength(46)
+		expect(TLA_CASES).toHaveLength(5)
 	})
 })

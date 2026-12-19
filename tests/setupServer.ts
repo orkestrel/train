@@ -1,6 +1,6 @@
 import type { ConversationSnapshot } from '@orkestrel/agent'
 import type { Architecture, ExecutorContext, GGUFValue } from '@orkestrel/infer'
-import type { MatrixCase, MatrixReasonEngine, MatrixSubject } from '@orkestrel/test'
+import type { MatrixCase, MatrixReasonEngine, MatrixSubject, TLACase } from '@orkestrel/test'
 import type {
 	Checkpoint,
 	CheckpointMode,
@@ -88,6 +88,90 @@ import {
 	TINY_HYBRID_ARCHITECTURE,
 	TINY_QWEN35_EQUAL_ARCHITECTURE,
 } from './setup.js'
+
+/** Lists every tracked TLA-ts model check, its source citations, and its pure-deletion controls. */
+export const TLA_CASES: readonly TLACase[] = Object.freeze([
+	Object.freeze({
+		name: 'fileCheckpointStore',
+		subjects: Object.freeze(['src/server/stores/FileCheckpointStore.ts']),
+		deadlock: false,
+		states: 64,
+		invariants: Object.freeze(['atMostOneWriter']),
+		controls: Object.freeze([
+			Object.freeze({
+				target: 'atMostOneWriter',
+				from: "\t\tif (state.b === 'running') return\n",
+				to: '',
+			}),
+		]),
+	}),
+	Object.freeze({
+		name: 'finetunerLifecycle',
+		subjects: Object.freeze(['src/core/finetuners/Finetuner.ts']),
+		deadlock: false,
+		states: 64,
+		invariants: Object.freeze(['atMostOneExecute', 'checkpointStepConsistent']),
+		controls: Object.freeze([
+			Object.freeze({
+				target: 'atMostOneExecute',
+				from: "\t\tif (state.b === 'snapshotting' || state.b === 'saved') return\n",
+				to: '',
+			}),
+			Object.freeze({
+				target: 'checkpointStepConsistent',
+				from: '\tstate.emittedStep = state.snapStep\n',
+				to: '',
+			}),
+		]),
+	}),
+	Object.freeze({
+		name: 'indexedDBCheckpointStore',
+		subjects: Object.freeze(['src/browser/stores/IndexedDBCheckpointStore.ts']),
+		deadlock: false,
+		states: 64,
+		invariants: Object.freeze(['noCommitAfterAbort']),
+		controls: Object.freeze([
+			Object.freeze({
+				target: 'noCommitAfterAbort',
+				from: "\tif (state.tx === 'open') {\n\t\tstate.tx = 'aborted'\n\t}\n",
+				to: '',
+			}),
+		]),
+	}),
+	Object.freeze({
+		name: 'serialFitterLifecycle',
+		subjects: Object.freeze(['src/core/fitters/SerialFitter.ts']),
+		deadlock: false,
+		states: 64,
+		invariants: Object.freeze(['noStepAfterDestroy']),
+		controls: Object.freeze([
+			Object.freeze({
+				target: 'noStepAfterDestroy',
+				from: "\tif (state.destroyed) {\n\t\tstate.phase = 'done'\n\t\treturn\n\t}\n",
+				to: '',
+			}),
+		]),
+	}),
+	Object.freeze({
+		name: 'threadFitterLifecycle',
+		subjects: Object.freeze(['src/core/fitters/ThreadFitter.ts']),
+		deadlock: false,
+		states: 64,
+		invariants: Object.freeze(['atMostOneFit', 'noWorkAfterDestroy']),
+		controls: Object.freeze([
+			Object.freeze({
+				target: 'atMostOneFit',
+				from: "\t\tif (state.b === 'running' || state.b === 'reading') return\n",
+				to: '',
+			}),
+			Object.freeze({
+				target: 'noWorkAfterDestroy',
+				from: "\tif (state.destroyed) {\n\t\tif (actor === 'a') state.a = 'done'\n\t\telse state.b = 'done'\n\t\treturn\n\t}\n",
+				to: '',
+			}),
+		]),
+	}),
+])
 
 /** Resolves the directory holding Markdown decision matrices for `@orkestrel/train`. */
 export const PROVENANCE_MATRIX_DIRECTORY = new URL('./fixtures/matrices', import.meta.url)

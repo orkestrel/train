@@ -105,7 +105,7 @@
 		"@orkestrel/pdf": "^0.0.15",
 		"@orkestrel/probe": "^0.0.39",
 		"@orkestrel/reason": "^0.0.31",
-		"@orkestrel/scaffold": "^0.0.172",
+		"@orkestrel/scaffold": "^0.0.173",
 		"@orkestrel/test": "^0.0.63",
 		"@types/node": "^26.6.12",
 		"@vitest/browser-playwright": "^5.1.2",

@@ -61,7 +61,7 @@ Treat generated package identifiers, versions, layers, and dependency ranges as 
 | `@orkestrel/html`       | `0.0.28`  | L1    |
 | `@orkestrel/image`      | `0.0.6`   | L2    |
 | `@orkestrel/indexeddb`  | `0.0.26`  | L1    |
-| `@orkestrel/infer`      | `0.0.21`  | L6    |
+| `@orkestrel/infer`      | `0.0.22`  | L6    |
 | `@orkestrel/intake`     | `0.0.3`   | L1    |
 | `@orkestrel/interpret`  | `0.0.53`  | L5    |
 | `@orkestrel/jsonrpc`    | `0.0.10`  | L1    |
@@ -72,7 +72,7 @@ Treat generated package identifiers, versions, layers, and dependency ranges as 
 | `@orkestrel/middleware` | `0.0.45`  | L4    |
 | `@orkestrel/msg`        | `0.0.29`  | L2    |
 | `@orkestrel/ndjson`     | `0.0.26`  | L1    |
-| `@orkestrel/ollama`     | `0.0.56`  | L6    |
+| `@orkestrel/ollama`     | `0.0.57`  | L6    |
 | `@orkestrel/pdf`        | `0.0.15`  | L5    |
 | `@orkestrel/pool`       | `0.0.28`  | L2    |
 | `@orkestrel/probe`      | `0.0.39`  | L5    |
@@ -96,7 +96,7 @@ Treat generated package identifiers, versions, layers, and dependency ranges as 
 | `@orkestrel/test`       | `0.0.63`  | L4    |
 | `@orkestrel/timeout`    | `0.0.24`  | L1    |
 | `@orkestrel/tool`       | `0.0.31`  | L2    |
-| `@orkestrel/toolbox`    | `0.0.44`  | L6    |
+| `@orkestrel/toolbox`    | `0.0.45`  | L6    |
 | `@orkestrel/train`      | `0.0.13`  | L7    |
 | `@orkestrel/websocket`  | `0.0.27`  | L2    |
 | `@orkestrel/wgsl`       | `0.0.13`  | L1    |
@@ -123,7 +123,7 @@ Treat generated package identifiers, versions, layers, and dependency ranges as 
 - `@orkestrel/html`: runtime `@orkestrel/contract` `^0.0.31`
 - `@orkestrel/image`: runtime `@orkestrel/codec` `^0.0.19`, `@orkestrel/contract` `^0.0.31`
 - `@orkestrel/indexeddb`: runtime `@orkestrel/contract` `^0.0.31`
-- `@orkestrel/infer`: runtime `@orkestrel/pdf` `^0.0.14`, `@orkestrel/pool` `^0.0.28`, `@orkestrel/wgsl` `^0.0.12`, `@orkestrel/agent` `^0.0.63`, `@orkestrel/codec` `^0.0.19`, `@orkestrel/image` `^0.0.6`, `@orkestrel/server` `^0.0.36`, `@orkestrel/emitter` `^0.0.23`, `@orkestrel/timeout` `^0.0.24`, `@orkestrel/contract` `^0.0.31`, `@orkestrel/template` `^0.0.25`, `@orkestrel/indexeddb` `^0.0.25`
+- `@orkestrel/infer`: runtime `@orkestrel/pdf` `^0.0.15`, `@orkestrel/pool` `^0.0.28`, `@orkestrel/wgsl` `^0.0.13`, `@orkestrel/agent` `^0.0.64`, `@orkestrel/codec` `^0.0.19`, `@orkestrel/image` `^0.0.6`, `@orkestrel/server` `^0.0.37`, `@orkestrel/emitter` `^0.0.23`, `@orkestrel/timeout` `^0.0.24`, `@orkestrel/contract` `^0.0.31`, `@orkestrel/template` `^0.0.25`, `@orkestrel/indexeddb` `^0.0.26`
 - `@orkestrel/intake`: runtime `@orkestrel/contract` `^0.0.31`
 - `@orkestrel/interpret`: runtime `@orkestrel/reason` `^0.0.31`, `@orkestrel/emitter` `^0.0.23`, `@orkestrel/contract` `^0.0.31`, `@orkestrel/markdown` `^0.0.40`, `@orkestrel/template` `^0.0.25`
 - `@orkestrel/jsonrpc`: runtime `@orkestrel/contract` `^0.0.31`
@@ -134,7 +134,7 @@ Treat generated package identifiers, versions, layers, and dependency ranges as 
 - `@orkestrel/middleware`: runtime `@orkestrel/budget` `^0.0.25`, `@orkestrel/timeout` `^0.0.24`, `@orkestrel/contract` `^0.0.31`; peer `@orkestrel/router` `^0.0.31`, `@orkestrel/server` `^0.0.37`, `@orkestrel/database` `^0.0.37`
 - `@orkestrel/msg`: runtime `@orkestrel/html` `^0.0.27`, `@orkestrel/codec` `^0.0.19`, `@orkestrel/contract` `^0.0.31`
 - `@orkestrel/ndjson`: runtime `@orkestrel/contract` `^0.0.31`
-- `@orkestrel/ollama`: runtime `@orkestrel/tool` `^0.0.31`, `@orkestrel/agent` `^0.0.61`, `@orkestrel/budget` `^0.0.25`, `@orkestrel/ndjson` `^0.0.26`, `@orkestrel/emitter` `^0.0.23`, `@orkestrel/process` `^0.0.27`, `@orkestrel/contract` `^0.0.31`
+- `@orkestrel/ollama`: runtime `@orkestrel/tool` `^0.0.31`, `@orkestrel/agent` `^0.0.65`, `@orkestrel/budget` `^0.0.25`, `@orkestrel/ndjson` `^0.0.26`, `@orkestrel/emitter` `^0.0.23`, `@orkestrel/process` `^0.0.27`, `@orkestrel/contract` `^0.0.31`
 - `@orkestrel/pdf`: runtime `@orkestrel/codec` `^0.0.19`, `@orkestrel/image` `^0.0.6`, `@orkestrel/queue` `^0.0.33`, `@orkestrel/worker` `^0.0.35`, `@orkestrel/contract` `^0.0.31`
 - `@orkestrel/pool`: runtime `@orkestrel/emitter` `^0.0.23`, `@orkestrel/contract` `^0.0.31`
 - `@orkestrel/probe`: runtime `@orkestrel/lsp` `^0.0.23`, `@orkestrel/mcp` `^0.0.52`, `@orkestrel/pool` `^0.0.28`, `@orkestrel/tool` `^0.0.31`, `@orkestrel/emitter` `^0.0.23`, `@orkestrel/process` `^0.0.27`, `@orkestrel/timeout` `^0.0.24`, `@orkestrel/contract` `^0.0.31`; peer `vitest` `^4.1.12 \|\| ^5.1.0`, `typescript` `^6.0.3 \|\| ^7.0.2`
@@ -158,7 +158,7 @@ Treat generated package identifiers, versions, layers, and dependency ranges as 
 - `@orkestrel/test`: runtime `@orkestrel/ndjson` `^0.0.26`, `@orkestrel/console` `^0.0.28`, `@orkestrel/contract` `^0.0.31`, `@orkestrel/markdown` `^0.0.40`; peer `vitest` `^5.1.0`, `playwright` `^1.65.0`
 - `@orkestrel/timeout`: runtime `@orkestrel/contract` `^0.0.31`
 - `@orkestrel/tool`: runtime `@orkestrel/emitter` `^0.0.23`, `@orkestrel/contract` `^0.0.31`
-- `@orkestrel/toolbox`: runtime `@orkestrel/form` `^0.0.25`, `@orkestrel/tool` `^0.0.30`, `@orkestrel/agent` `^0.0.58`, `@orkestrel/server` `^0.0.35`, `@orkestrel/contract` `^0.0.30`, `@orkestrel/database` `^0.0.35`, `@orkestrel/relation` `^0.0.34`, `@orkestrel/terminal` `^0.0.35`, `@orkestrel/workflow` `^0.0.37`, `@orkestrel/workspace` `^0.0.27`
+- `@orkestrel/toolbox`: runtime `@orkestrel/form` `^0.0.26`, `@orkestrel/tool` `^0.0.31`, `@orkestrel/agent` `^0.0.65`, `@orkestrel/server` `^0.0.37`, `@orkestrel/contract` `^0.0.31`, `@orkestrel/database` `^0.0.37`, `@orkestrel/relation` `^0.0.36`, `@orkestrel/terminal` `^0.0.37`, `@orkestrel/workflow` `^0.0.39`, `@orkestrel/workspace` `^0.0.29`
 - `@orkestrel/train`: runtime `@orkestrel/csv` `^0.0.23`, `@orkestrel/agent` `^0.0.63`, `@orkestrel/infer` `^0.0.21`, `@orkestrel/ndjson` `^0.0.26`, `@orkestrel/worker` `^0.0.34`, `@orkestrel/contract` `^0.0.31`, `@orkestrel/template` `^0.0.25`, `@orkestrel/indexeddb` `^0.0.25`
 - `@orkestrel/websocket`: runtime `@orkestrel/emitter` `^0.0.23`, `@orkestrel/contract` `^0.0.31`
 - `@orkestrel/wgsl`: runtime `@orkestrel/contract` `^0.0.31`

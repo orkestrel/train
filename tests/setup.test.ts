@@ -48,6 +48,7 @@ import {
 	createInertHost,
 	createKernelBackwardHandle,
 	createMemoryCheckpointStore,
+	createQuotaCheckpointStore,
 	createSingleReadSection,
 	createTableBackbone,
 	createThrowingIterableArray,
@@ -682,6 +683,19 @@ describe('createFailingCheckpointStore', () => {
 		expect(failed.status).toBe('rejected')
 		expect(await store.load('ckpt-1')).toBeUndefined()
 		await store.clear()
+	})
+})
+
+describe('createQuotaCheckpointStore', () => {
+	it('rejects every save with a QuotaExceededError and leaves the wrapped entries unchanged', async () => {
+		const memory = createMemoryCheckpointStore()
+		await memory.save({ id: 'ckpt-1', bytes: Uint8Array.of(1, 2, 3) })
+		const store = createQuotaCheckpointStore(memory)
+		const failed = await captureProduction(() =>
+			store.save({ id: 'ckpt-1', bytes: Uint8Array.of(4) }),
+		)
+		expect(failed).toMatchObject({ status: 'rejected', reason: { name: 'QuotaExceededError' } })
+		expect((await store.load('ckpt-1'))?.bytes).toStrictEqual(Uint8Array.of(1, 2, 3))
 	})
 })
 

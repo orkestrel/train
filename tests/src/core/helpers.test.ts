@@ -24,6 +24,7 @@ import {
 	ChatTemplate,
 	computeElements,
 	computeTensorBytes,
+	createAdapter,
 	createBackbone,
 	createHead,
 	createQwen35Format,
@@ -58,6 +59,7 @@ import {
 	captureError,
 	captureProduction,
 	createRecorder,
+	invokeUnchecked,
 	requireValue,
 	sliceChunks,
 } from '@orkestrel/test'
@@ -5947,6 +5949,513 @@ describe('buildAdapterGGUF with 3D expert pairs', () => {
 		expect(reloaded.pairs.map((pair) => [viewBytes(pair.down), viewBytes(pair.up)])).toStrictEqual(
 			adapter.pairs.map((pair) => [viewBytes(pair.down), viewBytes(pair.up)]),
 		)
+	})
+})
+
+describe('buildAdapterGGUF storage formats', () => {
+	const adapter = buildStackedAdapter(TINY_MOE_ARCHITECTURE, {
+		targets: ['attn_q', 'ffn_gate_exps'],
+	})
+	const binding = { digest: adapter.digest, family: adapter.family, alpha: adapter.alpha }
+
+	it('writes byte-identical F32 output for an omitted and an explicit format', () => {
+		const omitted = buildAdapterGGUF(adapter)
+		const header = readGGUFHeader(omitted)
+		const first = requireValue(header.tensors[0])
+		const start = header.offset + first.offset
+		expect(buildAdapterGGUF(adapter, 'F32')).toStrictEqual(omitted)
+		expect(new Set(header.tensors.map((tensor) => tensor.format))).toStrictEqual(new Set(['F32']))
+		expect(omitted.slice(start, start + computeTensorBytes(first))).toStrictEqual(
+			viewBytes(requireValue(adapter.pairs[0]).down),
+		)
+	})
+
+	it.for([
+		['F32', 0],
+		['F16', 1],
+		['BF16', 30],
+	] as const)('stores every %s tensor under GGML type %i', ([format, code]) => {
+		const bytes = buildAdapterGGUF(adapter, format)
+		const header = readGGUFHeader(bytes)
+		// Latin-1 maps each byte to one character, so a text index is a byte index.
+		const text = new TextDecoder('latin1').decode(bytes)
+		const view = new DataView(bytes.buffer)
+		const codes = header.tensors.map((tensor) =>
+			view.getUint32(
+				text.indexOf(tensor.name) + tensor.name.length + 4 + 8 * tensor.dimensions.length,
+				true,
+			),
+		)
+		expect(codes).toStrictEqual(Array.from({ length: 2 * adapter.pairs.length }, () => code))
+	})
+
+	it.for(['F16', 'BF16'] as const)('halves the tensor bytes in %s', (format) => {
+		const full = buildAdapterGGUF(adapter)
+		const compact = buildAdapterGGUF(adapter, format)
+		const fullHeader = readGGUFHeader(full)
+		const compactHeader = readGGUFHeader(compact)
+		const values = adapter.pairs.reduce((sum, pair) => sum + pair.down.length + pair.up.length, 0)
+		expect(compactHeader.offset).toBe(fullHeader.offset)
+		// Each tensor here fills whole GGUF_ALIGNMENT blocks in both widths, so no padding is counted.
+		expect(full.length - fullHeader.offset).toBe(4 * values)
+		expect(compact.length - compactHeader.offset).toBe(2 * values)
+	})
+
+	it.for([
+		['F16', 2 ** -11, 2 ** -25],
+		['BF16', 2 ** -8, 2 ** -134],
+	] as const)(
+		'restores 2D and 3D expert pairs from %s within half a unit in the last place',
+		async ([format, relative, absolute]) => {
+			const bytes = buildAdapterGGUF(adapter, format)
+			const reloaded = await readAdapter(new MemorySource(bytes))
+			const created = await createAdapter(new MemorySource(bytes))
+			expect(reloaded.pairs.map((pair) => [pair.name, pair.experts])).toStrictEqual(
+				adapter.pairs.map((pair) => [pair.name, pair.experts]),
+			)
+			expect(created.pairs).toStrictEqual(reloaded.pairs)
+			const expected = adapter.pairs.flatMap((pair) => [...pair.down, ...pair.up])
+			const actual = reloaded.pairs.flatMap((pair) => [...pair.down, ...pair.up])
+			expect(actual.length).toBe(expected.length)
+			expect(
+				expected.filter(
+					(value, index) =>
+						Math.abs(value - (actual[index] ?? Number.NaN)) >
+						Math.max(Math.abs(value) * relative, absolute),
+				),
+			).toStrictEqual([])
+			expect(actual).not.toStrictEqual(expected)
+		},
+	)
+
+	it.for([
+		{
+			format: 'F16',
+			stored: [
+				[0, 0],
+				[-0, -0],
+				[1.5, 1.5],
+				[-2.25, -2.25],
+				[2 ** -24, 2 ** -24],
+				[-3 * 2 ** -24, -3 * 2 ** -24],
+				[-(2 ** -26), -0],
+				[1 + 2 ** -11, 1],
+				[1 + 3 * 2 ** -11, 1 + 2 ** -9],
+				[65_519.996_093_75, 65_504],
+				[-65_519.996_093_75, -65_504],
+			],
+		},
+		{
+			format: 'BF16',
+			stored: [
+				[0, 0],
+				[-0, -0],
+				[1.5, 1.5],
+				[-2.25, -2.25],
+				[2 ** -133, 2 ** -133],
+				[-3 * 2 ** -133, -3 * 2 ** -133],
+				[-(2 ** -135), -0],
+				[1 + 2 ** -8, 1],
+				[1 + 3 * 2 ** -8, 1 + 2 ** -6],
+				[(2 - 2 ** -7) * 2 ** 127, (2 - 2 ** -7) * 2 ** 127],
+				[-(2 - 2 ** -7) * 2 ** 127, -(2 - 2 ** -7) * 2 ** 127],
+			],
+		},
+	] as const)(
+		'rounds signed zeros, subnormals, ties, and the largest magnitudes to the nearest $format value',
+		async ({ format, stored }) => {
+			const pairs = adapter.pairs.map((pair) => ({
+				...pair,
+				up: Float32Array.from(pair.up, (value, index) => stored[index]?.[0] ?? value),
+			}))
+			const bytes = buildAdapterGGUF({ ...binding, pairs }, format)
+			const reloaded = await readAdapter(new MemorySource(bytes))
+			const expected = viewBytes(Float32Array.from(stored, ([, value]) => value))
+			expect(
+				reloaded.pairs.map((pair) => viewBytes(pair.up.slice(0, stored.length))),
+			).toStrictEqual(adapter.pairs.map(() => expected))
+		},
+	)
+
+	it.for([
+		['F16', 70_000],
+		['F16', -70_000],
+		['F16', 65_520],
+		['BF16', 3.402_823_466_385_288_6e38],
+		['BF16', -3.402_823_466_385_288_6e38],
+		['BF16', (2 - 2 ** -8) * 2 ** 127],
+	] as const)(
+		'refuses a finite weight that %s rounds to an infinity from %d',
+		async ([format, value]) => {
+			const pairs = adapter.pairs.map((pair) => ({
+				...pair,
+				up: Float32Array.from(pair.up, (weight, index) => (index === 3 ? value : weight)),
+			}))
+			const refused = captureError(() => buildAdapterGGUF({ ...binding, pairs }, format))
+			expect(isInferError(refused) && [refused.code, refused.context]).toStrictEqual([
+				'ARGUMENT',
+				{ name: 'blk.0.attn_q.weight.lora_b', format, index: 3 },
+			])
+			const kept = await readAdapter(
+				new MemorySource(buildAdapterGGUF({ ...binding, pairs }, 'F32')),
+			)
+			expect(kept.pairs.map((pair) => pair.up[3])).toStrictEqual(
+				adapter.pairs.map(() => Math.fround(value)),
+			)
+		},
+	)
+
+	it.for(['F32', 'F16', 'BF16'] as const)('refuses NaN and infinite weights in %s', (format) => {
+		const codes = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY].map((value) => {
+			const pairs = adapter.pairs.map((pair) => ({
+				...pair,
+				down: Float32Array.from(pair.down, () => value),
+			}))
+			const refused = captureError(() => buildAdapterGGUF({ ...binding, pairs }, format))
+			return isInferError(refused) && refused.code
+		})
+		expect(codes).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'ARGUMENT'])
+	})
+
+	it('refuses an unlisted format', () => {
+		const codes = ['Q8_0', 'f16', '', 1, null].map((format) => {
+			const refused = captureError(() =>
+				invokeUnchecked<unknown>(undefined, buildAdapterGGUF, [adapter, format]),
+			)
+			return isInferError(refused) && refused.code
+		})
+		expect(codes).toStrictEqual(Array.from({ length: 5 }, () => 'ARGUMENT'))
+	})
+})
+
+describe('export and merge finite range', () => {
+	const section = buildSampleSection(TINY_ARCHITECTURE, { includeOutput: true })
+	const sectionBinding = { digest: section.digest, family: section.family }
+	// Alpha equals the rank, so a merge scales each delta by exactly 1.
+	const adapter = buildSampleAdapter(TINY_ARCHITECTURE, {
+		rank: 2,
+		alpha: 2,
+		targets: ['ffn_up'],
+	})
+	const binding = { digest: adapter.digest, family: adapter.family, alpha: adapter.alpha }
+	const target = 'blk.0.ffn_up.weight'
+	// The largest finite single, and the smallest magnitude BF16 rounds to an infinity (a tie).
+	const largest = 3.402_823_466_385_288_6e38
+	const tie = (2 - 2 ** -8) * 2 ** 127
+
+	it.for([
+		['F32', Number.NaN],
+		['F32', Number.POSITIVE_INFINITY],
+		['F32', Number.NEGATIVE_INFINITY],
+		['BF16', Number.NaN],
+		['BF16', Number.NEGATIVE_INFINITY],
+		['BF16', largest],
+		['BF16', -largest],
+		['BF16', tie],
+		['BF16', -tie],
+	] as const)('refuses to encode a GGUF %s value from %d', ([format, value]) => {
+		const refused = captureError(() => encodeGGUFValues(Float32Array.of(1, 2, value), format))
+		expect(isInferError(refused) && [refused.code, refused.context]).toStrictEqual([
+			'ARGUMENT',
+			{ format, index: 2 },
+		])
+	})
+
+	it('encodes the largest finite magnitudes each GGUF format holds', () => {
+		const bound = (2 - 2 ** -7) * 2 ** 127
+		// One single-precision step below the tie, which rounds down to the bound.
+		const below = tie - 2 ** 104
+		const single = Float32Array.of(largest, -largest, tie, -tie)
+		expect(widenTensor(encodeGGUFValues(single, 'F32'), 'F32')).toStrictEqual(single)
+		expect(
+			widenTensor(encodeGGUFValues(Float32Array.of(bound, -bound, below, -below), 'BF16'), 'BF16'),
+		).toStrictEqual(Float32Array.of(bound, -bound, bound, -bound))
+	})
+
+	it.for([largest, -largest, tie] as const)(
+		'refuses a finite section weight that BF16 rounds to an infinity from %d and keeps it in F32',
+		async (value) => {
+			const entries = section.entries
+				.filter((entry) => entry.name === target)
+				.map((entry) => ({
+					...entry,
+					values: Float32Array.from(entry.values, (weight, index) =>
+						index === 5 ? value : weight,
+					),
+				}))
+			const refused = captureError(() => buildSectionGGUF({ ...sectionBinding, entries }, 'BF16'))
+			expect(isInferError(refused) && [refused.code, refused.context]).toStrictEqual([
+				'ARGUMENT',
+				{ name: target, format: 'BF16' },
+			])
+			const kept = await readSectionGGUF(
+				new MemorySource(buildSectionGGUF({ ...sectionBinding, entries })),
+			)
+			expect(kept.entries.map((entry) => entry.values[5])).toStrictEqual([Math.fround(value)])
+		},
+	)
+
+	it('refuses NaN and infinite section weights in every format', () => {
+		const codes = (['F32', 'BF16', 'Q8_0'] as const).flatMap((format) =>
+			[Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY].map((value) => {
+				const entries = section.entries.map((entry) => ({
+					...entry,
+					values: Float32Array.from(entry.values, () => value),
+				}))
+				const refused = captureError(() => buildSectionGGUF({ ...sectionBinding, entries }, format))
+				return isInferError(refused) && refused.code
+			}),
+		)
+		expect(codes).toStrictEqual(Array.from({ length: 9 }, () => 'ARGUMENT'))
+	})
+
+	it.for([largest, tie] as const)(
+		'refuses a merged GGUF weight that BF16 rounds to an infinity from %d and keeps it in F32',
+		async (value) => {
+			const source = new MemorySource(buildTinyBase())
+			const pushed = new Adapter({
+				...binding,
+				scale: 1,
+				pairs: adapter.pairs.map((pair) => ({
+					...pair,
+					down: Float32Array.from(pair.down, (_, index) => (index === 0 ? 1 : 0)),
+					up: Float32Array.from(pair.up, (_, index) => (index === 0 ? value : 0)),
+				})),
+			})
+			const refused = await captureProduction(() =>
+				collectAsyncBytes(mergeGGUF({ source, adapter: pushed, format: 'BF16' })),
+			)
+			expect(extractCode(refused)).toBe('ARGUMENT')
+			const kept = await collectAsyncBytes(mergeGGUF({ source, adapter: pushed }))
+			const pair = requireValue(pushed.pairs[0])
+			const tensor = readNamedTensor(kept, readGGUFHeader(kept), pair.name, [
+				pair.columns,
+				pair.rows,
+			])
+			expect(tensor[0]).toBe(Math.fround(value))
+		},
+	)
+
+	it.for([
+		['F16', 70_000],
+		['F16', -70_000],
+		['BF16', largest],
+		['BF16', -largest],
+		['BF16', tie],
+	] as const)(
+		'refuses a merged safetensors weight that a %s base rounds to an infinity from %d',
+		async ([format, value]) => {
+			const pushed = new Adapter({
+				...binding,
+				scale: 1,
+				pairs: adapter.pairs.map((pair) => ({
+					...pair,
+					down: Float32Array.from(pair.down, (_, index) => (index === 0 ? 1 : 0)),
+					up: Float32Array.from(pair.up, (_, index) => (index === 0 ? value : 0)),
+				})),
+			})
+			const options = { adapter: pushed, architecture: TINY_ARCHITECTURE }
+			const refused = await captureProduction(() =>
+				collectAsyncBytes(
+					mergeSafetensors({
+						...options,
+						source: new MemorySource(buildSampleSafetensorsBase(TINY_ARCHITECTURE, format)),
+					}),
+				),
+			)
+			const kept = await captureProduction(() =>
+				collectAsyncBytes(
+					mergeSafetensors({
+						...options,
+						source: new MemorySource(buildSampleSafetensorsBase(TINY_ARCHITECTURE, 'F32')),
+					}),
+				),
+			)
+			expect([extractCode(refused), extractCode(kept)]).toStrictEqual(['ARGUMENT', undefined])
+		},
+	)
+
+	it.for([target, 'output.weight'] as const)(
+		'refuses a merged section tensor %s that BF16 rounds to an infinity in GGUF',
+		async (name) => {
+			const outcomes = await Promise.all(
+				([tie, (2 - 2 ** -7) * 2 ** 127] as const).map((value) => {
+					const patch = new Section({
+						...sectionBinding,
+						entries: section.entries
+							.filter((entry) => entry.name === name)
+							.map((entry) => ({ ...entry, values: Float32Array.from(entry.values, () => value) })),
+					})
+					return captureProduction(() =>
+						collectAsyncBytes(
+							mergeGGUF({
+								source: new MemorySource(buildTinyBase()),
+								section: patch,
+								format: 'BF16',
+							}),
+						),
+					)
+				}),
+			)
+			expect(outcomes.map((outcome) => outcome.status)).toStrictEqual(['rejected', 'fulfilled'])
+			expect(outcomes.map(extractCode)).toStrictEqual(['ARGUMENT', undefined])
+		},
+	)
+
+	it.for([target, 'output.weight'] as const)(
+		'refuses a merged section tensor %s that an F16 base rounds to an infinity in safetensors',
+		async (name) => {
+			const hf = buildSampleLlamaHFCheckpoint({ ...TINY_ARCHITECTURE, layers: 1 }, 'F16', 7401)
+			const sample = buildSampleSection(hf.architecture, { includeOutput: true })
+			const outcomes = await Promise.all(
+				[65_520, -65_520, 65_504].map((value) => {
+					const patch = new Section({
+						...sectionBinding,
+						entries: sample.entries
+							.filter((entry) => entry.name === name)
+							.map((entry) => ({ ...entry, values: Float32Array.from(entry.values, () => value) })),
+					})
+					return captureProduction(() =>
+						collectAsyncBytes(
+							mergeSafetensors({
+								source: new MemorySource(hf.weights),
+								section: patch,
+								architecture: hf.architecture,
+							}),
+						),
+					)
+				}),
+			)
+			expect(outcomes.map((outcome) => outcome.status)).toStrictEqual([
+				'rejected',
+				'rejected',
+				'fulfilled',
+			])
+			expect(outcomes.map(extractCode)).toStrictEqual(['ARGUMENT', 'ARGUMENT', undefined])
+		},
+	)
+
+	it.for([Number.NaN, Number.POSITIVE_INFINITY] as const)(
+		'refuses to merge onto a base weight of %d',
+		async (value) => {
+			const ggufBase = buildTinyBase()
+			const header = readGGUFHeader(ggufBase)
+			const tensor = requireValue(header.tensors.find((entry) => entry.name === target))
+			new DataView(ggufBase.buffer).setFloat32(header.offset + tensor.offset, value, true)
+			const hfBase = buildSampleSafetensorsBase(TINY_ARCHITECTURE, 'F32')
+			const [hfTensors, hfOffset] = readSafetensors(hfBase)
+			const hfTensor = requireValue(
+				hfTensors.find((entry) => entry.name === 'model.layers.0.mlp.up_proj.weight'),
+			)
+			new DataView(hfBase.buffer).setFloat32(hfOffset + hfTensor.offset, value, true)
+			const outcomes = await Promise.all([
+				captureProduction(() =>
+					collectAsyncBytes(mergeGGUF({ source: new MemorySource(ggufBase), adapter })),
+				),
+				captureProduction(() =>
+					collectAsyncBytes(
+						mergeSafetensors({
+							source: new MemorySource(hfBase),
+							adapter,
+							architecture: TINY_ARCHITECTURE,
+						}),
+					),
+				),
+			])
+			expect(outcomes.map(extractCode)).toStrictEqual(['ARGUMENT', 'ARGUMENT'])
+		},
+	)
+
+	it('refuses a strip whose finite base and finite delta sum past single precision', () => {
+		const pair = {
+			...requireValue(adapter.pairs[0]),
+			columns: 1,
+			rows: 1,
+			rank: 1,
+			down: Float32Array.of(1),
+			up: Float32Array.of(largest),
+		}
+		const refused = captureError(() => addLoRAStrip(Float32Array.of(largest), pair, 0, 1, 1))
+		expect(isInferError(refused) && [refused.code, refused.context]).toStrictEqual([
+			'ARGUMENT',
+			{ name: pair.name, expert: 0, row: 0, column: 0 },
+		])
+		expect(addLoRAStrip(Float32Array.of(-largest), pair, 0, 1, 1)).toStrictEqual(Float32Array.of(0))
+	})
+
+	it('accumulates a section and an adapter in F32 and narrows the sum once', async () => {
+		// Each half step alone ties back to 1 in BF16; the F32 sum of both is the next BF16 value.
+		const patch = new Section({
+			...sectionBinding,
+			entries: section.entries
+				.filter((entry) => entry.name === target)
+				.map((entry) => ({ ...entry, values: Float32Array.from(entry.values, () => 1 + 2 ** -8) })),
+		})
+		const nudge = new Adapter({
+			...binding,
+			scale: 1,
+			pairs: adapter.pairs
+				.filter((pair) => pair.name === target)
+				.map((pair) => ({
+					...pair,
+					down: Float32Array.from(pair.down, (_, index) => (index < pair.columns ? 1 : 0)),
+					up: Float32Array.from(pair.up, (_, index) => (index % pair.rank === 0 ? 2 ** -8 : 0)),
+				})),
+		})
+		const extents = [TINY_ARCHITECTURE.dimension, TINY_ARCHITECTURE.width]
+		const read = await Promise.all(
+			[{ section: patch }, { section: patch, adapter: nudge }].map((parts) =>
+				collectAsyncBytes(
+					mergeGGUF({ source: new MemorySource(buildTinyBase()), ...parts, format: 'BF16' }),
+				).then((bytes) => [
+					...new Set(readNamedTensor(bytes, readGGUFHeader(bytes), target, extents)),
+				]),
+			),
+		)
+		expect(read).toStrictEqual([[1], [1 + 2 ** -7]])
+	})
+
+	it('combines adapters in F32 past the BF16 step and refuses a combined overflow', async () => {
+		const first = new Adapter({
+			...binding,
+			scale: 1,
+			pairs: adapter.pairs.map((pair) => ({ ...pair, up: Float32Array.from(pair.up, () => 1) })),
+		})
+		const second = new Adapter({
+			...binding,
+			scale: 1,
+			pairs: adapter.pairs.map((pair) => ({
+				...pair,
+				up: Float32Array.from(pair.up, () => 2 ** -20),
+			})),
+		})
+		const vast = new Adapter({
+			...binding,
+			scale: 1,
+			pairs: adapter.pairs.map((pair) => ({
+				...pair,
+				up: Float32Array.from(pair.up, () => largest),
+			})),
+		})
+		const combined = await combineAdapters([{ adapter: first }, { adapter: second }])
+		expect([...new Set(combined.pairs.flatMap((pair) => [...pair.up]))]).toStrictEqual([
+			1 + 2 ** -20,
+		])
+		const narrowed = await readAdapter(new MemorySource(buildAdapterGGUF(combined, 'BF16')))
+		expect([...new Set(narrowed.pairs.flatMap((pair) => [...pair.up]))]).toStrictEqual([1])
+		const unlike = buildSampleAdapter(TINY_ARCHITECTURE, {
+			rank: 2,
+			alpha: 2,
+			seed: 9301,
+			targets: ['ffn_up'],
+		})
+		// The unlike basis stacks to rank 4 at alpha 2, which doubles every contributed weight.
+		const outcomes = await Promise.all([
+			captureProduction(() => combineAdapters([{ adapter: vast }, { adapter: vast }])),
+			captureProduction(() => combineAdapters([{ adapter: vast, weight: 2 }])),
+			captureProduction(() => combineAdapters([{ adapter: vast }, { adapter: unlike }])),
+		])
+		expect(outcomes.map(extractCode)).toStrictEqual(['ARGUMENT', 'ARGUMENT', 'ARGUMENT'])
 	})
 })
 

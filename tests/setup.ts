@@ -2960,6 +2960,18 @@ export function createFailingCheckpointStore(): CheckpointStoreInterface {
 	}
 }
 
+/** Wraps a checkpoint store so every `save` rejects with a `QuotaExceededError`, as a full origin does. */
+export function createQuotaCheckpointStore(
+	baseStore: CheckpointStoreInterface,
+): CheckpointStoreInterface {
+	return {
+		...baseStore,
+		save(): Promise<void> {
+			return Promise.reject(new DOMException('The quota has been exceeded.', 'QuotaExceededError'))
+		},
+	}
+}
+
 /** Wraps a `BackwardInterface` so `export` always rejects while forwarding every other method. */
 export function wrapFailingExportBackward(inner: BackwardInterface): BackwardInterface {
 	return {

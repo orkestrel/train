@@ -187,7 +187,12 @@ export class Finetuner implements FinetunerInterface {
 					settings.adapter === undefined
 						? undefined
 						: { ...settings.adapter, seed: settings.loop.seed },
-				section: settings.section,
+				// An engine stores a block it rotates out in BF16 when the plan names no format, which rounds
+				// weights the run trains again, so the documented F32 default is always named.
+				section:
+					settings.section === undefined
+						? undefined
+						: { ...settings.section, format: settings.section.format ?? 'F32' },
 			}),
 		}
 		await this.#backward.configure(plan)

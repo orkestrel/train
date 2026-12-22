@@ -2,6 +2,7 @@ import type { JudgeQuestion, Judgment, Message } from '@orkestrel/agent'
 import type { JSONRecord } from '@orkestrel/contract'
 import type { EmitterErrorHandler, EmitterHooks, EmitterInterface } from '@orkestrel/emitter'
 import type {
+	ADAPTER_FORMATS,
 	AdapterInterface,
 	AdapterTarget,
 	Architecture,
@@ -1274,6 +1275,21 @@ export interface ByteSinkInterface {
 }
 
 /**
+ * Names a tensor format a GGUF v3 LoRA adapter file stores, one of `@orkestrel/infer`'s
+ * `ADAPTER_FORMATS` members (`'F32'`, `'F16'`, or `'BF16'`).
+ *
+ * @remarks
+ * `'F32'` stores 4 bytes a value and keeps single-precision weights exactly; `'F16'` and `'BF16'`
+ * store 2 bytes a value and round. `readAdapter` widens every member to single precision on load.
+ *
+ * @example
+ * ```ts
+ * const format: AdapterFormat = 'BF16'
+ * ```
+ */
+export type AdapterFormat = (typeof ADAPTER_FORMATS)[number]
+
+/**
  * Names the output tensor format written for targeted LoRA-merged tensors in a merged GGUF file.
  *
  * @example
@@ -1936,7 +1952,11 @@ export interface FinetunerSectionOptions {
 	readonly layers?: readonly number[]
 	/** True to keep all RMSNorm gain vectors unfrozen across layers as persistent anchors. */
 	readonly norms?: boolean
-	/** Holds the storage format for inactive overlays and exported section GGUF. Default: `'F32'`. */
+	/**
+	 * Holds the storage format for inactive overlays and exported section GGUF. Default: `'F32'`.
+	 * Setting `'BF16'` or `'Q8_0'` on a rotating section run explicitly opts out of `'F32'` master
+	 * weights (used with `stochastic` / `seed`); keep `'F32'` for exact resumable training.
+	 */
 	readonly format?: SectionFormat
 	/**
 	 * If `true`, rounds rotated block overlays stochastically with a counter-seeded dither; if

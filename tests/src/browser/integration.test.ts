@@ -1,4 +1,5 @@
 import type { ThreadHostInterface } from '@orkestrel/infer'
+import { isRecord } from '@orkestrel/contract'
 import {
 	computeMixers,
 	createBackbone,
@@ -9,6 +10,7 @@ import {
 	digestBytes,
 	joinBytes,
 	MemorySource,
+	readGGUFHeader,
 	readSafetensors,
 } from '@orkestrel/infer'
 import { createWebThreadHost } from '@orkestrel/infer/browser'
@@ -21,7 +23,12 @@ import {
 	scanMatrixIdle,
 	scanMatrixSilent,
 } from '@orkestrel/test'
-import type { Checkpoint, CheckpointTarget, TrainQueueResource } from '@src/core'
+import type {
+	Checkpoint,
+	CheckpointTarget,
+	FinetunerStepEvent,
+	TrainQueueResource,
+} from '@src/core'
 import {
 	buildCheckpointFile,
 	createIndexedDBCheckpointStore,
@@ -528,6 +535,114 @@ describe('Finetuner, Section GGUF, and createTrainQueue offline in Chromium', ()
 				await fullHandle.destroy()
 				await firstHandle.destroy()
 				await secondHandle.destroy()
+				await store.clear()
+			}
+		},
+	)
+
+	// Gate BF-1. The pointer record alone holds `slot`, and a slot record alone holds `bytes`.
+	it.for(['bytes', 'slot'] as const)(
+		'resumes step 25 to 50 within 1e-4 loss and 1e-5 logits, and keeps step 25 byte-intact when the step 26 write holding %s exceeds the quota',
+		{ timeout: 120_000 },
+		async (field) => {
+			const store = createIndexedDBCheckpointStore({
+				name: `train-idb-gate-${field}-${crypto.randomUUID()}`,
+			})
+			const descriptor = requireValue(
+				Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, 'put'),
+			)
+			const baseBytes = buildTinyBase()
+			const handles = await Promise.all(
+				Array.from({ length: 4 }, () => createKernelBackwardHandle(baseBytes)),
+			)
+			const [full, first, blocked, second] = handles.map((handle) => ({
+				mode: 'adapter' as const,
+				backward: handle.backward,
+				tokenizer: handle.tokenizer,
+				architecture: handle.architecture,
+				base: handle.base,
+				rows: buildFinetuneRows(6),
+				adapter: { rank: 4, alpha: 8, targets: ['attn_q', 'attn_v'] as const },
+				optimizer: { rate: 0.015, warmup: 2, schedule: 'cosine' as const, clip: 1, decay: 0 },
+				loop: { epochs: 50, batch: 2, steps: 50, seed: 47 },
+			}))
+			try {
+				const uninterrupted = await new Finetuner(requireValue(full)).execute()
+
+				const stopAtHalf = new AbortController()
+				const firstRun = new Finetuner({
+					...requireValue(first),
+					checkpoint: { store, id: 'gate', every: 25 },
+				})
+				firstRun.emitter.on('checkpoint', () => {
+					stopAtHalf.abort()
+				})
+				const stopped = await captureProduction(() => firstRun.execute(stopAtHalf.signal))
+				expect(extractCode(stopped)).toBe('ABORT')
+				const held = requireValue(await store.load('gate')).bytes
+				expect((await readCheckpointGGUF(new MemorySource(held))).step).toBe(25)
+				expect(new Set(readGGUFHeader(held).tensors.map((tensor) => tensor.format))).toStrictEqual(
+					new Set(['F32']),
+				)
+
+				const steps = createRecorder<readonly [FinetunerStepEvent]>()
+				const blockedRun = new Finetuner({
+					...requireValue(blocked),
+					checkpoint: { store, id: 'gate', every: 1, resume: true },
+				})
+				blockedRun.emitter.on('step', steps.handler)
+				Reflect.defineProperty(IDBObjectStore.prototype, 'put', {
+					...descriptor,
+					value(this: IDBObjectStore, ...args: readonly unknown[]): unknown {
+						const [record] = args
+						if (isRecord(record) && Object.hasOwn(record, field)) {
+							throw new DOMException('The quota has been exceeded.', 'QuotaExceededError')
+						}
+						return Reflect.apply(descriptor.value, this, args)
+					},
+				})
+				const refused = await captureProduction(() => blockedRun.execute())
+				Reflect.defineProperty(IDBObjectStore.prototype, 'put', descriptor)
+				expect(extractCode(refused)).toBe('SOURCE')
+				expect(refused).toMatchObject({
+					reason: { cause: { cause: { name: 'QuotaExceededError' } } },
+				})
+				expect(steps.calls.map(([event]) => event.step)).toStrictEqual([26])
+				expect(requireValue(await store.load('gate')).bytes).toStrictEqual(held)
+
+				const resumed = await new Finetuner({
+					...requireValue(second),
+					checkpoint: { store, id: 'gate', every: 25, resume: true },
+				}).execute()
+				expect(resumed.step).toBe(50)
+				expect(resumed.history).toHaveLength(25)
+				const gaps = resumed.history.map((event, index) =>
+					Math.abs(event.loss - requireValue(uninterrupted.history[25 + index]).loss),
+				)
+				expect(Math.max(...gaps)).toBeLessThan(1e-4)
+
+				const backbone = await createBackbone(new MemorySource(baseBytes), {
+					executor: createSerialExecutor(),
+					strict: true,
+				})
+				try {
+					const tokens = backbone.tokenizer.encode('ask: refund one')
+					const plain = await backbone.predict(tokens)
+					await requireValue(backbone.adapt).call(backbone, uninterrupted.adapter)
+					const expected = await backbone.predict(tokens)
+					await requireValue(backbone.adapt).call(backbone, resumed.adapter)
+					const actual = await backbone.predict(tokens)
+					const deltas = Array.from(expected, (value, index) =>
+						Math.abs(value - (actual[index] ?? Number.NaN)),
+					)
+					expect(Math.max(...deltas)).toBeLessThanOrEqual(1e-5)
+					expect(expected).not.toStrictEqual(plain)
+				} finally {
+					await backbone.destroy()
+				}
+			} finally {
+				Reflect.defineProperty(IDBObjectStore.prototype, 'put', descriptor)
+				for (const handle of handles) await handle.destroy()
 				await store.clear()
 			}
 		},

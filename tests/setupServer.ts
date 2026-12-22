@@ -128,12 +128,17 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 		name: 'indexedDBCheckpointStore',
 		subjects: Object.freeze(['src/browser/stores/IndexedDBCheckpointStore.ts']),
 		deadlock: false,
-		states: 16,
-		invariants: Object.freeze(['noCommitAfterAbort']),
+		states: 64,
+		invariants: Object.freeze(['noCommitAfterAbort', 'pointerNamesOwnBytes']),
 		controls: Object.freeze([
 			Object.freeze({
 				target: 'noCommitAfterAbort',
 				from: "\tif (state.tx === 'open') {\n\t\tstate.tx = 'aborted'\n\t}\n",
+				to: '',
+			}),
+			Object.freeze({
+				target: 'pointerNamesOwnBytes',
+				from: "\tif (state.claim !== 'own') {\n\t\tstate.phase = 'place'\n\t\tstate.tx = 'idle'\n\t\treturn\n\t}\n",
 				to: '',
 			}),
 		]),

@@ -31,6 +31,12 @@ import { CHECKPOINT_DATABASE_NAME, CHECKPOINT_STORE_NAME, CHECKPOINT_STORES } fr
  * requests, and surfaces IndexedDB faults as `InferError` (`SOURCE` code) or `ABORT` when
  * cancelled.
  *
+ * Each identifier owns two slots and one pointer to its committed slot. A save writes the bytes to
+ * the other slot, and moves the pointer in a second transaction only after that write commits. A
+ * `QuotaExceededError`, an abort, or a closed page between the two leaves the committed checkpoint
+ * byte-intact and loadable. The move deletes the slot it leaves, so a settled identifier stores its
+ * bytes once.
+ *
  * @example
  * ```ts
  * import { createIndexedDBCheckpointStore } from '@orkestrel/train/browser'
@@ -82,6 +88,11 @@ export class IndexedDBCheckpointStore implements CheckpointStoreInterface {
 	/**
 	 * Writes a checkpoint entry into IndexedDB under its validated identifier.
 	 *
+	 * @remarks
+	 * A rejected save leaves the checkpoint committed before it unchanged. When another save, a
+	 * removal, or a clear takes the identifier between the two transactions, the save starts again,
+	 * so a resolved save always moved the pointer to its own bytes.
+	 *
 	 * @param entry - The identifier and serialized GGUF v3 checkpoint bytes
 	 * @param signal - Cancels the write before committing to IndexedDB
 	 */
@@ -92,10 +103,27 @@ export class IndexedDBCheckpointStore implements CheckpointStoreInterface {
 				code: 'ARGUMENT',
 			})
 		}
-		checkCheckpointId(entry.id)
-		await this.#write('save', signal, (store) =>
-			store.set({ id: entry.id, bytes: new Uint8Array(entry.bytes) }),
-		)
+		const { id } = entry
+		checkCheckpointId(id)
+		const bytes = new Uint8Array(entry.bytes)
+		// A checkpoint identifier holds no colon, so these keys never collide with one or list as one.
+		const claim = `${id}:claim`
+		const token = crypto.getRandomValues(new Uint32Array(4)).join('-')
+		const progress = { slot: 0, moved: false }
+		await this.#write('save', signal, async (store) => {
+			const pointer = await store.get(id)
+			progress.slot = pointer?.['slot'] === 0 ? 1 : 0
+			await store.set({ id: `${id}:${progress.slot}`, bytes })
+			await store.set({ id: claim, token })
+		})
+		await this.#write('save', signal, async (store) => {
+			const holder = await store.get(claim)
+			if (holder?.['token'] !== token) return
+			await store.set({ id, slot: progress.slot })
+			await store.remove([claim, `${id}:${1 - progress.slot}`])
+			progress.moved = true
+		})
+		if (!progress.moved) await this.save({ id, bytes }, signal)
 	}
 
 	/**
@@ -108,15 +136,21 @@ export class IndexedDBCheckpointStore implements CheckpointStoreInterface {
 	async load(id: string, signal?: AbortSignal): Promise<CheckpointEntry | undefined> {
 		checkSignal(signal, 'The checkpoint load')
 		checkCheckpointId(id)
-		const record = await this.#database
-			.store(CHECKPOINT_STORE_NAME)
-			.get(id)
+		const found: unknown[] = []
+		await this.#database
+			.read(CHECKPOINT_STORE_NAME, async (transaction) => {
+				const store = transaction.store(CHECKPOINT_STORE_NAME)
+				const pointer = await store.get(id)
+				if (pointer === undefined) return
+				const slot = await store.get(`${id}:${String(pointer['slot'])}`)
+				found.push(slot?.['bytes'])
+			})
 			.catch((cause: unknown) => {
 				throw this.#fail(cause, 'load', signal)
 			})
 		checkSignal(signal, 'The checkpoint load')
-		if (record === undefined) return undefined
-		const bytes = record['bytes']
+		if (found.length === 0) return undefined
+		const [bytes] = found
 		if (!isUint8Array(bytes)) {
 			throw new InferError(`The stored checkpoint ${quoteFaultText(id)} holds malformed bytes.`, {
 				code: 'FORMAT',
@@ -173,7 +207,9 @@ export class IndexedDBCheckpointStore implements CheckpointStoreInterface {
 	async remove(id: string, signal?: AbortSignal): Promise<void> {
 		checkSignal(signal, 'The checkpoint removal')
 		checkCheckpointId(id)
-		await this.#write('removal', signal, (store) => store.remove(id))
+		await this.#write('removal', signal, (store) =>
+			store.remove([id, `${id}:0`, `${id}:1`, `${id}:claim`]),
+		)
 	}
 
 	/**

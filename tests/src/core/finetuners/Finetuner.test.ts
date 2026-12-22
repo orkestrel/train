@@ -14,12 +14,14 @@ import {
 	readAdapter,
 	readGGUFHeader,
 	readSection,
+	widenTensor,
 } from '@orkestrel/infer'
 import { compileTemplate } from '@orkestrel/template'
 import { captureError, captureProduction, createRecorder, requireValue } from '@orkestrel/test'
 import {
 	buildCheckpointGGUF,
 	computeFinetuneDatasetDigest,
+	encodeGGUFValues,
 	Finetuner,
 	readCheckpointGGUF,
 	readSectionGGUF,
@@ -36,6 +38,7 @@ import {
 	createGatedCheckpointStore,
 	createKernelBackwardHandle,
 	createMemoryCheckpointStore,
+	createQuotaCheckpointStore,
 	createSequentialBatchProxy,
 	extractCode,
 	FINETUNE_LOCAL_PROVENANCE,
@@ -1532,4 +1535,118 @@ describe('Finetuner', () => {
 			await handle.destroy()
 		}
 	})
+
+	// Gate BF-1, over an in-memory store.
+	it.for([
+		{
+			label: 'adapter',
+			mode: 'adapter' as const,
+			options: { adapter: { rank: 4, alpha: 8, targets: ['attn_q', 'attn_v'] as const } },
+			exported: 'F32',
+		},
+		{
+			label: 'BF16-exporting section',
+			mode: 'section' as const,
+			options: {
+				section: {
+					layers: [0] as const,
+					targets: ['ffn_down'] as const,
+					norms: true,
+					format: 'BF16' as const,
+				},
+			},
+			exported: 'BF16',
+		},
+		{
+			label: 'rotating section',
+			mode: 'section' as const,
+			options: {
+				section: { blocks: 1, interval: 3, targets: ['ffn_down'] as const, norms: true },
+			},
+			exported: 'F32',
+		},
+	])(
+		'resumes a $label run from step 25 to 50 on F32 weights, and keeps step 25 through a QuotaExceededError at step 26',
+		{ timeout: 120_000 },
+		async ({ mode, options, exported }) => {
+			const baseBytes = buildTinyBase()
+			const rows = buildFinetuneRows(6)
+			const store = createMemoryCheckpointStore()
+			const id = `gate-${mode}`
+			const handles = await Promise.all(
+				Array.from({ length: 4 }, () => createKernelBackwardHandle(baseBytes)),
+			)
+			const [full, first, blocked, second] = handles.map((handle) => ({
+				mode,
+				backward: handle.backward,
+				tokenizer: handle.tokenizer,
+				architecture: handle.architecture,
+				base: handle.base,
+				rows,
+				...options,
+				optimizer: { rate: 0.015, warmup: 2, schedule: 'cosine' as const, clip: 1, decay: 0 },
+				loop: { epochs: 50, batch: 2, steps: 50, seed: 47 },
+			}))
+			try {
+				const uninterrupted = await new Finetuner(requireValue(full)).execute()
+
+				const stopAtHalf = new AbortController()
+				const firstRun = new Finetuner({
+					...requireValue(first),
+					checkpoint: { store, id, every: 25 },
+				})
+				firstRun.emitter.on('checkpoint', () => {
+					stopAtHalf.abort()
+				})
+				const stopped = await captureProduction(() => firstRun.execute(stopAtHalf.signal))
+				expect(extractCode(stopped)).toBe('ABORT')
+				const held = requireValue(await store.load(id)).bytes
+				const decoded = await readCheckpointGGUF(new MemorySource(held))
+				expect(decoded.step).toBe(25)
+				expect(new Set(readGGUFHeader(held).tensors.map((tensor) => tensor.format))).toStrictEqual(
+					new Set(['F32']),
+				)
+				// Every trained tensor, a rotated-out one included, holds weights BF16 cannot represent.
+				expect(
+					decoded.targets
+						.filter((target) => {
+							const narrowed = widenTensor(encodeGGUFValues(target.parameters, 'BF16'), 'BF16')
+							return target.parameters.every((value, index) => value === narrowed[index])
+						})
+						.map((target) => target.name),
+				).toStrictEqual([])
+
+				const steps = createRecorder<readonly [FinetunerStepEvent]>()
+				const blockedRun = new Finetuner({
+					...requireValue(blocked),
+					checkpoint: { store: createQuotaCheckpointStore(store), id, every: 1, resume: true },
+				})
+				blockedRun.emitter.on('step', steps.handler)
+				const refused = await captureProduction(() => blockedRun.execute())
+				expect(refused).toMatchObject({
+					status: 'rejected',
+					reason: { name: 'QuotaExceededError' },
+				})
+				expect(steps.calls.map(([event]) => event.step)).toStrictEqual([26])
+				expect(requireValue(await store.load(id)).bytes).toStrictEqual(held)
+
+				const resumed = await new Finetuner({
+					...requireValue(second),
+					checkpoint: { store, id, every: 25, resume: true },
+				}).execute()
+				expect(resumed.step).toBe(50)
+				expect(resumed.history).toHaveLength(25)
+				const gaps = resumed.history.map((event, index) =>
+					Math.abs(event.loss - requireValue(uninterrupted.history[25 + index]).loss),
+				)
+				expect(Math.max(...gaps)).toBeLessThan(1e-4)
+				expect(resumed.bytes).toStrictEqual(uninterrupted.bytes)
+				expect(
+					new Set(readGGUFHeader(resumed.bytes).tensors.map((tensor) => tensor.format)),
+				).toStrictEqual(new Set([exported]))
+			} finally {
+				for (const handle of handles) await handle.destroy()
+			}
+		},
+	)
 })

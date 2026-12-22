@@ -1,6 +1,6 @@
 // Traces: src/core/finetuners/Finetuner.ts:100-106
 // Traces: src/core/finetuners/Finetuner.ts:138-153
-// Traces: src/core/finetuners/Finetuner.ts:727-775
+// Traces: src/core/finetuners/Finetuner.ts:732-780
 export interface FinetunerLifecycleState {
 	a: 'idle' | 'snapshotting' | 'saved' | 'done'
 	b: 'idle' | 'snapshotting' | 'saved' | 'done'

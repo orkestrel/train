@@ -40,6 +40,7 @@ import type {
 	AdapterCalibrationResult,
 	AdapterCombinationEntry,
 	AdapterCombinationOptions,
+	AdapterFormat,
 	AdapterScaleCandidate,
 	AdapterScaleEvaluation,
 	BootstrapOptions,
@@ -190,6 +191,7 @@ import {
 import { createCSVParser, isCSVError, parseCSV } from '@orkestrel/csv'
 import {
 	Adapter,
+	ADAPTER_FORMATS,
 	ADAPTER_KEYS,
 	ADAPTER_TARGET_SPECS,
 	ADAPTER_TARGETS,
@@ -4426,6 +4428,10 @@ export function encodeQ4KValues(values: Float32Array): Uint8Array<ArrayBuffer> {
  * Encodes a single-precision tensor strip into an admitted `mergeGGUF` output format (`'F32'`,
  * `'BF16'`, `'Q8_0'`, or `'Q4_K'`).
  *
+ * @remarks
+ * Refuses a non-finite value, and a finite value that `'BF16'` rounds to an infinity, with the
+ * `ARGUMENT` code, so no encoded tensor decodes to a non-finite weight.
+ *
  * @param values - The single-precision values to encode
  * @param format - The target merged GGUF format
  * @returns The encoded little-endian tensor bytes
@@ -4441,7 +4447,15 @@ export function encodeGGUFValues(
 ): Uint8Array<ArrayBuffer> {
 	if (format === 'Q8_0') return encodeQ80Values(values)
 	if (format === 'Q4_K') return encodeQ4KValues(values)
-	return encodeSafetensorsValues(values, format)
+	const bytes = encodeSafetensorsValues(values, format)
+	const index = widenTensor(bytes, format).findIndex((value) => !Number.isFinite(value))
+	if (index !== -1) {
+		throw new InferError(
+			`The value ${String(values[index])} at index ${index} is not finite when stored as ${format}.`,
+			{ code: 'ARGUMENT', context: { format, index } },
+		)
+	}
+	return bytes
 }
 
 /**
@@ -4807,7 +4821,7 @@ export function checkPEFTFamily(
  * size. For a 3D expert pair, `expert` selects the expert-major slice of `down` at offset
  * `expert * rank * columns` and of `up` at offset `expert * rows * rank`, and the strip's rows
  * count within that expert's matrix. Thrown with the `ARGUMENT` code when strip extents, `factor`,
- * or `expert` are invalid.
+ * or `expert` are invalid, and when a merged weight is NaN or past the single-precision range.
  *
  * @param base - The widened base strip of length `rowCount * pair.columns`
  * @param pair - The LoRA adapter pair in the base matrix's layout
@@ -4860,7 +4874,17 @@ export function addLoRAStrip(
 			for (let inner = 0; inner < rank; inner += 1) {
 				dot += (up[upOffset + inner] ?? 0) * (down[downStart + inner * columns + column] ?? 0)
 			}
-			out[rowOffset + column] = Math.fround((base[rowOffset + column] ?? 0) + factor * dot)
+			const value = Math.fround((base[rowOffset + column] ?? 0) + factor * dot)
+			if (!Number.isFinite(value)) {
+				throw new InferError(
+					`The merged weight of ${quoteFaultText(pair.name)} at row ${rowStart + localRow}, column ${column} is ${value}; it must be finite.`,
+					{
+						code: 'ARGUMENT',
+						context: { name: pair.name, expert, row: rowStart + localRow, column },
+					},
+				)
+			}
+			out[rowOffset + column] = value
 		}
 	}
 	return out
@@ -4993,26 +5017,41 @@ export function buildSafetensors(
 
 /**
  * Serializes validated LoRA adapter options or an `AdapterInterface` into GGUF v3 adapter bytes
- * readable by `@orkestrel/infer`'s `readAdapter` and `llama-server --lora`.
+ * readable by `@orkestrel/infer`'s `readAdapter`.
  *
  * @remarks
  * Writes `general.type = "adapter"`, `adapter.type = "lora"`, `general.architecture`,
- * `adapter.lora.alpha`, optional `orkestrel.base`, and canonical `F32` `.lora_a` (`[columns, rank]`)
- * and `.lora_b` (`[rank, rows]`) tensors aligned to `GGUF_ALIGNMENT`, each with a trailing
- * `experts` extent for a 3D expert pair. Refuses per-pair alpha drift with the `UNSUPPORTED` code.
+ * `adapter.lora.alpha`, optional `orkestrel.base`, and `.lora_a` (`[columns, rank]`) and `.lora_b`
+ * (`[rank, rows]`) tensors stored in `format` and aligned to `GGUF_ALIGNMENT`, each with a trailing
+ * `experts` extent for a 3D expert pair.
+ *
+ * `'F32'` keeps every weight exactly, and `llama-server --lora` reads it. `'F16'` and `'BF16'` halve
+ * the tensor bytes and round each weight to the nearest value, ties to even; `@orkestrel/infer`'s
+ * `readAdapter` and `createAdapter` are the readers they are verified with.
+ *
+ * Refuses an unlisted `format`, a non-finite weight, and a finite weight that `format` rounds to an
+ * infinity with the `ARGUMENT` code, and per-pair alpha drift with the `UNSUPPORTED` code.
  *
  * @param options - The validated adapter options or live adapter
+ * @param format - Storage format for every LoRA tensor (`'F32'`, `'F16'`, or `'BF16'`). Default: `'F32'`
  * @returns The serialized GGUF v3 LoRA adapter bytes
  *
  * @example
  * ```ts
- * const bytes = buildAdapterGGUF(adapter)
+ * const bytes = buildAdapterGGUF(adapter, 'BF16')
  * ```
  */
 export function buildAdapterGGUF(
 	options: AdapterOptions | AdapterInterface,
+	format: AdapterFormat = 'F32',
 ): Uint8Array<ArrayBuffer> {
 	checkAdapterOptions(options)
+	if (!ADAPTER_FORMATS.some((admitted) => admitted === format)) {
+		throw new InferError(
+			`The adapter format ${quoteFaultText(String(format))} must be "F32", "F16", or "BF16".`,
+			{ code: 'ARGUMENT', context: { format } },
+		)
+	}
 	const mismatchedAlpha = options.pairs.find((pair) => pair.alpha !== options.alpha)
 	if (mismatchedAlpha !== undefined) {
 		throw new InferError(
@@ -5045,14 +5084,25 @@ export function buildAdapterGGUF(
 		{
 			name: `${pair.name}.lora_a`,
 			dimensions: computeStackedExtents([pair.columns, pair.rank], pair.experts),
-			bytes: encodeSafetensorsValues(pair.down, 'F32'),
+			bytes: encodeSafetensorsValues(pair.down, format),
 		},
 		{
 			name: `${pair.name}.lora_b`,
 			dimensions: computeStackedExtents([pair.rank, pair.rows], pair.experts),
-			bytes: encodeSafetensorsValues(pair.up, 'F32'),
+			bytes: encodeSafetensorsValues(pair.up, format),
 		},
 	])
+	if (format !== 'F32') {
+		for (const item of items) {
+			const index = widenTensor(item.bytes, format).findIndex((value) => !Number.isFinite(value))
+			if (index !== -1) {
+				throw new InferError(
+					`The adapter tensor ${quoteFaultText(item.name)} value at index ${index} rounds to an infinite ${format} value; store it as "F32".`,
+					{ code: 'ARGUMENT', context: { name: item.name, format, index } },
+				)
+			}
+		}
+	}
 	const tensors: GGUFTensor[] = []
 	let offset = 0
 	for (let index = 0; index < items.length; index += 1) {
@@ -5061,7 +5111,7 @@ export function buildAdapterGGUF(
 		tensors.push({
 			name: item.name,
 			dimensions: item.dimensions,
-			format: 'F32',
+			format,
 			offset,
 		})
 		offset = alignOffset(offset + item.bytes.byteLength, GGUF_ALIGNMENT)
@@ -5982,7 +6032,22 @@ export async function* mergeSafetensors(
 						)
 			const merged =
 				pair !== undefined ? addLoRAStrip(baseStrip, pair, rowStart, rowCount, factor) : baseStrip
-			yield encodeSafetensorsValues(merged, tensor.format)
+			const bytes = encodeSafetensorsValues(merged, tensor.format)
+			const index = widenTensor(bytes, tensor.format).findIndex((value) => !Number.isFinite(value))
+			if (index !== -1) {
+				throw new InferError(
+					`The merged tensor ${quoteFaultText(tensor.name)} value ${String(merged[index])} is not finite when stored as ${tensor.format}.`,
+					{
+						code: 'ARGUMENT',
+						context: {
+							name: tensor.name,
+							format: tensor.format,
+							index: rowStart * columns + index,
+						},
+					},
+				)
+			}
+			yield bytes
 		}
 	}
 	for (const appended of appendedSections) {
@@ -5994,7 +6059,22 @@ export async function* mergeSafetensors(
 				rowStart * entry.columns,
 				(rowStart + rowCount) * entry.columns,
 			)
-			yield encodeSafetensorsValues(strip, outFormat)
+			const bytes = encodeSafetensorsValues(strip, outFormat)
+			const index = widenTensor(bytes, outFormat).findIndex((value) => !Number.isFinite(value))
+			if (index !== -1) {
+				throw new InferError(
+					`The merged tensor ${quoteFaultText(appended.name)} value ${String(strip[index])} is not finite when stored as ${outFormat}.`,
+					{
+						code: 'ARGUMENT',
+						context: {
+							name: appended.name,
+							format: outFormat,
+							index: rowStart * entry.columns + index,
+						},
+					},
+				)
+			}
+			yield bytes
 		}
 	}
 }
@@ -6336,7 +6416,18 @@ export async function* mergeGGUF(
 						pair !== undefined
 							? addLoRAStrip(baseStrip, pair, rowStart, rowCount, factor, expert)
 							: baseStrip
-					yield encodeGGUFValues(merged, targetFormat)
+					const encoded = attempt(() => encodeGGUFValues(merged, targetFormat))
+					if (!encoded.success) {
+						throw new InferError(
+							`The merged tensor ${quoteFaultText(srcTensor.name)} cannot be stored as ${targetFormat}.`,
+							{
+								code: 'ARGUMENT',
+								context: { name: srcTensor.name, format: targetFormat, row },
+								cause: encoded.error,
+							},
+						)
+					}
+					yield encoded.value
 				}
 			}
 		}
@@ -6355,7 +6446,18 @@ export async function* mergeGGUF(
 				rowStart * entry.columns,
 				(rowStart + rowCount) * entry.columns,
 			)
-			yield encodeGGUFValues(strip, format)
+			const encoded = attempt(() => encodeGGUFValues(strip, format))
+			if (!encoded.success) {
+				throw new InferError(
+					`The merged tensor ${quoteFaultText(entry.name)} cannot be stored as ${format}.`,
+					{
+						code: 'ARGUMENT',
+						context: { name: entry.name, format, row: rowStart },
+						cause: encoded.error,
+					},
+				)
+			}
+			yield encoded.value
 		}
 		const pad = alignOffset(outBytes, alignment) - outBytes
 		if (pad > 0) yield new Uint8Array(pad)
@@ -8162,7 +8264,8 @@ export function permuteSectionEntry(
  * biases, and 4-tap convolutions round-trip losslessly alongside `Q8_0`-compressed weight matrices.
  * An entry that carries `experts` is stored with the 3D extents `[columns, rows, experts]`. Entries
  * are ordered canonically by ascending layer and `SECTION_TARGETS` order, with top-level entries
- * trailing.
+ * trailing. Refuses a non-finite weight, and a finite weight that `format` rounds to an infinity,
+ * with the `ARGUMENT` code.
  *
  * @param options - The validated section options or live section patch
  * @param format - Storage format for full-rank patch tensors (`'F32'`, `'BF16'`, or `'Q8_0'`). Default: `'F32'`
@@ -8213,12 +8316,18 @@ export function buildSectionGGUF(
 			format === 'Q8_0' && (entry.rows === 1 || entry.columns % GGUF_BLOCKS.Q8_0.elements !== 0)
 				? 'F32'
 				: format
-		return {
-			name: entry.name,
-			dimensions,
-			format: tensorFormat,
-			bytes: encodeGGUFValues(entry.values, tensorFormat),
+		const encoded = attempt(() => encodeGGUFValues(entry.values, tensorFormat))
+		if (!encoded.success) {
+			throw new InferError(
+				`The section entry ${quoteFaultText(entry.name)} cannot be stored as ${tensorFormat}.`,
+				{
+					code: 'ARGUMENT',
+					context: { name: entry.name, format: tensorFormat },
+					cause: encoded.error,
+				},
+			)
 		}
+		return { name: entry.name, dimensions, format: tensorFormat, bytes: encoded.value }
 	})
 	const tensors: GGUFTensor[] = []
 	let offset = 0

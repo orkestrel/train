@@ -3255,15 +3255,18 @@ export function checkRowProvenance(provenance: RowProvenance): void {
 				{ code: 'ARGUMENT', context: { field } },
 			)
 		}
-		const normalized = Array.from(
-			value
-				.normalize('NFKC')
-				.replace(/\p{Cf}|\p{Mn}/gu, '')
-				.replace(/\p{Pd}/gu, '-'),
-			(character) => confusables[character] ?? character,
-		)
-			.join('')
-			.toLowerCase()
+		// Plain ASCII holds no compatibility form, format or combining mark, dash variant, or confusable.
+		const normalized = /\P{ASCII}/u.test(value)
+			? Array.from(
+					value
+						.normalize('NFKC')
+						.replace(/\p{Cf}|\p{Mn}/gu, '')
+						.replace(/\p{Pd}/gu, '-'),
+					(character) => confusables[character] ?? character,
+				)
+					.join('')
+					.toLowerCase()
+			: value.toLowerCase()
 		if (normalized.trim().length === 0) {
 			throw new InferError(
 				`The provenance lacks a non-empty ${quoteFaultText(field)}; every row carries source, licence, generator, date, and digest.`,

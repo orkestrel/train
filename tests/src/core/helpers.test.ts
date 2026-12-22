@@ -2198,6 +2198,10 @@ describe('checkRowProvenance', () => {
 		'v1chatgpt',
 		'eastus2gpt-4o',
 		'v1gpt-4o',
+		'zgpt\u20114o',
+		'cl\u00AAude',
+		'cl\u0336aude',
+		'gr\u03BFk',
 	])(
 		'refuses obfuscated, spaced, or embedded hosted generator %o with the ARGUMENT code',
 		(generator) => {
@@ -2212,6 +2216,76 @@ describe('checkRowProvenance', () => {
 			expect(() => checkRowProvenance({ ...localProvenance, generator })).not.toThrow()
 		},
 	)
+
+	it.for(['source', 'licence', 'generator', 'date', 'digest'] as const)(
+		'gives seeded plain ASCII %s values the verdict of their twins that carry one zero-width space',
+		(field) => {
+			// A zero-width space is stripped by the full normalization, so each twin normalizes to its plain value.
+			const random = seededRandom(20_261_222)
+			const parts = [
+				...Array.from({ length: 128 }, (_, code) => String.fromCodePoint(code)),
+				...['anthropic', 'openai', 'open', 'google', 'x', 'ai', 'AI', 'claude', 'chat', 'gpt'],
+				...['GPT', '4o', 'gemini', 'grok', 'Grok', 'ChatGPT', ' x-ai '],
+			]
+			const values = Array.from({ length: 900 }, () =>
+				Array.from(
+					{ length: 1 + Math.floor(random() * 6) },
+					() => parts[Math.floor(random() * parts.length)] ?? '',
+				).join(''),
+			)
+			// Each verdict keeps "nothing thrown" apart from a throw that is no InferError.
+			const plain = values.map((value) => {
+				const error = captureError(() => checkRowProvenance({ ...localProvenance, [field]: value }))
+				return JSON.stringify([
+					error === undefined,
+					isInferError(error) && [error.code, error.context],
+				])
+			})
+			const twins = values.map((value) => {
+				const error = captureError(() =>
+					checkRowProvenance({ ...localProvenance, [field]: `${value}\u200B` }),
+				)
+				return JSON.stringify([
+					error === undefined,
+					isInferError(error) && [error.code, error.context],
+				])
+			})
+			expect(plain).toStrictEqual(twins)
+			expect(new Set(plain)).toStrictEqual(
+				new Set([
+					JSON.stringify([true, false]),
+					JSON.stringify([false, ['ARGUMENT', { field }]]),
+					...[
+						'anthropic',
+						'openai',
+						'google',
+						'xai',
+						'claude',
+						'chatgpt',
+						'gpt-',
+						'gemini',
+						'grok',
+					].map((marker) => JSON.stringify([false, ['ARGUMENT', { field, marker }]])),
+				]),
+			)
+		},
+	)
+
+	it.for([
+		['an upper-case marker', 'OPENAI-batch', 'openai'],
+		['a marker between control characters', '\u0001gpt\u007F', 'gpt-'],
+		['a marker after a tab', 'local\tx.ai', 'xai'],
+	] as const)('refuses plain ASCII with %s in every field', ([, value, marker]) => {
+		const contexts = (['source', 'licence', 'generator', 'date', 'digest'] as const).map(
+			(field) => {
+				const error = captureError(() => checkRowProvenance({ ...localProvenance, [field]: value }))
+				return isInferError(error) && error.context
+			},
+		)
+		expect(contexts).toStrictEqual(
+			['source', 'licence', 'generator', 'date', 'digest'].map((field) => ({ field, marker })),
+		)
+	})
 })
 
 describe('collectConversationRows', () => {

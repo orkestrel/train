@@ -1,6 +1,7 @@
 import type { AdapterInterface, AdapterPair, AdapterTarget } from '@orkestrel/infer'
 import type { ChildHandle } from '@orkestrel/test/server'
 import type { IncomingMessage } from 'node:http'
+import type { LaunchOptions } from 'playwright'
 import {
 	defaultOption,
 	isArray,
@@ -181,6 +182,20 @@ export function resolveOllamaQwen35Path(env: NodeJS.ProcessEnv = process.env): s
 		},
 		env,
 	)
+}
+
+/**
+ * Builds the headless Chromium launch options that put a live study on the high-performance GPU.
+ *
+ * @param options - The browser resolver's launch options, when it returned any
+ * @returns The resolver's options with the GPU switch appended to its own arguments
+ */
+export function buildStudyLaunchOptions(options: LaunchOptions = {}): LaunchOptions {
+	return {
+		headless: true,
+		...options,
+		args: [...(options.args ?? []), '--force_high_performance_gpu'],
+	}
 }
 
 /** Holds the handle of one isolated ephemeral Ollama daemon bound to a dedicated loopback port. */

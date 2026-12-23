@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import {
 	buildOllamaCreateBody,
 	buildOllamaGenerateBody,
+	buildStudyLaunchOptions,
 	checkIsolatedOrigin,
 	computeFileSHA256,
 	findEphemeralLoopbackPort,
@@ -125,6 +126,33 @@ describe('setupOllama', () => {
 		} finally {
 			scratch.destroy()
 		}
+	})
+
+	it('appends the GPU switch to the resolver arguments and keeps its other launch options', () => {
+		const resolved = {
+			executablePath: '/browsers/chromium/chrome',
+			ignoreDefaultArgs: ['--hide-scrollbars'],
+			args: ['--no-sandbox', '--disable-dev-shm-usage'],
+		}
+		expect(buildStudyLaunchOptions(resolved)).toStrictEqual({
+			headless: true,
+			executablePath: '/browsers/chromium/chrome',
+			ignoreDefaultArgs: ['--hide-scrollbars'],
+			args: ['--no-sandbox', '--disable-dev-shm-usage', '--force_high_performance_gpu'],
+		})
+		expect(resolved.args).toStrictEqual(['--no-sandbox', '--disable-dev-shm-usage'])
+	})
+
+	it('builds headless GPU launch options when the resolver returns no launch options or arguments', () => {
+		expect(buildStudyLaunchOptions(undefined)).toStrictEqual({
+			headless: true,
+			args: ['--force_high_performance_gpu'],
+		})
+		expect(buildStudyLaunchOptions({ channel: 'chrome' })).toStrictEqual({
+			headless: true,
+			channel: 'chrome',
+			args: ['--force_high_performance_gpu'],
+		})
 	})
 
 	it('terminates an isolated child process and removes its temporary store directory', async () => {

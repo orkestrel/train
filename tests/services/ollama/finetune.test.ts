@@ -91,6 +91,7 @@ import { srcBrowser } from '../../../vite.config.js'
 import { computeCosine, viewBytes } from '../../setup.js'
 import { createThreadBackwardHandle } from '../../setupServer.js'
 import {
+	buildStudyLaunchOptions,
 	computeFileSHA256,
 	findEphemeralLoopbackPort,
 	resolveOllamaExecutable,
@@ -677,11 +678,7 @@ async function openStudyWebGpuSession(): Promise<StudyWebGpuSession> {
 	await vite.listen()
 	const viteOrigin = (vite.resolvedUrls?.local[0] ?? '').replace(/\/$/u, '')
 	const launchOpts = resolveBrowser(resolvePinnedBrowser(), process.platform, process.env)
-	const browser: Browser = await chromium.launch({
-		headless: true,
-		...(launchOpts.launchOptions ?? {}),
-		args: ['--force_high_performance_gpu'],
-	})
+	const browser: Browser = await chromium.launch(buildStudyLaunchOptions(launchOpts.launchOptions))
 	const page: Page = await browser.newPage()
 	page.on('pageerror', (error) => {
 		console.error('[finetune:pageerror]', error.message)

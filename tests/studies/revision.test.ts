@@ -2978,6 +2978,7 @@ describe('revision v5.3 gates, layout corpus, routing, and ladder', () => {
 			['m5-l02-lease-4::A', renderRevisionWireJSON('lease', leaseA, false)],
 			['m5-l02-lease-4::B', renderRevisionWireJSON('lease', undefined, true)],
 		])
+		// Declared model latencies keep the calibration budget off this host's clock.
 		const directTraces = await executeRevisionPairs({
 			pairs,
 			create: () => createMemory(),
@@ -2991,6 +2992,7 @@ describe('revision v5.3 gates, layout corpus, routing, and ladder', () => {
 					role === 'B'
 						? { lead: 0.2, mean: 0.2, floor: 0.2 }
 						: { lead: 3.5, mean: 3.5, floor: 3.5 },
+				wall: 2,
 			}),
 		})
 		const thinkTraces = await executeRevisionPairs({
@@ -3003,6 +3005,7 @@ describe('revision v5.3 gates, layout corpus, routing, and ladder', () => {
 			extract: async (_doc, role, pair) => ({
 				raw: thinkRaw.get(`${pair.id}::${role}`) ?? '',
 				margin: { lead: 4, mean: 4, floor: 4 },
+				wall: 40,
 			}),
 		})
 		const [berthDirect, leaseDirect] = directTraces
@@ -3153,6 +3156,24 @@ describe('revision v5.3 gates, layout corpus, routing, and ladder', () => {
 			abstention: 'margin',
 		})
 		expect(marginThreshold).toBeGreaterThan(0.2)
+		// Direct steps at half the think latency put the same escalation over the latency ceiling.
+		const cappedThreshold = await selectRevisionMarginThreshold({
+			pairs: [berthPair],
+			traces: {
+				direct: [
+					{ ...berthDirect, steps: berthDirect.steps.map((step) => ({ ...step, duration: 20 })) },
+				],
+				think: [berthThink],
+			},
+			gold: [berthGold],
+			create: () => createMemory(),
+			reason,
+			definitions,
+			scan: scanNumbers,
+			triggers: ['abstention'],
+			abstention: 'margin',
+		})
+		expect(cappedThreshold).toBe(0)
 		const marginEscalated = replayRevisionEscalation({
 			traces: { direct: directTraces, think: thinkTraces },
 			threshold: 0.5,

@@ -90,7 +90,7 @@
 		"@orkestrel/contract": "^0.0.33",
 		"@orkestrel/csv": "^0.0.26",
 		"@orkestrel/indexeddb": "^0.0.28",
-		"@orkestrel/infer": "^0.0.25",
+		"@orkestrel/infer": "^0.0.26",
 		"@orkestrel/ndjson": "^0.0.28",
 		"@orkestrel/template": "^0.0.28",
 		"@orkestrel/worker": "^0.0.37"
@@ -105,7 +105,7 @@
 		"@orkestrel/pdf": "^0.0.17",
 		"@orkestrel/probe": "^0.0.41",
 		"@orkestrel/reason": "^0.0.33",
-		"@orkestrel/scaffold": "^0.0.176",
+		"@orkestrel/scaffold": "^0.0.177",
 		"@orkestrel/test": "^0.0.68",
 		"@types/node": "^26.6.12",
 		"@vitest/browser-playwright": "^5.1.2",

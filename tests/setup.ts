@@ -3306,3 +3306,76 @@ export function createGatedCheckpointStore(baseStore: CheckpointStoreInterface):
 		},
 	}
 }
+
+/** Builds a synthetic GGUF carrying a 2-cluster anisotropic `token_embd.weight` in `F32` or `BF16`. */
+export function buildStaticEmbeddingGGUF(format: 'F32' | 'BF16'): Uint8Array {
+	const words = [
+		'valve',
+		'pump',
+		'pipe',
+		'pressure',
+		'flow',
+		'sensor',
+		'ledger',
+		'invoice',
+		'audit',
+		'budget',
+		'credit',
+		'balance',
+		'note',
+		'memo',
+		'page',
+		'list',
+	]
+	const baseTokens = buildByteTable()
+	const tokens = [...baseTokens, ...words]
+	const width = 16
+	const vocab = tokens.length
+	const raw = new Float32Array(vocab * width)
+	const prng = seededRandom(77)
+	const rowState = { r: 0 }
+	while (rowState.r < vocab) {
+		const wordIdx = rowState.r - baseTokens.length
+		const cluster = wordIdx >= 0 && wordIdx < 6 ? 1 : wordIdx >= 6 && wordIdx < 12 ? -1 : 0
+		const colState = { c: 0 }
+		while (colState.c < width) {
+			const common = 8.0
+			const semantic =
+				colState.c === 0 ? cluster * 3.0 : colState.c === 1 ? (wordIdx % 2 === 0 ? 0.8 : -0.8) : 0
+			const drift = colState.c === 2 ? cluster * 2.0 : 0
+			const noise = (prng() - 0.5) * 0.25
+			raw[rowState.r * width + colState.c] = common + semantic + drift + noise
+			colState.c += 1
+		}
+		rowState.r += 1
+	}
+	const byteData =
+		format === 'F32'
+			? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+			: new Uint8Array(raw.length * 2)
+	if (format === 'BF16') {
+		const scratch = new DataView(new ArrayBuffer(4))
+		const view = new DataView(byteData.buffer, byteData.byteOffset, byteData.byteLength)
+		const idxState = { i: 0 }
+		while (idxState.i < raw.length) {
+			scratch.setFloat32(0, raw[idxState.i] ?? 0, true)
+			const bits = scratch.getUint32(0, true)
+			const rounded = (bits + 0x7fff + ((bits >>> 16) & 1)) >>> 16
+			view.setUint16(idxState.i * 2, rounded, true)
+			idxState.i += 1
+		}
+	}
+	const metadata = new Map<string, GGUFValue>([
+		[GGUF_KEYS.architecture, { encoding: 'string', value: 'llama' }],
+		[GGUF_KEYS.alignment, { encoding: 'uint32', value: GGUF_ALIGNMENT }],
+		[GGUF_KEYS.model, { encoding: 'string', value: 'gpt2' }],
+		[GGUF_KEYS.pre, { encoding: 'string', value: 'gpt-2' }],
+		[GGUF_KEYS.tokens, { encoding: 'array', element: 'string', value: tokens }],
+		[GGUF_KEYS.merges, { encoding: 'array', element: 'string', value: [] }],
+	])
+	return buildGGUF(
+		metadata,
+		[{ name: 'token_embd.weight', dimensions: [width, vocab], format, offset: 0 }],
+		byteData,
+	)
+}

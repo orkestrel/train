@@ -223,6 +223,10 @@ import {
 	SHORTCUT_RATE,
 	SHORTCUT_STEPS,
 	SHORTCUT_TOP,
+	STATIC_VECTORIZER_BUILD_HEADER_BYTES,
+	STATIC_VECTORIZER_BUILD_MAGIC,
+	STATIC_VECTORIZER_BUILD_VERSION,
+	buildStaticVectorizer,
 	stateToTarget,
 	stepAdam,
 	stepCheckpointAdam,
@@ -252,6 +256,7 @@ import {
 	buildSeededTinyBase,
 	buildStackedAdapter,
 	buildStackedSection,
+	buildStaticEmbeddingGGUF,
 	buildTinyBase,
 	buildVirtualStreamingGGUFSource,
 	buildVirtualStreamingSafetensorsSource,
@@ -10395,5 +10400,185 @@ describe('streaming row helpers', () => {
 			}
 		})
 		expect(extractCode(aborted)).toBe('ABORT')
+	})
+})
+
+describe('buildStaticVectorizer', () => {
+	const corpus = [
+		'valve pump pipe pressure flow sensor valve pump pipe',
+		'ledger invoice audit budget credit balance ledger invoice',
+		'note memo page list',
+	]
+
+	it('packs exact aligned OSV1 bytes deterministically for F32 and BF16 sources', async () => {
+		for (const format of ['F32', 'BF16'] as const) {
+			const source = new MemorySource(buildStaticEmbeddingGGUF(format))
+			const first = await buildStaticVectorizer({
+				source,
+				corpus,
+				dimension: 6,
+				vocabulary: 16,
+				dropComponents: 2,
+				seed: 42,
+			})
+			const second = await buildStaticVectorizer({
+				source,
+				corpus,
+				dimension: 6,
+				vocabulary: 16,
+				dropComponents: 2,
+				seed: 42,
+			})
+			expect(first.bytes).toStrictEqual(second.bytes)
+			expect(first.words).toBe(16)
+			expect(first.dimension).toBe(6)
+			expect(first.sourceWords).toBe(16)
+			expect(first.eigenvalues.length).toBeGreaterThanOrEqual(2)
+
+			const view = new DataView(first.bytes.buffer, first.bytes.byteOffset, first.bytes.byteLength)
+			expect(view.getUint32(0, true)).toBe(STATIC_VECTORIZER_BUILD_MAGIC)
+			expect(view.getUint32(4, true)).toBe(STATIC_VECTORIZER_BUILD_VERSION)
+			expect(view.getUint32(8, true)).toBe(16)
+			expect(view.getUint32(12, true)).toBe(6)
+			const lexiconBytes = view.getUint32(16, true)
+			expect(view.getUint32(20, true)).toBe(0)
+
+			const offsetsEnd = STATIC_VECTORIZER_BUILD_HEADER_BYTES + (first.words + 1) * 4
+			const weightsEnd = offsetsEnd + first.words * 4
+			const matrixEnd = weightsEnd + first.words * first.dimension
+			const lexiconStart = (matrixEnd + 3) & ~3
+			expect(first.bytes.byteLength).toBe(lexiconStart + lexiconBytes)
+			expect(view.getUint32(STATIC_VECTORIZER_BUILD_HEADER_BYTES, true)).toBe(0)
+			expect(view.getUint32(STATIC_VECTORIZER_BUILD_HEADER_BYTES + first.words * 4, true)).toBe(
+				lexiconBytes,
+			)
+			const padCheck = { pos: matrixEnd }
+			while (padCheck.pos < lexiconStart) {
+				expect(first.bytes[padCheck.pos]).toBe(0)
+				padCheck.pos += 1
+			}
+			const matCheck = { idx: 0 }
+			while (matCheck.idx < first.words * first.dimension) {
+				const entry = view.getInt8(weightsEnd + matCheck.idx)
+				expect(entry).toBeGreaterThanOrEqual(-127)
+				expect(entry).toBeLessThanOrEqual(127)
+				matCheck.idx += 1
+			}
+			const peakCheck = { row: 0 }
+			while (peakCheck.row < first.words) {
+				const peak = { max: 0 }
+				const colCheck = { col: 0 }
+				while (colCheck.col < first.dimension) {
+					const val = Math.abs(
+						view.getInt8(weightsEnd + peakCheck.row * first.dimension + colCheck.col),
+					)
+					peak.max = Math.max(peak.max, val)
+					colCheck.col += 1
+				}
+				expect(peak.max).toBe(127)
+				peakCheck.row += 1
+			}
+		}
+	})
+
+	it('reduces anisotropy, preserves cluster similarity, and refuses invalid options', async () => {
+		const source = new MemorySource(buildStaticEmbeddingGGUF('F32'))
+		const withDrop0 = await buildStaticVectorizer({
+			source,
+			corpus,
+			dimension: 4,
+			vocabulary: 16,
+			dropComponents: 0,
+			seed: 7,
+		})
+		const result = await buildStaticVectorizer({
+			source,
+			corpus,
+			dimension: 4,
+			vocabulary: 16,
+			dropComponents: 2,
+			seed: 7,
+		})
+		const v0 = new DataView(
+			withDrop0.bytes.buffer,
+			withDrop0.bytes.byteOffset,
+			withDrop0.bytes.byteLength,
+		)
+		const view = new DataView(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength)
+		const weightsEnd =
+			STATIC_VECTORIZER_BUILD_HEADER_BYTES + (result.words + 1) * 4 + result.words * 4
+		const lexiconStart = (weightsEnd + result.words * result.dimension + 3) & ~3
+		const decoder = new TextDecoder('utf-8', { fatal: true })
+		const words: string[] = []
+		const wCursor = { idx: 0 }
+		while (wCursor.idx < result.words) {
+			const start = view.getUint32(STATIC_VECTORIZER_BUILD_HEADER_BYTES + wCursor.idx * 4, true)
+			const end = view.getUint32(STATIC_VECTORIZER_BUILD_HEADER_BYTES + (wCursor.idx + 1) * 4, true)
+			words.push(decoder.decode(result.bytes.subarray(lexiconStart + start, lexiconStart + end)))
+			wCursor.idx += 1
+		}
+		expect(words).toStrictEqual([...words].sort())
+
+		const aniso = { abs0: 0, abs2: 0, count: 0 }
+		const aRow = { i: 0 }
+		while (aRow.i < result.words) {
+			const bRow = { j: aRow.i + 1 }
+			while (bRow.j < result.words) {
+				const dot = { d0: 0, d2: 0, na0: 0, nb0: 0, na2: 0, nb2: 0 }
+				const dState = { d: 0 }
+				while (dState.d < result.dimension) {
+					const x0 = v0.getInt8(weightsEnd + aRow.i * result.dimension + dState.d)
+					const y0 = v0.getInt8(weightsEnd + bRow.j * result.dimension + dState.d)
+					const x2 = view.getInt8(weightsEnd + aRow.i * result.dimension + dState.d)
+					const y2 = view.getInt8(weightsEnd + bRow.j * result.dimension + dState.d)
+					dot.d0 += x0 * y0
+					dot.na0 += x0 * x0
+					dot.nb0 += y0 * y0
+					dot.d2 += x2 * y2
+					dot.na2 += x2 * x2
+					dot.nb2 += y2 * y2
+					dState.d += 1
+				}
+				aniso.abs0 += Math.abs(dot.d0 / Math.sqrt(dot.na0 * dot.nb0))
+				aniso.abs2 += Math.abs(dot.d2 / Math.sqrt(dot.na2 * dot.nb2))
+				aniso.count += 1
+				bRow.j += 1
+			}
+			aRow.i += 1
+		}
+		expect(aniso.abs2 / aniso.count).toBeLessThan(aniso.abs0 / aniso.count)
+
+		const valveIdx = words.indexOf('valve')
+		const pipeIdx = words.indexOf('pipe')
+		const ledgerIdx = words.indexOf('ledger')
+		const pairAcc = { vp: 0, vl: 0, nv: 0, np: 0, nl: 0 }
+		const dState = { d: 0 }
+		while (dState.d < result.dimension) {
+			const v = view.getInt8(weightsEnd + valveIdx * result.dimension + dState.d)
+			const p = view.getInt8(weightsEnd + pipeIdx * result.dimension + dState.d)
+			const l = view.getInt8(weightsEnd + ledgerIdx * result.dimension + dState.d)
+			pairAcc.vp += v * p
+			pairAcc.vl += v * l
+			pairAcc.nv += v * v
+			pairAcc.np += p * p
+			pairAcc.nl += l * l
+			dState.d += 1
+		}
+		expect(pairAcc.vp / Math.sqrt(pairAcc.nv * pairAcc.np)).toBeGreaterThan(
+			pairAcc.vl / Math.sqrt(pairAcc.nv * pairAcc.nl),
+		)
+
+		const bad = await captureProduction(() =>
+			buildStaticVectorizer({ source, corpus, dimension: 0 }),
+		)
+		expect(extractCode(bad)).toBe('ARGUMENT')
+		const badNegZero = await captureProduction(() =>
+			buildStaticVectorizer({ source, corpus, dropComponents: -0 }),
+		)
+		expect(extractCode(badNegZero)).toBe('ARGUMENT')
+		const badAlpha = await captureProduction(() =>
+			buildStaticVectorizer({ source, corpus, sifAlpha: 0 }),
+		)
+		expect(extractCode(badAlpha)).toBe('ARGUMENT')
 	})
 })

@@ -134,6 +134,8 @@ import type {
 	ShortcutRow,
 	ShortcutSettings,
 	ShortcutSplit,
+	StaticVectorizerBuildOptions,
+	StaticVectorizerBuildResult,
 	TensorWeightDiff,
 	ThinkCompletionInput,
 	TokenizerJSONOptions,
@@ -212,6 +214,7 @@ import {
 	computeElements,
 	computeSignature,
 	computeTensorBytes,
+	createTokenizer,
 	digestBytes,
 	encodeGGUFBigInts,
 	encodeGGUFNumbers,
@@ -292,6 +295,11 @@ import {
 	CHECKPOINT_VERSION,
 	CORPUS_WINDOWS,
 	CORRECTION_SEED,
+	DEFAULT_STATIC_VECTORIZER_DIMENSION,
+	DEFAULT_STATIC_VECTORIZER_DROP_COMPONENTS,
+	DEFAULT_STATIC_VECTORIZER_SIF_ALPHA,
+	DEFAULT_STATIC_VECTORIZER_VOCABULARY,
+	DEFAULT_STATIC_VECTORIZER_WHITEN_POWER,
 	FINETUNER_BATCH,
 	FINETUNER_CLIP,
 	FINETUNER_DECAY,
@@ -308,6 +316,9 @@ import {
 	FLIP_WAGER_ALPHA,
 	FLIP_WAGER_BATCH,
 	FLIP_WAGER_RATE,
+	STATIC_VECTORIZER_BUILD_HEADER_BYTES,
+	STATIC_VECTORIZER_BUILD_MAGIC,
+	STATIC_VECTORIZER_BUILD_VERSION,
 	FLIP_WAGER_START,
 	GROUNDED_RECORD_FLAG,
 	GROUNDED_TOLERANCE,
@@ -12783,4 +12794,612 @@ export async function* streamProvenanceRows(
 			},
 		}
 	}
+}
+
+/**
+ * Builds a deterministic quantized `"OSV1"` static word-embedding vectorizer from a GGUF base
+ * model's `token_embd.weight` tensor and a background text corpus, requiring zero runtime BPE
+ * tokenizer.
+ */
+export async function buildStaticVectorizer(
+	options: StaticVectorizerBuildOptions,
+): Promise<StaticVectorizerBuildResult> {
+	const resolved = resolveOptionFields(
+		options,
+		{
+			source: requiredOption(
+				(value: unknown): value is ByteSourceInterface =>
+					holds(
+						() =>
+							isObject(value) &&
+							isFunction(Reflect.get(value, 'read')) &&
+							isFiniteNumber(Reflect.get(value, 'size')) &&
+							Number(Reflect.get(value, 'size')) >= 0,
+					),
+				{ limit: 'a ByteSourceInterface' },
+			),
+			corpus: requiredOption(
+				(value: unknown): value is readonly string[] =>
+					holds(() => isArray(value) && value.every((entry) => isString(entry))),
+				{ limit: 'an array of strings' },
+			),
+			dimension: defaultOption(
+				(value: unknown): value is number =>
+					isSafeInteger(value) && !Object.is(value, -0) && value >= 1,
+				DEFAULT_STATIC_VECTORIZER_DIMENSION,
+				{ limit: 'a positive safe integer' },
+			),
+			vocabulary: defaultOption(
+				(value: unknown): value is number =>
+					isSafeInteger(value) && !Object.is(value, -0) && value >= 1,
+				DEFAULT_STATIC_VECTORIZER_VOCABULARY,
+				{ limit: 'a positive safe integer' },
+			),
+			sifAlpha: defaultOption(
+				(value: unknown): value is number =>
+					isFiniteNumber(value) && !Object.is(value, -0) && value > 0,
+				DEFAULT_STATIC_VECTORIZER_SIF_ALPHA,
+				{ limit: 'a finite positive number' },
+			),
+			dropComponents: defaultOption(
+				(value: unknown): value is number =>
+					isSafeInteger(value) && !Object.is(value, -0) && value >= 0,
+				DEFAULT_STATIC_VECTORIZER_DROP_COMPONENTS,
+				{ limit: 'a non-negative safe integer' },
+			),
+			whitenPower: defaultOption(
+				(value: unknown): value is number =>
+					isFiniteNumber(value) && !Object.is(value, -0) && value >= 0,
+				DEFAULT_STATIC_VECTORIZER_WHITEN_POWER,
+				{ limit: 'a finite non-negative number' },
+			),
+			seed: defaultOption(
+				(value: unknown): value is number => isSafeInteger(value) && !Object.is(value, -0),
+				1,
+				{ limit: 'a safe integer' },
+			),
+			signal: optionalOption(
+				(value: unknown): value is AbortSignal => value instanceof AbortSignal,
+			),
+		},
+		{
+			door: 'buildStaticVectorizer',
+			refuse: (fault) => {
+				const cause = optionFaultToError(fault, 'buildStaticVectorizer')
+				return new InferError(cause.message, {
+					code: 'ARGUMENT',
+					...(fault.key === undefined ? {} : { context: { field: fault.key } }),
+					cause,
+				})
+			},
+		},
+	)
+
+	checkSignal(resolved.signal, 'The static vectorizer build')
+	const header = await readGGUF(resolved.source, resolved.signal)
+	const embdTensor = header.tensors.find((tensor) => tensor.name === 'token_embd.weight')
+	if (embdTensor === undefined) {
+		throw new InferError('GGUF source omits token_embd.weight.', { code: 'RECORD' })
+	}
+	if (embdTensor.dimensions.length !== 2) {
+		throw new InferError('token_embd.weight must be a 2D tensor.', { code: 'RECORD' })
+	}
+	const embedWidth = embdTensor.dimensions[0] ?? 0
+	const vocabSize = embdTensor.dimensions[1] ?? 0
+	const block = GGUF_BLOCKS[embdTensor.format]
+	if (embedWidth <= 0 || vocabSize <= 0 || embedWidth % block.elements !== 0) {
+		throw new InferError('token_embd.weight has invalid dimensions for its format.', {
+			code: 'RECORD',
+		})
+	}
+	const rowBytes = (embedWidth / block.elements) * block.bytes
+	const rawTokens = readMetadataStrings(header.metadata, GGUF_KEYS.tokens)
+	if (rawTokens === undefined || rawTokens.length === 0) {
+		throw new InferError('GGUF metadata omits tokenizer vocabulary tokens.', { code: 'RECORD' })
+	}
+	const tokenizer = createTokenizer(header.metadata)
+
+	const exactTokenMap = new Map<string, number>()
+	const prefixedTokenMap = new Map<string, number>()
+	const tokState = { id: 0 }
+	while (tokState.id < rawTokens.length && tokState.id < vocabSize) {
+		const piece = rawTokens[tokState.id] ?? ''
+		if (piece.length > 0 && !exactTokenMap.has(piece)) {
+			exactTokenMap.set(piece, tokState.id)
+		}
+		if (piece.startsWith('\u2581') || piece.startsWith('\u0120')) {
+			const clean = piece.slice(1)
+			if (clean.length > 0 && !prefixedTokenMap.has(clean)) {
+				prefixedTokenMap.set(clean, tokState.id)
+			}
+		}
+		tokState.id += 1
+	}
+
+	const counts = new Map<string, number>()
+	const freqState = { total: 0 }
+	const docState = { index: 0 }
+	while (docState.index < resolved.corpus.length) {
+		const text = (resolved.corpus[docState.index] ?? '').toLowerCase()
+		const hits = text.match(/[a-z]{2,}/gu)
+		if (hits !== null) {
+			const hitState = { index: 0 }
+			while (hitState.index < hits.length) {
+				const word = hits[hitState.index] ?? ''
+				if (word.length >= 2 && word.length <= 32) {
+					counts.set(word, (counts.get(word) ?? 0) + 1)
+					freqState.total += 1
+				}
+				hitState.index += 1
+			}
+		}
+		docState.index += 1
+	}
+
+	if (counts.size === 0) {
+		const fbState = { id: 0 }
+		while (fbState.id < rawTokens.length && fbState.id < vocabSize) {
+			const raw = rawTokens[fbState.id] ?? ''
+			const stripped = raw.startsWith('\u2581') || raw.startsWith('\u0120') ? raw.slice(1) : raw
+			const lower = stripped.toLowerCase()
+			if (lower.length >= 2 && lower.length <= 32 && /^[a-z]{2,}$/u.test(lower)) {
+				if (!counts.has(lower)) {
+					counts.set(lower, 1)
+					freqState.total += 1
+				}
+			}
+			fbState.id += 1
+		}
+	}
+	if (counts.size === 0) {
+		throw new InferError('No eligible lowercase alpha words found for static vectorizer.', {
+			code: 'ARGUMENT',
+		})
+	}
+	const sourceWords = counts.size
+	const ranked = [...counts.entries()].sort((left, right) => {
+		if (right[1] !== left[1]) return right[1] - left[1]
+		return left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0
+	})
+	const topSlice = ranked.slice(0, resolved.vocabulary)
+	const fitLimit = topSlice.length < 2048 ? topSlice.length : 2048
+	const fitWordSet = new Set<string>()
+	for (let fi = 0; fi < fitLimit; fi += 1) {
+		const entry = topSlice[fi]
+		if (entry !== undefined) fitWordSet.add(entry[0])
+	}
+	const selected = topSlice.sort((left, right) =>
+		left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0,
+	)
+
+	const wordCount = selected.length
+	const tensorBytes = vocabSize * rowBytes
+	const bulkBytes =
+		tensorBytes <= 256 * 1024 * 1024
+			? await resolved.source.read(header.offset + embdTensor.offset, tensorBytes, resolved.signal)
+			: undefined
+	const rowCache = new Map<number, Float32Array>()
+	const rawMatrix = new Float32Array(wordCount * embedWidth)
+	const meanVec = new Float64Array(embedWidth)
+	const fitIndices = new Int32Array(fitLimit)
+	let fitCount = 0
+	let validRows = 0
+
+	for (let wi = 0; wi < wordCount; wi += 1) {
+		checkSignal(resolved.signal, 'The static vectorizer build')
+		const word = selected[wi]?.[0] ?? ''
+		if (fitWordSet.has(word) && fitCount < fitLimit) {
+			fitIndices[fitCount] = wi
+			fitCount += 1
+		}
+		const directId = exactTokenMap.get(word) ?? prefixedTokenMap.get(word)
+		const pieceIds: number[] = []
+		if (directId !== undefined && directId >= 0 && directId < vocabSize) {
+			pieceIds.push(directId)
+		} else {
+			const encoded = tokenizer.encode(word)
+			for (let ei = 0; ei < encoded.length; ei += 1) {
+				const tokenId = encoded[ei] ?? -1
+				if (tokenId >= 0 && tokenId < vocabSize) pieceIds.push(tokenId)
+			}
+		}
+		const baseOffset = wi * embedWidth
+		if (pieceIds.length > 0) {
+			for (let pi = 0; pi < pieceIds.length; pi += 1) {
+				const tokenId = pieceIds[pi] ?? 0
+				const cached = rowCache.get(tokenId)
+				const rowVec =
+					cached !== undefined
+						? cached
+						: widenTensor(
+								bulkBytes !== undefined
+									? bulkBytes.subarray(tokenId * rowBytes, (tokenId + 1) * rowBytes)
+									: await resolved.source.read(
+											header.offset + embdTensor.offset + tokenId * rowBytes,
+											rowBytes,
+											resolved.signal,
+										),
+								embdTensor.format,
+							)
+				if (cached === undefined) rowCache.set(tokenId, rowVec)
+				for (let col = 0; col < embedWidth; col += 1) {
+					rawMatrix[baseOffset + col] = (rawMatrix[baseOffset + col] ?? 0) + (rowVec[col] ?? 0)
+				}
+			}
+			const inv = 1 / pieceIds.length
+			for (let col = 0; col < embedWidth; col += 1) {
+				const val = (rawMatrix[baseOffset + col] ?? 0) * inv
+				rawMatrix[baseOffset + col] = val
+				meanVec[col] = (meanVec[col] ?? 0) + val
+			}
+			validRows += 1
+		}
+	}
+
+	if (validRows > 0) {
+		const invRows = 1 / validRows
+		for (let col = 0; col < embedWidth; col += 1) {
+			meanVec[col] = (meanVec[col] ?? 0) * invRows
+		}
+		for (let row = 0; row < wordCount; row += 1) {
+			const baseOffset = row * embedWidth
+			for (let col = 0; col < embedWidth; col += 1) {
+				rawMatrix[baseOffset + col] = (rawMatrix[baseOffset + col] ?? 0) - (meanVec[col] ?? 0)
+			}
+		}
+	}
+
+	const fitRows = fitCount > 0 ? fitCount : wordCount
+	const fitMatrix = new Float32Array(fitRows * embedWidth)
+	for (let fi = 0; fi < fitRows; fi += 1) {
+		const srcRow = fitCount > 0 ? (fitIndices[fi] ?? 0) : fi
+		fitMatrix.set(
+			rawMatrix.subarray(srcRow * embedWidth, (srcRow + 1) * embedWidth),
+			fi * embedWidth,
+		)
+	}
+
+	const maxRank = fitRows < embedWidth ? fitRows : embedWidth
+	const targetK =
+		resolved.dimension + resolved.dropComponents < maxRank
+			? resolved.dimension + resolved.dropComponents
+			: maxRank
+	const effectiveDrop =
+		resolved.dropComponents < targetK ? resolved.dropComponents : targetK > 0 ? targetK - 1 : 0
+	const outDim =
+		targetK - effectiveDrop < resolved.dimension
+			? targetK - effectiveDrop > 0
+				? targetK - effectiveDrop
+				: 1
+			: resolved.dimension
+	const sketchWidth = targetK + 16 < maxRank ? targetK + 16 : maxRank
+
+	// Contiguous transposed layout: omegaT [sketchWidth x embedWidth], qT [sketchWidth x fitRows], zT [sketchWidth x embedWidth]
+	const prng = seededRandom(resolved.seed)
+	const omegaT = new Float64Array(sketchWidth * embedWidth)
+	for (let oi = 0; oi < omegaT.length; oi += 1) {
+		const u1 = prng()
+		const u2 = prng()
+		const safeU1 = u1 <= 1e-12 ? 1e-12 : u1
+		omegaT[oi] = Math.sqrt(-2 * Math.log(safeU1)) * Math.cos(2 * Math.PI * u2)
+	}
+
+	const qT = new Float64Array(sketchWidth * fitRows)
+	for (let j = 0; j < sketchWidth; j += 1) {
+		const oOff = j * embedWidth
+		const qOff = j * fitRows
+		for (let i = 0; i < fitRows; i += 1) {
+			const xOff = i * embedWidth
+			let sum = 0
+			for (let d = 0; d < embedWidth; d += 1) {
+				sum += (fitMatrix[xOff + d] ?? 0) * (omegaT[oOff + d] ?? 0)
+			}
+			qT[qOff + i] = sum
+		}
+	}
+
+	for (let j = 0; j < sketchWidth; j += 1) {
+		const qOff = j * fitRows
+		for (let round = 0; round < 2; round += 1) {
+			for (let p = 0; p < j; p += 1) {
+				const pOff = p * fitRows
+				let sum = 0
+				for (let i = 0; i < fitRows; i += 1) {
+					sum += (qT[pOff + i] ?? 0) * (qT[qOff + i] ?? 0)
+				}
+				for (let i = 0; i < fitRows; i += 1) {
+					qT[qOff + i] = (qT[qOff + i] ?? 0) - sum * (qT[pOff + i] ?? 0)
+				}
+			}
+		}
+		let nrm = 0
+		for (let i = 0; i < fitRows; i += 1) {
+			const v = qT[qOff + i] ?? 0
+			nrm += v * v
+		}
+		const invLen = nrm > 1e-24 ? 1 / Math.sqrt(nrm) : 0
+		for (let i = 0; i < fitRows; i += 1) {
+			qT[qOff + i] = (qT[qOff + i] ?? 0) * invLen
+		}
+	}
+
+	const zT = new Float64Array(sketchWidth * embedWidth)
+	for (let iter = 0; iter < 2; iter += 1) {
+		zT.fill(0)
+		for (let j = 0; j < sketchWidth; j += 1) {
+			const qOff = j * fitRows
+			const zOff = j * embedWidth
+			for (let i = 0; i < fitRows; i += 1) {
+				const qVal = qT[qOff + i] ?? 0
+				if (qVal === 0) continue
+				const xOff = i * embedWidth
+				for (let d = 0; d < embedWidth; d += 1) {
+					zT[zOff + d] = (zT[zOff + d] ?? 0) + qVal * (fitMatrix[xOff + d] ?? 0)
+				}
+			}
+		}
+		for (let j = 0; j < sketchWidth; j += 1) {
+			const zOff = j * embedWidth
+			for (let round = 0; round < 2; round += 1) {
+				for (let p = 0; p < j; p += 1) {
+					const pOff = p * embedWidth
+					let sum = 0
+					for (let d = 0; d < embedWidth; d += 1) {
+						sum += (zT[pOff + d] ?? 0) * (zT[zOff + d] ?? 0)
+					}
+					for (let d = 0; d < embedWidth; d += 1) {
+						zT[zOff + d] = (zT[zOff + d] ?? 0) - sum * (zT[pOff + d] ?? 0)
+					}
+				}
+			}
+			let nrm = 0
+			for (let d = 0; d < embedWidth; d += 1) {
+				const v = zT[zOff + d] ?? 0
+				nrm += v * v
+			}
+			const invLen = nrm > 1e-24 ? 1 / Math.sqrt(nrm) : 0
+			for (let d = 0; d < embedWidth; d += 1) {
+				zT[zOff + d] = (zT[zOff + d] ?? 0) * invLen
+			}
+		}
+
+		for (let j = 0; j < sketchWidth; j += 1) {
+			const zOff = j * embedWidth
+			const qOff = j * fitRows
+			for (let i = 0; i < fitRows; i += 1) {
+				const xOff = i * embedWidth
+				let sum = 0
+				for (let d = 0; d < embedWidth; d += 1) {
+					sum += (fitMatrix[xOff + d] ?? 0) * (zT[zOff + d] ?? 0)
+				}
+				qT[qOff + i] = sum
+			}
+		}
+		for (let j = 0; j < sketchWidth; j += 1) {
+			const qOff = j * fitRows
+			for (let round = 0; round < 2; round += 1) {
+				for (let p = 0; p < j; p += 1) {
+					const pOff = p * fitRows
+					let sum = 0
+					for (let i = 0; i < fitRows; i += 1) {
+						sum += (qT[pOff + i] ?? 0) * (qT[qOff + i] ?? 0)
+					}
+					for (let i = 0; i < fitRows; i += 1) {
+						qT[qOff + i] = (qT[qOff + i] ?? 0) - sum * (qT[pOff + i] ?? 0)
+					}
+				}
+			}
+			let nrm = 0
+			for (let i = 0; i < fitRows; i += 1) {
+				const v = qT[qOff + i] ?? 0
+				nrm += v * v
+			}
+			const invLen = nrm > 1e-24 ? 1 / Math.sqrt(nrm) : 0
+			for (let i = 0; i < fitRows; i += 1) {
+				qT[qOff + i] = (qT[qOff + i] ?? 0) * invLen
+			}
+		}
+	}
+
+	// Form B = Q^T * fitMatrix [sketchWidth x embedWidth]
+	const bMat = zT
+	bMat.fill(0)
+	for (let j = 0; j < sketchWidth; j += 1) {
+		const qOff = j * fitRows
+		const bOff = j * embedWidth
+		for (let i = 0; i < fitRows; i += 1) {
+			const qVal = qT[qOff + i] ?? 0
+			if (qVal === 0) continue
+			const xOff = i * embedWidth
+			for (let d = 0; d < embedWidth; d += 1) {
+				bMat[bOff + d] = (bMat[bOff + d] ?? 0) + qVal * (fitMatrix[xOff + d] ?? 0)
+			}
+		}
+	}
+
+	// Symmetric PSD Gram G = B * B^T [sketchWidth x sketchWidth] + cyclic Jacobi eigendecomposition
+	const gram = new Float64Array(sketchWidth * sketchWidth)
+	const eigenVecs = new Float64Array(sketchWidth * sketchWidth)
+	for (let i = 0; i < sketchWidth; i += 1) {
+		eigenVecs[i * sketchWidth + i] = 1
+		const biOff = i * embedWidth
+		for (let j = i; j < sketchWidth; j += 1) {
+			const bjOff = j * embedWidth
+			let sum = 0
+			for (let d = 0; d < embedWidth; d += 1) {
+				sum += (bMat[biOff + d] ?? 0) * (bMat[bjOff + d] ?? 0)
+			}
+			gram[i * sketchWidth + j] = sum
+			gram[j * sketchWidth + i] = sum
+		}
+	}
+
+	for (let sweep = 0; sweep < 30; sweep += 1) {
+		let maxOff = 0
+		for (let p = 0; p < sketchWidth; p += 1) {
+			for (let q = p + 1; q < sketchWidth; q += 1) {
+				const apq = gram[p * sketchWidth + q] ?? 0
+				const absApq = Math.abs(apq)
+				if (absApq > maxOff) maxOff = absApq
+				if (absApq > 1e-12) {
+					const app = gram[p * sketchWidth + p] ?? 0
+					const aqq = gram[q * sketchWidth + q] ?? 0
+					const tau = (aqq - app) / (2 * apq)
+					const t =
+						tau >= 0 ? 1 / (tau + Math.sqrt(1 + tau * tau)) : -1 / (-tau + Math.sqrt(1 + tau * tau))
+					const c = 1 / Math.sqrt(1 + t * t)
+					const s = t * c
+					for (let k = 0; k < sketchWidth; k += 1) {
+						if (k !== p && k !== q) {
+							const akp = gram[k * sketchWidth + p] ?? 0
+							const akq = gram[k * sketchWidth + q] ?? 0
+							const nkp = c * akp - s * akq
+							const nkq = s * akp + c * akq
+							gram[k * sketchWidth + p] = nkp
+							gram[p * sketchWidth + k] = nkp
+							gram[k * sketchWidth + q] = nkq
+							gram[q * sketchWidth + k] = nkq
+						}
+						const vkp = eigenVecs[k * sketchWidth + p] ?? 0
+						const vkq = eigenVecs[k * sketchWidth + q] ?? 0
+						eigenVecs[k * sketchWidth + p] = c * vkp - s * vkq
+						eigenVecs[k * sketchWidth + q] = s * vkp + c * vkq
+					}
+					gram[p * sketchWidth + p] = c * c * app - 2 * s * c * apq + s * s * aqq
+					gram[q * sketchWidth + q] = s * s * app + 2 * s * c * apq + c * c * aqq
+					gram[p * sketchWidth + q] = 0
+					gram[q * sketchWidth + p] = 0
+				}
+			}
+		}
+		if (maxOff <= 1e-11) break
+	}
+
+	const eigPairs: Array<{ readonly value: number; readonly index: number }> = []
+	for (let i = 0; i < sketchWidth; i += 1) {
+		const rawEig = gram[i * sketchWidth + i] ?? 0
+		eigPairs.push({ value: rawEig > 0 ? rawEig : 0, index: i })
+	}
+	eigPairs.sort((left, right) => right.value - left.value)
+	const eigenvalues = Object.freeze(eigPairs.slice(0, targetK).map((pair) => pair.value))
+
+	// Contiguous basisT [outDim x embedWidth] for L3-cache-resident row projections across all wordCount rows
+	const basisT = new Float32Array(outDim * embedWidth)
+	for (let c = 0; c < outDim; c += 1) {
+		const pair = eigPairs[effectiveDrop + c]
+		const sigma = pair === undefined ? 0 : Math.sqrt(pair.value)
+		if (pair !== undefined && sigma > 1e-12) {
+			const whiten = resolved.whitenPower === 0 ? 1 : sigma ** -resolved.whitenPower
+			const scale = whiten / sigma
+			const cOff = c * embedWidth
+			for (let j = 0; j < sketchWidth; j += 1) {
+				const coeff = (eigenVecs[j * sketchWidth + pair.index] ?? 0) * scale
+				if (coeff === 0) continue
+				const bOff = j * embedWidth
+				for (let d = 0; d < embedWidth; d += 1) {
+					basisT[cOff + d] = (basisT[cOff + d] ?? 0) + coeff * (bMat[bOff + d] ?? 0)
+				}
+			}
+		}
+	}
+
+	// Project 4 basis rows per word pass so rawMatrix[xOff + d] stays hot in registers, then maxAbs-scale to [-127, 127]
+	const quantMatrix = new Int8Array(wordCount * outDim)
+	const rowScales = new Float32Array(wordCount)
+	const projected = new Float64Array(outDim)
+	for (let wi = 0; wi < wordCount; wi += 1) {
+		const xOff = wi * embedWidth
+		const quadEnd = outDim - (outDim % 4)
+		for (let c = 0; c < quadEnd; c += 4) {
+			const b0 = c * embedWidth
+			const b1 = (c + 1) * embedWidth
+			const b2 = (c + 2) * embedWidth
+			const b3 = (c + 3) * embedWidth
+			let s0 = 0
+			let s1 = 0
+			let s2 = 0
+			let s3 = 0
+			for (let d = 0; d < embedWidth; d += 1) {
+				const xVal = rawMatrix[xOff + d] ?? 0
+				s0 += xVal * (basisT[b0 + d] ?? 0)
+				s1 += xVal * (basisT[b1 + d] ?? 0)
+				s2 += xVal * (basisT[b2 + d] ?? 0)
+				s3 += xVal * (basisT[b3 + d] ?? 0)
+			}
+			projected[c] = s0
+			projected[c + 1] = s1
+			projected[c + 2] = s2
+			projected[c + 3] = s3
+		}
+		for (let c = quadEnd; c < outDim; c += 1) {
+			const bOff = c * embedWidth
+			let s = 0
+			for (let d = 0; d < embedWidth; d += 1) {
+				s += (rawMatrix[xOff + d] ?? 0) * (basisT[bOff + d] ?? 0)
+			}
+			projected[c] = s
+		}
+		let peak = 0
+		let normSq = 0
+		for (let col = 0; col < outDim; col += 1) {
+			const v = projected[col] ?? 0
+			const a = v < 0 ? -v : v
+			if (a > peak) peak = a
+			normSq += v * v
+		}
+		const mOff = wi * outDim
+		if (peak > 1e-12 && normSq > 1e-24) {
+			const scale = 127 / peak
+			rowScales[wi] = peak / Math.sqrt(normSq)
+			for (let col = 0; col < outDim; col += 1) {
+				const scaled = Math.round((projected[col] ?? 0) * scale)
+				quantMatrix[mOff + col] = scaled > 127 ? 127 : scaled < -127 ? -127 : scaled
+			}
+		}
+	}
+
+	const encodedWords = selected.map((entry) => UTF8_ENCODER.encode(entry[0]))
+	let lexiconBytes = 0
+	for (let i = 0; i < encodedWords.length; i += 1) {
+		lexiconBytes += encodedWords[i]?.byteLength ?? 0
+	}
+	const offsetsBytes = (wordCount + 1) * 4
+	const weightsStart = STATIC_VECTORIZER_BUILD_HEADER_BYTES + offsetsBytes
+	const weightsEnd = weightsStart + wordCount * 4
+	const lexiconStart = (weightsEnd + quantMatrix.byteLength + 3) & ~3
+	const totalBytes = lexiconStart + lexiconBytes
+	const outBytes = new Uint8Array(totalBytes)
+	const view = new DataView(outBytes.buffer, outBytes.byteOffset, outBytes.byteLength)
+
+	view.setUint32(0, STATIC_VECTORIZER_BUILD_MAGIC, true)
+	view.setUint32(4, STATIC_VECTORIZER_BUILD_VERSION, true)
+	view.setUint32(8, wordCount, true)
+	view.setUint32(12, outDim, true)
+	view.setUint32(16, lexiconBytes, true)
+	view.setUint32(20, 0, true)
+
+	view.setUint32(STATIC_VECTORIZER_BUILD_HEADER_BYTES, 0, true)
+	const denomTotal = freqState.total > 0 ? freqState.total : 1
+	let offset = 0
+	for (let i = 0; i < wordCount; i += 1) {
+		const wordBytes = encodedWords[i] ?? new Uint8Array()
+		outBytes.set(wordBytes, lexiconStart + offset)
+		offset += wordBytes.byteLength
+		view.setUint32(STATIC_VECTORIZER_BUILD_HEADER_BYTES + (i + 1) * 4, offset, true)
+		const freq = selected[i]?.[1] ?? 1
+		const sifWeight = resolved.sifAlpha / (resolved.sifAlpha + freq / denomTotal)
+		const rowFactor = rowScales[i] ?? 0
+		view.setFloat32(weightsStart + i * 4, rowFactor > 0 ? sifWeight * rowFactor : sifWeight, true)
+	}
+	for (let i = 0; i < quantMatrix.length; i += 1) {
+		view.setInt8(weightsEnd + i, quantMatrix[i] ?? 0)
+	}
+
+	return Object.freeze({
+		bytes: outBytes,
+		words: wordCount,
+		dimension: outDim,
+		eigenvalues,
+		sourceWords,
+	})
 }

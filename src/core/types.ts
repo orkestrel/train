@@ -4166,3 +4166,69 @@ export interface MinHashIndexInterface {
 	/** Clears all indexed texts, LSH buckets, and shingles and resets `count` to zero. */
 	clear(): void
 }
+
+/**
+ * Configures offline construction of a quantized `"OSV1"` static word-embedding vectorizer from a
+ * GGUF base model's `token_embd.weight` tensor and a background text corpus.
+ *
+ * @example
+ * ```ts
+ * import type { StaticVectorizerBuildOptions } from '@orkestrel/train'
+ *
+ * const options: StaticVectorizerBuildOptions = {
+ * 	source,
+ * 	corpus: ['valve pressure sensor reading'],
+ * 	dimension: 256,
+ * }
+ * ```
+ */
+export interface StaticVectorizerBuildOptions {
+	/** Holds the GGUF base model byte source carrying `token_embd.weight` and tokenizer metadata. */
+	readonly source: ByteSourceInterface
+	/** Holds the background text corpus used to select words, estimate frequencies, and center embeddings. */
+	readonly corpus: readonly string[]
+	/** Holds the output embedding width after dropping leading components. Default: `256`. */
+	readonly dimension?: number
+	/** Holds the maximum lowercase alpha vocabulary size packed into the artifact. Default: `32000`. */
+	readonly vocabulary?: number
+	/** Holds the Smooth Inverse Frequency weighting constant `a` in `a / (a + f)`. Default: `1e-3`. */
+	readonly sifAlpha?: number
+	/** Holds the number of top principal components dropped for anisotropy removal. Default: `2`. */
+	readonly dropComponents?: number
+	/** Holds the whitening exponent applied as `sigma ** -whitenPower`. Default: `0.5`. */
+	readonly whitenPower?: number
+	/** Holds the deterministic PRNG seed for randomized SVD initialization. Default: `1`. */
+	readonly seed?: number
+	/** Aborts GGUF reads when signaled. */
+	readonly signal?: AbortSignal
+}
+
+/**
+ * Carries the packed `"OSV1"` static vectorizer binary artifact and build diagnostics produced by
+ * `buildStaticVectorizer`.
+ *
+ * @example
+ * ```ts
+ * import type { StaticVectorizerBuildResult } from '@orkestrel/train'
+ *
+ * const result: StaticVectorizerBuildResult = {
+ * 	bytes: new Uint8Array(),
+ * 	words: 0,
+ * 	dimension: 256,
+ * 	eigenvalues: [],
+ * 	sourceWords: 0,
+ * }
+ * ```
+ */
+export interface StaticVectorizerBuildResult {
+	/** Holds the complete Little-Endian `"OSV1"` wire buffer ready for `StaticVectorizer`. */
+	readonly bytes: Uint8Array
+	/** Holds the exact count of lowercase alpha words stored in the artifact. */
+	readonly words: number
+	/** Holds the output vector width per word. */
+	readonly dimension: number
+	/** Holds the leading singular-value-squared eigenvalues captured before component removal. */
+	readonly eigenvalues: readonly number[]
+	/** Holds the count of distinct lowercase alpha words observed across `corpus` (or fallback vocabulary). */
+	readonly sourceWords: number
+}

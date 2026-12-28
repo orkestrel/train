@@ -30,6 +30,7 @@ import {
 	buildSampleSafetensorsBase,
 	buildSectionFinetunerOptions,
 	buildSeededGradients,
+	buildStaticEmbeddingGGUF,
 	buildTinyBase,
 	buildUnitMatrix,
 	buildVirtualStreamingGGUFSource,
@@ -819,5 +820,15 @@ describe('createGatedCheckpointStore', () => {
 		gated.release()
 		await pending
 		expect(await memory.has('step-1')).toBe(true)
+	})
+})
+
+describe('buildStaticEmbeddingGGUF', () => {
+	it('creates readable F32 and BF16 synthetic embedding GGUF fixtures', async () => {
+		for (const format of ['F32', 'BF16'] as const) {
+			const header = await readGGUF(new MemorySource(buildStaticEmbeddingGGUF(format)))
+			expect(header.tensors[0]?.name).toBe('token_embd.weight')
+			expect(header.tensors[0]?.format).toBe(format)
+		}
 	})
 })

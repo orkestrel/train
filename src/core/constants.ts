@@ -1554,3 +1554,27 @@ export const CORPUS_WINDOWS: readonly number[] = Object.freeze([8, 13])
  * ```
  */
 export const INITIAL_DEVIATION = 0.02
+
+/** Holds the Little-Endian `"OSV1"` wire magic written by `buildStaticVectorizer`. */
+export const STATIC_VECTORIZER_BUILD_MAGIC = 0x3156534f
+
+/** Holds the `"OSV1"` wire version written by `buildStaticVectorizer`. */
+export const STATIC_VECTORIZER_BUILD_VERSION = 1
+
+/** Holds the fixed byte length of the `"OSV1"` wire header. */
+export const STATIC_VECTORIZER_BUILD_HEADER_BYTES = 24
+
+/** Holds the default output embedding width produced by `buildStaticVectorizer`. */
+export const DEFAULT_STATIC_VECTORIZER_DIMENSION = 256
+
+/** Holds the default maximum lowercase alpha vocabulary size packed by `buildStaticVectorizer`. */
+export const DEFAULT_STATIC_VECTORIZER_VOCABULARY = 32000
+
+/** Holds the default Smooth Inverse Frequency smoothing constant `a`. */
+export const DEFAULT_STATIC_VECTORIZER_SIF_ALPHA = 1e-3
+
+/** Holds the default count of top principal components removed during anisotropy reduction. */
+export const DEFAULT_STATIC_VECTORIZER_DROP_COMPONENTS = 2
+
+/** Holds the default singular-value whitening exponent `sigma ** -whitenPower`. */
+export const DEFAULT_STATIC_VECTORIZER_WHITEN_POWER = 0.5

@@ -1,6 +1,6 @@
 {
 	"name": "@orkestrel/train",
-	"version": "0.0.18",
+	"version": "0.0.19",
 	"description": "The @orkestrel/train package.",
 	"keywords": [],
 	"homepage": "https://github.com/orkestrel/train#readme",
@@ -90,7 +90,7 @@
 		"@orkestrel/contract": "^0.0.33",
 		"@orkestrel/csv": "^0.0.26",
 		"@orkestrel/indexeddb": "^0.0.28",
-		"@orkestrel/infer": "^0.0.27",
+		"@orkestrel/infer": "^0.0.28",
 		"@orkestrel/ndjson": "^0.0.28",
 		"@orkestrel/template": "^0.0.30",
 		"@orkestrel/worker": "^0.0.38"

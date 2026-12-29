@@ -13,33 +13,21 @@ Step 2 (item 1, `learn-step2-closed`), Step 3 (`7f0bea4`, `VERDICT: PASS`), Step
   repeating output loop, edit the weights directly and ship the edit as an adapter file (compressed with
   item 11 Gavish–Donoho `SVHT` where full-rank section deltas convert to low-rank adapters), read before
   and after on a sealed set with its negative flips (`@orkestrel/infer`'s
-  `.orkestrel/infer/research/editing.md`). Direct edits damage neighbouring answers at scale, so the
-  edit stays an adapter the consumer can drop.
+  `.orkestrel/infer/research/models.md`). First step: verify whether `Q8_0` / `Q4_K_M` quantization preserves
+  a small edit. Direct edits damage neighbouring answers at scale, so the edit stays an adapter the consumer can drop.
 - **11.** **Error-prediction correlation & spectral subspace study** (item `11a` `diffWeights` shipped in Step 4
   `s4-train-harness`): add Gavish–Donoho `SVHT` effective rank and Shuttleworth orthogonal intruder angle to
   `diffWeights` (`options.spectrum`) and test whether spectral/intruder measures predict errors after a
-  fit, merge, or edit writes weights its sealed read rejects (`@orkestrel/infer`'s `.orkestrel/infer/research/retraining.md`).
+  fit, merge, or edit writes weights its sealed read rejects (`@orkestrel/infer`'s `.orkestrel/infer/research/models.md`).
   Weight-space QR orthogonalization (`TB-18a`, `combineAdapters({ orthogonalize: true })`) was permanently
   killed after Phase 6 (`task-30359`) found `F*` and `P*` already `96.5%`–`99.8%` orthogonal in weight space
   without removing functional drift. Wave `B2` (`b8bf13b`, `TB-18b`) settled composition on **2 separate
   adapters** (`f-star.gguf` + `p-star.gguf`) and retired `preference-15/16/18/20` to `out` in
   `tests/fixtures/matrices/preference.md`.
-- **15.** **Tiny custom micro-models (<10M parameters) trained from scratch** (Step 9, consumer-triggered
-  after `0.0.1`): initialize and train bespoke small task-specific micro-models (<10M parameters)
-  from random weights with `AdamW` in pure TypeScript over step 4's backward pass (`Muon` permanently
-  excluded on anisotropic inputs per `math-physics-frontiers.md` `P7`), offering both standard `SwiGLU`
-  GGUF export and a 6-scalar layerwise `Safe [3/2]` Padé rational activation (`>= 3`-seed equality bar on
-  sharp numerical inequality strata) runnable on Node and Chromium WebGPU — keeping general 135M–1B+ LLM
-  pretraining from scratch out of scope. _(2026-12-08 micro-binder study ruled out `<10M` scratch
-  models for the zero-shot domain-free extraction binder role — see `@orkestrel/infer`
-  `.orkestrel/infer/research/neurosymbolic.md` § 12 — while keeping `#15` open for a future revisit
-  testing whether extended training or narrower task-scoped domains bring `<10M` scratch models to
-  practical utility under the local-provenance, source-evidence, matched-budget, and zero-overlap
-  rules.)_
-- **17.** **Large-base `4B–9B+` LISA disk/OPFS overlay spill & triggered full-FT/recipe-selector work** (post-v1):
-  spill inactive layer weights to disk or Chromium OPFS during `4B–9B+` LISA fine-tuning (`@orkestrel/infer`'s
-  `.orkestrel/infer/research/ssd-paging.md`, paired with closed item `13` / `@orkestrel/infer` item `21`; keep exact
-  `F32` / `BF16` `SR` overlays and exclude Kahan 2-`BF16` as a redundant third path), and keep automatic
-  recipe-choosing / full-model fine-tuning beyond Step 4's LoRA, surgical/LISA `Finetuner`, and Wave `B2`'s
-  ordered fallback `recipes`, `balance`/`ratio` replay, and frozen-weight `calibrateHead` (`b8bf13b`) deferred
-  until concrete downstream consumer or `<10M` scratch needs trigger them.
+- **17.** **Automatic recipe selection and full-model fine-tuning (`<= 1B` trigger-gated):**
+  `4B–9B+` LISA disk/OPFS overlay spill is permanently closed under `@orkestrel/infer`'s `4B` ceiling
+  and `W-MOE-1` kill (`.orkestrel/infer/kills.md`). Keep automatic recipe choosing and full-model fine-tuning
+  beyond LoRA, surgical/LISA `Finetuner`, ordered fallback `recipes`, `balance`/`ratio` replay, and
+  frozen-weight `calibrateHead` (`b8bf13b`) deferred until a downstream `<= 1B` fit fails ordered `recipes`
+  plus `calibrateHead`. (`#15` closed and superseded `2026-12-28` by `16M-Final` `STRONG_PASS` and the
+  `1.06B` `flagship` / `~500M` distilled track; `#15` is never reused.)

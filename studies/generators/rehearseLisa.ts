@@ -4,7 +4,8 @@ import type { FinetuneRow } from '@orkestrel/train'
 import { join } from 'node:path'
 import { isArray, isNumber, isRecord, isString } from '@orkestrel/contract'
 import { checkRowProvenance, countFlips } from '@orkestrel/train'
-import { resolveOllamaSmolLM2Path, TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
+import { resolveOllamaSmolLM2Path } from '../../tests/setupModels.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupServer.ts'
 import {
 	generateStudyRecordsBundle,
 	readStudySealManifest,

@@ -17,11 +17,8 @@ import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { createServer as createViteServer } from 'vite'
 import { resolveBrowser, resolvePinnedBrowser } from '../../configs/browsers.ts'
-import {
-	resolveOllamaQwen35Path,
-	resolveOllamaSmolLM2Path,
-	TRAIN_WORKSPACE_ROOT,
-} from '../../tests/setupOllama.ts'
+import { resolveOllamaQwen35Path, resolveOllamaSmolLM2Path } from '../../tests/setupModels.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupServer.ts'
 import { STUDY_GPU_BROWSER_HTML, STUDY_HTTP_CHECKPOINT_MAX_BODY_BYTES } from './constants.ts'
 import { handleStudyHTTPCheckpointRequest } from './handlers.ts'
 import {

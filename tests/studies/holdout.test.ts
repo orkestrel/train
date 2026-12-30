@@ -30,7 +30,7 @@ import {
 } from '../../studies/holdout/index.ts'
 import { readStudySealedFiles, readStudySealManifest } from '../../studies/records/index.ts'
 import { findStudyHostedMarkers } from '../../studies/shared/index.ts'
-import { TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
+import { TRAIN_WORKSPACE_ROOT } from '../setupServer.js'
 
 const HOLDOUT_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/holdout')
 const RECORDS_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/records')

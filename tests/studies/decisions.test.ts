@@ -15,7 +15,7 @@ import {
 	isDecisionsEvalSuiteReport,
 } from '../../studies/decisions/index.ts'
 import { findStudyHostedMarkers } from '../../studies/shared/index.ts'
-import { TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
+import { TRAIN_WORKSPACE_ROOT } from '../setupServer.js'
 
 const DECISIONS_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/decisions')
 const RECORDS_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/records')

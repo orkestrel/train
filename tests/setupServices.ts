@@ -1,9 +1,4 @@
-import {
-	resolveOllamaExecutable,
-	resolveOllamaQwen35Path,
-	resolveOllamaSmolLM2Path,
-} from './setupOllama.js'
+import { resolveOllamaQwen35Path, resolveOllamaSmolLM2Path } from './setupModels.js'
 
-resolveOllamaExecutable()
 resolveOllamaSmolLM2Path()
 resolveOllamaQwen35Path()

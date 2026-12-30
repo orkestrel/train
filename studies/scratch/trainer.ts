@@ -52,7 +52,7 @@ import { fileURLToPath } from 'node:url'
 import { EXTRACTION_DOMAINS, EXTRACTION_DOMAIN_SPECS } from '../extraction/constants.ts'
 import { REVISION_SCHEMA_HINTS } from '../revision/constants.ts'
 import { maskRevisionSpans } from '../revision/helpers.ts'
-import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupServer.ts'
 import {
 	SCRATCH_ARMS,
 	SCRATCH_BACKENDS,

@@ -34,6 +34,8 @@ import {
 	writeWeights,
 } from '@orkestrel/infer'
 import { createThreadBackward } from '@orkestrel/infer/server'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
 	createAtom,
 	createLogicalDefinition,
@@ -88,6 +90,9 @@ import {
 	TINY_HYBRID_ARCHITECTURE,
 	TINY_QWEN35_EQUAL_ARCHITECTURE,
 } from './setup.js'
+
+/** Resolves the workspace root of `@orkestrel/train`. */
+export const TRAIN_WORKSPACE_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 
 /** Lists every tracked TLA-ts model check, its source citations, and its pure-deletion controls. */
 export const TLA_CASES: readonly TLACase[] = Object.freeze([

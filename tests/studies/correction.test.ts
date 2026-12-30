@@ -9,7 +9,7 @@ import {
 } from '../../studies/correction/index.ts'
 import { generateStudyRecordsBundle } from '../../studies/records/index.ts'
 import { findStudyHostedMarkers } from '../../studies/shared/index.ts'
-import { TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
+import { TRAIN_WORKSPACE_ROOT } from '../setupServer.js'
 
 const CORRECTION_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/correction')
 const RECORDS_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/records')

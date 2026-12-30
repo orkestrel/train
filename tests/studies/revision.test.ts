@@ -128,7 +128,7 @@ import {
 	validateCachedRevisionAdapter,
 	writeRevisionReportArtifacts,
 } from '../../studies/revision/run.ts'
-import { TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
+import { TRAIN_WORKSPACE_ROOT } from '../setupServer.js'
 
 describe('revision v5 closed-loop study', () => {
 	it('passes admission across M4 (40 clusters) and narrow (#15, 40 clusters) with zero overlap collisions and rejects planted 8-word overlap', () => {

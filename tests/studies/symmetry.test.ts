@@ -37,7 +37,7 @@ import {
 	SYMMETRY_STATION_MEMO_PATTERN,
 	verifySymmetryConditionSplits,
 } from '../../studies/symmetry/index.ts'
-import { TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
+import { TRAIN_WORKSPACE_ROOT } from '../setupServer.js'
 
 const SYMMETRY_STUDY_DIRECTORY = join(TRAIN_WORKSPACE_ROOT, 'studies/symmetry')
 

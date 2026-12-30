@@ -59,7 +59,7 @@ import {
 	checkIsolatedOrigin,
 	findEphemeralLoopbackPort,
 	resolveOllamaExecutable,
-} from '../../tests/setupOllama.ts'
+} from '../../tests/setupStudy.ts'
 import {
 	STUDY_CALIBRATION_BINS,
 	STUDY_HTTP_CHECKPOINT_MAX_BODY_BYTES,

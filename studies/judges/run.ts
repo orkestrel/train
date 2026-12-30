@@ -31,11 +31,8 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import {
-	checkIsolatedOrigin,
-	findEphemeralLoopbackPort,
-	TRAIN_WORKSPACE_ROOT,
-} from '../../tests/setupOllama.ts'
+import { checkIsolatedOrigin, findEphemeralLoopbackPort } from '../../tests/setupStudy.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupServer.ts'
 import { createExtractionReasonBundle } from '../extraction/index.ts'
 import { isRevisionBundle } from '../revision/validators.ts'
 import {

@@ -46,7 +46,7 @@ import {
 } from '@orkestrel/train'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { resolveOllamaQwen35Path, resolveOllamaSmolLM2Path } from '../../tests/setupOllama.ts'
+import { resolveOllamaQwen35Path, resolveOllamaSmolLM2Path } from '../../tests/setupModels.ts'
 import {
 	FINQA_VERIFY_QUESTION,
 	isFinQAEvalReport,

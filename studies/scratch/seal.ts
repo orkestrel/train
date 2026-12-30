@@ -4,7 +4,7 @@ import { InferError } from '@orkestrel/infer'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupServer.ts'
 import { SCRATCH_OVERLAP_WINDOWS, SCRATCH_SEALED_SEED, SCRATCH_SUITE_PAIRS } from './constants.ts'
 import { appendScratchLook, buildScratchSealedSuite } from './suite.ts'
 

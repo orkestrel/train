@@ -4,7 +4,7 @@ import { createFileSource, createNodeThreadHost } from '@orkestrel/infer/server'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { OLLAMA_QWEN35_PATH, OLLAMA_SMOLLM2_PATH } from '../../tests/setupOllama.ts'
+import { OLLAMA_QWEN35_PATH, OLLAMA_SMOLLM2_PATH } from '../../tests/setupModels.ts'
 import {
 	STUDY_RECORDS_DATE,
 	STUDY_RECORDS_REWORD_SLICE_PER_DOMAIN,

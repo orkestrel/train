@@ -33,7 +33,7 @@ import {
 	summarizeJudgeObservationsView,
 } from '../../studies/judges/index.ts'
 import { computeStudyTextSHA256 } from '../../studies/shared/index.ts'
-import { TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
+import { TRAIN_WORKSPACE_ROOT } from '../setupServer.js'
 
 const CORPUS_PATH = join(TRAIN_WORKSPACE_ROOT, 'studies/revision/corpus.json')
 

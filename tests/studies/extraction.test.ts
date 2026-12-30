@@ -39,7 +39,7 @@ import {
 	verifyExtractionConditionSplits,
 } from '../../studies/extraction/index.ts'
 import { findStudyHostedMarkers } from '../../studies/shared/index.ts'
-import { TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
+import { TRAIN_WORKSPACE_ROOT } from '../setupServer.js'
 
 const EXTRACTION_STUDY_DIRECTORY = join(TRAIN_WORKSPACE_ROOT, 'studies/extraction')
 

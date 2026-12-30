@@ -43,7 +43,8 @@ import {
 	writeByteSink,
 } from '@orkestrel/train'
 import { buildFileByteSink } from '@orkestrel/train/server'
-import { resolveOllamaSmolLM2Path, TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
+import { resolveOllamaSmolLM2Path } from '../../tests/setupModels.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupServer.ts'
 import {
 	generateStudyRecordsBundle,
 	readStudySealManifest,

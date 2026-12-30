@@ -74,7 +74,7 @@ import {
 } from '@orkestrel/train'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { resolveOllamaQwen35Path } from '../../tests/setupOllama.ts'
+import { resolveOllamaQwen35Path } from '../../tests/setupModels.ts'
 import {
 	computeStudyBytesSHA256,
 	computeStudyCalibrationStats,

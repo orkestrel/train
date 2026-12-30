@@ -67,7 +67,8 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { createServer as createViteServer } from 'vite'
 import { resolveBrowser, resolvePinnedBrowser } from '../../configs/browsers.ts'
-import { resolveOllamaQwen35Path, TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
+import { resolveOllamaQwen35Path } from '../../tests/setupModels.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupServer.ts'
 import { createExtractionReasonBundle } from '../extraction/index.ts'
 import {
 	REVISION_ACTIVE_ARMS,

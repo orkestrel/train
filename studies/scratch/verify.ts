@@ -36,7 +36,7 @@ import { buildInitialGGUF, FINETUNER_RATE } from '@orkestrel/train'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupServer.ts'
 import {
 	SCRATCH_AGREEMENT_LIMIT,
 	SCRATCH_AGREEMENT_STEPS,

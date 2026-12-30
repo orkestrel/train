@@ -31,7 +31,7 @@ import { EXTRACTION_DOMAINS } from '../extraction/constants.ts'
 import { createExtractionReasonBundle } from '../extraction/factories.ts'
 import { REVISION_SCHEMA_HINTS } from '../revision/constants.ts'
 import { buildRevisionFillerNarrator, buildRevisionLayoutPair } from '../revision/seeders.ts'
-import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupServer.ts'
 import {
 	SCRATCH_EXPOSURE_LIMIT,
 	SCRATCH_RUNGS,

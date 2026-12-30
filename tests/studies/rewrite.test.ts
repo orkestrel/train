@@ -28,7 +28,7 @@ import {
 	verifyRewriteText,
 } from '../../studies/rewrite/index.ts'
 import { findStudyHostedMarkers } from '../../studies/shared/index.ts'
-import { TRAIN_WORKSPACE_ROOT } from '../setupOllama.js'
+import { TRAIN_WORKSPACE_ROOT } from '../setupServer.js'
 
 const RECORDS_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/records')
 const REWRITE_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/rewrite')

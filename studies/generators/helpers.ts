@@ -6,7 +6,7 @@ import { extname, join, resolve, sep } from 'node:path'
 import { isRecord, parseJSON } from '@orkestrel/contract'
 import { chromium } from 'playwright'
 import { resolveBrowser, resolvePinnedBrowser } from '../../configs/browsers.ts'
-import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupOllama.ts'
+import { TRAIN_WORKSPACE_ROOT } from '../../tests/setupServer.ts'
 import { STUDY_MIME_TYPES } from './constants.ts'
 
 /** Builds an import map covering `@orkestrel/train` and installed `@orkestrel/*` browser modules. */

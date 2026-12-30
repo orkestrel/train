@@ -31,11 +31,8 @@ import {
 	verifyStudySeal,
 } from '../../studies/records/index.ts'
 import { findStudyHostedMarkers } from '../../studies/shared/index.ts'
-import {
-	resolveOllamaQwen35Path,
-	resolveOllamaSmolLM2Path,
-	TRAIN_WORKSPACE_ROOT,
-} from '../setupOllama.js'
+import { resolveOllamaQwen35Path, resolveOllamaSmolLM2Path } from '../setupModels.js'
+import { TRAIN_WORKSPACE_ROOT } from '../setupServer.js'
 
 const RECORDS_DIR = join(TRAIN_WORKSPACE_ROOT, 'studies/records')
 const FOLD_SETTINGS: TrainerSettings = Object.freeze({

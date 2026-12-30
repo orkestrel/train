@@ -1,6 +1,8 @@
 // Traces: src/browser/stores/IndexedDBCheckpointStore.ts:99-127
-// Traces: src/browser/stores/IndexedDBCheckpointStore.ts:207-223
+// Traces: src/browser/stores/IndexedDBCheckpointStore.ts:207-214
+// Traces: src/browser/stores/IndexedDBCheckpointStore.ts:220-223
 // Traces: src/browser/stores/IndexedDBCheckpointStore.ts:226-258
+// Traces: src/browser/stores/IndexedDBCheckpointStore.ts:261-269
 export interface IndexedDBCheckpointStoreState {
 	phase: 'place' | 'move' | 'settled'
 	tx: 'idle' | 'open' | 'committed' | 'aborted'

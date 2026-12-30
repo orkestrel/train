@@ -147,7 +147,7 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 		name: 'serialFitterLifecycle',
 		subjects: Object.freeze(['src/core/fitters/SerialFitter.ts']),
 		deadlock: false,
-		states: 16,
+		states: 14,
 		invariants: Object.freeze(['noStepAfterDestroy']),
 		controls: Object.freeze([
 			Object.freeze({
